@@ -4308,11 +4308,12 @@ def render_firewall(cfg, engines, hosts: people.HostPeople, operators, users: Fi
     return FIREWALL
 
 
-def install_toolchains(cfg, homes, update=False):
+def install_toolchains(cfg, homes, update=False, *, restore=False):
     """Install the configured toolchains (ETC/toolchains.toml is written first), or with update, upgrade them within
     their configured versions. Shared tools: as root, explicit tool@version arguments, from /opt/subspace-fleet,
     into the shared store. Per-user tools: as each officer's user, the same way, from its home, into its own mise
-    data directory. Neither runs mise in a checkout, so no repository's configuration is read."""
+    data directory. Neither runs mise in a checkout, so no repository's configuration is read. A restore asks
+    mise only for requests not already proved installed in their respective stores."""
     tools = cfg["toolchains"]
     directory(TOOL_HOME, 0o755)
     directory(TOOL_HOME / "system-config", 0o755)
@@ -4321,9 +4322,13 @@ def install_toolchains(cfg, homes, update=False):
         names = list(dict.fromkeys(argument.rsplit("@", 1)[0] for argument in arguments))
         return [str(toolchains.MISE), *(["upgrade", "--no-prune", *names] if update else ["install", *arguments])]
 
-    if shared := toolchains.requests(tools, "shared"):
-        previous = os.umask(0o022)
+    shared = toolchains.requests(tools, "shared")
+    if shared:
         environment = toolchains.root_environment(tools)
+        if restore:
+            shared = toolchains.missing_restore_requests(tools, shared, environment["MISE_DATA_DIR"], environment["HOME"])
+    if shared:
+        previous = os.umask(0o022)
         try:
             subprocess.run(command(shared), cwd=APP, env=environment, check=True)
         except subprocess.CalledProcessError as error:
@@ -4337,11 +4342,16 @@ def install_toolchains(cfg, homes, update=False):
     if personal := toolchains.requests(tools, "user"):
         for person in cfg["members"]:
             home = homes[person["id"]]
+            arguments = personal
+            if restore:
+                arguments = toolchains.missing_restore_requests(tools, personal, toolchains.user_data(home), home)
+            if not arguments:
+                continue
             # The installer is not in the engine's private /tmp, so mise keeps the system's temporary directory.
             environment = {key: value for key, value in officer_tool_environment(cfg, person, home).items()
                            if key != "TMPDIR"}
             subprocess.run(["runuser", "-u", f"ss-{person['id']}", "--", *toolchains.clean_environment(
-                f"ss-{person['id']}", home, environment), *command(personal)], cwd=home, check=True)
+                f"ss-{person['id']}", home, environment), *command(arguments)], cwd=home, check=True)
 
 
 def toolchain_plan(cfg):
@@ -5999,7 +6009,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
             units.append(web_unit)
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
-    install_toolchains(cfg, homes)
+    install_toolchains(cfg, homes, restore=restore)
     units.extend(maintenance_units(cfg))
     units.extend(engineer_units(cfg, service_passwords, units, checkout, status_group=status_group))
     if status_group is not None:

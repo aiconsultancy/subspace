@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -795,6 +796,97 @@ class EnvironmentTests(unittest.TestCase):
         # The weekly update keeps each tool within its configured versions.
         self.assertEqual(calls[3].args[0], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "node", "pnpm"])
         self.assertEqual(calls[5].args[0][-4:], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "rust"])
+
+    def test_restore_installs_only_tools_not_proved_complete_in_each_store(self):
+        cfg = {"toolchains": toolchains.toolchain_config({"node": "24", "pnpm": "10.4.0", "rust": "1.99.0"}),
+               "members": [{"id": "atlas", "role": "admiral"}, {"id": "ouzel", "role": "captain"}]}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            shared, root_home = root / "shared", root / "root"
+            homes = {person["id"]: root / person["id"] for person in cfg["members"]}
+
+            def put(data, spec, version):
+                path = data / "installs" / spec / version
+                (path / "bin").mkdir(parents=True)
+                (path.parent / ".mise.backend.toml").write_text(f'short = "{spec}"\nfull = "core:{spec}"\n')
+                return path
+
+            node = put(shared, "node", "24.24.0")
+            (node.parent / "24").symlink_to(f"./{node.name}")
+            pnpm = put(shared, "pnpm", "10.4.0")
+            for home in homes.values():
+                put(toolchains.user_data(home), "rust", "1.99.0")
+            root_env = {**toolchains.root_environment(cfg["toolchains"]), "HOME": str(root_home),
+                        "MISE_DATA_DIR": str(shared)}
+            with patch.object(runtime, "directory"), patch.object(toolchains, "root_environment", return_value=root_env), \
+                    patch.object(runtime.subprocess, "run") as run:
+                runtime.install_toolchains(cfg, homes, restore=True)
+                run.assert_not_called()
+
+                pnpm.rename(pnpm.with_name("not-the-requested-version"))
+                runtime.install_toolchains(cfg, homes, restore=True)
+                run.assert_called_once_with([str(toolchains.MISE), "install", "pnpm@10.4.0"], cwd=runtime.APP,
+                                            env=root_env, check=True)
+                pnpm.with_name("not-the-requested-version").rename(pnpm)
+                for marker_dir in (root_home / ".local/state/mise/incomplete-installs", root_home / ".cache/mise"):
+                    with self.subTest(marker_dir=marker_dir.name):
+                        marker = marker_dir / "node" / node.name / "incomplete"
+                        marker.parent.mkdir(parents=True)
+                        marker.touch()
+                        run.reset_mock()
+                        runtime.install_toolchains(cfg, homes, restore=True)
+                        run.assert_called_once_with([str(toolchains.MISE), "install", "node@24"], cwd=runtime.APP,
+                                                    env=root_env, check=True)
+                        marker.unlink()
+
+                rust = toolchains.user_data(homes["ouzel"]) / "installs/rust/1.99.0"
+                rust.rename(rust.with_name("wrong-version"))
+                run.reset_mock()
+                runtime.install_toolchains(cfg, homes, restore=True)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][:4], ["runuser", "-u", "ss-ouzel", "--"])
+                self.assertEqual(run.call_args.args[0][-3:], [str(toolchains.MISE), "install", "rust@1.99.0"])
+                rust.with_name("wrong-version").rename(rust)
+
+                cfg["toolchains"]["rust"]["options"] = {"components": "rustfmt"}
+                run.reset_mock()
+                runtime.install_toolchains(cfg, homes, restore=True)
+                self.assertEqual([call.args[0][2] for call in run.call_args_list], ["ss-atlas", "ss-ouzel"])
+                self.assertTrue(all(call.args[0][-1] == "rust@1.99.0" for call in run.call_args_list))
+
+                cfg["toolchains"]["rust"]["options"] = {}
+                (rust.parent / ".mise.backend.toml").write_text('short = "rust"\n[opts]\ncomponents = "clippy"\n')
+                run.reset_mock()
+                runtime.install_toolchains(cfg, homes, restore=True)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][2], "ss-ouzel")
+                self.assertEqual(run.call_args.args[0][-1], "rust@1.99.0")
+
+                run.reset_mock()
+                runtime.install_toolchains(cfg, homes)
+                self.assertEqual(run.call_args_list[0].args[0], [str(toolchains.MISE), "install", "node@24", "pnpm@10.4.0"])
+                self.assertEqual([call.args[0][2] for call in run.call_args_list[1:]], ["ss-atlas", "ss-ouzel"])
+
+
+    def test_restore_sends_a_tool_with_fifo_metadata_to_mise(self):
+        tools = toolchains.toolchain_config({"node": False, "rust": "1.99.0"})
+        cfg = {"toolchains": tools, "members": [{"id": "ouzel", "role": "captain"}]}
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            install = toolchains.user_data(home) / "installs/rust/1.99.0"
+            (install / "bin").mkdir(parents=True)
+            os.mkfifo(install.parent / ".mise.backend.toml")
+            previous = signal.signal(signal.SIGALRM, lambda *_: self.fail("opening FIFO metadata blocked"))
+            signal.alarm(3)
+            try:
+                with patch.object(runtime, "directory"), patch.object(runtime.subprocess, "run") as run:
+                    runtime.install_toolchains(cfg, {"ouzel": home}, restore=True)
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:4], ["runuser", "-u", "ss-ouzel", "--"])
+        self.assertEqual(run.call_args.args[0][-3:], [str(toolchains.MISE), "install", "rust@1.99.0"])
 
 
 class EngineTests(unittest.TestCase):

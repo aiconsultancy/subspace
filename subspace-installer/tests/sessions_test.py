@@ -520,6 +520,14 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         for path in stale:
             self.assertFalse(path.exists(), path)
 
+    def test_restore_render_passes_the_policy_to_toolchain_installation(self):
+        config, secrets = self.fleets()["no-api"]
+        cfg = runtime.validate(config, secrets)
+        source = runtime.stargate_features(setup_stubs.installed_source(cfg).path)
+        with patch.object(runtime, "restore_workspaces"):
+            runtime.render(cfg, {"tokens": MANAGEMENT_KEY, "cloud": {}}, source, restore=True)
+        self.assertIs(runtime.install_toolchains.call_args.kwargs.get("restore"), True)
+
     def test_one_web_server_serves_previews_officer_code_and_sites(self):
         config, secrets = crew_fleet("ouzel")
         config.pop("mockupPreviews")

@@ -354,6 +354,62 @@ def installed(data, spec, version):
         return False
 
 
+def restore_installed(data, home, spec, version, options):
+    """Prove a complete default install locally, without asking mise to resolve the requested version."""
+    # Mise's backend metadata is per tool, not per version. It cannot prove the options used for this install.
+    if options or not installed(data, spec, version):
+        return False
+    name = tool_dir(spec)
+    try:
+        root = (Path(data) / "installs" / name).resolve(strict=True)
+        target = (root / version).resolve(strict=True)
+        if target.parent != root or target.name.startswith(".") or not any(target.iterdir()):
+            return False
+        sidecar = root / ".mise.backend.toml"
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            text = read_at(None, root.parent / ".mise-installs.toml")
+            if text is None:
+                return False
+            manifest = toml_load(text) or {}
+            meta = manifest.get(name)
+        else:
+            text = read_at(None, sidecar)
+            if text is None:
+                return False
+            meta = toml_load(text)
+        # Require the recorded spelling, not just its kebab-case directory name. Older metadata can embed options
+        # in the backend name instead of an opts table.
+        if not isinstance(meta, dict) or meta.get("short") != spec or meta.get("opts", {}) != {}:
+            return False
+        full = meta.get("full", "")
+        if not isinstance(full, str) or "[" in full:
+            return False
+        # With the installer's clean environment mise uses HOME for its state and cache. Check the real
+        # version behind a runtime alias (e.g. 24 -> ./24.24.0), and recognise pre-2026.10.4 cache markers.
+        home = Path(home)
+        for directory in (home / ".local/state/mise/incomplete-installs", home / ".cache/mise"):
+            for key in {version, target.name}:
+                try:
+                    (directory / name / key / "incomplete").lstat()
+                except FileNotFoundError:
+                    continue
+                return False
+    except (OSError, RuntimeError, UnicodeError):
+        return False
+    return True
+
+
+def missing_restore_requests(tools, arguments, data, home):
+    missing = []
+    for argument in arguments:
+        spec, version = argument.rsplit("@", 1)
+        if not restore_installed(data, home, spec, version, tools[spec]["options"]):
+            missing.append(argument)
+    return missing
+
+
 def package_state(name):
     """installed, available, missing (in no apt source) or unknown."""
     try:
