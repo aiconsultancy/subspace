@@ -19,7 +19,7 @@ hash, from the version's own payload list, accepted only through that manifest.
 install.sh writes each file to a temporary name (the path and a random suffix, which
 is no managed path and changes no answer) and renames it, file by file, without
 flushing it: an interrupted update leaves a mixed tree, and a power cut may leave a
-damaged file, which is unknown. It
+damaged file, which is unknown when the captured version lists it. It
 does not cover the links install.sh makes (bin/subspace-github and
 /usr/local/bin/subspace-fleetctl), the downloaded release binaries and their
 records, or share/impeccable: those are the restore unit's. Matching files do not
@@ -126,8 +126,9 @@ def install(repository, commit, pins_text, observed, *, manifest, listing, app=A
     """Inside the installer's exclusive section, after verifying the installed pair. manifest is the digest the
     deploy's intent froze and listing that version's lib/payload.list: the record is written only when the installed
     manifest has exactly that digest and every file it names is installed as it says (the module docstring), one
-    whole version, never a mixed tree, and both observed components match the pins. Any difference raises
-    ValueError, an unreadable file OSError, and nothing is written."""
+    whole version, never a mixed tree, and both observed components match the pins. Only the first read of the
+    installed manifest can raise OSError; any difference after it, an unreadable payload file included, raises
+    ValueError. Nothing is written."""
     local = selection(repository, commit, parse(pins_text), manifest)
     verify_components(local, observed)
     text, _ = installed_manifest(app)
@@ -188,13 +189,18 @@ def installed_subspace(captured, applied, app=APP):
     """Which saved SubspaceVersion is on disk, file by file, through payload.installed_as:
     - CAPTURED (APPLIED): the manifest file and every path that version installs are that version's;
     - INDISTINCT: the two share a digest (and so a manifest and list) and the disk holds it;
-    - MIXED: the manifest file is either version's, and every path either installs is, on its own, exactly the
-      captured or the applied one (content, mode and owner), or absent where that version has none: an update
-      interrupted between files. Only a restore may accept it; install() and a capture baseline need one version;
-    - UNKNOWN: anything else, even one file: unreadable, a foreign byte, mode or owner, a link or directory in its
-      place, a saved manifest or list that does not belong to its digest, or a change while reading.
-    A path only the other version installs is not checked for a whole version: the installer leaves it. It reads
-    the installed files only, never Git, the network, settings or the installed record, and writes nothing."""
+    - MIXED: the manifest file is either version's, and every path the captured version installs is, on its own,
+      exactly the captured or the applied one (content, mode and owner), or absent where the applied version has
+      none: an update interrupted between files. Only a restore may accept it; install() and a capture baseline need
+      one version;
+    - UNKNOWN: anything else, even one file the captured version lists: unreadable, a foreign byte, mode or owner, a
+      link or directory in its place, a saved manifest or list that does not belong to its digest, or a change while
+      reading.
+    A path only the other version installs is not checked for a whole version, and a path only the applied version
+    installs is not checked for MIXED: the installer never removes what its list does not name, so a rollback can
+    leave a file there, and a leftover, damaged or linked file at such a path changes no answer. A restore never
+    writes it; the restore unit deals with it. It reads the installed files only, never Git, the network, settings
+    or the installed record, and writes nothing."""
     try:
         versions = (files(captured), files(applied))
         paths = sorted({*versions[0], *versions[1]})
@@ -214,7 +220,7 @@ def installed_subspace(captured, applied, app=APP):
     absent = {path for path in paths if before[0][path] is None}
     if any(on_disk) and all(path in matches[0] or path in matches[1]
                             or path in absent and not (path in versions[0] and path in versions[1])
-                            for path in paths):
+                            for path in versions[0]):
         return Installed.MIXED
     return Installed.UNKNOWN
 

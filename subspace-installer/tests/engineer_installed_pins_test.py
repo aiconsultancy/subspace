@@ -307,6 +307,47 @@ class SubspaceOnDisk(unittest.TestCase):
                 with patch.object(Path, "lstat", foreign_owner):
                     self.assertIs(self.answer(), Installed.UNKNOWN)
 
+    def test_a_leftover_at_a_path_the_update_adds_never_blocks_a_restore(self):
+        """A rollback leaves an older file at a path version 2 adds (the installer never removes what its list does
+        not name); an update to version 2 interrupted at every step is still captured, mixed or applied."""
+        self.payloads.install(self.tree1)
+        self.payloads.write(self.app / "lib/new/b.py", b"B = 0\n", "0644")  # From an older version.
+        self.assertIs(self.answer(), Installed.CAPTURED)
+        steps = list(self.payloads.steps(self.tree2))
+        for number, step in enumerate(steps, 1):
+            step()
+            with self.subTest(step=number):
+                expected = Installed.APPLIED if number == len(steps) else Installed.MIXED
+                self.assertIs(self.answer(), expected)
+
+    def test_a_damaged_file_or_link_at_a_path_only_the_update_adds_does_not_change_the_answer(self):
+        for name, damage in (("truncated", lambda path: self.payloads.write(path, b"", "0644")),
+                             ("link", lambda path: (path.unlink(missing_ok=True), path.symlink_to("../a.py")))):
+            for mixed in (False, True):
+                with self.subTest(damage=name, mixed=mixed):
+                    self.setUp()
+                    self.payloads.install(self.tree1)
+                    if mixed:
+                        self.payloads.write(self.app / "lib/a.py", b"A = 2\n", "0644")
+                    self.payloads.directory(self.app / "lib/new")
+                    damage(self.app / "lib/new/b.py")
+                    self.assertIs(self.answer(), Installed.MIXED if mixed else Installed.CAPTURED)
+
+    def test_a_foreign_file_at_a_path_the_captured_version_lists_stays_unknown_in_a_mixed_tree(self):
+        self.payloads.install(self.tree1)
+        self.payloads.write(self.app / "lib/a.py", b"A = 2\n", "0644")
+        self.assertIs(self.answer(), Installed.MIXED)
+        self.payloads.write(self.app / "lib/run.py", b"#!/usr/bin/env python3\n# foreign\n", "0755")
+        self.assertIs(self.answer(), Installed.UNKNOWN)
+
+    def test_mixed_needs_the_installed_manifest_to_be_one_of_the_two(self):
+        _, third = self.payloads.tree({**FILES, "lib/a.py": "A = 3\n"})
+        self.payloads.install(self.tree1)
+        self.payloads.write(self.app / "lib/a.py", b"A = 2\n", "0644")
+        self.assertIs(self.answer(), Installed.MIXED)
+        self.manifest(third)  # Trusted, but neither version's.
+        self.assertIs(self.answer(), Installed.UNKNOWN)
+
     def test_a_saved_list_or_manifest_that_is_not_its_versions_is_unknown(self):
         self.payloads.install(self.tree1)
         for captured in (self.v1._replace(listing=self.v2.listing),  # a list from the wrong version

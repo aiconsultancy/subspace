@@ -210,15 +210,16 @@ def verify_rows(rows, hashes, absent, destination):
     for source, path, mode, present in rows:
         if path == "-":
             continue
-        wanted = hashes.get(source) if present else None
-        if not ((wanted is not None if present else source in absent)
-                and installed_as(destination, path, mode, wanted)):
+        held = installed_as(destination, path, mode, hashes.get(source, "") if present else None)
+        if not held or not present and source not in absent:
             raise ValueError(f"Installed payload differs from the candidate manifest: {path}. Re-run from an unchanged source.")
 
 
 def installed_as(destination, path, mode, digest):
     """Whether destination/path, in a protected directory, is a root-owned regular file with mode (an octal string)
-    whose bytes have SHA-256 digest, or with digest None, absent. A link or directory there is neither."""
+    whose bytes have SHA-256 digest ("" matches nothing), or with digest None, absent. A link or directory there is
+    neither. The directory is checked first (protected_directory): an unprotected one raises ValueError, and a missing
+    one FileNotFoundError unless digest is None."""
     installed = destination / path
     protected_directory(installed.parent, missing_ok=digest is None)
     try:
