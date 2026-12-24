@@ -4088,6 +4088,26 @@ class PeerMergeAuthorsTests(unittest.TestCase):
                 before[captain]["repos"][repo]["trustedRemoteAuthors"] = [self.author]
         self.assertEqual(after, before)
 
+    def test_engineer_publication_is_separate_from_captain_merge_access(self):
+        repo = "example/deployment"
+        url = f"https://github.com/{repo}.git"
+        self.config["repositories"].append({"id": "site", "url": url, "private": True})
+        self.config["engineer"] = {
+            "enabled": True, "account": "example-engineer", "deploymentRepository": url,
+            "update": {"loadForgeApp": True, "forgeRepositories": [repo], "publicationFleet": "example"},
+        }
+        self.assertNotIn("mergeTarget", self.registry()["ss-ouzel"]["repos"]["site"])
+        self.policy["captainMergeTargets"][repo] = "main"
+        self.assertNotIn("trustedRemoteAuthors", self.registry()["ss-ouzel"]["repos"]["site"])
+        author = {"app": "example-engineer", "botUserId": 45678}
+        self.policy["peerMergeAuthors"] = {repo: [author]}
+        registry = self.registry()
+        repos = registry["ss-ouzel"]["repos"]
+        self.assertEqual(repos["site"]["mergeTarget"], {"base": "main", "checkout": "/fixture/ouzel/workspace/site"})
+        self.assertEqual(repos["site"]["trustedRemoteAuthors"], [author])
+        self.assertNotIn("trustedRemoteAuthors", repos["project"])
+        self.assertNotIn("mergeTarget", registry["ss-vireo"]["repos"]["site"])
+
     def test_missing_and_empty_settings_render_identically(self):
         before = self.registry()
         for empty in ({}, {"example/project": []}):
