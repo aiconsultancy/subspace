@@ -473,6 +473,10 @@ class Rollouts:
         rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
         if rollout.state in FINAL or not self.refusals(rollout):
             self.keep_refusals(rollout, {})  # a finished or replaced rollout's refusals are no longer current
+        seen = self.store.journal.status(self.compat_seen_key())
+        if seen is not None and (rollout.state in FINAL or not isinstance(seen, dict)
+                                 or seen.get("rollout") != rollout.key):
+            self.store.journal.set_status(self.compat_seen_key(), None)
         # A legacy local completion cannot vouch for a still-active shared rollout.
         if rollout.state is RolloutState.DONE and document["state"] != RolloutState.DONE.value:
             return {}
@@ -567,7 +571,10 @@ class Rollouts:
         stream A for one check (after the shared components were confirmed, so its result is too), keeps the check
         run's id, and publishes the run's verification once the run has ended, its revisions limited to the given
         fleet-local component names: its own evidence, never a shared component's owner revision. Retry a failed
-        check after the freshness interval while halted."""
+        check after the freshness interval while halted. A check counts only when it was requested strictly after
+        both the shared deploy (sharedAt) and, on this fleet's own clock, the time it first saw this step: A may join
+        a check already pending, whose inputs are collected after its request only. An older one is discarded,
+        unpublished, and a new one is requested."""
         same = previous.get("fleet") == self.settings.fleet and previous.get("rollout") == document["key"]
         run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
         if check is not None and not isinstance(check, dict):
@@ -576,15 +583,34 @@ class Rollouts:
         halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
         if (checking or halted) and check and not self.recent(check.get("at")):
             run_id, check = None, None
+        floor = max(document["sharedAt"] or 0, self.compat_seen(document)) if checking or halted else None
         if run_id is None and (checking or halted) and own != TargetState.HEALTHY.value and not self.deferred() and \
-                self.now() > (document["sharedAt"] or 0):
+                self.now() > floor:
             run_id, _ = self.deploy.check_now(self.db)
         run = self.deploy.get(self.db, id=run_id) if run_id is not None and check is None else None
+        if isinstance(run, dict) and run.get("state") in ENDING and floor is not None and not (
+                type(run.get("requested")) is int and run["requested"] > floor):
+            return {"checkRun": None, "checkNow": None}  # requested too early: discarded, and asked again
         if isinstance(run, dict) and run.get("state") in ENDING:
             check = run.get("verification")
             if run["state"] != "done" or not checked_since(check, document["sharedAt"]):
                 check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check if names is None else relayed(check, names)}
+
+    def compat_seen_key(self):
+        """This scope's one local row of when the fleet first saw a rollout's compatibility step."""
+        return f"rollout {self.settings.scope} compat seen"
+
+    def compat_seen(self, document):
+        """When this fleet first saw document's compatibility step, on its own clock: kept in one local row per
+        scope for that rollout key, written once, replaced by the next rollout's. A saved time later than now (the
+        clock was set back) is unusable and noted again at now, which is still after the step was first seen."""
+        now, kept = self.now(), self.store.journal.status(self.compat_seen_key())
+        if (isinstance(kept, dict) and kept.get("rollout") == document["key"] and type(kept.get("at")) is int
+                and 0 <= kept["at"] <= now):
+            return kept["at"]
+        self.store.journal.set_status(self.compat_seen_key(), {"rollout": document["key"], "at": now})
+        return now
 
     def refusals(self, rollout=None):
         """{target: {code, since, detail}} of rollout's refused submits, from this scope's one local row; with no

@@ -248,6 +248,8 @@ class AcceptanceTest(Rollout):
         document = {"state": S.COMPAT.value, "key": "same", "sharedAt": self.time - 1}
         foreign = {"fleet": "fleet-c", "rollout": "same", "checkRun": 999,
                    "checkNow": {"at": self.time, "healthy": True}}
+        member.rollouts.compat_check(document, TargetState.PENDING.value, {})  # the step is first seen: noted
+        self.time += 1
         status = member.rollouts.compat_check(document, TargetState.PENDING.value, foreign)
         self.assertIsNone(status["checkNow"])
         self.assertNotEqual(status["checkRun"], 999)
@@ -816,6 +818,111 @@ class LeaseTest(Rollout):
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.pins.opened, 1)
         self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [1, 1, 1])
+
+
+class CompatRequestTest(Rollout):
+    """compat_check counts a check only when it was requested strictly after the shared deploy and, on the fleet's
+    own clock, after the fleet first saw the step; an earlier one A joined is discarded and asked again."""
+
+    def member(self, ahead=0):
+        """fleet-b as a member whose own clock runs ahead of the coordinator's by ahead seconds."""
+        b = self.fleets()["fleet-b"]
+        clock = lambda: self.time + ahead  # noqa: E731
+        b.deploy.clock = clock
+        b.rollouts = Rollouts(b.db, b.rollouts.settings, b.deploy, self.exchange, self.pins, clock)
+        b.store = b.rollouts.store
+        return b
+
+    def joining(self, b, requested):
+        """A pending check A will join on the next check_now, requested at requested (on b's clock)."""
+        number = len(b.deploy.rows) + 1
+        b.deploy.rows["old"] = {"id": number, "kind": "check", "key": None, "state": "queued", "reads": 0,
+                                "verification": {"checks": []}, "requested": requested}
+        real, joined = b.deploy.check_now, []
+
+        def check_now(db):
+            if not joined:
+                joined.append(number)
+                b.deploy.calls.append(("check-now", False))
+                return number, f"result-{number}"
+            return real(db)
+
+        b.deploy.check_now = check_now
+        return number
+
+    def step(self, b, document, previous):
+        status = b.rollouts.compat_check(document, TargetState.PENDING.value, previous)
+        self.time += 1
+        return {"fleet": "fleet-b", "rollout": document["key"], **status}
+
+    def test_a_check_requested_before_the_fleet_saw_the_step_is_discarded_even_with_its_clock_ahead(self):
+        b = self.member(ahead=100)
+        document = {"state": S.COMPAT.value, "key": "k", "sharedAt": self.time}
+        previous = self.step(b, document, {})  # first seen at time + 100 on b's clock
+        old = self.joining(b, requested=self.time + 50)  # after sharedAt, but from before b saw the step
+        previous = self.step(b, document, previous)
+        self.assertEqual((previous["checkRun"], previous["checkNow"]), (None, None), "discarded, unpublished")
+        previous = self.step(b, document, previous)
+        self.assertNotEqual(previous["checkRun"], old)
+        self.assertTrue(previous["checkNow"]["healthy"], "the next check counts")
+        self.assertEqual(b.deploy.calls.count(("check-now", False)), 2, "one extra check, no loop")
+
+    def test_a_check_requested_in_the_second_the_step_was_seen_is_asked_again(self):
+        b = self.member()
+        document = {"state": S.COMPAT.value, "key": "k", "sharedAt": self.time - 5}
+        seen = self.time
+        previous = self.step(b, document, {})
+        self.joining(b, requested=seen)
+        previous = self.step(b, document, previous)
+        self.assertEqual((previous["checkRun"], previous["checkNow"]), (None, None))
+        self.assertTrue(self.step(b, document, previous)["checkNow"]["healthy"])
+
+    def test_a_restart_between_seeing_the_step_and_settling_its_check_keeps_when_it_was_seen(self):
+        b = self.member()
+        b.deploy.check_delay = 3
+        document = {"state": S.COMPAT.value, "key": "k", "sharedAt": self.time - 5}
+        previous = self.step(b, document, {})
+        previous = self.step(b, document, previous)  # requested after the step was seen; still pending
+        self.assertIsNotNone(previous["checkRun"])
+        b.rollouts = Rollouts(b.db, b.rollouts.settings, b.deploy, self.exchange, self.pins, self.clock)
+        for _ in range(4):
+            previous = self.step(b, document, previous)
+        self.assertTrue(previous["checkNow"]["healthy"], "the check still counts after the restart")
+        self.assertEqual(b.deploy.calls.count(("check-now", False)), 1)
+
+    def test_a_retry_after_a_halt_in_the_step_discards_a_joined_older_check_too(self):
+        b = self.member()
+        compat = {"state": S.COMPAT.value, "key": "k", "sharedAt": self.time - 5}
+        self.step(b, compat, {})  # the step is seen
+        self.time += STALE + 1
+        halted = {**compat, "state": S.HALTED.value, "haltedIn": S.COMPAT.value}
+        failed = {"fleet": "fleet-b", "rollout": "k", "checkRun": 99, "checkNow": {"at": self.time - STALE - 1,
+                                                                                   "healthy": False}}
+        self.joining(b, requested=compat["sharedAt"] - 1)
+        previous = self.step(b, halted, failed)  # the failed result expired: a retry, which A joins to an old one
+        self.assertEqual((previous["checkRun"], previous["checkNow"]), (None, None))
+        self.assertTrue(self.step(b, halted, previous)["checkNow"]["healthy"])
+
+    def test_a_clock_set_back_notes_the_step_again_and_still_asks_for_one_check(self):
+        b = self.member()
+        document = {"state": S.COMPAT.value, "key": "k", "sharedAt": self.time - 2000}
+        previous = self.step(b, document, {})  # seen, then the fleet's clock steps back 1,000 seconds
+        self.time -= 1000
+        previous = self.step(b, document, previous)
+        self.assertEqual(b.store.journal.status(f"rollout {SCOPE} compat seen")["at"], self.time - 1)
+        self.assertEqual(b.deploy.calls.count(("check-now", False)), 0, "noted again at now")
+        previous = self.step(b, document, previous)
+        self.assertEqual(b.deploy.calls.count(("check-now", False)), 1, "one check on the next tick")
+        self.assertTrue(previous["checkNow"]["healthy"], "and it counts")
+
+    def test_the_seen_row_is_replaced_for_another_rollout(self):
+        b = self.member()
+        self.step(b, {"state": S.COMPAT.value, "key": "k", "sharedAt": self.time - 5}, {})
+        first = b.store.journal.status(f"rollout {SCOPE} compat seen")
+        self.step(b, {"state": S.COMPAT.value, "key": "other", "sharedAt": self.time - 5}, {})
+        second = b.store.journal.status(f"rollout {SCOPE} compat seen")
+        self.assertEqual((first["rollout"], second["rollout"]), ("k", "other"))
+        self.assertGreater(second["at"], first["at"])
 
 
 SECRET = "fixture refusal at https://deploy.example.com/secret token-0123"

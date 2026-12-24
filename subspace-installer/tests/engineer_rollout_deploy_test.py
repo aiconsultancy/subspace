@@ -73,7 +73,7 @@ class RealFleet:
 
     def check_now(self, db):
         number = len(self.checks) + 1
-        self.checks[number] = {"state": "queued", "verification": None}
+        self.checks[number] = {"state": "queued", "verification": None, "requested": self.case.time}
         return number, f"result-{number}"
 
     def check_result(self, db, run_id):
@@ -1084,6 +1084,64 @@ class RefusalTest(Harness):
                 self.assertIn("rolling halted on fleet-b", a.steps())
                 self.assertEqual(self.waiting_steps(a), [])
                 self.assertEqual([row[3] for row in self.all_rows("fleet-b")], ["failed"], "no other deploy")
+
+
+class CompatRequestTest(Harness):
+    """The compatibility step counts only a check requested after the shared deploy: A joins a pending check, whose
+    inputs it collects after that check's own request. On A's real check record."""
+
+    def real_checks(self, fleet):
+        """fleet's port with A's real check_now and check reader, in place of the fixture's."""
+        fleet.record = DeployRecord(fleet.config, snapshot=fleet.snapshot, clock=self.clock)
+        fleet.rollouts.deploy = fleet.record
+
+    def settle(self, fleet, healthy):
+        """A settles every pending check now, its revisions what fleet runs."""
+        verification = {"at": self.time, "healthy": healthy, "revisions": dict(fleet.running), "checks": []}
+        fleet.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE verification IS NULL",
+                         (self.time, json.dumps(verification)))
+        fleet.db.commit()
+
+    def test_a_joined_check_from_before_the_shared_deploy_never_counts_and_the_next_one_does(self):
+        for old in (True, False):  # the old check settles healthy, or failed
+            with self.subTest(old_healthy=old):
+                self.setUp()
+                fleet = self.fleets()
+                b = fleet["fleet-b"]
+                self.real_checks(b)
+                self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+                status.check_now(b.db, clock=self.clock)  # pending before the shared deploy
+                self.pins.merge(1)
+                self.run_until(lambda: self.state() == S.COMPAT.value)
+                shared_at = self.document()["sharedAt"]
+                self.run_until(lambda: self.exchange.read_status("fleet-b").document.get("checkRun"))
+                self.assertEqual(b.db.execute("SELECT count(*) FROM deploy_checks").fetchone()[0], 1, "joined")
+                self.time += 5
+                self.settle(b, old)  # the joined check ends after the shared deploy
+                for _ in range(3):
+                    self.round()
+                    published = self.exchange.read_status("fleet-b").document
+                    self.assertIsNone(published.get("checkNow"), "the old result is never published")
+                    self.assertEqual(self.state(), S.COMPAT.value, "it neither passes nor halts the step")
+                rows = b.db.execute("SELECT requested FROM deploy_checks ORDER BY id").fetchall()
+                self.assertEqual(len(rows), 2, "one new check is requested")
+                self.assertLessEqual(rows[0][0], shared_at, "requested no later than the shared deploy")
+                self.assertGreater(rows[1][0], shared_at)
+                self.settle(b, True)
+                self.run_until(lambda: self.state() == S.ROLLING.value)
+                self.assertEqual(b.db.execute("SELECT count(*) FROM deploy_checks").fetchone()[0], 2, "no loop")
+
+    def test_the_ordinary_step_makes_exactly_one_check(self):
+        fleet = self.fleets()
+        b = fleet["fleet-b"]
+        self.real_checks(b)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        self.run_until(lambda: b.db.execute("SELECT count(*) FROM deploy_checks").fetchone()[0])
+        self.settle(b, True)
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        self.assertEqual(b.db.execute("SELECT count(*) FROM deploy_checks").fetchone()[0], 1)
 
 
 class AdmissionTest(Harness):

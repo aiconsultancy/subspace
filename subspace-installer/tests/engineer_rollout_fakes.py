@@ -141,7 +141,7 @@ class FakeDeploy:
         number = len(self.rows) + 1
         # Until it ends, the run's verification is incomplete; only an ended run's is the §3 result.
         self.rows[f"check-{number}"] = {"id": number, "kind": "check", "key": None, "state": "queued", "reads": 0,
-                                        "verification": {"checks": []}}
+                                        "verification": {"checks": []}, "requested": self.clock()}
         return number, f"result-{number}"
 
     def hold(self, db, key=None, until=None, reason=""):
