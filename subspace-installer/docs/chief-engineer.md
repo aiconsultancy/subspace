@@ -350,6 +350,12 @@ Shared publication requires byte-identical tested commits and immutable
 heads. A different head, including a manual repair, requires a fresh
 reviewed plan. Never treat another fleet’s repair as locally tested.
 
+Waits for GitHub or for one of the Engineer's Git stores, such as an
+unreadable reply, throttling, an outage or a busy store, are unbounded and
+cost the step no retry budget, by design: an outage must not use up a plan.
+The step stays waiting, with the reason recorded in its result, and
+continues by itself once the cause clears.
+
 `engineer.update` can opt in to `loadForgeApp` and `loadDecisionsKey`.
 They default off. `forgeRepositories` names the exact GitHub fork and
 deployment repositories, as `owner/repository`. The runner checks these
