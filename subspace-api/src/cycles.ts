@@ -1,6 +1,6 @@
-import { NoRelay, OptionalRelay, withCrew } from "./crew";
+import { NoRelay, OptionalRelay, optionalRequestBody, relayPayload, withCrew } from "./crew";
 import { Effect, Schema } from "effect";
-import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
 import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
@@ -100,6 +100,16 @@ export function reconcileCycles(
   });
 }
 
+export function advanceCycles(
+  member: Member,
+  reference: string,
+  relayedCrew?: Member["relayedCrew"],
+) {
+  return Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+    reconcileCycles(actor, reference),
+  );
+}
+
 export function cycleDetail(member: Member, id: string) {
   return onBackend({
     postgres: (db) => cycleDetailWith(cyclesPostgres(db, member), id),
@@ -156,9 +166,10 @@ export const cycleGroup = HttpApiGroup.make("cycles")
     }),
     HttpApiEndpoint.post("reconcile", "/projects/:reference/cycles/reconcile", {
       params: p,
+      payload: relayPayload,
       success: ScheduleResult,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.get("cycle", "/issue-cycles/:id", {
       params: c,
       success: CycleDetail,
@@ -198,9 +209,11 @@ export const cycleHandlers = (
         ),
       ),
     )
-    .handle("reconcile", ({ params }) =>
+    .handle("reconcile", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => reconcileCycles(member, params.reference)),
+        Effect.flatMap(CurrentMember, (member) =>
+          advanceCycles(member, params.reference, payload?.relayedCrew),
+        ),
       ),
     )
     .handle("cycle", ({ params }) =>

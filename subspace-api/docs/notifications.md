@@ -44,6 +44,12 @@ whole visible inbox as read. To change one item, use
 `POST /api/v1/notifications/{notificationId}/read` or
 `POST /api/v1/notifications/{notificationId}/unread`.
 
+A captain or rear admiral acting for a crew member can include
+`{"relayedCrew":{"name":"Planner","model":"Example 1"}}` in the JSON body
+of any of these read-state changes. The inbox and permissions still belong
+to the signed-in officer. The audit entry records the officer and crew
+member together. Repeating an unchanged read state creates no entry.
+
 ## MCP tools
 
 `subspace_list_notifications` and `subspace_mark_all_notifications_read` take
@@ -51,3 +57,7 @@ optional `types`, `from` and `important` arguments, using the same JSON
 fields as the read-all request. The list tool also takes `unreadOnly`,
 `limit` and `cursor`. Calling the mark-all tool with empty arguments marks
 the whole visible inbox as read.
+
+For one item, pass `notificationId` to `subspace_mark_notification_read`
+or `subspace_mark_notification_unread`. Both tools and the mark-all tool
+accept the same optional `relayedCrew` field as the REST routes.

@@ -13266,7 +13266,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -36132,7 +36141,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -36247,7 +36265,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
