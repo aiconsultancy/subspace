@@ -81,9 +81,19 @@ class Closing(GuardFixture):
         self.assertEqual(self.step(), ("done", self.installation.applied[0]))
 
     def test_a_thread_that_reuses_the_owners_thread_id_is_not_the_owner(self):
+        class OwnersIdent:
+            """The guard module's own threading: all real but get_ident, which gives every thread the owner's ID.
+            Only the guard sees it, so the real thread below starts and registers as usual."""
+            def __init__(self, ident):
+                self.ident = ident
+
+            def get_ident(self):
+                return self.ident
+
+            def __getattr__(self, name):
+                return getattr(threading, name)
         with self.held() as guard:
-            ident = threading.get_ident()
-            with patch.object(threading, "get_ident", return_value=ident):
+            with patch.object(guards, "threading", OwnersIdent(threading.get_ident())):
                 seen = self.elsewhere(lambda: (guard.lease(), self.raises(guard.close)))
             self.assertEqual(seen, ("returned", (None, RuntimeError)))
             self.assertIsNotNone(guard.lease())

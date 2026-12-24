@@ -582,6 +582,31 @@ class Guarded(GuardFixture):
                     self.assertEqual((released, refused), ((True, True, [], None), False), "then released, for good")
                     self.assertEqual(exits[1:], [None] if exits else [])
 
+    def test_another_thread_checking_the_guard_after_asking_for_the_exit_leaves_the_owners_token(self):
+        """During admitted work another thread starts the lease's exit, and once it is asked for (the exit then waits
+        for the section), calls guard.holding(): False, with nothing changed, so the owner's section settles."""
+        exiting, exits, checked = [], [], []
+
+        def ask(lease):
+            token = self.guard.lease()
+            other = threading.Thread(target=lambda: (exiting.append(self.exit_elsewhere(lease, exits)),
+                                                     checked.append(self.guard.holding())))
+            other.start()
+            other.join(10)  # Ordered by the join and the exit's own condition, never a sleep.
+            checked.append(token is not None and self.guard.lease() == token)
+        with reapplier.Lease(self.spawn) as lease:
+            outcome, asked, settled, released, refused = self.exiting(lease, ask, changed=False)
+            exiting[0].join(10)
+        self.assertEqual(checked, [False, True], "refused elsewhere; the owner's token still works")
+        self.assertIs(outcome, Outcome.MIGRATING, "its normal outcome")
+        self.assertEqual(asked, [(False, False, False)], "the exit asked for, the locks still held")
+        self.assertEqual(self.inside, [(False, None, True, [None])], "the section keeps its own token")
+        self.assertEqual(settled, [(DeployState.MIGRATING, False, False)], "settled under the held locks")
+        self.assertEqual((len(self.installation.applied), self.step()), (1, ("done", self.installation.applied[0])),
+                         "one effect and its exact receipt")
+        self.assertEqual((released, refused), ((True, True, [], None), False), "both locks free afterwards")
+        self.assertEqual((exits, exiting[0].is_alive()), ([None], False), "the exit then completed")
+
     def test_an_interrupted_settlement_after_the_exit_is_settled_next_without_a_replayed_effect(self):
         with reapplier.Lease(self.spawn) as lease:
             outcome, asked, settled, released, _ = self.exiting(lease, lambda lease: lease.__exit__(), changed=False,

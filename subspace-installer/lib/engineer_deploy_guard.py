@@ -28,14 +28,16 @@ The rules:
 - close() ends the guard, and belongs to its owner too: from any other thread it raises RuntimeError and changes
   nothing (a supervisor elsewhere stops work through the lease's own exit, which waits for an admitted section).
   The owner is the thread that created the guard, known by thread-local state, so a later thread that reuses its
-  thread ID is not the owner. close() sets a permanent closed flag: from then on ready() refuses, so no section
-  starts or is admitted. Outside a section it ends the token at once. While a section holds the guard's section
-  lock, from its first check through its pause hold, resources and pin, the end of the token is deferred: the
-  section keeps its token until it has settled and released them, and the guard ends before the section lock is
-  released, so nothing can start in between. The boundary is the closed check just after the lease's admission: a
-  close() that returned before it runs nothing, and one after it lets the admitted work run and settle. A second
-  close() does nothing. Leaving held() on another thread only sets the flag (the owner's section, if any, ends the
-  token), so it never raises over the body's own exception.
+  thread ID is not the owner. holding() too answers only the owner: on any other thread it is False and changes
+  nothing, so a thread that has asked for the lease's exit cannot end the owner's token mid-section. close() sets
+  a permanent closed flag: from then on ready() refuses, so no section starts or is admitted. Outside a section it
+  ends the token at once. While a section holds the guard's section lock, from its first check through its pause
+  hold, resources and pin, the end of the token is deferred: the section keeps its token until it has settled and
+  released them, and the guard ends before the section lock is released, so nothing can start in between. The
+  boundary is the closed check just after the lease's admission: a close() that returned before it runs nothing,
+  and one after it lets the admitted work run and settle. A second close() does nothing. Leaving held() on another
+  thread only sets the flag (the owner's section, if any, ends the token), so it never raises over the body's own
+  exception.
 - Each section pins the grant: a lease exit asked for during work ends the token at once, so nothing new starts,
   but the locks stay held until the section, its observation, journal writes, receipt settlement and pause hold
   included, has ended; the exit waits for it from another thread, and from work itself is completed as the section
@@ -183,9 +185,10 @@ class InstallationGuard:
             self._held = self._token = None  # Otherwise the section ends the token before it unlocks.
 
     def holding(self):
-        """The read-only check (the module docstring): False, and the token ended for good, on its first failure."""
+        """The read-only check (the module docstring): False, and the token ended for good, on its first failure.
+        On any thread but the owner's, False with nothing changed."""
         recorded = self._held  # Read once: a close() may clear it between two reads.
-        if recorded is None:
+        if recorded is None or not self.owner():
             return False
         acquisition, descriptors, files = recorded
         try:
