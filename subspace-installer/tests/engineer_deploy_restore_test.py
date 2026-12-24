@@ -21,7 +21,7 @@ import engineer_retirement as retirement  # noqa: E402
 from engineer_deploy_apply_test import FakeApply, FakeGuard, Identities  # noqa: E402
 from engineer_deploy_executor import Outcome, Owned, Pause, Ports, Prior, Refusal, WriteSet  # noqa: E402
 from engineer_deploy_executor_test import CONFIG, WRITTEN, DeployFixture, selected  # noqa: E402
-from engineer_deploy_model import DeployState  # noqa: E402
+from engineer_deploy_model import DeployState, StepState  # noqa: E402
 from engineer_plans import digest  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from git_source import remote_key  # noqa: E402
@@ -637,6 +637,127 @@ class Contents(RestoreFixture):
                                               (deploy_id, f"service-identities-off:restore:{intent.entry}"))
                               .fetchone()[0])
         self.assertEqual((evidence["intent"], evidence["revisions"]), (intent.id, intent.selected))
+
+
+class Room(RestoreFixture):
+    """A point is taken only if its restore can always save its intent's record (executor.restore_record_size)."""
+
+    # The settings must configure subspace; beside it, three names as long as COMPONENT_NAME allows.
+    LONGEST = tuple(sorted((*WRITTEN, *(letter * 63 + "0" for letter in "abc"))))
+
+    def deploy_with(self, names):
+        """A submitted deploy selecting names and the deployment, with the settings configuring them."""
+        if names == WRITTEN:
+            return self.submit(self.ready(selected(settings=False)))[0]
+        inputs = {"components": {name: {"repository": f"https://github.com/example-oss/{name[:8]}", "commit": "a" * 40}
+                                 for name in (*names, "irc")},
+                  "deployment": {"repository": CONFIG["deploymentRepositoryUrl"], "commit": "f" * 40}}
+        self.config = {**CONFIG, "components": {name: {} for name in names}}
+        return self.submit(self.ready(inputs), config=self.config)[0]
+
+    def shaped(self, names, spare):
+        """A capture shape whose restore record leaves exactly RESTORE_MARGIN + spare bytes of a step's evidence."""
+        writes = executor.WriteSet(names, True, ())
+        room = deploys.EVIDENCE_LIMIT - executor.RESTORE_MARGIN - spare
+
+        def size(handle, point, artefacts):
+            return executor.restore_record_size("fleet", writes, {
+                "handle": handle, "dataPoint": point, "artefacts": list(artefacts), "configDigest": "d" * 64,
+                "revisions": dict.fromkeys(names, "b" * 40)})
+        for count in range(executor.ARTEFACTS, 0, -1):  # Grow the handle, then the data point, to fill it exactly.
+            artefacts = tuple(f"rs:{index:02d}" + "x" * 195 for index in range(count))
+            extra = room - size("rp-hhhhh", "dp-ppppp", artefacts)
+            if 0 <= extra <= 2 * 192:
+                handle, point = "rp-" + "h" * (5 + min(extra, 192)), "dp-" + "p" * (5 + max(extra - 192, 0))
+                self.assertEqual(size(handle, point, artefacts), room)
+                return {"handle": handle, "data_point": point, "artefacts": artefacts}
+        self.fail("no shape fits exactly")
+
+    def compact(self, value):
+        return len(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
+
+    def test_the_largest_accepted_point_gives_a_record_mark_step_saves_and_one_byte_more_is_refused(self):
+        for names in (WRITTEN, self.LONGEST):
+            for spare, expected in ((0, Outcome.APPLYING), (-1, Outcome.FAILED)):
+                with self.subTest(longest=max(map(len, names)), spare=spare):
+                    self.setUp()
+                    deploy_id = self.deploy_with(names)
+                    self.capture.shape = self.shaped(names, spare)
+                    self.assertIs(self.advance(deploy_id), expected)
+                    entry = self.entry(deploy_id)
+                    if expected is Outcome.FAILED:
+                        unwound = self.db.execute("SELECT evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                                                  (deploy_id, f"unwind:{entry}")).fetchone()[0]
+                        self.assertEqual(json.loads(unwound)["reason"], "capture-oversized")
+                        self.assertNotIn("applying", self.get(deploy_id)["phase"], "never applied")
+                        self.assertEqual(self.get(deploy_id)["previous"], None)
+                        self.assertFalse(self.quiesce.paused)
+                        continue
+                    deploys.transition(self.db, deploy_id, S.RECOVERING, expected=S.APPLYING.value,
+                                       clock=self.clock, failure="apply")
+                    handoff = apply.recovery_handoff(self.db, self.get(deploy_id), self.ports, clock=self.clock)
+                    intent = self.intent(deploy_id, handoff)
+                    record = intent.record()
+                    self.assertEqual(self.compact(record), deploys.EVIDENCE_LIMIT - executor.RESTORE_MARGIN)
+                    padding = executor.RESTORE_MARGIN - len(',"driver":""')  # All the driver may add, and no more.
+                    deploys.step(self.db, deploy_id, f"restore:{entry}", clock=self.clock)
+                    self.assertTrue(deploys.mark_step(self.db, deploy_id, f"restore:{entry}", StepState.RUNNING,
+                                                      evidence={**record, "driver": "x" * padding},
+                                                      clock=self.clock))
+
+    def test_the_size_worked_out_at_capture_is_the_intents_record(self):
+        for names, shape in ((WRITTEN, {}), (WRITTEN, {"deployment": Prior.ABSENT, "origin": None}),
+                             (self.LONGEST, {})):
+            with self.subTest(longest=max(map(len, names)), shape=shape):
+                self.setUp()
+                deploy_id = self.deploy_with(names)
+                self.capture.shape = {**shape, "artefacts": ARTEFACTS}
+                self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+                deploys.transition(self.db, deploy_id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
+                                   failure="apply")
+                deploy = self.get(deploy_id)
+                intent = self.intent(deploy_id, apply.recovery_handoff(self.db, deploy, self.ports,
+                                                                       clock=self.clock))
+                step = json.loads(self.db.execute("SELECT evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                                                  (deploy_id, f"capture:{self.entry(deploy_id)}")).fetchone()[0])
+                _, writes = executor.frozen(deploy["phase_inputs"])
+                self.assertEqual(executor.restore_record_size(deploy["scope"], writes, step),
+                                 self.compact(intent.record()), "the two stay in step")
+        self.setUp()  # Unmanaged: the same shape without a deployment.
+        deploy_id, handoff = self.recovering(selects=False, artefacts=ARTEFACTS)
+        deploy, intent = self.get(deploy_id), self.intent(deploy_id, handoff)
+        step = json.loads(self.db.execute("SELECT evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                                          (deploy_id, f"capture:{self.entry(deploy_id)}")).fetchone()[0])
+        self.assertEqual(executor.restore_record_size(deploy["scope"], executor.frozen(deploy["phase_inputs"])[1],
+                                                      step), self.compact(intent.record()))
+
+    def test_a_point_already_journalled_is_refused_when_the_deploy_resumes_at_capturing(self):
+        deploy_id = self.deploy_with(WRITTEN)
+        self.capture.shape = self.shaped(WRITTEN, -1)
+        move = executor.Driver.move
+
+        def refusing(driver, deploy, state, **fields):  # The first move to applying is refused (another writer).
+            return False if state is S.APPLYING else move(driver, deploy, state, **fields)
+        with patch.object(executor.Driver, "roomy", lambda *_: None), patch.object(executor.Driver, "move", refusing):
+            self.advance(deploy_id)  # Synthetic: taken and journalled as a point before this check existed.
+        entry = self.entry(deploy_id)
+        self.assertEqual((self.get(deploy_id)["state"], self.steps(deploy_id)[f"capture:{entry}"]),
+                         ("capturing", "done"))
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        unwound = self.db.execute("SELECT evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                                  (deploy_id, f"unwind:{entry}")).fetchone()[0]
+        self.assertEqual(json.loads(unwound)["reason"], "capture-oversized")
+        self.assertNotIn("applying", self.get(deploy_id)["phase"])
+
+    def test_an_oversized_point_at_recovering_still_gives_its_handoff(self):
+        deploy_id = self.deploy_with(WRITTEN)
+        self.capture.shape = self.shaped(WRITTEN, -40)
+        with patch.object(executor.Driver, "roomy", lambda *_: None):  # Synthetic: applied before this check.
+            self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        deploys.transition(self.db, deploy_id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
+                           failure="apply")
+        self.assertIs(type(apply.recovery_handoff(self.db, self.get(deploy_id), self.ports, clock=self.clock)),
+                      apply.Handoff)
 
 
 if __name__ == "__main__":

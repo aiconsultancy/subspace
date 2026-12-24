@@ -56,6 +56,12 @@ The rules:
   "deferred" becomes the requested state, or with the request withdrawn, deferred, from which the deploy enters
   afresh. A failure takes priority over a request received while failing, as the store allows.
 - A forward step found failed or skipped by another hand, or unreadable, unwinds.
+- A recovery point too large for its restore is refused before applying ("capture-oversized"), newly taken or
+  already journalled as captured, and the deploy unwinds and fails: once applied, a restore must always be able to
+  save its intent's record as a step's evidence. Its size (restore_record_size) is worked out from what capture
+  knows, in the shape engineer_deploy_restore gives the record (the restore tests pin the two together), encoded as
+  mark_step encodes, and it must leave RESTORE_MARGIN to spare for what the restore driver adds. The check at
+  recovering never makes it: there an existing point stays usable.
 - Nothing raw is journalled: steps hold projected records, the receipt column the recovery-store handle, and
   diagnostics fixed reason codes, never port output or exception text.
 - Wiring gates: one driver per VM (a running step is a record, not a claim); a drain bound for PARTIAL; the apply
@@ -91,7 +97,9 @@ ARTEFACTS = 16
 FAILED, DEFERRED = "failed", "deferred"  # what follows an unwind
 EMPTY = object()  # a step's evidence that is SQL NULL: nothing recorded
 REASONS = frozenset({"request", "quiesce-unknown", "quiesce-interrupted", "capture-unknown", "capture-unproved",
-                     "capture-changed", "admission", "step-unreadable"})
+                     "capture-changed", "capture-oversized", "admission", "step-unreadable"})
+# Bytes of a step's evidence the restore driver may add to its intent's record (engineer_deploy_restore.RestoreIntent).
+RESTORE_MARGIN = 256
 
 
 class Outcome(str, Enum):
@@ -337,6 +345,17 @@ def captured(seen, entry, generation, writes):
     return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"], deployment)
 
 
+def restore_record_size(scope, writes, record):
+    """The bytes of the restore intent's record (engineer_deploy_restore.RestoreIntent.record) for a capture record,
+    as mark_step encodes it: its fixed-size values (the intent ID, target digest and projection) at their length.
+    engineer_deploy_restore imports this module, so it cannot be imported here: the restore tests compare the two."""
+    shaped = {"intent": "0" * 32, "operation": "restore", "scope": scope, "target": "0" * 64,
+              "recovery": record["handle"], "dataPoint": record["dataPoint"], "artefacts": record["artefacts"],
+              "configDigest": record["configDigest"], "components": list(writes.components),
+              "pins": record["revisions"], "revisions": "0" * 64}
+    return len(json.dumps(shaped, sort_keys=True, separators=(",", ":")).encode())
+
+
 def handover(record):
     """(previous, recovery) the applying transition commits for a capture record."""
     return record["revisions"], {key: value for key, value in record.items() if key != "revisions"}
@@ -486,6 +505,7 @@ class Driver:
             record = proof(seen, entry, generation, writes, deploy["target"])
             self.fenced(entry, generation)
             self.mark("capture", entry, StepState.DONE, record, record["handle"])
+        self.roomy(deploy, writes, record)  # A point just taken, or one journalled before this check existed.
         if proof(observe(self.ports.capture, entry), entry, generation, writes, deploy["target"]) != record:
             raise Unknown("capture-changed")
         self.fenced(entry, generation)  # The apply consumer checks again (revalidate) before any effect.
@@ -496,6 +516,16 @@ class Driver:
             raise Unknown("capture-changed")
         previous, recovery = handover(record)
         return Outcome.APPLYING if self.move(deploy, S.APPLYING, previous=previous, recovery=recovery) else None
+
+    def roomy(self, deploy, writes, record):
+        """Unknown("capture-oversized") unless the restore intent's record for this point leaves RESTORE_MARGIN of a
+        step's evidence to spare."""
+        try:
+            size = restore_record_size(deploy["scope"], writes, record)
+        except (KeyError, TypeError, ValueError):
+            raise Unknown("capture-unproved") from None
+        if size + RESTORE_MARGIN > deploys.EVIDENCE_LIMIT:
+            raise Unknown("capture-oversized")
 
     def readmitted(self, deploy, entry, writes, state):
         """Unknown("admission") unless a fresh read still shows the deploy at state with this entry, write set and
