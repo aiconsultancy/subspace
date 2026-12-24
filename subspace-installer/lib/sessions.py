@@ -8,6 +8,7 @@ Creating a session starts no model turn.
 """
 
 import base64
+import http.client
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,13 @@ CAPTAIN_AGENT = "build"
 
 class SessionError(ValueError):
     pass
+
+
+# What a captain's engine connection can raise on its own: no answer in time, a refused or dropped connection, or an
+# answer cut short or not JSON. Never a local file's error (FileNotFoundError, PermissionError, ENOSPC), which are
+# OSErrors of other kinds; and SessionError, the installer's own, is apart.
+ENGINE_FAILURES = (URLError, TimeoutError, ConnectionError, http.client.HTTPException, json.JSONDecodeError,
+                   UnicodeDecodeError)
 
 
 def require(condition, message):

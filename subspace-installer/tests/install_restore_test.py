@@ -3,6 +3,8 @@ Engineer's access list and the registration that may fail. The runs go through i
 
 import argparse
 from contextlib import redirect_stdout
+import errno
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
 import os
@@ -10,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -646,6 +649,220 @@ class Commission(unittest.TestCase):
 DEAD = "subspace-fleet-engine-alpha.service"
 
 
+MODEL = {"providerID": "fixture", "id": "model"}
+PERMISSIONS = [{"action": "*", "resource": "*", "effect": "deny"}]
+
+
+class Engine(ThreadingHTTPServer):
+    """A captain's OpenCode engine on loopback. It answers the session GET with self.session (404 while None), or
+    with self.broken's raw bytes; with hold set it never answers anything else, as an engine whose checkout makes
+    Git hang, and with drop it closes the connection instead. Otherwise it creates, updates and switches the session
+    as OpenCode does."""
+
+    daemon_threads = True
+
+    def __init__(self, session=None, *, hold=False, drop=False, broken=None):
+        super().__init__(("127.0.0.1", 0), EngineHandler)
+        self.session, self.hold, self.drop, self.broken = session, hold, drop, broken
+        self.release, self.asked = threading.Event(), []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.release.set()
+        self.shutdown()
+        self.server_close()
+
+    def answer(self, handler):
+        length = int(handler.headers.get("Content-Length") or 0)
+        body = json.loads(handler.rfile.read(length)) if length else None
+        self.asked.append((handler.command, handler.path))
+        if handler.command != "GET" and (self.hold or self.drop):
+            if self.hold:
+                self.release.wait(10)
+            handler.close_connection = True
+            return
+        if handler.command == "GET" and self.broken is not None:
+            handler.wfile.write(self.broken)
+            return
+        if handler.command == "POST" and handler.path == "/api/session":
+            self.session = {"id": body["id"], "agent": body["agent"], "location": body["location"],
+                            "permissions": body["permissions"], "model": body["model"]}
+        elif handler.command == "PATCH":
+            self.session = {**self.session, "permissions": body["permissions"]}
+        elif handler.path.endswith("/model"):
+            self.session = {**self.session, "model": body["model"]}
+        payload = json.dumps({"data": self.session}).encode()
+        handler.send_response(404 if self.session is None else 200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(payload)))
+        handler.end_headers()
+        handler.wfile.write(payload)
+
+
+class EngineHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):  # noqa: N802
+        self.server.answer(self)
+
+    do_POST = do_PATCH = do_GET  # noqa: N815
+
+
+class StuckEngine(unittest.TestCase):
+    """commission with real session records and real engines on loopback: in a restore, an engine that answers the
+    session GET and then never answers (a create, a permissions update or a model switch), or answers with something
+    cut short or not JSON, is that captain's failure, as a SessionError is. Captain beta's healthy engine is still
+    pinned. Without --restore the same engine stops the run with the same error as before."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.sessions = self.root / "sessions"
+        self.sessions.mkdir(mode=0o700)
+        self.engines = {}
+
+    def directory(self, name):
+        return str(self.root / name / "workspace")
+
+    def record(self, name, *, confirmed):
+        """The record commission finds: alpha's reserved or pinned session, which its engine knows as session."""
+        value = {"sessionID": f"ses_{name}0000", "directory": self.directory(name),
+                 "project": str(self.root / "state/agents" / name / "workspace/public"), "agent": "build",
+                 "crew": [f"{name}-1"], "confirmed": confirmed}
+        (self.sessions / f"{name}{'' if confirmed else '.pending'}.json").write_text(json.dumps(value))
+        return value
+
+    def session(self, name, **changes):
+        return {"id": f"ses_{name}0000", "agent": "build", "location": {"directory": self.directory(name)},
+                "permissions": PERMISSIONS, "model": MODEL, **changes}
+
+    def engine(self, name, **options):
+        engine = self.engines[name] = Engine(**options)
+        self.addCleanup(engine.stop)
+        return engine
+
+    def stuck(self, case):
+        """alpha's engine and record for case: what it answers before it stops answering."""
+        if case == "create":
+            self.record("alpha", confirmed=False)
+            return self.engine("alpha", hold=True)
+        self.record("alpha", confirmed=True)
+        changed = {"permissions": [{"action": "read", "resource": "*", "effect": "allow"}]} if case == "permissions" \
+            else {"model": {"providerID": "fixture", "id": "other"}}
+        return self.engine("alpha", session=self.session("alpha", **changed), hold=True)
+
+    def settings(self, path, *_args, **_kwargs):
+        name = Path(path).stem.removeprefix("engine-")
+        if name not in self.engines:
+            raise Invalid(f"Cannot read JSON from {path}.")
+        return {"directory": self.directory(name), "port": self.engines[name].server_address[1],
+                "environment": {"OPENCODE_PASSWORD": "fixture"}}
+
+    def commission(self, *, restore, existing=False):
+        cfg = {"screenshots": False, "slug": "fleet", "repositories": {"public": {}},
+               "members": [{"id": name, "role": "captain", "crew": [{"id": f"{name}-1"}], "harness": {}}
+                           for name in ("alpha", "beta")]}
+        opencode = runtime.sessions.OpenCode
+        err, out = StringIO(), StringIO()
+        with patch.object(runtime, "prepared_configuration", return_value=(Mock(generation=Path("/g")), cfg)), \
+                patch.object(runtime, "stargate_features"), patch.object(runtime, "rear_root", return_value=False), \
+                patch.object(runtime, "SESSIONS", self.sessions), patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.sessions, "OpenCode",
+                             lambda url, password: opencode(url, password, timeout=0.3)), \
+                patch.object(runtime, "read_json", side_effect=self.settings), \
+                patch.object(runtime, "session_model", return_value=MODEL), \
+                patch.object(runtime, "captain_permissions", return_value=PERMISSIONS), \
+                patch.object(runtime, "render") as rendered, patch("sys.stderr", err), redirect_stdout(out):
+            runtime.commission(False, existing=existing, prepared_stage=Path("/stage"),
+                               **({"restore": True} if restore else {}))
+        return rendered, err.getvalue()
+
+    def warning(self, name):
+        return (f"subspace-fleet: warning: the restore could not pin Captain {name}'s root session; the gateway serves "
+                "the rest of the fleet.\n")
+
+    def test_a_stuck_engine_is_one_warning_in_a_restore_and_the_next_captain_is_pinned(self):
+        for case in ("create", "permissions", "model"):
+            with self.subTest(case):
+                self.setUp()
+                engine = self.stuck(case)
+                beta = self.engine("beta")
+                rendered, err = self.commission(restore=True)
+                self.assertEqual(err, self.warning("alpha"))
+                self.assertEqual(engine.asked[-1][0], "PATCH" if case == "permissions" else "POST", "it was held")
+                self.assertTrue((self.sessions / "beta.json").is_file(), "beta is pinned")
+                self.assertEqual(beta.session["id"], json.loads((self.sessions / "beta.json").read_text())["sessionID"])
+                self.assertEqual(rendered.call_count, 1)
+
+    def test_a_create_that_timed_out_leaves_the_same_reservation_for_the_next_run(self):
+        self.record("alpha", confirmed=False)
+        engine = self.engine("alpha", hold=True)
+        self.engine("beta")
+        self.commission(restore=True)
+        self.assertFalse((self.sessions / "alpha.json").exists())
+        self.assertEqual(json.loads((self.sessions / "alpha.pending.json").read_text())["sessionID"], "ses_alpha0000")
+        # The engine comes back, its create never made: the next ordinary run creates that same ID.
+        engine.hold = False
+        self.commission(restore=False)
+        self.assertEqual(engine.session["id"], "ses_alpha0000")
+        self.assertTrue(json.loads((self.sessions / "alpha.json").read_text())["confirmed"])
+
+    def test_the_early_pass_skips_a_stuck_engine_silently_and_updates_the_next(self):
+        for case in ("permissions", "model"):
+            with self.subTest(case):
+                self.setUp()
+                self.stuck(case)
+                self.record("beta", confirmed=True)
+                beta = self.engine("beta", session=self.session("beta", permissions=[]))
+                rendered, err = self.commission(restore=True, existing=True)
+                self.assertEqual(err, "")
+                self.assertIn(("PATCH", "/api/session/ses_beta0000"), beta.asked, "beta's policy still reaches it")
+                self.assertEqual(rendered.call_count, 0)
+
+    def test_an_answer_cut_short_or_not_json_or_a_dropped_create_is_the_engine_s_failure_in_a_restore(self):
+        cut = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"data\""
+        garbage = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\nnot json!"
+        for name, options in (("cut short", {"broken": cut}), ("not JSON", {"broken": garbage}),
+                              ("dropped", {"drop": True})):
+            with self.subTest(name):
+                self.setUp()
+                self.record("alpha", confirmed=False)
+                self.engine("alpha", **options)
+                self.engine("beta")
+                _, err = self.commission(restore=True)
+                self.assertEqual(err, self.warning("alpha"))
+                self.assertTrue((self.sessions / "beta.json").is_file())
+
+    def test_without_restore_a_stuck_engine_stops_the_run_as_before(self):
+        for case, existing in (("create", False), ("permissions", False), ("model", False),
+                               ("permissions", True), ("model", True)):
+            with self.subTest(case=case, existing=existing):
+                self.setUp()
+                self.stuck(case)
+                self.engine("beta")
+                with self.assertRaises(TimeoutError):
+                    self.commission(restore=False, existing=existing)
+
+    def test_a_record_that_cannot_be_written_still_stops_a_restore(self):
+        self.stuck("create")
+        self.engine("beta")  # No record yet: its reservation is written first.
+        for error in (PermissionError(errno.EACCES, "fixture"), OSError(errno.ENOSPC, "fixture")):
+            with self.subTest(errno.errorcode[error.errno]), \
+                    patch.object(runtime.sessions.durable_file, "write_durable", side_effect=error), \
+                    self.assertRaises(OSError) as caught:
+                self.commission(restore=True)
+            self.assertIs(caught.exception, error)
+
+    def test_a_missing_engine_settings_file_is_still_that_captain_s_warning_in_a_restore(self):
+        # As before this change: read_json turns it into Invalid, which a restore reports for that captain.
+        self.engine("beta")
+        _, err = self.commission(restore=True)
+        self.assertEqual(err, self.warning("alpha"))
+        self.assertTrue((self.sessions / "beta.json").is_file())
+
+
 class EngineStart(unittest.TestCase):
     """A restore queues the officers' engines without waiting, then starts everything else strictly: one engine that
     is not active afterwards, as one whose officer's working directory is gone, waiting to restart, is a warning
@@ -805,7 +1022,7 @@ class GatewayActivation(unittest.TestCase):
                 patch.object(runtime.os.path, "samefile", side_effect=lambda *_: self.same_bun), \
                 patch.object(runtime, "PROBE_TIMEOUT", 0.3), patch("sys.stderr", err):
             if during is not None:
-                timer = __import__("threading").Timer(0.8, during)
+                timer = threading.Timer(0.8, during)
                 timer.start()
                 self.addCleanup(timer.cancel)
             started = time.monotonic()

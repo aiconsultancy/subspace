@@ -6108,6 +6108,14 @@ def commission(prune, existing=False, *, restart_marker=None, stage=None, prepar
                 # Keep going: one captain's failure must not hold back the others' pins.
                 failed.append((f"{'Rear admiral' if rear else 'Captain'} {person['id']}", error))
             continue
+        except sessions.ENGINE_FAILURES as error:
+            # In a restore, an engine that stops answering mid-pin (a stuck checkout) is that captain's failure too;
+            # a reserved ID stays pending for the next run. Elsewhere it stops the run, as it always has.
+            if not restore:
+                raise
+            if not existing:
+                failed.append((f"{'Rear admiral' if rear else 'Captain'} {person['id']}", error))
+            continue
         if new:
             pinned.append(person["id"])
     if pinned:
