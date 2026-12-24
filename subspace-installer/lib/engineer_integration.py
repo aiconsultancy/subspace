@@ -33,6 +33,9 @@ LANE = f"{ATTEMPT_PREFIX}-integration-"
 # in is no evidence, as the planner's scratch mount stops whenever the planner does.
 STARTED = "started"
 STARTED_ENV = "SUBSPACE_ATTEMPT_STARTED"
+RECEIPT = "attempt.json"
+HANDOFF = "handoff.json"  # A model repair's own sealed result, beside its receipt: {"claim", "patch" or "refused"}.
+REFUSALS = {"empty", "oversized", "unreadable"}
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 RETRY_LATER = 75  # EX_TEMPFAIL: the command could not start its work (a busy installer, an unreachable provider).
 
@@ -87,10 +90,26 @@ class Attempt:
         return state_dir / "integration-attempts" / self.name
 
     def record_path(self, state_dir):
-        return self.private(state_dir) / "attempt.json"
+        return self.private(state_dir) / RECEIPT
 
     def started_path(self, state_dir):
         return self.private(state_dir) / STARTED
+
+
+def sealed_handoff(attempt, state_dir, claim):
+    """The hand-off an area attempt's own command sealed for this claim before it exited, without the claim: a patch
+    beside it, or a refusal. None if absent, partial, malformed or another claim's."""
+    try:
+        with open_regular(attempt.private(state_dir) / HANDOFF, "rb") as record:
+            row = json.loads(record.read(1025))
+        sealed = {key: value for key, value in row.items() if key != "claim"}
+    except (OSError, ValueError, AttributeError):
+        return None
+    patch = sealed.get("patch")
+    valid = sealed in ({"refused": refusal} for refusal in REFUSALS) or (
+        list(sealed) == ["patch"] and isinstance(patch, str) and re.fullmatch(r"[0-9a-f]{64}\.patch", patch)
+        and (attempt.private(state_dir) / patch).is_file())
+    return sealed if valid and row.get("claim") == claim else None
 
 
 def checked_root(root, message, *argv):
@@ -287,7 +306,10 @@ class IntegrationWorker:
                 return self._preparation_failed(attempt, record, error)
             launched = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
         if record.status is None:
-            record = replace(record, status=self.outcome(attempt, launched))
+            status = self.outcome(attempt, launched)
+            if attempt.area and sealed_handoff(attempt, self.state_dir, record.claim) is not None:
+                status = IntegrationResult.COMPLETED  # Sealed by its own command: however its unit then ended.
+            record = replace(record, status=status)
         if record.status is not None:
             try:
                 record.save(record_path)
@@ -298,7 +320,10 @@ class IntegrationWorker:
             release_unit(attempt.unit, self.root, self.run)
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             # The workspace's tmpfs is gone after a reboot, or a stopped planner's scratch, though the receipt remains.
-            record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
+            # An area attempt's command sealed its result beside the receipt, which survives both.
+            kept = (sealed_handoff(attempt, self.state_dir, record.claim) is not None if attempt.area
+                    else mounted(attempt, self.root))
+            record = record.with_handoff(handoff(attempt)) if kept else record.lost()
         return self.settle(attempt, record)
 
     def wait_seconds(self):

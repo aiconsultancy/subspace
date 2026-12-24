@@ -31,14 +31,18 @@ if __name__ == "__main__":
 from durable_file import sync_directory
 from engineer_git import GIT_TIMEOUT
 from engineer_integrate import MAX_PATCH, MAX_TAIL, IntegrationError, RepairNotConfirmed, RepairPrompt, StepRepair
-from engineer_integration import BOOT_ID, JOB_TIMEOUT_SECONDS, RETRY_LATER, STARTED_ENV, Launch
+from engineer_integration import (BOOT_ID, HANDOFF, JOB_TIMEOUT_SECONDS, RECEIPT, RETRY_LATER, STARTED_ENV, AttemptRecord,
+                                  Launch, sealed_handoff)
 from engineer_launcher import RUNTIME_SECONDS, run_job, when_idle
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_USER, ModelStatus
 from engineer_plan_model import StepState
 from engineer_updates import TOO_LATE, RepairDeferred
 from engineer_systemd import transient
 
-# Stopping the unit and reading its result (the worker's job wait), then the hand-off's one Git pass.
+# The seal's one Git pass, then stopping the unit and reading its result (the worker's job wait). The unit's
+# RuntimeMaxSec is the attempt's seconds plus GIT_TIMEOUT, which its model run and its seal share: a run and seal
+# that do not fit are a timeout, charged as any other. The planner waits seconds + RESERVE, and its hand-off is a
+# file copy.
 RESERVE = JOB_TIMEOUT_SECONDS + GIT_TIMEOUT + 15
 MINIMUM = 300  # The launcher's limit before #693: less is not a repair attempt.
 CONTEXT = "repair.json"
@@ -91,8 +95,9 @@ class ModelRepair:
         if self.seconds() is None:
             # Spends no attempt and no round: the next planner run starts its repair with time to finish it.
             raise RepairNotConfirmed(StepState.WAITING, TOO_LATE)
-        repair = StepRepair(self.worker(self.launch, self.wait, self.area), prepare=self.prepare,
-                            handoff=self.handoff, read_patch=self.read_patch)
+        worker = self.worker(self.launch, self.wait, self.area)
+        self.state_dir = worker.state_dir
+        repair = StepRepair(worker, prepare=self.prepare, handoff=self.handoff, read_patch=self.read_patch)
         self.late = False
         try:
             return repair(plan, step, prompt)
@@ -111,10 +116,10 @@ class ModelRepair:
         if seconds is None:
             self.bound, self.late = None, True
             return Launch.DEFERRED
-        self.bound = seconds, seconds + JOB_TIMEOUT_SECONDS + 15
+        self.bound = seconds, seconds + RESERVE
         launched = transient(root, attempt.unit, argv, f"User={ENGINEER_USER}", "UMask=0077",
                              f"Environment={STARTED_ENV}={attempt.started_path(state_dir)}",
-                             f"WorkingDirectory={attempt.workspace / 'home'}", f"RuntimeMaxSec={seconds}",
+                             f"WorkingDirectory={attempt.workspace / 'home'}", f"RuntimeMaxSec={seconds + GIT_TIMEOUT}",
                              "Type=exec", "RemainAfterExit=yes", "TimeoutStopSec=5", "StandardOutput=null",
                              stderr="journal", timeout=self.bound[1], retain_result=True)
         if launched.returncode == COMMAND_TIMEOUT:
@@ -135,19 +140,15 @@ class ModelRepair:
         return self.runner.command(prompt, workspace)
 
     def handoff(self, attempt, prompt):
-        """Seal the checkout's changes against its recorded tree as one bounded patch outside the workspace (the
-        worker hands off only a workspace it still holds)."""
-        try:
-            patch = tree_diff(attempt.workspace / "before.git", attempt.workspace / "checkout")
-        except (OSError, subprocess.SubprocessError):
-            # A file the Engineer cannot read (a command run under sudo may leave one): a charged failure.
-            return {"refused": "unreadable"}
-        if not patch or len(patch) > MAX_PATCH:
-            return {"refused": "empty" if not patch else "oversized"}
-        name = f"{hashlib.sha256(patch).hexdigest()}.patch"
+        """The hand-off its command sealed (seal_handoff), which the worker checked was this claim's: its patch kept
+        with the plan's sealed patches, as the receipt that held it goes."""
+        state_dir = self.state_dir
+        sealed = sealed_handoff(attempt, state_dir, AttemptRecord.load(attempt.record_path(state_dir)).claim)
+        if sealed is None or "patch" not in sealed:
+            return sealed or {"refused": "unreadable"}
         self.sealed.mkdir(mode=0o700, parents=True, exist_ok=True)
-        seal(self.sealed / name, patch)
-        return {"patch": name}
+        seal(self.sealed / sealed["patch"], (attempt.private(state_dir) / sealed["patch"]).read_bytes())
+        return sealed
 
     def read_patch(self, prompt, metadata):
         name = metadata.get("patch")
@@ -270,12 +271,37 @@ class DeploymentRepair:
         return change, "fix(engineer): repair the failed deployment checks"
 
 
+def seal_handoff(workspace, private, claim):
+    """Seal a finished repair beside its receipt (private), outside the scratch that goes with the planner: the
+    checkout's changes against its recorded tree as one bounded patch, then the claim's record of it, each written
+    durably and atomically, so a partial record is never read. Before the record the attempt is unsealed (charged
+    once if started); after it the worker completes it however its unit ends."""
+    try:
+        patch = tree_diff(workspace / "before.git", workspace / "checkout")
+    except (OSError, subprocess.SubprocessError):
+        # A file the Engineer cannot read (a command run under sudo may leave one): a charged failure.
+        handoff = {"refused": "unreadable"}
+    else:
+        handoff = {"refused": "empty" if not patch else "oversized"} if not patch or len(patch) > MAX_PATCH else {
+            "patch": f"{hashlib.sha256(patch).hexdigest()}.patch"}
+    if "patch" in handoff:
+        seal(private / handoff["patch"], patch)
+    seal(private / HANDOFF, json.dumps({"claim": claim, **handoff}).encode())
+
+
 def main(workspace, settings):
-    """The attempt's command: one verified run of the Engineer's model, from the session's own home."""
+    """The attempt's command: one verified run of the Engineer's model, from the session's own home, sealed before
+    it exits."""
+    started = Path(os.environ[STARTED_ENV])
+
     def job():
+        claim = AttemptRecord.load(started.parent / RECEIPT).claim  # The record is this claim's alone.
         # Marked as the model starts, once no installer holds its locks: stopped after this, the attempt is charged.
-        Path(os.environ[STARTED_ENV]).write_text(BOOT_ID.read_text())
-        return run_job(workspace / "home", settings, workspace / CONTEXT, MESSAGE)
+        started.write_text(BOOT_ID.read_text())
+        result = run_job(workspace / "home", settings, workspace / CONTEXT, MESSAGE)
+        if result.status is ModelStatus.VERIFIED:
+            seal_handoff(workspace, started.parent, claim)
+        return result
 
     result = when_idle(job)
     if result.status.retryable:

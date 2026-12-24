@@ -18,6 +18,7 @@ import engineer_update_deploy_test as deploy_tests  # noqa: E402
 import engineer_launcher as launcher  # noqa: E402
 import engineer_repair as repair  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
+import engineer_integration as integration  # noqa: E402
 from engineer_integration import Attempt, IntegrationWorker  # noqa: E402
 from engineer_model import ENGINEER_USER, LockState  # noqa: E402
 from engineer_plans import StepState  # noqa: E402
@@ -38,6 +39,7 @@ class FakeSystemd:
 
     def __init__(self, area=None):
         self.units, self.launched, self.modes, self.area, self.removed = {}, [], set(), area, []
+        self.environments = []
 
     def planner_stopped(self):
         self.units.clear()
@@ -67,20 +69,20 @@ class FakeSystemd:
 
     def systemd_run(self, args):
         unit = next(arg.removeprefix("--unit=") for arg in args if arg.startswith("--unit="))
-        properties = dict(arg.removeprefix("--property=").split("=", 1) for arg in args
-                          if arg.startswith("--property="))
+        settings = [arg.removeprefix("--property=").split("=", 1) for arg in args if arg.startswith("--property=")]
+        properties = dict(settings)
+        environment = dict(value.split("=", 1) for key, value in settings if key == "Environment")
         argv = list(args[args.index("--") + 1:])
         self.launched.append((unit, properties, argv))
-        name, _, value = properties.get("Environment", "=").partition("=")
-        if "timeout" in self.modes:
-            Path(value).write_text(BOOT)  # Its model had started.
-            self.units[unit] = ("failed", "timeout", "2", "15")  # Killed by its RuntimeMaxSec.
+        self.environments.append(environment)
+        if self.modes & {"timeout", "running"}:
+            Path(environment[repair.STARTED_ENV]).write_text(BOOT)  # Its model had started, and is not done.
+            # Killed by its RuntimeMaxSec, or still running when the planner dies.
+            self.units[unit] = ("failed", "timeout", "2", "15") if "timeout" in self.modes else ("active", "", "", "")
         else:
             code = subprocess.run(argv, cwd=properties["WorkingDirectory"], capture_output=True, timeout=60,
-                                  env={**os.environ, name: value} if name else None).returncode
+                                  env={**os.environ, **environment}).returncode
             self.units[unit] = ("active", "success", "1", "0") if code == 0 else ("failed", "exit-code", "1", str(code))
-            if "running" in self.modes:
-                self.units[unit] = ("active", "success", "1", "0")  # Still running when the planner dies.
         if "die" in self.modes:
             raise KeyboardInterrupt  # The planner is killed after its unit ended, before it read the result.
         return subprocess.CompletedProcess(args, 0)
@@ -88,18 +90,26 @@ class FakeSystemd:
 
 class ScriptedRunner:
     """The tests' RepairRunner: the ScriptedModel, attached to the job, after marking the workspace as started
-    (STARTED), as the installed runner's command does. exit, if set, is the command's status instead."""
+    (STARTED), then sealed with the installed command's own seal_handoff once the model succeeds. exit, if set, is
+    the command's status instead; seal "no" ends it before the seal, "unreadable" first makes a checkout file
+    unreadable, and "full" makes the seal's writes fail."""
 
     def __init__(self, model):
-        self.model, self.exit = model, None
+        self.model, self.exit, self.seal = model, None, "yes"
 
     def command(self, prompt, workspace):
         if self.exit is not None:
             return (sys.executable, "-c", f"raise SystemExit({self.exit})")
-        start = ("import os, pathlib, sys; pathlib.Path(os.environ[sys.argv[1]]).write_text(sys.argv[2]); "
-                 "os.execv(sys.argv[3], [sys.argv[3], 'run', '--file', sys.argv[4]])")
+        start = ("import os, pathlib, subprocess, sys; started = pathlib.Path(os.environ[sys.argv[1]]); "
+                 "started.write_text(sys.argv[2]); "
+                 "code = subprocess.run([sys.argv[3], 'run', '--file', sys.argv[4]], stdout=subprocess.DEVNULL).returncode; "
+                 "sys.path.insert(0, sys.argv[5]); import engineer_repair as r; workspace = pathlib.Path(sys.argv[4]).parent; "
+                 "sys.argv[6] != 'unreadable' or (workspace / 'checkout' / 'unreadable.txt').touch(0); "
+                 "sys.argv[6] != 'full' or setattr(r.os, 'fsync', lambda fd: r.os.strerror(28) + 0); "
+                 "code or sys.argv[6] == 'no' or r.seal_handoff(workspace, started.parent, "
+                 "r.AttemptRecord.load(started.parent / r.RECEIPT).claim); sys.exit(code)")
         return (sys.executable, "-c", start, repair.STARTED_ENV, BOOT, str(self.model.path),
-                str(workspace / repair.CONTEXT))
+                str(workspace / repair.CONTEXT), str(Path(repair.__file__).parent), self.seal)
 
 
 class Repairs:
@@ -165,9 +175,8 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.doCleanups()
         self.setUp()
         self.current = None
-        unreadable = subprocess.CalledProcessError(128, ("git", "add"))
-        with patch.object(repair, "tree_diff", side_effect=unreadable):
-            result = self.run_fork(self.conflict(), RESOLUTION)
+        self.runner.seal = "unreadable"  # The command's seal cannot read the checkout it diffs.
+        result = self.run_fork(self.conflict(), RESOLUTION)
         self.assertIn("its checkout could not be read", result["reason"])
         step = self.plans.step(self.current.id, STEP)
         self.assertEqual((step.state, step.failures), (StepState.FAILED, 1))
@@ -217,10 +226,59 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.assertEqual(list(self.scratch.iterdir()), [], "the scratch mount stopped with the planner")
         self.assert_charged_once(candidate)
 
-    def test_a_planner_killed_after_its_attempt_ended_but_before_the_hand_off_charges_it_once(self):
+    def test_a_planner_killed_after_its_repair_sealed_its_result_uses_it_uncharged_whatever_the_boot(self):
+        for boot in (BOOT, "00000000-0000-4000-8000-000000000002"):
+            with self.subTest(boot=boot):
+                self.doCleanups()
+                self.setUp()
+                self.current = None
+                candidate = self.conflict()
+                self.killed(candidate)  # The unit ended, its record written, before the planner read it.
+                self.assertEqual(list(self.scratch.iterdir()), [], "the scratch mount stopped with the planner")
+                self.boot = boot
+                prepared = self.run_fork(candidate)
+                self.assertEqual((prepared.get("repairs"), prepared["repairPaths"], self.launches()),
+                                 (1, sorted(RESOLUTION), 1))
+                self.assertTrue(prepared["testedHead"])
+                self.assertEqual((self.attempt().state, self.attempt().failures), (StepState.DONE, 0))
+
+    def test_a_planner_killed_after_the_model_finished_but_before_the_seal_charges_it_once(self):
         candidate = self.conflict()
+        self.runner.seal = "no"
         self.killed(candidate)
+        self.runner.seal = "yes"
         self.assert_charged_once(candidate)
+
+    def test_a_partial_or_another_claims_record_or_none_after_success_is_one_charge(self):
+        for case in ("truncated", "another claim", "none, the unit's success retained across a reboot"):
+            with self.subTest(case=case):
+                self.doCleanups()
+                self.setUp()
+                self.current = None
+                candidate = self.conflict()
+                self.killed(candidate)
+                record, = self.state.glob(f"integration-attempts/*/{integration.HANDOFF}")
+                if case == "truncated":
+                    record.write_text(record.read_text()[:-5])
+                elif case == "another claim":
+                    record.write_text(json.dumps({**json.loads(record.read_text()), "claim": "an-earlier-claim"}))
+                else:
+                    record.unlink()
+                    self.boot = "00000000-0000-4000-8000-000000000002"
+                    self.systemd.units[self.systemd.launched[0][0]] = ("active", "success", "1", "0")  # RemainAfterExit
+                self.assert_charged_once(candidate)
+
+    def test_a_unit_that_succeeds_without_sealing_is_one_charge_not_a_requeue(self):
+        self.runner.seal = "no"
+        self.assertIn("not confirmed", self.run_fork(self.conflict(), RESOLUTION)["reason"])
+        self.assertEqual((self.attempt().state, self.attempt().failures, self.launches()), (StepState.FAILED, 1, 1))
+
+    def test_a_seal_that_cannot_be_written_exits_1_and_is_charged_once(self):
+        self.runner.seal = "full"  # Its fsync fails: no space left on the device.
+        self.assertIn("not confirmed", self.run_fork(self.conflict(), RESOLUTION)["reason"])
+        attempt = self.attempt()
+        self.assertEqual((attempt.state, attempt.failures, attempt.result["status"], self.launches()),
+                         (StepState.FAILED, 1, "failed", 1))
 
     def test_an_attempt_started_before_a_reboot_is_requeued_uncharged(self):
         candidate = self.conflict()
@@ -310,7 +368,7 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.deadline = NOW + 900
         self.run_fork(self.conflict(), RESOLUTION)
         _, properties, _ = self.systemd.launched[0]
-        self.assertEqual(properties["RuntimeMaxSec"], str(900 - repair.RESERVE))
+        self.assertEqual(properties["RuntimeMaxSec"], str(900 - repair.RESERVE + repair.GIT_TIMEOUT))
 
     def test_a_model_that_could_not_start_waits_uncharged(self):
         candidate = self.conflict()
@@ -476,8 +534,40 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
     def test_a_planner_killed_mid_deployment_repair_charges_it_once(self):
         self.killed_deployment_repair("running")
 
-    def test_a_planner_killed_after_the_deployment_repair_ended_charges_it_once(self):
+    def test_a_planner_killed_after_the_model_finished_but_before_the_seal_charges_the_deployment_repair_once(self):
+        self.runner.seal = "no"
         self.killed_deployment_repair()
+
+    def killed_after_the_seal(self, boot=BOOT, spoil=None):
+        self.failing_remote()
+        self.model.script((KIT_FIX, "Listed the synced helper."))
+        self.systemd.modes = {"die"}  # The unit ended, its record written, before the planner read it.
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_plan()
+        self.systemd.modes = set()
+        self.systemd.planner_stopped()
+        self.boot = boot
+        if spoil:
+            spoil(next(self.state.glob(f"integration-attempts/*/{integration.HANDOFF}")))
+
+    def test_a_planner_killed_after_the_deployment_repair_sealed_its_result_uses_it_whatever_the_boot(self):
+        for boot in (BOOT, "00000000-0000-4000-8000-000000000002"):
+            with self.subTest(boot=boot):
+                self.doCleanups()
+                self.setUp()
+                self.killed_after_the_seal(boot)
+                result = self.run_plan()
+                self.assertEqual((result["state"], self.repairs(result), self.launches()), ("waiting", 1, 1))
+                pull, = self.forge.pulls(deploy_tests.REPO)
+                self.assertEqual(len(self.forge.commits(deploy_tests.REPO, pull["number"])), 2, "the model's fix")
+
+    def test_a_truncated_deployment_record_is_one_round_and_one_charge(self):
+        self.killed_after_the_seal(spoil=lambda record: record.write_text(record.read_text()[:-5]))
+        for _ in range(3):
+            result = self.run_plan()
+            self.assertEqual(self.repairs(result), 1, "counted once, however many runs")
+            self.clock.now += 10**6
+        self.assertEqual((result["state"], self.launches(), self.forge.pulls(deploy_tests.REPO)), ("failed", 1, []))
 
 
 class InstalledRunnerTests(unittest.TestCase):
@@ -500,6 +590,8 @@ class InstalledRunnerTests(unittest.TestCase):
             (workspace / "checkout" / "AGENTS.md").write_text("A fork's own instructions.\n")
             (workspace / "home").mkdir()
             (workspace / repair.CONTEXT).write_text(json.dumps({"checkout": str(workspace / "checkout")}))
+            repair.record_tree(workspace / "checkout", workspace / "before.git")
+            integration.AttemptRecord("claim-1", "digest").save(root / integration.RECEIPT)
 
             def lease(lock):
                 return lambda spawn: nullcontext(SimpleNamespace(lock=lock))
@@ -515,6 +607,9 @@ class InstalledRunnerTests(unittest.TestCase):
                     self.assertEqual(repair.main(workspace, settings), 0)
             self.assertEqual((workspace / "checkout" / "rules.py").read_text(), "fixed\n")
             self.assertEqual(marker.read_text(), repair.BOOT_ID.read_text())
+            sealed = json.loads((root / integration.HANDOFF).read_text())  # Beside the receipt, for its claim.
+            self.assertEqual(sealed["claim"], "claim-1")
+            self.assertIn(b"+fixed", (root / sealed["patch"]).read_bytes())
             self.assertNotIn("instructions", json.loads((workspace / repair.CONTEXT).read_text()))
             run, export = model.calls()
             self.assertEqual(run["cwd"], str(workspace / "home"), "the session's home, not the fork checkout")
