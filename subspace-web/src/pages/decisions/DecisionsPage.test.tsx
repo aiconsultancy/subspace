@@ -307,6 +307,56 @@ describe("assignee filter", () => {
     expect(router.state.location.href).toBe(path);
   });
 
+  it("opens shared assignments across all statuses and writes canonical filters", async () => {
+    const user = userEvent.setup();
+    const { router } = await renderApp("/decisions?assignee=me");
+    await expect(
+      screen.findByRole("button", { name: /^All \d+$/u, pressed: true }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Assigned to me", pressed: true }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Proposed 1" }));
+    await waitFor(() =>
+      expect(router.state.location.href).toBe("/decisions?assignedToMe=true"),
+    );
+    await expect(rows()).resolves.toHaveLength(1);
+  });
+
+  it.each([
+    ["ALL", /^All \d+$/u],
+    ["unknown", /^Proposed 6$/u],
+  ] as const)("uses the right status for assignee=%s", async (alias, name) => {
+    await renderApp("/decisions?assignee=" + alias);
+    await expect(
+      screen.findByRole("button", { name, pressed: true }),
+    ).resolves.toBeVisible();
+  });
+
+  it("keeps a shared assignee UUID and an explicit status", async () => {
+    const id = "00000000-0000-4000-8000-000000000002";
+    await renderApp("/decisions?assignee=" + id + "&status=proposed");
+    await screen.findByRole("option", { name: "Rui Barros" });
+    expect(screen.getByRole("combobox", { name: "Assignee" })).toHaveValue(id);
+    await expect(
+      screen.findByRole("button", { name: "Proposed 1", pressed: true }),
+    ).resolves.toBeVisible();
+    await expect(rows()).resolves.toHaveLength(1);
+  });
+
+  it.each(["assignedToMe=false", "assigneeId=invalid", "assigneeId="])(
+    "prefers %s to the shared assignee",
+    async (param) => {
+      await renderApp("/decisions?assignee=me&" + param);
+      await expect(
+        screen.findByRole("button", { name: "Proposed 6", pressed: true }),
+      ).resolves.toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Assigned to me", pressed: false }),
+      ).toBeVisible();
+    },
+  );
+
   it("filters both the rows and counts and keeps Assigned to me exclusive", async () => {
     const user = userEvent.setup();
     const { router } = await renderApp("/decisions?assignedToMe=true");

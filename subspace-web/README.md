@@ -422,6 +422,11 @@ names already available. Choose **Retry assignees** to reload just the lists
 that failed.
 See the [decision editing change record](docs/changes/decision-editing/README.md).
 
+Shared decision links can use `assignee=me`, a user UUID or `assignee=all`.
+They include every status unless the link specifies one. The usual
+`assignedToMe` and `assigneeId` parameters take precedence. Opening
+`/decisions` still shows proposals first.
+
 ## Decision discussion
 
 Open a decision to read its comments and expand replies. The browser

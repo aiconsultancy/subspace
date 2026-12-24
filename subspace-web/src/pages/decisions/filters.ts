@@ -33,6 +33,10 @@ export interface DecisionsSearch {
   readonly q?: string | undefined;
 }
 
+export function isAssigneeId(value: string) {
+  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
+}
+
 function readStatus(value: string | undefined) {
   if (value === allStatuses) return null;
 
@@ -51,10 +55,7 @@ export function readFilters(search: DecisionsSearch): DecisionFilters {
     maker,
     assignedToMe: search.assignedToMe === true,
     assigneeId:
-      search.assignedToMe !== true &&
-      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(assignee)
-        ? assignee
-        : null,
+      search.assignedToMe !== true && isAssigneeId(assignee) ? assignee : null,
     q: search.q?.trim() ?? "",
   };
 }
