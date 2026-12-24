@@ -405,6 +405,11 @@ class Rollouts:
         finished = rollout.state is RolloutState.DONE
         if rollout.state in FINAL and not finished:
             return {}
+        if not finished and document["sharedAt"] is not None and rollout.shared_at is None:
+            # Even a member that never holds the lease must invalidate checks from before the shared deployment.
+            if not self.store.confirm_shared(rollout, document["sharedAt"], published=True):
+                return {}
+            rollout = self.store.get(rollout.id)
         turns = {} if finished or self.deferred() else self.turns(document)
         names = [self.settings.fleet, *(SHARED_PREFIX + item["component"] for item in self.bound(shared)
                                         if item.get("host") == self.settings.fleet)]
@@ -434,7 +439,6 @@ class Rollouts:
             run = (self.deploy.get(self.db, key=target.deploy_key, consumer=(rollout.id, rollout.key))
                    if target.deploy_key and self.own_plan(rollout, name, target.deploy_key, plan) else None)
             if name == self.settings.fleet and name in canary:
-                # A member that never holds the lease may have no local shared timestamp.
                 requested = (target.verification or {}).get("proofRequested")
                 if (type(requested) is int and type(document["sharedAt"]) is int
                         and requested <= document["sharedAt"] and gate(run) is TargetState.HEALTHY):
@@ -856,7 +860,7 @@ class Rollouts:
                 active = [name for name in rollout.waves[rollout.wave]
                           if self.store.target(rollout.id, name).state in (TargetState.HEALTHY, TargetState.FAILED)]
                 if active:
-                    verdict = worst(self.fleet_verdict(rollout, name) for name in active)
+                    verdict = self.rolling_verdict(rollout, active)
             if verdict is Verdict.WAITING and rollout.halted_in is RolloutState.SHARED and self.covered(rollout):
                 settled = [item for item in rollout.shared
                            if self.store.target(rollout.id, SHARED_PREFIX + item["component"]).state
@@ -889,20 +893,23 @@ class Rollouts:
             return True
         return False
 
+    def rolling_verdict(self, rollout, wave):
+        """Recheck the canary before granting another turn, including resumption of a partial wave."""
+        result = worst(self.fleet_verdict(rollout, fleet) for fleet in wave)
+        if result is not Verdict.PASSED:
+            return result
+        return self.fleet_verdict(rollout, rollout.waves[0][0], receipt=self.drifted_canary(rollout))
+
     def verdict(self, rollout, state):
         """The verdict of step state for rollout, recording what the fleets' fresh statuses show of its targets."""
         if state is RolloutState.CANARY:
             settled = self.settle(rollout, rollout.waves[0][0], rollout.waves[0][0])
             return {TargetState.PENDING: Verdict.WAITING, TargetState.FAILED: Verdict.FAILED,
                     TargetState.SKIPPED: Verdict.FAILED}.get(settled, Verdict.PASSED)
-        if state in (RolloutState.CANARY_VERIFY, RolloutState.ROLLING):
-            canary = state is RolloutState.CANARY_VERIFY
-            wave = rollout.waves[0 if canary else rollout.wave]
-            result = worst(self.fleet_verdict(rollout, fleet, receipt=canary) for fleet in wave)
-            if not canary and result is Verdict.PASSED:
-                # The current turn was already granted. Recheck the canary before granting another.
-                return self.fleet_verdict(rollout, rollout.waves[0][0], receipt=self.drifted_canary(rollout))
-            return result
+        if state is RolloutState.CANARY_VERIFY:
+            return self.fleet_verdict(rollout, rollout.waves[0][0], receipt=True)
+        if state is RolloutState.ROLLING:
+            return self.rolling_verdict(rollout, rollout.waves[rollout.wave])
         if state is RolloutState.SHARED:
             # A pins pull can merge independently. Do not open it until all hosted changes pass.
             if not self.covered(rollout):

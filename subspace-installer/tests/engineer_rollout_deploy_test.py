@@ -570,6 +570,8 @@ class ProofTest(Harness):
         self.assertIsNone(a.store.get(context.rollout).shared_at)
         member = a.rollouts.member_step(document, WAVES, (), a.plan, a.snapshot(a.db), {})
         self.assertIsNone(member["targets"]["fleet-a"]["run"])
+        self.assertEqual(a.store.get(context.rollout).shared_at, document["sharedAt"])
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)))
         newer, bound = self.request(a, a.target("fleet-a"))
         self.assertTrue(a.record.accept_proof(a.db, newer, bound))
         member = a.rollouts.member_step(document, WAVES, (), a.plan, a.snapshot(a.db), {})

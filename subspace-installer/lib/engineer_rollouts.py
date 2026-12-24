@@ -355,9 +355,9 @@ class RolloutStore:
                                 self.now(), rollout.id, name))
         return True
 
-    def confirm_shared(self, rollout, at):
-        """Record when the rollout's shared components were confirmed deployed, once, while it is in its shared step."""
-        if rollout.state is not RolloutState.SHARED or not isinstance(at, int):
+    def confirm_shared(self, rollout, at, *, published=False):
+        """Record when the rollout's shared components were confirmed deployed, once locally or from the shared document."""
+        if rollout.state in FINAL or type(at) is not int or (not published and rollout.state is not RolloutState.SHARED):
             return False
         with self.write() as db:
             return db.execute("UPDATE rollouts SET shared_at=?, updated=?, version=version+1 "

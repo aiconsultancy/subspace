@@ -608,6 +608,25 @@ class LeaseTest(Rollout):
         fleet["fleet-a"].deploy.running = dict(TARGET)
         self.run_until(lambda: self.state() == S.DONE.value)
 
+    def test_pending_peer_waits_for_the_canary_when_the_active_member_recovers(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
+        self.offline.add("fleet-c")
+        self.run_until(lambda: self.document() and self.document()["targets"]["fleet-b"] == "healthy")
+        fleet["fleet-b"].deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.clear()
+        fleet["fleet-a"].deploy.running = dict(PREVIOUS)
+        fleet["fleet-b"].deploy.running = dict(TARGET)
+        for _ in range(4):
+            self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+        self.assertEqual(self.submits("fleet-c"), [])
+        a = fleet["fleet-a"]
+        a.deploy.running = dict(TARGET)
+        receipt = a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")
