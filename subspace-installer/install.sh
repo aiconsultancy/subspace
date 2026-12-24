@@ -1107,6 +1107,38 @@ prepare_services() {
     fi
 }
 
+# In a restore, the officers' engines are queued without waiting (--no-block) and the strict call for everything
+# else follows: the gateway's Wants and After make it wait for them, so one engine that cannot start (a missing
+# directory, a broken checkout) costs its start timeout once and fails no strict unit. Afterwards each engine that
+# is neither running nor still starting is a warning naming its officer, once per run. The rest stay strict.
+warned_engines=()
+restore_engines() {
+    local activation=$1 unit
+    local -a engines=()
+    strict_units=()
+    for unit in "${service_units[@]}"; do
+        if [[ $unit == subspace-fleet-engine-*.service ]]; then engines+=("$unit"); else strict_units+=("$unit"); fi
+    done
+    restore_engine_units=("${engines[@]}")
+    if (( ${#engines[@]} )); then systemctl --no-block "$activation" -- "${engines[@]}" || true; fi
+}
+
+warn_down_engines() {
+    local unit state names
+    local -a down=()
+    for unit in "${restore_engine_units[@]}"; do
+        contains "$unit" "${warned_engines[@]}" && continue
+        state=$(systemctl is-active -- "$unit") || true
+        case $state in active|activating|reloading) continue ;; esac
+        down+=("${unit#subspace-fleet-engine-}")
+        warned_engines+=("$unit")
+    done
+    (( ${#down[@]} )) || return 0
+    printf -v names '%s, ' "${down[@]%.service}"
+    printf 'subspace-fleet: warning: the restore could not start the engine of %s; %s\n' "${names%, }" \
+        'the rest of the fleet runs.' >&2
+}
+
 # The start (or restart) of the units prepare_services readied: from its submission to systemd on, a failure before
 # the commit point stops the candidate gateways (finish_install).
 submit_services() {
@@ -1115,10 +1147,16 @@ submit_services() {
     if (( ${#service_units[@]} )); then
         # A plain start leaves already-running units alone. Only a restart targets every invocation.
         if [[ $activation == restart ]]; then services_submitted=true; fi
-        if ! systemctl "$activation" -- "${service_units[@]}"; then
+        local -a units=("${service_units[@]}") strict_units=() restore_engine_units=()
+        if [[ -n ${restore:-} ]]; then
+            restore_engines "$activation"
+            units=("${strict_units[@]}")
+        fi
+        if (( ${#units[@]} )) && ! systemctl "$activation" -- "${units[@]}"; then
             systemctl start "$service_publisher" || true
             return 1
         fi
+        if [[ -n ${restore:-} ]]; then warn_down_engines; fi
     fi
     # The retired list stays until this has worked, so the next install retries the removal.
     "$collector_retirement_failed" || rm -f -- "$etc/retired-units"

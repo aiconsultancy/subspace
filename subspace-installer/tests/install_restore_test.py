@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -265,6 +266,14 @@ class RestoreRun(unittest.TestCase):
                 call = [*call[:5], "--restore", *call[5:]]
             elif call[2:4] == ["<root>/opt/lib/engineer_admission.py", "publish"]:
                 call = [*call, "--reapply"]
+            elif call[:3] in (["systemctl", "restart", "--"], ["systemctl", "start", "--"]) and any(
+                    unit.startswith("subspace-fleet-engine-") for unit in call):
+                # The engines queued first (EngineStart), then the strict call, then each engine's state.
+                engines = [unit for unit in call[3:] if unit.startswith("subspace-fleet-engine-")]
+                expected.append(["systemctl", "--no-block", call[1], "--", *engines])
+                expected.append([*call[:3], *(unit for unit in call[3:] if unit not in engines)])
+                expected.extend(["systemctl", "is-active", "--", unit] for unit in engines)
+                continue
             expected.append(call)
         first = ["python3", "-B", "<root>/installer/lib/install_restore.py", "check", "<root>/restore/restore.json"]
         second = ["python3", "-B", "<scratch>/payload/subspace-installer/lib/install_restore.py", "check",
@@ -573,6 +582,228 @@ class Commission(unittest.TestCase):
             self.assertEqual(called.call_args.kwargs["restart_marker"], Path("/m"))
 
 
+DEAD = "subspace-fleet-engine-alpha.service"
+
+
+class EngineStart(unittest.TestCase):
+    """A restore queues the officers' engines without waiting, then starts everything else strictly: one engine that
+    cannot start, as one whose officer's working directory is gone, is a warning naming the officer, once."""
+
+    def restore(self, environment):
+        return install_trace.install_run(TREE, arguments=["upgrade", "--restore", "<root>/restore/restore.json"],
+                                         installed=True, before=restore_file, environment=environment)
+
+    def starts(self, run):
+        return [call for call in run["calls"] if call[0] == "systemctl"
+                and {"start", "restart"} & set(call[1:3])]
+
+    def test_a_broken_engine_is_a_warning_and_the_restore_finishes(self):
+        run = self.restore({"TRACE_DEAD": DEAD})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertTrue(run["stdout"].endswith("Fleet installation complete.\n"))
+        self.assertEqual(self.starts(run), [
+            ["systemctl", "--no-block", "restart", "--", DEAD],
+            ["systemctl", "restart", "--", "subspace-fleet-proxy.service", "subspace-fleet-gateway.service"]])
+        self.assertEqual(run["stderr"].count("subspace-fleet: warning: the restore could not start the engine of "
+                                             "alpha; the rest of the fleet runs."), 1)
+
+    def test_a_second_start_after_commissioning_warns_no_more(self):
+        run = self.restore({"TRACE_DEAD": DEAD, "TRACE_PIN": "1"})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertEqual([call[1:] for call in self.starts(run)],
+                         [["--no-block", "restart", "--", DEAD],
+                          ["restart", "--", "subspace-fleet-proxy.service", "subspace-fleet-gateway.service"]] * 2)
+        self.assertEqual(run["stderr"].count("could not start the engine of alpha"), 1, "warned once")
+
+    def test_an_engine_still_starting_is_not_reported(self):
+        run = self.restore({"TRACE_STARTING": DEAD})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertNotIn("could not start the engine", run["stderr"])
+
+    def test_the_other_units_stay_strict(self):
+        run = self.restore({"TRACE_DEAD": "subspace-fleet-gateway.service"})
+        self.assertEqual(run["code"], 1)
+        self.assertNotIn("could not start the engine", run["stderr"])
+
+    def test_engines_that_start_need_no_warning(self):
+        run = self.restore({})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertNotIn("warning", run["stderr"])
+
+    def test_a_normal_upgrade_with_a_broken_engine_fails_as_before(self):
+        run = install_trace.install_run(TREE, "upgrade-engine-dead")
+        self.assertEqual(run["code"], 1, run["stderr"])
+        self.assertEqual(self.starts(run), [["systemctl", "restart", "--", *install_trace.UNITS],
+                                            ["systemctl", "start", "subspace-fleet-previews.service"]],
+                         "one batch, as on main, then the preview publisher's restart on failure")
+
+
+class RestoreTimeouts(unittest.TestCase):
+    """A restore's Git steps for an officer's checkout or crew worktree have a time limit that stops their hooks:
+    a hook that waits, or a Git that never answers, is that piece's problem, and the rest is still prepared. Real Git
+    and real processes; runuser alone is left out, as the test account runs everything."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = root = Path(folder.name).resolve()
+        self.home = root / "git-home"
+        self.home.mkdir()
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
+        self.env = env
+
+        def run(*args, cwd=None):
+            subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, timeout=60)
+
+        source = root / "source"
+        run("init", "-q", "-b", "main", str(source))
+        (source / "README").write_text("fixture\n")
+        run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "add", "README", cwd=source)
+        run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "fixture",
+            cwd=source)
+        self.mirror = root / "repositories/public.git"
+        run("clone", "-q", "--bare", str(source), str(self.mirror))
+        run("clone", "-q", "--shared", str(self.mirror), str(root / "references/rear/public"))
+        for officer in ("alpha", "beta"):
+            checkout = root / f"agents/{officer}/workspace/public"
+            run("clone", "-q", "--shared", str(self.mirror), str(checkout))
+            run("-C", str(checkout), "remote", "set-url", "origin", "https://example.com/public.git")
+        self.pidfile = root / "hook.pid"
+
+    def runner(self, slow=None):
+        real = subprocess.run
+
+        def run(argv, **kwargs):
+            argv = [str(arg) for arg in argv]
+            if argv[:2] in (["/usr/sbin/runuser", "-u"], ["runuser", "-u"]):
+                argv = argv[4:]
+            if slow and "/usr/bin/git" in argv and slow in argv:
+                position = argv.index("/usr/bin/git")
+                argv = [*argv[:position], "/bin/sh", "-c", f'echo $$ > {self.pidfile}; exec sleep 600']
+            kwargs["env"] = {**(kwargs.get("env") or {}), **self.env}
+            return real(argv, **kwargs)
+        return run
+
+    def prepare(self, slow=None):
+        import workspaces
+        people = [{"id": "rear", "role": "rear_admiral"},
+                  {"id": "alpha", "role": "captain", "crew": [{"id": "alpha-1", "branch": "crew/alpha-1"},
+                                                              {"id": "alpha-2", "branch": "crew/alpha-2"}]},
+                  {"id": "beta", "role": "captain", "crew": [{"id": "beta-1", "branch": "crew/beta-1"}]}]
+        homes = {person["id"]: self.root / "agents" / person["id"] for person in people}
+        missing = []
+        with patch.object(workspaces.subprocess, "run", side_effect=self.runner(slow)), \
+                patch.object(workspaces, "RESTORE_STEP_SECONDS", 2):
+            started = time.monotonic()
+            workspaces.prepare_workspaces({"public": {"url": "https://example.com/public.git", "private": False}},
+                                          people, homes, self.root / "repositories", "repos",
+                                          self.root / "references/rear", self.root / "lib/github_app.py",
+                                          offline=missing)
+        return missing, time.monotonic() - started
+
+    def assert_stopped(self):
+        pid = int(self.pidfile.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail("the waiting process outlived its time limit")
+
+    def worktree(self, officer, crew):
+        return (self.root / f"agents/{officer}/worktrees/{crew}/public/.git").exists()
+
+    def test_a_hook_that_waits_stops_at_its_limit_and_the_rest_is_prepared(self):
+        hook = self.root / "agents/alpha/workspace/public/.git/hooks/post-checkout"
+        hook.write_text(f"#!/bin/sh\necho $$ > {self.pidfile}\nexec sleep 600\n")
+        hook.chmod(0o755)
+        missing, took = self.prepare()
+        self.assertEqual(missing, [("public", "crew problem", "alpha-1"), ("public", "crew problem", "alpha-2")])
+        self.assertLess(took, 60)
+        self.assert_stopped()
+        self.assertTrue(self.worktree("beta", "beta-1"), "another officer's crew is still prepared")
+
+    def test_a_git_that_never_answers_stops_at_its_limit_and_the_rest_is_prepared(self):
+        missing, took = self.prepare(slow=str(self.root / "agents/alpha/workspace/public"))
+        self.assertEqual(missing, [("public", "checkout problem", "alpha"), ("public", "crew blocked", "alpha-1"),
+                                   ("public", "crew blocked", "alpha-2")])
+        self.assertLess(took, 60)
+        self.assert_stopped()
+        self.assertTrue(self.worktree("beta", "beta-1"))
+
+    def test_a_fifo_at_git_head_stops_at_its_limit_and_the_rest_is_prepared(self):
+        head = self.root / "agents/alpha/workspace/public/.git/HEAD"
+        head.unlink()
+        os.mkfifo(head, 0o600)  # Opening it waits for a writer for ever.
+        missing, took = self.prepare()
+        self.assertEqual(missing, [("public", "checkout problem", "alpha"), ("public", "crew blocked", "alpha-1"),
+                                   ("public", "crew blocked", "alpha-2")])
+        self.assertLess(took, 60)
+        self.assertTrue(self.worktree("beta", "beta-1"))
+
+    def test_what_an_officer_s_checkout_prints_never_reaches_the_run(self):
+        hook = self.root / "agents/alpha/workspace/public/.git/hooks/post-checkout"
+        hook.write_text("#!/bin/sh\necho officer-controlled-text >&2\n")
+        hook.chmod(0o755)
+        with tempfile.TemporaryFile() as captured:
+            saved = os.dup(2)
+            os.dup2(captured.fileno(), 2)
+            try:
+                missing, _ = self.prepare()
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            captured.seek(0)
+            self.assertNotIn(b"officer-controlled-text", captured.read())
+        self.assertEqual(missing, [])
+        self.assertTrue(self.worktree("alpha", "alpha-1"))
+
+    def test_a_normal_run_has_no_limit(self):
+        import workspaces
+        self.assertEqual(workspaces.limited(["/usr/bin/git", "status"]), ["/usr/bin/git", "status"])
+        with workspaces.step_limit(5):
+            self.assertEqual(workspaces.limited(["git"])[:3], ["/usr/bin/timeout", "--kill-after=10s", "5s"])
+        self.assertIsNone(workspaces._step_limit)
+
+
+class LocalClonesOnly(unittest.TestCase):
+    """In a restore, a clone's source is a mirror on disk or nothing, whatever an earlier check saw."""
+
+    def run_restore(self, mirror_present):
+        workspaces = __import__("workspaces")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "references/public").mkdir(parents=True)
+            mirror = root / "cache/public.git"
+            dest = root / "alpha/workspace/public"
+            seen = {mirror, dest}  # Checked present, then gone before the clone.
+            missing = []
+            with patch.object(workspaces, "present", side_effect=lambda path: path in seen or path.exists()), \
+                    patch.object(workspaces, "as_user") as as_user, patch.object(workspaces, "check_origin"), \
+                    patch.object(workspaces, "trust_reference"):
+                workspaces.restore_workspace("public", "https://example.com/public.git",
+                                             mirror if mirror_present else None,
+                                             [{"id": "rear"}, {"id": "alpha", "crew": [{"id": "alpha-1",
+                                                                                         "branch": "crew/a"}]}],
+                                             {"alpha": root / "alpha"}, "repos", root / "references",
+                                             root / "helper", False, missing)
+            return missing, as_user.call_args_list
+
+    def test_a_checkout_that_disappears_before_its_clone_is_reported_never_cloned_from_its_url(self):
+        for mirror in (False, True):
+            with self.subTest(mirror=mirror):
+                missing, calls = self.run_restore(mirror)
+                self.assertEqual(missing, [("public", "checkout", "alpha")])
+                self.assertFalse([call for call in calls if "clone" in call.args], "no clone was attempted")
+
+    def test_a_normal_clone_is_unchanged(self):
+        workspaces = __import__("workspaces")
+        with tempfile.TemporaryDirectory() as folder, patch.object(workspaces, "as_user") as as_user:
+            workspaces.clone("u", "https://example.com/x.git", Path(folder) / "x")
+        self.assertIn("https://example.com/x.git", as_user.call_args.args)
+
+
 class RestoreRender(unittest.TestCase):
     """runtime.py's side: prepare and render take --restore, reservations and the report."""
 
@@ -653,8 +884,8 @@ class RestoreRender(unittest.TestCase):
                                        [("public", "reference", "rear"), ("private", "checkout", "alpha")])
         lines = out.getvalue().replace(str(root), "<root>").splitlines()
         self.assertEqual(lines, [
-            "subspace-fleet: this restore refreshed no repository: what is on disk stays, and the maintenance timer "
-            "refreshes the repositories later.",
+            "subspace-fleet: this restore refreshed no repository: what is on disk stays. The maintenance timer, "
+            "where it is configured, later refreshes only the mirrors and reference checkouts.",
             "subspace-fleet: restore skipped public: the rear admiral's reference checkout is not on disk.",
             "subspace-fleet: restore skipped private: alpha's checkout is not on disk.",
             "subspace-fleet: restore: rear cannot start: its working directory <root>/references/rear/public is not "

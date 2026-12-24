@@ -1,5 +1,6 @@
 """Prepare and refresh fleet Git workspaces with per-user access."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shlex
@@ -7,11 +8,35 @@ import subprocess
 import tempfile
 
 
+# A restore's time limit on each command an officer's checkout runs (restore_workspace): a hook that waits or a Git
+# that never answers ends as a problem of that piece. timeout(1), never with --foreground, stops the command's whole
+# process group, its hooks included, and kills it if it outlives the signal. While it is set, those commands' stderr,
+# which an officer's checkout controls, is discarded too. None outside a restore, which runs as it always has.
+RESTORE_STEP_SECONDS = 300
+_step_limit = None
+
+
+@contextmanager
+def step_limit(seconds):
+    global _step_limit
+    previous, _step_limit = _step_limit, seconds
+    try:
+        yield
+    finally:
+        _step_limit = previous
+
+
+def limited(args):
+    args = [str(arg) for arg in args]
+    return ["/usr/bin/timeout", "--kill-after=10s", f"{_step_limit}s", *args] if _step_limit else args
+
+
 def as_user(user, *args, output=False, env=None, shared=False):
     result = subprocess.run(
-        ["/usr/sbin/runuser", "-u", user, "--", *map(str, args)], umask=0o022 if shared else 0o077,
+        ["/usr/sbin/runuser", "-u", user, "--", *limited(args)], umask=0o022 if shared else 0o077,
         env={"PATH": "/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "0", **(env or {})},
         check=True, text=True, stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+        **({"stderr": subprocess.DEVNULL} if _step_limit else {}),
     )
     return result.stdout.strip() if output else None
 
@@ -20,10 +45,18 @@ def git(user, *args, output=False, env=None, shared=False):
     return as_user(user, "/usr/bin/git", *args, output=output, env=env, shared=shared)
 
 
-def clone(user, source, dest, *options, env=None):
+class Absent(Exception):
+    """A restore's clone that only a repository's URL could make (clone's local_only)."""
+
+
+def clone(user, source, dest, *options, env=None, local_only=False):
+    """Clone source into dest unless something is there. With local_only, a restore's: source must be a mirror
+    directory on disk, never a URL, or Absent is raised, whatever was checked before."""
     # Do not dereference a destination chosen by an existing checkout's owner.
     if dest.exists() or dest.is_symlink():
         return
+    if local_only and not (Path(source).is_absolute() and Path(source).is_dir()):
+        raise Absent()
     as_user(user, "/usr/bin/python3", Path(__file__), "clone", source, dest, *options, env=env)
 
 
@@ -100,7 +133,8 @@ def refresh_reference(user, dest, source, mirror, helper, member):
 def trust_reference(member, dest):
     # Git's trust setting is scoped to this checkout in the reader's home.
     safe = subprocess.run(
-        ["runuser", "-u", member, "--", "/usr/bin/git", "config", "--global", "--get-all", "safe.directory"],
+        ["runuser", "-u", member, "--", *limited(["/usr/bin/git", "config", "--global", "--get-all",
+                                                    "safe.directory"])],
         capture_output=True, text=True, check=False,
     )
     if str(dest) not in safe.stdout.splitlines():
@@ -131,7 +165,7 @@ def member_checkout(person, home, repo_id, source, mirror, cache_user, helper, *
     start = mirror or source
     options = ("--shared",) if mirror else ()
     auth = private_credentials(helper, source) if mirror is None else None
-    clone(user, start, dest, *options, env=auth)
+    clone(user, start, dest, *options, env=auth, **({"local_only": True} if offline else {}))
     if git(user, "-C", dest, "remote", "get-url", "origin", output=True) == str(start):
         git(user, "-C", dest, "remote", "set-url", "origin", source)
     check_origin(user, dest, source)
@@ -218,8 +252,9 @@ def prepare_workspaces(repos, people, homes, cache, cache_user, references, help
         source = repo["url"]
         mirror = None if repo["private"] else cache / f"{repo_id}.git"
         if offline is not None:
-            restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper, refresh_only,
-                              offline)
+            with step_limit(RESTORE_STEP_SECONDS):
+                restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper,
+                                  refresh_only, offline)
             continue
         if mirror:
             refresh_mirror(cache_user, mirror, source)
@@ -253,12 +288,14 @@ def restore_workspace(repo_id, source, mirror, people, homes, cache_user, refere
     reference = references / repo_id
     try:
         if not present(reference) and mirror is not None:
-            clone(cache_user, mirror, reference, "--shared")
+            clone(cache_user, mirror, reference, "--shared", local_only=True)
         if present(reference):
             check_origin(cache_user, reference, remote)
             trust_reference(f"ss-{rear}", reference)
         else:
             missing.append((repo_id, "reference", rear))
+    except Absent:
+        missing.append((repo_id, "reference", rear))
     except PROBLEMS:
         missing.append((repo_id, "reference problem", rear))
     if refresh_only:
@@ -272,6 +309,9 @@ def restore_workspace(repo_id, source, mirror, people, homes, cache_user, refere
         try:
             user, start_point = member_checkout(person, home, repo_id, source, mirror, cache_user, helper,
                                                 offline=True)
+        except Absent:  # Gone since the check above, and no mirror to clone it from.
+            missing.append((repo_id, "checkout", person["id"]))
+            continue
         except PROBLEMS:
             missing.append((repo_id, "checkout problem", person["id"]))
             missing.extend((repo_id, "crew blocked", worker["id"]) for worker in crew)

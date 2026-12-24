@@ -4701,7 +4701,8 @@ def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True, provis
     previous = check_repository_reservations(cfg["repositories"])
     if offline is not None:
         # A restore clones a repository only from its mirror on disk, which an earlier run reserved, and so
-        # reserves nothing: a later run still checks a new repository's readability before it clones.
+        # reserves nothing: the next install checks a new repository's readability before it clones it (the
+        # maintenance timer does not).
         prepare_workspaces({name: repo for name, repo in cfg["repositories"].items() if name in previous},
                            cfg["members"], homes, cache, REPOS, references, APP / "lib/github_app.py",
                            refresh_only=refresh_only, offline=offline)
@@ -4740,8 +4741,8 @@ def restore_workspaces(cfg, homes, provision, roots, rear_directory, *, report):
 def report_restore(cfg, roots, rear_directory, homes, missing):
     """A restore's report of what reconcile_workspaces left as it was on disk, and of each officer that cannot start
     without it: one whose working directory is missing, or a crew member without its worktree."""
-    print("subspace-fleet: this restore refreshed no repository: what is on disk stays, and the maintenance timer "
-          "refreshes the repositories later.")
+    print("subspace-fleet: this restore refreshed no repository: what is on disk stays. The maintenance timer, "
+          "where it is configured, later refreshes only the mirrors and reference checkouts.")
     for repo, part, who in missing:
         print(f"subspace-fleet: restore {RESTORE_MISSING[part].format(repo=repo, who=who)}.")
     rear = cfg["members"][0]
@@ -7245,7 +7246,8 @@ def render_install(options):
             print(root["notice"])
     # The stage's own IRC bundles and site files: the installed copies are for later runs.
     render(cfg, prepared.extra(), stargate_features(prepared.generation), options.prune == "true",
-           bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS, stage=stage, restore=options.restore)
+           bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS, stage=stage,
+           restore=getattr(options, "restore", False))
 
 
 def print_effective_config(options):

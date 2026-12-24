@@ -118,6 +118,14 @@ elif name == "dpkg-query":
     sys.stdout.write("installed")
 elif name == "systemctl" and verb in ("list-units", "list-jobs"):
     pass
+elif name == "systemctl" and verb == "is-active":
+    state = ("failed" if args[-1] in os.environ.get("TRACE_DEAD", "").split() else
+             "activating" if args[-1] in os.environ.get("TRACE_STARTING", "").split() else "active")
+    print(state)
+    sys.exit(0 if state == "active" else 3)
+elif name == "systemctl" and verb in ("start", "restart") and set(args) & set(os.environ.get("TRACE_DEAD",
+                                                                                            "").split()):
+    sys.exit(1)  # An engine whose working directory is gone: its start fails, and with it the batch.
 '''
 
 
@@ -148,6 +156,8 @@ SCENARIOS = {
     "upgrade-verify-toolchains": (["upgrade", "--verify-toolchains", "--prune-secrets", "--secrets-dir",
                                    "<root>/input/secrets"], True, {}),
     "upgrade-commission-pins": (["upgrade"], True, {"TRACE_PIN": "1"}),
+    # An officer's working directory is gone: its engine fails, and the batch with it, as on main.
+    "upgrade-engine-dead": (["upgrade"], True, {"TRACE_DEAD": "subspace-fleet-engine-alpha.service"}),
     "upgrade-render-fails": (["upgrade"], True, {"TRACE_FAIL": "render"}),
     "upgrade-register-fails": (["upgrade"], True, {"TRACE_FAIL": "register"}),
 }
@@ -232,8 +242,10 @@ calls, origins = [], {}
 def answer(argv, **kwargs):
     calls.append([str(arg).replace(str(root), "<root>").replace(lib, "<lib>") for arg in argv])
     command = [str(arg) for arg in argv]
-    if command[:2] == ["/usr/sbin/runuser", "-u"]:
+    if command[:2] in (["/usr/sbin/runuser", "-u"], ["runuser", "-u"]):
         command = command[4:]
+    if command[:1] == ["/usr/bin/timeout"]:  # A restore's time limit (workspaces.limited).
+        command = command[3:]
     out = ""
     # A fault the scenario plants: [step, path], the step a Git subcommand, clone (from that source) or hook (in
     # that Git directory), as a damaged checkout or mirror makes it fail.
