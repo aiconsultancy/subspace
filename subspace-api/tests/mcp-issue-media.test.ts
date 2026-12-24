@@ -403,6 +403,36 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await api.blobNames()).toEqual(before);
     });
 
+    test("chat uploads accept 25,000,000 bytes and bound the rest of the request", async () => {
+      const bytes = Buffer.alloc(25_000_001, 65);
+      const input = {
+        ...notes,
+        uploadId: crypto.randomUUID(),
+        base64: bytes.subarray(0, 25_000_000).toString("base64"),
+      };
+      const upload = await value<typeof ChatUpload.Type>("create_chat_upload", input);
+      expect(upload.sizeBytes).toBe(25_000_000);
+      expect(await value("create_chat_upload", input)).toEqual(upload);
+      // One extra byte still fits in the same padded base64 length.
+      await refusal(
+        "create_chat_upload",
+        { ...input, uploadId: crypto.randomUUID(), base64: bytes.toString("base64") },
+        400,
+      );
+      expect(
+        (await call("create_chat_upload", { ...input, base64: "AAAA" + input.base64 })).status,
+      ).toBe(413);
+      expect(
+        (
+          await call("create_chat_upload", {
+            ...input,
+            base64: input.base64.slice(0, 360_000),
+            extra: "x".repeat(256_000),
+          })
+        ).status,
+      ).toBe(413);
+    }, 45_000);
+
     test("bounds large issue uploads, including the decoded size and metadata", async () => {
       const { id: issue } = await createIssue();
       const bytes = Buffer.alloc(maxImageBytes + 1, 65);
@@ -433,7 +463,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         (await call("create_project_attachment", { project: projectId, ...large })).status,
       ).toBe(413);
       const extra = Buffer.alloc(270_000, 65).toString("base64");
-      expect((await call("create_chat_upload", { ...notes, base64: extra })).status).toBe(413);
+      expect(
+        (await call("upload_issue_image", { ...large, extra: "x".repeat(30_000) })).status,
+      ).toBe(413);
       expect((await call("create_attachment", { issue, ...notes, extra })).status).toBe(413);
       expect(
         (await call("upload_issue_image", { issue, ...picture, base64: extra, extra })).status,

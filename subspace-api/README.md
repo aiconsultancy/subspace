@@ -464,10 +464,17 @@ kind, name, type and bytes returns the active copy. If it is still saving,
 retry after the 409.
 
 MCP requests can use up to 256,000 bytes. A larger call can carry one
-`base64` argument for either upload above or `subspace_create_project_attachment`,
-or one `content` argument for `subspace_create_document` or
+`base64` argument for either upload above, `subspace_create_project_attachment`,
+`subspace_import_teams_attachment` or `subspace_create_chat_upload`, or one
+`content` argument for `subspace_create_document` or
 `subspace_update_document` (up to 200,000 UTF-16 code units). The rest of
-the JSON must fit in 256,000 bytes and the whole request in 14,000,000 bytes.
+the JSON must fit in 256,000 bytes. The whole request can use up to 14,000,000
+bytes, or 33,589,336 bytes for `subspace_create_chat_upload`.
+
+The server can temporarily buffer any large request up to the chat upload
+limit before it parses the JSON and applies the specific tool’s limits.
+It handles at most two large requests at once. If it returns 503, wait for
+the time in `Retry-After` before retrying.
 
 To inspect content, use `subspace_view_image` or `subspace_read_text_page`
 with `kind: "attachment"` and the media UUID as `reference`. For an exact
@@ -3806,7 +3813,8 @@ When asked to attach an issue file to a conversation, call
 on retry. Include the exact returned UPL reference in the intended IRC reply.
 Desktop shows the file card there. The upload is readable by active members
 of the organisation for 30 days. For a new file, use `subspace_create_chat_upload`
-within the MCP request limit, or use the authenticated chat upload HTTP endpoint.
+or the authenticated chat upload HTTP endpoint. Both accept up to 25,000,000
+bytes before base64 encoding.
 Chat accepts common UTF-8 web and source files such as HTML, CSS, SVG and JSON
 as plain text, preserving their filenames, and accepts PPTX presentations.
 

@@ -1,9 +1,11 @@
 import { largeUploadTools, maxMcpRequestBytes } from "./mcp-limits";
 import { maxDocumentLength } from "./validation";
 
-type LargeArgument = { base64: string } | { document: true };
+type LargeArgument = { base64: string; requestBytes: number } | { document: true };
 
-const maxPayloadLength = Math.max(...Object.values(largeUploadTools));
+const maxPayloadLength = Math.max(
+  ...Object.values(largeUploadTools).map((limits) => limits.maxBase64Length),
+);
 
 function isLargeUpload(name: unknown): name is keyof typeof largeUploadTools {
   return typeof name === "string" && Object.hasOwn(largeUploadTools, name);
@@ -63,7 +65,7 @@ export function largeArgument(raw: Uint8Array): LargeArgument | null {
     }
   }
   const base64 = decoder.decode(raw.subarray(payloadStart, end));
-  return /^[A-Za-z0-9+/]+={0,2}$/u.test(base64) ? { base64 } : null;
+  return /^[A-Za-z0-9+/]+={0,2}$/u.test(base64) ? { base64, requestBytes: raw.byteLength } : null;
 }
 
 /** Confirm the decoded call owns the large argument before dispatching it. */
@@ -79,7 +81,8 @@ export function matchesLargeArgument(name: unknown, input: unknown, payload: Lar
     );
   return (
     isLargeUpload(name) &&
-    payload.base64.length <= largeUploadTools[name] &&
+    payload.requestBytes <= largeUploadTools[name].maxRequestBytes &&
+    payload.base64.length <= largeUploadTools[name].maxBase64Length &&
     "base64" in input &&
     input.base64 === payload.base64
   );
