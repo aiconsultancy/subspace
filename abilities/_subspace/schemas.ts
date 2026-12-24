@@ -20,7 +20,9 @@ const line = (longest: number) =>
   );
 
 /** The key of a record, such as `NAV` or `NAV-12`, or its UUID. */
-export const SubspaceReference = line(120);
+export const SubspaceReference = line(120).check(
+  Schema.makeFilter((value) => value !== "." && value !== ".."),
+);
 /** 0 is none, 1 is urgent, 2 is high, 3 is medium and 4 is low. */
 export const SubspacePriority = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 }));
 

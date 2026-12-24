@@ -32,8 +32,7 @@ For local sign-in, connect the Subspace plugin first. Suco uses Node.js 22+
 and the helper in `~/.subspace/bin` or under `SUBSPACE_HOME`. Paired devices
 sign each request separately. For automation, supply `SUBSPACE_TOKEN` through
 the secret store and set `SUBSPACE_API_URL` to the API origin. Use HTTPS
-outside loopback. With an explicit token the default origin is
-`http://127.0.0.1:3000`.
+outside loopback. An explicit token requires an explicit API origin, even for local development.
 
 ## Check a change
 

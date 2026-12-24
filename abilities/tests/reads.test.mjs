@@ -65,12 +65,21 @@ test("installed collection reads the SQLite API through CLI and MCP", async () =
       cli(settings, "run", "example/" + name, "--input", JSON.stringify(input));
     const issue = { issue: "NAV-1" };
     expect((await run({}, "read-subspace-issue", issue)).error._tag).toBe("SubspaceNotConnected");
+    expect(
+      (await run({ SUBSPACE_TOKEN: "fixture-only" }, "read-subspace-issue", issue)).error._tag,
+    ).toBe("SubspaceNotConnected");
     const auth = await api.call("/api/v1/auth/dev/token", undefined, "POST", {
       email: "owner@example.test",
       organisation: "test",
     });
     const { accessToken } = await auth.json();
-    const settings = { SUBSPACE_API_URL: api.origin, SUBSPACE_TOKEN: accessToken };
+    // A local API must remain reachable even with a broken global proxy.
+    const settings = {
+      HTTP_PROXY: "http://127.0.0.1:1",
+      NO_PROXY: "",
+      SUBSPACE_API_URL: api.origin,
+      SUBSPACE_TOKEN: accessToken,
+    };
     async function post(path, body) {
       const response = await api.call("/api/v1" + path, accessToken, "POST", body);
       const result = await response.json();
@@ -182,6 +191,14 @@ test("the installed pairing helper signs each page request separately", async ()
     mkdirSync(bin);
     for (const name of ["subspace_token.mjs", "subspace_workos.mjs"])
       cpSync(join(source, "../agent-skills/bin", name), join(bin, name));
+    const missing = await cli(
+      { SUBSPACE_HOME: home },
+      "run",
+      "example/find-subspace-projects",
+      "--input",
+      "{}",
+    );
+    expect(missing.error.reason).toContain("Run the installer");
     const key = join(home, "key.pem"),
       cert = join(home, "cert.pem");
     const created = [

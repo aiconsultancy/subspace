@@ -10,15 +10,23 @@ import { SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable } from "./er
 const signIn = `
   import { pathToFileURL } from "node:url";
   const helper = await import(pathToFileURL(process.env.SUCO_SUBSPACE_HELPER).href);
-  const settings = await helper.loadSettings();
-  const token = await helper.accessToken(settings);
-  console.log(JSON.stringify({ origin: settings.apiUrl, token }));
+  try {
+    const settings = await helper.loadSettings();
+    const token = await helper.accessToken(settings);
+    console.log(JSON.stringify({ origin: settings.apiUrl, token }));
+  } catch (error) {
+    if (!(error instanceof helper.TokenError)) throw error;
+    console.log(JSON.stringify({ reason: error.message }));
+  }
 `;
 const signedIn = Schema.fromJsonString(
-  Schema.Struct({
-    origin: Schema.String,
-    token: Schema.RedactedFromValue(Schema.NonEmptyString),
-  }),
+  Schema.Union([
+    Schema.Struct({
+      origin: Schema.String,
+      token: Schema.RedactedFromValue(Schema.NonEmptyString),
+    }),
+    Schema.Struct({ reason: Schema.String }),
+  ]),
 );
 const disconnected = () =>
   SubspaceNotConnected.make({
@@ -33,10 +41,17 @@ const local = Effect.tryPromise({
       env: { ...process.env, SUCO_SUBSPACE_HELPER: join(home, "bin", "subspace_token.mjs") },
     });
   },
-  catch: disconnected,
+  catch: (error) =>
+    error instanceof Error && "killed" in error && error.killed
+      ? SubspaceNotConnected.make({ reason: "Subspace sign-in timed out." })
+      : disconnected(),
 }).pipe(
-  Effect.flatMap(({ stdout }) => Schema.decodeEffect(signedIn)(stdout)),
-  Effect.mapError(disconnected),
+  Effect.flatMap(({ stdout }) =>
+    Schema.decodeEffect(signedIn)(stdout).pipe(Effect.mapError(disconnected)),
+  ),
+  Effect.flatMap((result) =>
+    "reason" in result ? SubspaceNotConnected.make(result) : Effect.succeed(result),
+  ),
 );
 
 const problem = Schema.Struct({ detail: Schema.String });
@@ -56,23 +71,17 @@ export function accountFor(
           onNone: () => local,
           onSome: (value) =>
             Effect.succeed({
-              origin: process.env.SUBSPACE_API_URL ?? "http://127.0.0.1:3000",
+              origin: process.env.SUBSPACE_API_URL ?? "",
               token: value,
             }),
         }),
       ),
     );
     const base = URL.parse(connection.origin);
-    if (
-      !base ||
-      !(
-        base.protocol === "https:" ||
-        (base.protocol === "http:" &&
-          /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/u.test(base.hostname))
-      )
-    ) {
+    const loopback = base && /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/u.test(base.hostname);
+    if (!base || !(base.protocol === "https:" || (base.protocol === "http:" && loopback))) {
       return yield* SubspaceNotConnected.make({
-        reason: "Use HTTPS or a loopback address for Subspace.",
+        reason: "Set SUBSPACE_API_URL to an HTTPS or loopback address.",
       });
     }
     const url = new URL("/api/v1" + path, base.origin);
@@ -85,6 +94,7 @@ export function accountFor(
       try: async (signal) => {
         const response = await fetch(url, {
           headers: { Authorization: "Bearer " + Redacted.value(connection.token) },
+          proxy: loopback ? false : undefined,
           redirect: "error",
           signal,
         });
