@@ -8,13 +8,22 @@ import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixtur
 
 const source = join(import.meta.dir, "..");
 const suco = join(source, "node_modules/suco/src/main.ts");
-const names = [
+const reads = [
   "read-subspace-issue",
   "find-subspace-issues",
   "find-subspace-projects",
   "find-subspace-decisions",
   "read-subspace-decision",
 ];
+const writes = [
+  "comment-on-subspace-issue",
+  "create-subspace-issue",
+  "ensure-subspace-issue",
+  "post-subspace-project-update",
+  "propose-subspace-decision",
+  "update-subspace-issue",
+];
+const names = [...reads, ...writes];
 // Exercise an owner-qualified, pinned install outside either checkout.
 function collection(home) {
   const repo = join(home, "hub/example/collection.git");
@@ -52,7 +61,7 @@ function collection(home) {
   return { env, cli, revision };
 }
 
-test("installed collection reads the SQLite API through CLI and MCP", async () => {
+test("installed collection exercises the SQLite API through CLI and MCP", async () => {
   const api = await mcpEvidenceFixture("sqlite");
   const home = mkdtempSync(join(tmpdir(), "suco-reads-"));
   const client = new Client({ name: "fixture", version: "1" });
@@ -135,9 +144,14 @@ test("installed collection reads the SQLite API through CLI and MCP", async () =
     );
     const tools = (await client.listTools()).tools.filter((t) => t.name.startsWith("example_"));
     expect(tools.map((t) => t.name).sort()).toEqual(names.map((n) => "example_" + n).sort());
-    expect(tools.every((t) => t.annotations.readOnlyHint)).toBe(true);
+    expect(
+      tools.every(
+        (t) => !!t.annotations.readOnlyHint === reads.includes(t.name.slice("example_".length)),
+      ),
+    ).toBe(true);
     const result = await client.callTool({ name: "example_read-subspace-issue", arguments: issue });
     expect(result.structuredContent).toEqual(detail);
+    await checkWrites(run, settings, client);
   } finally {
     await client.close();
     await api.close();
@@ -262,6 +276,209 @@ test("the installed pairing helper signs each page request separately", async ()
     );
     expect(refused.error._tag).toBe("SubspaceNotConnected");
     expect((await run("find-subspace-projects", {})).error._tag).toBe("SubspaceUnavailable");
+  } finally {
+    server.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60000);
+
+async function checkWrites(run, settings, client) {
+  const input = { project: "NAV", title: "Chart", summary: "Draw a chart.", agent: "Example 1" };
+  const call = (name, args) => run(settings, name, args);
+  expect(await call("create-subspace-issue", { ...input, agent: undefined })).toMatchObject({
+    error: { _tag: "SubspaceAgentRequired" },
+  });
+  const tracker = await call("create-subspace-issue", {
+    ...input,
+    title: "Routes",
+    summary: "Plan routes.",
+    type: "tracker",
+  });
+  const created = await call("create-subspace-issue", { ...input, parent: tracker.identifier });
+  expect(created).toMatchObject({ title: "Chart", projectKey: "NAV" });
+  const target = { issue: created.identifier };
+  const by = "**On behalf of ";
+  const marker = " (Example 1):**\n\n";
+  const original = await call("read-subspace-issue", target);
+  expect(original.parent).toBe(tracker.identifier);
+  expect(original.description.startsWith(by)).toBe(true);
+  expect(original.description.endsWith(marker + input.summary)).toBe(true);
+  expect(await call("ensure-subspace-issue", { ...input, title: "CHART" })).toMatchObject({
+    created: false,
+    issue: { identifier: created.identifier },
+  });
+  const greek = await call("create-subspace-issue", { ...input, title: "ος" });
+  expect(await call("ensure-subspace-issue", { ...input, title: "ΟΣ" })).toMatchObject({
+    created: false,
+    issue: { identifier: greek.identifier },
+  });
+  const change = {
+    ...target,
+    version: created.version,
+    priority: 2,
+    assignee: "me",
+    state: created.state.name,
+  };
+  expect(await call("update-subspace-issue", change)).toMatchObject({
+    priority: 2,
+    version: created.version + 1,
+    title: input.title,
+  });
+  expect(await call("update-subspace-issue", change)).toMatchObject({
+    error: { _tag: "SubspaceRefused", status: 409 },
+  });
+  expect(await call("update-subspace-issue", { ...change, assignee: "nobody" })).toMatchObject({
+    error: { _tag: "SubspaceUserNotFound" },
+  });
+  expect(await call("update-subspace-issue", { ...change, state: "missing" })).toMatchObject({
+    error: { _tag: "SubspaceStateNotFound" },
+  });
+  expect(
+    await call("comment-on-subspace-issue", { ...target, body: "Done", agent: input.agent }),
+  ).toHaveProperty("id");
+  expect(
+    (await call("read-subspace-issue", target)).comments[0].body.endsWith(marker + "Done"),
+  ).toBe(true);
+  expect(
+    await call("post-subspace-project-update", {
+      project: "NAV",
+      body: "On course",
+      agent: input.agent,
+      health: "onTrack",
+    }),
+  ).toHaveProperty("id");
+  expect((await call("find-subspace-projects", { query: "Navigation" })).projects[0].health).toBe(
+    "onTrack",
+  );
+  const proposal = await call("propose-subspace-decision", {
+    project: "NAV",
+    title: "Which route?",
+    decision: "Go north",
+    agent: input.agent,
+    issues: [created.identifier],
+    choices: {
+      options: [
+        { id: "north", label: "North" },
+        { id: "south", label: "South" },
+      ],
+      recommended: "north",
+    },
+  });
+  expect(proposal).toMatchObject({ status: "proposed" });
+  expect(
+    (await call("read-subspace-decision", { decision: proposal.identifier })).decision.endsWith(
+      marker + "Go north",
+    ),
+  ).toBe(true);
+  const ensured = await client.callTool({
+    name: "example_ensure-subspace-issue",
+    arguments: { ...input, type: "tracker" },
+  });
+  expect(ensured.structuredContent).toMatchObject({ created: true, issue: { type: "tracker" } });
+  const trackers = await call("find-subspace-issues", {
+    project: "NAV",
+    query: input.title,
+    type: "tracker",
+    includeArchived: true,
+  });
+  expect(trackers.issues.map((i) => i.type)).toEqual(["tracker"]);
+  const current = await call("read-subspace-issue", target);
+  await call("update-subspace-issue", {
+    ...target,
+    version: current.issue.version,
+    parent: trackers.issues[0].identifier,
+  });
+  expect((await call("read-subspace-issue", target)).parent).toBe(trackers.issues[0].identifier);
+}
+
+test("selective ensure pages through matches and retries only idempotent creates", async () => {
+  const home = mkdtempSync(join(tmpdir(), "suco-retry-"));
+  const attempts = [],
+    searches = [];
+  const issue = {
+    identifier: "NAV-12",
+    projectKey: "NAV",
+    title: "Map",
+    summary: "Show the route.",
+    type: "issue",
+    state: { name: "Todo", type: "unstarted" },
+    assignee: null,
+    priority: 0,
+    blocked: false,
+    version: 1,
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      switch (url.pathname) {
+        case "/api/v1/me":
+          return Response.json({ userId: "agent", displayName: "Captain", kind: "agent" });
+        case "/api/v1/projects/NAV":
+          return Response.json({ id: "project" });
+        case "/api/v1/issues": {
+          const cursor = url.searchParams.get("cursor");
+          searches.push(cursor);
+          return Response.json({
+            items: cursor ? [] : [{ ...issue, title: "Other map" }],
+            nextCursor: cursor ? null : "page two",
+          });
+        }
+        case "/api/v1/issues/idempotent": {
+          const body = await req.json();
+          attempts.push(body);
+          if (body.title === "Denied") return Response.json({ detail: "Denied" }, { status: 403 });
+          if (attempts.length === 1) return new Response(null, { status: 503 });
+          return Response.json(issue);
+        }
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+  });
+  try {
+    const { cli, revision } = collection(home);
+    const added = await cli({}, "add", revision, "ensure-subspace-issue");
+    expect(added.abilities.sort()).toEqual([
+      "example/create-subspace-issue",
+      "example/ensure-subspace-issue",
+      "example/find-subspace-issues",
+    ]);
+    const run = (title) =>
+      cli(
+        { SUBSPACE_TOKEN: "fixture-only", SUBSPACE_API_URL: server.url.origin },
+        "run",
+        "example/ensure-subspace-issue",
+        "--input",
+        JSON.stringify({ title, project: "NAV", summary: issue.summary, agent: "Example 1" }),
+      );
+    expect(await run("Map")).toMatchObject({ created: true, issue });
+    expect(searches).toEqual([null, "page two"]);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0].idempotencyKey).toBeString();
+    expect(attempts[1]).toEqual(attempts[0]);
+    expect(attempts[0].description).toBe(issue.summary);
+    expect(await run("Denied")).toMatchObject({ error: { _tag: "SubspaceRefused", status: 403 } });
+    expect(attempts).toHaveLength(3);
+
+    // A user ability imports installed contracts through the owner namespace.
+    const caller = join(home, ".agents/abilities/report-map");
+    mkdirSync(caller);
+    for (const file of ["contract.ts", "live.ts"]) {
+      const code = readFileSync(join(source, "ensure-subspace-issue", file), "utf8")
+        .replaceAll('"../', '"../example/')
+        .replace('"ensure-subspace-issue"', '"report-map"');
+      writeFileSync(join(caller, file), code);
+    }
+    const report = await cli(
+      { SUBSPACE_TOKEN: "fixture-only", SUBSPACE_API_URL: server.url.origin },
+      "run",
+      "report-map",
+      "--input",
+      JSON.stringify({ title: "Map", project: "NAV", summary: issue.summary }),
+    );
+    expect(report).toMatchObject({ created: true, issue });
   } finally {
     server.stop(true);
     rmSync(home, { recursive: true, force: true });

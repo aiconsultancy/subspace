@@ -1,8 +1,15 @@
 import { Schema } from "effect";
-import { SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable } from "./errors.ts";
+import {
+  SubspaceAgentRequired,
+  SubspaceNotConnected,
+  SubspaceRefused,
+  SubspaceUnavailable,
+} from "./errors.ts";
 
 /** What each request to Subspace can fail with. */
 export const SUBSPACE_ERRORS = [SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable];
+
+export const WRITE_ERRORS = [...SUBSPACE_ERRORS, SubspaceAgentRequired];
 
 /** What an ability needs to use Subspace. */
 export const SUBSPACE_SECRETS = {
@@ -111,3 +118,28 @@ export const pageOf = <Item extends Schema.Constraint>(item: Item) =>
     items: Schema.Array(item),
     nextCursor: Schema.NullOr(Schema.String),
   });
+
+export const SubspaceTitle = line(200);
+export const SubspaceSummary = line(300);
+/** Markdown. Subspace adds up to 50,000 characters, and the signature needs some. */
+export const SubspaceText = Schema.NonEmptyString.check(
+  Schema.isMaxLength(49_000),
+  Schema.makeFilter((value) => value.trim() !== "" && !value.includes("\0"), {
+    expected: "a text that is not empty",
+  }),
+);
+
+/** Who writes. Subspace shows it, because the text is under the name of the user. */
+export const SubspaceAgent = line(100);
+
+export const NewSubspaceIssue = Schema.Struct({
+  /** The key of the project, such as `NAV`. */
+  project: SubspaceReference,
+  title: SubspaceTitle,
+  summary: SubspaceSummary,
+  description: Schema.optionalKey(SubspaceText),
+  type: Schema.optionalKey(Schema.Literals(["issue", "tracker"])),
+  priority: Schema.optionalKey(SubspacePriority),
+  parent: Schema.optionalKey(SubspaceReference),
+  agent: Schema.optionalKey(SubspaceAgent),
+});

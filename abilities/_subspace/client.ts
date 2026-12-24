@@ -3,7 +3,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Effect, Option, Redacted, Schema } from "effect";
-import { SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable } from "./errors.ts";
+import {
+  SubspaceAgentRequired,
+  SubspaceNotConnected,
+  SubspaceRefused,
+  SubspaceUnavailable,
+} from "./errors.ts";
 
 // The installed helper owns sign-in. A paired device needs a fresh token per request.
 // An argv path makes the helper run its own CLI when imported.
@@ -54,16 +59,42 @@ const local = Effect.tryPromise({
   ),
 );
 
+const Me = Schema.Struct({
+  userId: Schema.String,
+  kind: Schema.Literals(["human", "agent"]),
+  displayName: Schema.String,
+});
+type Me = typeof Me.Type;
+
+const Project = Schema.Struct({ id: Schema.String });
+
+/**
+ * Say in a text who wrote it. Agents use the account of a person, and Subspace asks
+ * them to always say so. An agent with an account of its own does not.
+ */
+export const signed = ({ kind, displayName }: Me, text: string, agent?: string) => {
+  if (kind === "agent") return Effect.succeed(text);
+  if (!agent)
+    return Effect.fail(
+      SubspaceAgentRequired.make({
+        reason: "Supply your exact model and version in agent when writing for a person.",
+      }),
+    );
+  return Effect.succeed(`**On behalf of ${displayName} (${agent}):**\n\n${text}`);
+};
+
 const problem = Schema.Struct({ detail: Schema.String });
 type Query = Readonly<Record<string, string | boolean | readonly string[] | undefined>>;
 
 export function accountFor(
   token: Effect.Effect<Redacted.Redacted, { readonly _tag: "SecretMissing" }>,
 ) {
-  const get = Effect.fnUntraced(function* <A, I>(
+  const request = Effect.fnUntraced(function* <A, I>(
+    method: "GET" | "POST" | "PATCH",
     path: string,
     answer: Schema.Codec<A, I>,
     query: Query = {},
+    data?: Schema.JsonObject,
   ) {
     const connection = yield* Effect.option(token).pipe(
       Effect.flatMap(
@@ -93,7 +124,12 @@ export function accountFor(
     const { status, body } = yield* Effect.tryPromise({
       try: async (signal) => {
         const response = await fetch(url, {
-          headers: { Authorization: "Bearer " + Redacted.value(connection.token) },
+          method,
+          ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+          headers: {
+            ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+            Authorization: "Bearer " + Redacted.value(connection.token),
+          },
           proxy: loopback ? false : undefined,
           redirect: "error",
           signal,
@@ -119,5 +155,18 @@ export function accountFor(
       ),
     );
   });
-  return { get };
+  const get = <A, I>(path: string, answer: Schema.Codec<A, I>, query?: Query) =>
+    request("GET", path, answer, query);
+  return {
+    get,
+    send: <A, I>(
+      method: "POST" | "PATCH",
+      path: string,
+      data: Schema.JsonObject,
+      answer: Schema.Codec<A, I>,
+    ) => request(method, path, answer, {}, data),
+    me: get("/me", Me),
+    projectId: (project: string) =>
+      get("/projects/" + encodeURIComponent(project), Project).pipe(Effect.map(({ id }) => id)),
+  };
 }
