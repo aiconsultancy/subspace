@@ -6953,11 +6953,11 @@ def unit_main_pid(unit, bun, deadline):
         else None
 
 
-def answers_fleet(sock, deadline):
-    """Whether GET /api/fleet, the Engineer probe's endpoint, has a successful status line on sock before deadline:
-    a response however slowly it arrives is bounded, and its body is not read."""
+def answers_get(sock, deadline, path=b"/api/fleet"):
+    """Whether GET path (by default /api/fleet, the Engineer probe's endpoint) has a successful status line on sock
+    before deadline: a response however slowly it arrives is bounded, and its body is not read."""
     sock.settimeout(max(deadline - time.monotonic(), 0.001))
-    sock.sendall(b"GET /api/fleet HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
+    sock.sendall(b"GET " + path + b" HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
     line = b""
     while b"\r\n" not in line and len(line) < 256:
         remaining = deadline - time.monotonic()
@@ -6973,12 +6973,12 @@ def answers_fleet(sock, deadline):
 
 def gateway_socket_ready(unit, path, bun, deadline):
     """Before deadline: the primary gateway unit's listening dashboard socket belongs to its active generation, not
-    a stale peer, and the gateway answers on it (answers_fleet). Each blocking call takes only the time left."""
+    a stale peer, and the gateway answers on it (answers_get). Each blocking call takes only the time left."""
     with socket.socket(socket.AF_UNIX) as sock:
         pid = unit_main_pid(unit, bun, deadline)
         if pid is None:
             return False
-        return socket_peer(sock, path, deadline) == pid and answers_fleet(sock, deadline)
+        return socket_peer(sock, path, deadline) == pid and answers_get(sock, deadline)
 
 
 def socket_peer(sock, path, deadline):
@@ -7018,8 +7018,10 @@ def wait_gateway_ready(generation, seconds=30, failed=None):
 
 def gateway_pids(generation, path, deadline):
     """Before deadline, each rendered gateway unit's main PID if every one runs the selected generation's Bun and the
-    primary's dashboard socket accepts a connection from its own main process, as gateways_ready checks; else None.
-    The gateway is asked nothing, so an officer's engine that never answers cannot hold this up."""
+    primary's dashboard socket accepts a connection from its own main process, as gateways_ready checks, and that
+    process answers GET / (its own page) with a successful status; else None. Stargate serves that page without
+    asking any engine, so an officer's engine that never answers cannot hold this up, but a gateway that has stopped
+    accepting or answering (the kernel completes a connection from the listen backlog alone) still fails."""
     bun = generation / stargate_source_tools.BUN
     try:
         checks, pids = gateway_record(), {}
@@ -7029,7 +7031,7 @@ def gateway_pids(generation, path, deadline):
                 return None
             if check.primary:
                 with socket.socket(socket.AF_UNIX) as sock:
-                    if socket_peer(sock, path, deadline) != pid:
+                    if socket_peer(sock, path, deadline) != pid or not answers_get(sock, deadline, b"/"):
                         return None
         return pids or None
     except (OSError, ValueError, Invalid, subprocess.SubprocessError):
@@ -7039,18 +7041,19 @@ def gateway_pids(generation, path, deadline):
 # How long a restore watches gateways that run without the fleet's state, at least: their main PIDs must not change.
 GATEWAY_SETTLE = 10
 STUCK_ENGINE_WARNING = ("subspace-fleet: warning: the gateway runs, but the fleet's state did not arrive; an officer's "
-                        "engine may be stuck.")
+                        "engine may be stuck. Check the officers' engine journals, then run the installer again.")
 
 
 def restore_gateway_ready(generation, seconds=30, settle=GATEWAY_SETTLE):
     """install.sh upgrade --restore's readiness: wait_gateway_ready first, unchanged. If the fleet's state never
     arrives (a stuck officer's engine holds up /api/fleet), the gateways still pass, with one fixed warning, when
-    gateway_pids sees the same main PIDs during the wait and again at its end, at least settle seconds apart: a
-    gateway that restarts, or never ran the selected generation, still fails."""
-    seen = []
+    gateway_pids sees the same main PIDs, the primary answering its own page, during the wait and again at its end,
+    at least settle seconds apart: a gateway that restarts, stops answering, or never ran the selected generation,
+    still fails. Its readings during the wait end with it, so it takes at most seconds + settle + PROBE_TIMEOUT."""
+    seen, end = [], time.monotonic() + seconds
 
     def failed(path):
-        if not seen and (pids := gateway_pids(generation, path, time.monotonic() + PROBE_TIMEOUT)):
+        if not seen and (pids := gateway_pids(generation, path, min(time.monotonic() + PROBE_TIMEOUT, end))):
             seen.append((time.monotonic(), path, pids))
 
     if wait_gateway_ready(generation, seconds, failed):
