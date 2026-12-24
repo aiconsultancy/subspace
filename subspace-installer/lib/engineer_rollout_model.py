@@ -40,8 +40,16 @@ class SharedKind(str, Enum):
 PROGRESS = (RolloutState.PLANNED, RolloutState.CANARY, RolloutState.CANARY_VERIFY, RolloutState.SHARED,
             RolloutState.COMPAT, RolloutState.ROLLING, RolloutState.DONE)
 FINAL = frozenset({RolloutState.DONE, RolloutState.SUPERSEDED, RolloutState.ABANDONED})
-# Why a fleet's submit was refused, as its status publishes it (SUB-DOC-11 §2): never stream A's own text.
-REFUSALS = frozenset({"waiting", "plan-mismatch", "release-held", "busy", "refused"})
+# Why a fleet's submit was refused, as its status publishes it (SUB-DOC-11 §2), never stream A's own text, and the
+# next step a report of it names.
+REFUSALS = {
+    "waiting": "wait for the active deploy",
+    "busy": "wait for the active deploy",
+    "active-held": "release the hold on the active deploy",
+    "release-held": "release the hold; the submit is retried",
+    "plan-mismatch": "a new rollout or operator action",
+    "refused": "read the refusal in that fleet's Engineer journal",
+}
 TARGET_FINAL = frozenset({TargetState.HEALTHY, TargetState.SKIPPED})
 FINAL_ROLLOUT = ", ".join(f"'{state.value}'" for state in RolloutState if state in FINAL)
 

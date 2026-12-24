@@ -1032,7 +1032,39 @@ class RefusalTest(Harness):
             with self.subTest(holds=holds):
                 self.assertEqual(refused_code(refusal, document, {"releaseHolds": holds, "activeRun": None}), code)
         self.assertEqual(refused_code(refusal, document, {"releaseHolds": [], "activeRun": {"key": "k"}}), "busy")
+        held = {"key": "k", "state": "held"}
+        self.assertEqual(refused_code(refusal, document, {"releaseHolds": [], "activeRun": held}), "active-held")
+        self.assertEqual(refused_code(refusal, document, {"activeRun": held, "releaseHolds": [
+            {"targetDigest": DIGEST, "failures": deploys.HOLD_AFTER}]}), "release-held", "the release's hold first")
+        self.assertEqual(refused_code(SubmitRefused("a-future-code", "t"), document, {}), "refused")
         self.assertEqual(refused_code(SubmitRefused("waiting", "t"), document, {"activeRun": {"key": "k"}}), "waiting")
+
+    def test_a_held_active_deploy_of_another_scope_is_reported_as_held_and_the_submit_follows_its_release(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        other = {"components": {"irc": {"repository": "https://github.com/example-oss/irc", "commit": "e" * 40}}}
+        plans = PlanStore(b.db, self.clock)
+        plan = plans.create("operator-fix", other, {})
+        plans.transition(plan, PlanState.READY, selected=other)
+        b.config["shared"] = {"irc": "fleet-b"}  # an operator's deploy of fleet-b's own irc: another scope
+        _, key, _ = deploys.submit(b.db, plan.id, digest(other), components=["irc"], config=b.config,
+                                   clock=self.clock)
+        b.config["shared"] = {}
+        self.assertTrue(deploys.hold(b.db, key, clock=self.clock))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        for _ in range(40):
+            self.round()
+        self.assertEqual(self.exchange.read_status("fleet-b").document["targets"]["fleet-b"]["refused"]["code"],
+                         "active-held")
+        lines = [line for (line,) in a.db.execute("SELECT message FROM reports ORDER BY run")
+                 if "waiting: submit" in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("waiting: submit active-held on fleet-b", lines[0])
+        self.assertIn("release the hold on the active deploy", lines[0])
+        self.assertEqual((self.state(), b.target("fleet-b").state), (S.ROLLING.value, TargetState.PENDING))
+        deploys.release(b.db, key, clock=self.clock)  # it runs and ends; then the submit is accepted
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual([row[3] for row in self.all_rows("fleet-b")], ["done", "done"])
 
     def test_an_unsupported_target_admitted_then_failed_halts_and_reports_the_rollout(self):
         for start in (D.QUEUED, D.DEFERRED):

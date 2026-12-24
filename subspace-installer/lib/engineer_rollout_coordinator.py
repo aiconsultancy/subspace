@@ -17,12 +17,17 @@ target's run only its own; with no trusted document it publishes no component.
 A submit that stream A refuses (not a turn the exchange revoked) leaves the target waiting, as before, and no other
 target is submitted in that tick. The target is published with only a code from REFUSALS and the time the refusal
 began; A's own text stays in the member's journal, one row per scope, cleared once the target is admitted, no longer
-waits, or its rollout ends or is replaced. A refused entry is no evidence: it settles nothing and every gate reads
-it as it read the empty status an older member published. The one difference: that fleet's other targets stay
-visible, so a hosted component that has failed halts the shared step at once, where an older member's refusal of
-another one hid that failure until it was admitted. The coordinator reports it once the same refusal has lasted
-stale_seconds, naming the fleets left untouched, and remembers that in one row per scope; a crash between the report
-and that row, or a standby taking over, repeats it once.
+waits, or its rollout ends or is replaced. To a coordinator with this change a refused entry is no evidence: it
+settles nothing and every gate reads it as it read the empty status an older member published. The one difference:
+that fleet's other targets stay visible, so a hosted component that has failed halts the shared step at once, where
+an older member's refusal of another one hid that failure until it was admitted. The coordinator reports each code
+once per refusal, the first once the refusal has lasted stale_seconds, naming the fleets left untouched, and
+remembers that with the report in one write; only a standby taking over can repeat a report.
+
+Upgrade order: an older coordinator drops the refused field and reads a plain pending target, which can halt a
+rollout, and a reader that does not know a code cannot read that status at all. Every coordinator and standby must
+run a version that knows these codes before any member publishes them. Rollouts are not wired yet, so nothing runs
+that way today.
 
 A shared component counts as shared here only when this fleet's own rollout designation (Settings.shared) names it
 with the same kind and host as the document does (bound()); one the document alone declares, or declares otherwise,
@@ -222,43 +227,47 @@ def kept_cutoff(target, verification):
 
 
 REFUSED = object()  # a submit that A refused, or another plan's deploy: the target waits, never STARTED
-NEXT_STEP = {
-    "waiting": "wait for the active deploy",
-    "busy": "wait for the active deploy",
-    "release-held": "release the hold; the submit is retried",
-    "plan-mismatch": "a new rollout or operator action",
-    "refused": "read the reason in that fleet's local status",
-}
 
 
 def refused_code(refusal, document, snapshot):
     """refusal's code, from its type; a plain refusal is described from A's snapshot, which can predate the submit:
-    release-held when it lists this release with failures at A's hold limit, busy while another deploy is active.
-    Only a description: nothing is gated on it."""
+    release-held when it lists this release with failures at A's hold limit, active-held while the active deploy is
+    held, busy while another deploy is active. Only a description: nothing is gated on it."""
     if refusal.code != "refused":
-        return refusal.code
+        return refusal.code if refusal.code in REFUSALS else "refused"
     holds = snapshot.get("releaseHolds") if isinstance(snapshot, dict) else None
     if isinstance(holds, list) and any(isinstance(hold, dict) and hold.get("targetDigest") == document["targetDigest"]
                                        and type(hold.get("failures")) is int and hold["failures"] >= HOLD_AFTER
                                        for hold in holds):
         return "release-held"
     active = snapshot.get("activeRun") if isinstance(snapshot, dict) else None
-    return "busy" if isinstance(active, dict) and active.get("key") else "refused"
+    if isinstance(active, dict) and active.get("key"):
+        return "active-held" if active.get("state") == "held" else "busy"
+    return "refused"
+
+
+def entry_of(status, name):
+    """A fleet's status entry for target name, as published: {} when it has none."""
+    targets = status.get("targets") if isinstance(status, dict) else None
+    return targets.get(name, {}) if isinstance(targets, dict) else {}
 
 
 def published_refusal(status, name):
     """The {code, since} a fleet's fresh status shows for target name's refused submit, or None."""
-    targets = status.get("targets") if isinstance(status, dict) else None
-    entry = targets.get(name) if isinstance(targets, dict) else None
+    entry = entry_of(status, name)
     refusal = entry.get("refused") if isinstance(entry, dict) else None
-    valid = isinstance(refusal, dict) and refusal.get("code") in REFUSALS and type(refusal.get("since")) is int
-    return refusal if valid else None
+    return refusal if valid_refusal(refusal) else None
+
+
+def valid_refusal(refusal):
+    """Whether refusal is {code, since}: a known code and a non-negative integer start time."""
+    return (isinstance(refusal, dict) and isinstance(refusal.get("code"), str) and refusal["code"] in REFUSALS
+            and type(refusal.get("since")) is int and refusal["since"] >= 0)
 
 
 def shows_evidence(status, name):
     """Whether a fleet's fresh status is evidence for target name: there is one, and it shows no refused submit."""
-    targets = status.get("targets") if isinstance(status, dict) else None
-    entry = targets.get(name) if isinstance(targets, dict) else None
+    entry = entry_of(status, name)
     return bool(status) and not (isinstance(entry, dict) and "refused" in entry)
 
 
@@ -583,7 +592,9 @@ class Rollouts:
         kept = self.store.journal.status(f"rollout {self.settings.scope} refused")
         if not isinstance(kept, dict) or rollout is None or kept.get("rollout") != rollout.key:
             return {}
-        return dict(kept.get("targets") or {})
+        targets = kept.get("targets")
+        return {name: entry for name, entry in targets.items()  # a malformed entry is ignored, never published
+                if valid_refusal(entry) and isinstance(entry.get("detail"), str)} if isinstance(targets, dict) else {}
 
     def keep_refusals(self, rollout, refusals):
         """Write this scope's row of rollout's refusals, or clear it when there are none; unchanged, nothing."""
@@ -1003,9 +1014,10 @@ class Rollouts:
                 self.move(rollout, following, following.value, "monitor" if following in FINAL else "continue")
 
     def report_refusals(self, rollout):
-        """Report, once per refusal, a target of the current turn whose fleet has published the same refused submit
-        for stale_seconds: a short wait, such as for another deploy to finish, is normal. The wait itself stays. The
-        report and the row remembering it are two writes: a crash between them repeats the report once."""
+        """Report a target of the current turn whose fleet has published the same refused submit for stale_seconds: a
+        short wait, such as for another deploy to finish, is normal. Each code is reported at most once per refusal
+        (per start time): a later code, which may need an operator, is reported at once. The wait itself stays. A
+        report and the row remembering it are one write; only a standby taking over can repeat a report."""
         if rollout.state is RolloutState.SHARED:
             names = {SHARED_PREFIX + item["component"]: item.get("host") for item in rollout.shared
                      if item.get("kind") == SharedKind.VM.value}
@@ -1015,21 +1027,25 @@ class Rollouts:
             return
         targets = self.store.targets(rollout.id)
         pending = {target.name for target in targets if target.state is TargetState.PENDING}
-        key = f"rollout {self.settings.scope} refusals reported"  # one row: this rollout's, {target: since}
+        key = f"rollout {self.settings.scope} refusals reported"  # one row: {target: {since, codes}} of this rollout
         kept = self.store.journal.status(key)
-        reported = dict(kept["targets"]) if isinstance(kept, dict) and kept.get("rollout") == rollout.key else {}
+        reported = dict(kept["targets"]) if (isinstance(kept, dict) and kept.get("rollout") == rollout.key
+                                             and isinstance(kept.get("targets"), dict)) else {}
         for name, fleet in names.items():
             status = self.fresh(fleet, rollout) if name in pending and isinstance(fleet, str) else None
             refusal = published_refusal(status, name)
-            if (not refusal or not 0 <= refusal["since"] <= self.now() - self.settings.stale_seconds
-                    or reported.get(name) == refusal["since"]):
-                continue
+            seen = reported.get(name) if isinstance(reported.get(name), dict) else {}
+            codes = seen.get("codes") if seen.get("since") == (refusal or {}).get("since") else None
+            codes = list(codes) if isinstance(codes, list) else []
+            if (not refusal or refusal["code"] in codes
+                    or not codes and refusal["since"] > self.now() - self.settings.stale_seconds):
+                continue  # the first report waits stale_seconds; a new code after it is reported at once
             untouched = ", ".join(sorted(t for t in pending - {name} if not t.startswith(SHARED_PREFIX))) or "none"
-            self.store.report(rollout, "waiting", f"{name} submit {refusal['code']}", lambda run: rollout_line(
+            reported[name] = {"since": refusal["since"], "codes": [*codes, refusal["code"]]}
+            self.store.note(rollout, "waiting", f"{name} submit {refusal['code']}", lambda run: rollout_line(
                 run, self.settings.scope, f"waiting: submit {refusal['code']}", self.settings.channel,
-                NEXT_STEP[refusal["code"]], target=name, impact=f"{untouched} untouched"))
-            reported[name] = refusal["since"]
-            self.store.journal.set_status(key, {"rollout": rollout.key, "targets": reported})
+                REFUSALS[refusal["code"]], target=name, impact=f"{untouched} untouched"),
+                key, {"rollout": rollout.key, "targets": reported})
 
     def move(self, rollout, state, event, next_step, impact=None):
         if self.store.transition(rollout, state):
@@ -1166,9 +1182,8 @@ class Rollouts:
         status = self.fresh(fleet, rollout)
         if target.state in (TargetState.HEALTHY, TargetState.SKIPPED) or status is None:
             return target.state
-        targets = status.get("targets")
-        entry = targets.get(name, {}) if isinstance(targets, dict) else {}
-        if not isinstance(entry, dict) or "refused" in entry:
+        entry = entry_of(status, name)
+        if not isinstance(entry, dict) or not shows_evidence(status, name):
             return target.state  # A refused submit settles nothing, as when such a status showed no rollout.
         if target.state is TargetState.PENDING and isinstance(entry.get("key"), str) and entry["key"]:
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=entry["key"])

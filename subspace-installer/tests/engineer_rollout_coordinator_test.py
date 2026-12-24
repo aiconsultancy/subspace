@@ -18,7 +18,8 @@ from engineer_rollout_coordinator import (Rollouts, Settings, SubmitRefused, Ver
                                           owned)
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
 from engineer_rollout_exchange import INVALID, Read  # noqa: E402
-from engineer_rollout_model import FINAL, Role, RolloutState, TargetState  # noqa: E402
+from engineer_rollout_model import FINAL, REFUSALS, Role, RolloutState, TargetState  # noqa: E402
+from engineer_rollout_publish import published_status  # noqa: E402
 from engineer_rollouts import Target, rollout_key  # noqa: E402
 
 S = RolloutState
@@ -872,14 +873,124 @@ class RefusalTest(Rollout):
             b.deploy.refuse = ("busy" if index % 2 else "refused", SECRET)
             self.round()
             self.assertEqual(self.entry("fleet-b")["refused"]["since"], since)
-        self.assertEqual(len(self.waiting_lines(a)), 1)
+            if self.time - since <= STALE:
+                self.assertEqual(self.waiting_lines(a), [], "no code is reported before stale_seconds")
+        lines = self.waiting_lines(a)
+        self.assertEqual(len(lines), 2, "each code once: flapping between two gives two reports, never more")
+        self.assertEqual({line.split("waiting: submit ")[1].split(" on ")[0] for line in lines}, {"busy", "refused"})
         rollout = b.local()
         b.rollouts.keep_refusals(rollout, {})  # as if it had cleared
         self.round()
         self.assertGreater(self.entry("fleet-b")["refused"]["since"], since, "a new refusal starts again")
         for _ in range(40):
             self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 3, "a new refusal is reported again")
+
+    def test_a_wait_that_turns_into_one_needing_an_operator_is_reported_again_once(self):
+        fleet = self.waits(code="waiting")
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        self.assertIn("wait for the active deploy", self.waiting_lines(a)[0])
+        b.deploy.refuse = ("plan-mismatch", SECRET)
+        self.round()
+        self.round()
+        lines = self.waiting_lines(a)
+        self.assertEqual(len(lines), 2, "a new code after the first report is reported at once")
+        self.assertIn("waiting: submit plan-mismatch on fleet-b", lines[1])
+        self.assertIn("a new rollout or operator action", lines[1])
+        for index in range(40):  # flapping between the two reported codes reports nothing more
+            b.deploy.refuse = ("waiting" if index % 2 else "plan-mismatch", SECRET)
+            self.round()
         self.assertEqual(len(self.waiting_lines(a)), 2)
+        a.rollouts = Rollouts(a.db, a.rollouts.settings, a.deploy, self.exchange, self.pins, self.clock)
+        a.store = a.rollouts.store
+        for _ in range(10):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 2, "a restart repeats neither")
+
+    def test_a_busy_wait_whose_active_deploy_is_then_held_is_reported_once_more(self):
+        fleet = self.waits(code="busy")
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        b.deploy.refuse = ("active-held", SECRET)
+        for _ in range(20):
+            self.round()
+        lines = self.waiting_lines(a)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("release the hold on the active deploy", lines[1])
+
+    def test_a_report_and_its_record_are_written_together_and_leave_the_rollout_row_alone(self):
+        fleet = self.waits()
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        before = a.local()
+        put = a.store.journal.put_status
+
+        def failing(key, value):
+            if key.endswith("refusals reported"):
+                raise sqlite3.OperationalError("fixture: the write fails between the report and its record")
+            return put(key, value)
+
+        a.store.journal.put_status = failing
+        for _ in range(40):
+            try:
+                self.round()
+            except sqlite3.OperationalError:
+                self.time += 10
+        self.assertEqual(self.waiting_lines(a), [], "the failed write left no report")
+        self.assertIsNone(a.store.journal.status(f"rollout {SCOPE} refusals reported"), "nor its record")
+        a.store.journal.put_status = put
+        self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        self.assertEqual(a.local().report_run, before.report_run, "a wait is not a change of the rollout")
+
+    def test_a_damaged_refusal_row_or_an_unknown_code_never_stops_the_fleet_publishing(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        for damage in ("row", "code"):
+            with self.subTest(damage=damage):
+                self.setUp()
+                fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc, owned={"fleet-b": ("irc",)},
+                                    selected=WITH_IRC)
+                b = fleet["fleet-b"]
+                b.deploy.refuse = lambda components: (("a-future-code" if damage == "code" else "busy", SECRET)
+                                                      if components is None else None)
+                self.run_until(lambda: self.state() == S.ROLLING.value)
+                self.round()
+                if damage == "row":
+                    for bad in ("text", {"rollout": b.local().key, "targets": "text"},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": "nope", "since": 1,
+                                                                                   "detail": ""}}},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": "busy", "since": -1,
+                                                                                   "detail": ""}}},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": ["busy"], "since": 1,
+                                                                                   "detail": ""}}}):
+                        b.store.journal.set_status(f"rollout {SCOPE} refused", bad)
+                        self.round()
+                        status = self.exchange.read_status("fleet-b").document
+                        self.assertEqual((status["health"]["ok"], status["targets"]["shared:irc"]["state"]),
+                                         (True, "healthy"), "its health and other targets are still published")
+                        published_status(status)  # and it is publishable
+                self.round()
+                status = self.exchange.read_status("fleet-b").document
+                self.assertEqual(status["health"]["ok"], True)
+                self.assertEqual(status["targets"]["shared:irc"]["state"], "healthy")
+                self.assertEqual(status["targets"]["fleet-b"]["refused"]["code"],
+                                 "refused" if damage == "code" else "busy", "an unknown code is published as refused")
+                published_status(status)
+
+    def test_every_code_names_a_next_step_and_is_publishable(self):
+        self.assertEqual(set(REFUSALS), {"waiting", "plan-mismatch", "release-held", "active-held", "busy", "refused"})
+        self.assertTrue(all(isinstance(step, str) and step for step in REFUSALS.values()))
+        self.assertEqual(REFUSALS["refused"], "read the refusal in that fleet's Engineer journal")
+        for code in REFUSALS:
+            status = {"targets": {"fleet-a": {"state": "pending", "refused": {"code": code, "since": 1}}}}
+            self.assertEqual(published_status(status), status)
 
     def test_a_restart_keeps_the_start_time_and_reports_nothing_again(self):
         fleet = self.waits()
