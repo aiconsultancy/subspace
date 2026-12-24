@@ -86,6 +86,8 @@ export const signed = ({ kind, displayName }: Me, text: string, agent?: string) 
 const problem = Schema.Struct({ detail: Schema.String });
 type Query = Readonly<Record<string, string | boolean | readonly string[] | undefined>>;
 
+export const apiPath = (path: string) => "/api/v1" + path;
+
 export function accountFor(
   token: Effect.Effect<Redacted.Redacted, { readonly _tag: "SecretMissing" }>,
 ) {
@@ -115,7 +117,7 @@ export function accountFor(
         reason: "Set SUBSPACE_API_URL to an HTTPS or loopback address.",
       });
     }
-    const url = new URL("/api/v1" + path, base.origin);
+    const url = new URL(apiPath(path), base.origin);
     for (const [key, value] of Object.entries(query)) {
       if (value === undefined) continue;
       for (const item of Array.isArray(value) ? value : [value])

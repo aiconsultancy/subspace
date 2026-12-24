@@ -143,3 +143,43 @@ export const NewSubspaceIssue = Schema.Struct({
   parent: Schema.optionalKey(SubspaceReference),
   agent: Schema.optionalKey(SubspaceAgent),
 });
+
+export const Discussion = pageOf(
+  Schema.Struct({
+    ...SubspaceComment.fields,
+    id: Schema.String,
+    parentCommentId: Schema.NullOr(Schema.String),
+    resolved: Schema.Boolean,
+    hasReplies: Schema.Boolean,
+    replyCount: Schema.Int,
+    needsAttention: Schema.Boolean,
+  }),
+);
+export const Relations = pageOf(
+  Schema.Struct({
+    ...SubspaceIssue.fields,
+    kind: Schema.Literals(["blocks", "blockedBy", "relatedTo", "duplicateOf", "duplicatedBy"]),
+  }),
+);
+export const ProjectRules = Schema.Struct({
+  key: Schema.String,
+  version: Schema.Int,
+  description: Schema.NullOr(Schema.String),
+  requireFrontendDesignApproval: Schema.Boolean,
+  requiredHumanApprovalTypes: Schema.Array(Schema.String),
+  humanApprovalApprovers: Schema.Record(Schema.String, Schema.String),
+  humanApprovalRules: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      mode: Schema.Literals(["any", "all"]),
+      approvers: Schema.Array(Schema.String),
+    }),
+  ),
+});
+const Reviews = Schema.Array(
+  Schema.Struct({ model: Schema.String, reasoning: Schema.NullOr(Schema.String) }),
+);
+export const ReviewRules = Schema.Struct({
+  version: Schema.Int,
+  kinds: Schema.Struct({ spec: Reviews, requirements: Reviews, design: Reviews, general: Reviews }),
+});

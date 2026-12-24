@@ -109,7 +109,11 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
       summary: "Use the latest edition.",
       relations: { blocks: [identifier] },
     });
-    await post("/issues/" + identifier + "/comments", { body: "Ready" });
+    const root = await post("/issues/" + identifier + "/comments", { body: "Ready" });
+    await post("/issues/" + identifier + "/comments", {
+      body: "Hold for approval",
+      parentCommentId: root.id,
+    });
     const decision = await post("/decisions", {
       projectId,
       title: "Map type",
@@ -123,14 +127,15 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
     const briefing = await run(settings, "prepare-issue-work", issue);
     expect(briefing).toMatchObject({
       issue: { identifier, blocked: true },
-      discussion: { items: [{ body: "Ready" }] },
+      discussion: { items: [{ body: "Ready", replyCount: 1 }] },
+      replies: [{ root: root.id, page: { items: [{ body: "Hold for approval" }] } }],
       relations: { items: [{ kind: "blockedBy", title: "Obtain chart" }] },
       decisions: {
         items: [
           {
             identifier: decision.identifier,
             status: "proposed",
-            detail: { decision: "Use paper" },
+            decision: "Use paper",
           },
         ],
       },
@@ -182,21 +187,15 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
     expect(result.structuredContent).toEqual(detail);
     const call = async (name, args) =>
       (await client.callTool({ name: "example_" + name, arguments: args })).structuredContent;
-    const start = performance.now();
     const manual = await call("read-subspace-issue", issue);
     const linked = await call("find-subspace-decisions", issue);
     const choice = await call("read-subspace-decision", {
       decision: linked.decisions[0].identifier,
     });
-    const middle = performance.now();
     const prepared = await call("prepare-issue-work", issue);
-    console.info("Local MCP elapsed ms", {
-      manual: middle - start,
-      briefing: performance.now() - middle,
-    });
     expect(prepared).toEqual(briefing);
     expect(prepared.discussion.items[0].body).toBe(manual.comments[0].body);
-    expect(prepared.decisions.items[0].detail).toEqual(choice);
+    expect(prepared.decisions.items[0]).toEqual(choice);
     await checkWrites(run, settings, client);
   } finally {
     await client.close();
@@ -244,7 +243,7 @@ test("the installed pairing helper signs each page request separately", async ()
           items: [],
           nextCursor: url.searchParams.get("cursor") === "related +" ? null : "related +",
         });
-      if (url.pathname === "/api/v1/decisions" && url.searchParams.get("cursor") === "choice +")
+      if (url.pathname === "/api/v1/decisions" && url.searchParams.get("limit") === "5")
         return Response.json({
           items: [
             {
@@ -328,20 +327,21 @@ test("the installed pairing helper signs each page request separately", async ()
     expect(cursors).toEqual([null, "more + data"]);
     expect(tokens.size).toBe(4);
     const brief = await run("prepare-issue-work", { issue: "NAV-1" });
-    expect(brief.gaps).toContain("discussion has another page");
-    expect(brief.gaps).toContain("decisions unavailable");
-    expect(brief.decisions).toBeNull();
-    const more = await run("prepare-issue-work", {
-      issue: "NAV-1",
-      commentsAfter: brief.discussion.nextCursor,
-      relationsAfter: brief.relations.nextCursor,
-      decisionsAfter: "choice +",
+    expect(brief.gaps).toContainEqual({
+      path: "/api/v1/issues/NAV-1/comments?cursor=more%20%2B%20data",
+      reason: "more",
     });
-    expect(more.discussion.nextCursor).toBeNull();
-    expect(more.relations.nextCursor).toBeNull();
-    expect(more.decisions.items[0].detail).toBeNull();
-    expect(more.gaps).toContain("D-00001-NAV detail unavailable");
-    expect(cursors.at(-1)).toBe("more + data");
+    expect(brief.gaps).toContainEqual({
+      path: "/api/v1/issues/NAV-1/relations?cursor=related%20%2B",
+      reason: "more",
+    });
+    expect(brief.gaps).toContainEqual({
+      path: "/api/v1/decisions/D-00001-NAV",
+      reason: "SubspaceUnavailable",
+    });
+    expect(brief.decisions.items[0].identifier).toBe("D-00001-NAV");
+    expect(brief.sources).toContain("/api/v1/decisions?issue=NAV-1&limit=5");
+    expect(brief.sources).not.toContain("/api/v1/decisions/D-00001-NAV");
     expect((await run("find-subspace-decisions", {})).error).toMatchObject({
       _tag: "SubspaceRefused",
       status: 403,
