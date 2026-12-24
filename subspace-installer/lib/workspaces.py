@@ -12,7 +12,11 @@ import tempfile
 # that never answers ends as a problem of that piece. timeout(1), never with --foreground, stops the command's whole
 # process group, its hooks included, and kills it if it outlives the signal. While it is set, those commands' stderr,
 # which an officer's checkout controls, is discarded too. None outside a restore, which runs as it always has.
-RESTORE_STEP_SECONDS = 300
+RESTORE_STEP_SECONDS = 300  # The toolchains' (runtime.install_toolchains).
+# The workspace steps' own: each is local, and the slowest measured (a worktree add of a 280 MB checkout) took
+# 1.2 s, so a hanging officer costs about two minutes, well inside an updater's half hour even for several.
+RESTORE_WORKSPACE_SECONDS = 120
+TIMED_OUT = (124, 137)  # timeout(1)'s status after its signal, and after its kill.
 _step_limit = None
 
 
@@ -137,6 +141,8 @@ def trust_reference(member, dest):
                                                     "safe.directory"])],
         capture_output=True, text=True, check=False,
     )
+    if _step_limit and safe.returncode in TIMED_OUT:  # A restore's read that ran out of time: no second wait.
+        raise subprocess.CalledProcessError(safe.returncode, "git config --get-all")
     if str(dest) not in safe.stdout.splitlines():
         git(member, "config", "--global", "--add", "safe.directory", dest)
 
@@ -253,7 +259,7 @@ def prepare_workspaces(repos, people, homes, cache, cache_user, references, help
         source = repo["url"]
         mirror = None if repo["private"] else cache / f"{repo_id}.git"
         if offline is not None:
-            with step_limit(RESTORE_STEP_SECONDS):
+            with step_limit(RESTORE_WORKSPACE_SECONDS):
                 restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper,
                                   refresh_only, offline, out_of_time)
             continue
@@ -272,7 +278,7 @@ PROBLEMS = (ValueError, OSError, subprocess.CalledProcessError)
 
 def ran_out_of_time(error):
     """Whether a step stopped at its time limit: timeout(1)'s status after its signal (124) or after its kill (137)."""
-    return isinstance(error, subprocess.CalledProcessError) and error.returncode in (124, 137)
+    return isinstance(error, subprocess.CalledProcessError) and error.returncode in TIMED_OUT
 
 
 def restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper, refresh_only, missing,

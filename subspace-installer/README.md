@@ -4420,8 +4420,12 @@ The settings are whatever `--config` and `--secrets` pass, as in any upgrade.
   disk and matches its receipt, before it takes its lock, and again under the
   lock. A file that is missing, malformed, unprotected or for another
   installer version stops the run before any change, with a fixed message
-  that never quotes the file.
-- **Repositories.** Nothing reads a repository's URL. Mirrors and checkouts
+  that never quotes the file. A build that disappears while the installer
+  waits for its lock is refused by the check under the lock, which comes
+  after the Engineer's request list may already have been narrowed.
+- **Repositories.** None of the installer's own steps reads a repository's
+  URL, though a checkout's own hooks and filters, such as Git LFS, still run
+  and can use the network, within the time limit. Mirrors and checkouts
   are used as they are on disk. A missing reference or checkout is cloned
   only from a mirror on disk, never from its URL; one that cannot be is
   reported. An officer's or crew member's checkout that fails (a changed
@@ -4439,13 +4443,14 @@ The settings are whatever `--config` and `--secrets` pass, as in any upgrade.
 - **What it reports.** One fixed line for each part it skipped or left as
   it was, with the repository and the officer or crew member, and for each
   officer who cannot start without it. Nothing an officer controls, such as
-  a URL, a path from a checkout or Git's output, reaches the report.
+  a URL, a path from a checkout or Git's output, reaches that report. Output
+  from tools in later steps can still appear in the run's log.
 - **Known limits.** A restore still needs the network for a remote IRC
   server with Fleet Audit, whose channel modes it checks, and for whatever
   is not on disk: system packages that are not installed, release tools that
   are missing or at another version, Docker, the local IRC checkout and
-  image, and Impeccable. A Stargate build missing from disk stops the run
-  before any change. A toolchain that cannot be installed is a warning, and
+  image, and Impeccable. A Stargate build missing from disk when the run
+  starts stops it before any change. A toolchain that cannot be installed is a warning, and
   what is on disk stays.
 
 ## Stargate pin

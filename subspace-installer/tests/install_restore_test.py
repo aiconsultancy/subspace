@@ -270,8 +270,10 @@ class RestoreRun(unittest.TestCase):
                     unit.startswith("subspace-fleet-engine-") for unit in call):
                 # The engines queued first (EngineStart), then the strict call, then each engine's state.
                 engines = [unit for unit in call[3:] if unit.startswith("subspace-fleet-engine-")]
-                expected.extend(["systemctl", "show", "--property=InvocationID", "--value", "--", unit]
-                                for unit in engines)
+                if not any(call[1:3] == ["show", "--property=InvocationID"] for call in expected):
+                    # Once per run, before its first engine request.
+                    expected.extend(["systemctl", "show", "--property=InvocationID", "--value", "--", unit]
+                                    for unit in engines)
                 expected.append(["systemctl", "--no-block", call[1], "--", *engines])
                 expected.append([*call[:3], *(unit for unit in call[3:] if unit not in engines)])
                 expected.extend(["systemctl", "is-active", "--", unit] for unit in engines)
@@ -674,7 +676,7 @@ class EngineStart(unittest.TestCase):
         self.assertEqual(run["stderr"].count("the engine of alpha is not running"), 1, "warned once")
 
     def test_a_refused_engine_restart_names_the_engines_still_running_from_before(self):
-        run = self.restore({"TRACE_REFUSE": "1"})
+        run = self.restore({"TRACE_REFUSE": "all"})
         self.assertEqual(run["code"], 0, run["stderr"])
         self.assertEqual(run["stderr"].count("subspace-fleet: warning: the engine of alpha was not started again; it "
                                              "still runs from before the restore.\n"), 1)
@@ -682,9 +684,30 @@ class EngineStart(unittest.TestCase):
         self.assertEqual(len(shown), 2, "before the request, and after it only because it was refused")
 
     def test_a_refused_restart_with_a_dead_engine_names_it_as_not_running(self):
-        run = self.restore({"TRACE_REFUSE": "1", "TRACE_DEAD": DEAD})
+        run = self.restore({"TRACE_REFUSE": "all", "TRACE_DEAD": DEAD})
         self.assertEqual(run["code"], 0, run["stderr"])
         self.assertIn("the engine of alpha is not running", run["stderr"])
+        self.assertNotIn("not started again", run["stderr"])
+
+    def test_a_refusal_after_an_accepted_restart_names_nobody(self):
+        # The first request restarts alpha; the second, after commissioning, is refused. Alpha runs the first's
+        # invocation, which is new to this run: not "from before the restore".
+        run = self.restore({"TRACE_REFUSE": "2", "TRACE_PIN": "1"})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertNotIn("not started again", run["stderr"])
+        shown = [call for call in run["calls"] if call[1:3] == ["show", "--property=InvocationID"]]
+        self.assertEqual(len(shown), 2, "once before the run's first request, once after the refused one")
+
+    def test_an_accepted_restart_after_a_refusal_names_it_once_and_rightly(self):
+        # The first request is refused, so alpha still runs from before the restore and is named; the second
+        # restarts it, and nothing more is said.
+        run = self.restore({"TRACE_REFUSE": "1", "TRACE_PIN": "1"})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertEqual(run["stderr"].count("the engine of alpha was not started again"), 1)
+
+    def test_an_engine_with_no_invocation_before_is_never_called_old(self):
+        run = self.restore({"TRACE_REFUSE": "all", "TRACE_NO_INVOCATION": DEAD})
+        self.assertEqual(run["code"], 0, run["stderr"])
         self.assertNotIn("not started again", run["stderr"])
 
     def test_an_accepted_restart_names_nobody(self):
@@ -774,7 +797,7 @@ class RestoreTimeouts(unittest.TestCase):
         homes = {person["id"]: self.root / "agents" / person["id"] for person in people}
         missing = []
         with patch.object(workspaces.subprocess, "run", side_effect=self.runner(slow)), \
-                patch.object(workspaces, "RESTORE_STEP_SECONDS", 2):
+                patch.object(workspaces, "RESTORE_WORKSPACE_SECONDS", 2):
             started = time.monotonic()
             workspaces.prepare_workspaces({repo: {"url": f"https://example.com/{repo}.git", "private": False}
                                            for repo in REPOS}, people, homes, self.root / "repositories", "repos",
@@ -845,6 +868,29 @@ class RestoreTimeouts(unittest.TestCase):
             self.assertNotIn(b"officer-controlled-text", captured.read())
         self.assertEqual(missing, [])
         self.assertTrue(self.worktree("alpha", "alpha-1"))
+
+    def test_a_trust_read_that_times_out_is_a_timeout_and_not_waited_for_twice(self):
+        import workspaces
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 124 if "--get-all" in argv else 0, stdout="", stderr="")
+        with patch.object(workspaces.subprocess, "run", side_effect=run), workspaces.step_limit(5), \
+                self.assertRaises(subprocess.CalledProcessError) as caught:
+            workspaces.trust_reference("ss-rear", Path("/r"))
+        self.assertTrue(workspaces.ran_out_of_time(caught.exception))
+        self.assertEqual(len(calls), 1, "no --add after the timeout")
+        calls.clear()
+        with patch.object(workspaces.subprocess, "run", side_effect=lambda argv, **_: (
+                calls.append(argv), subprocess.CompletedProcess(argv, 1, stdout="", stderr=""))[1]), \
+                workspaces.step_limit(5):
+            workspaces.trust_reference("ss-rear", Path("/r"))  # No value yet: added, as before.
+        self.assertEqual(len(calls), 2)
+
+    def test_the_workspace_limit_is_its_own(self):
+        import workspaces
+        self.assertEqual((workspaces.RESTORE_WORKSPACE_SECONDS, workspaces.RESTORE_STEP_SECONDS), (120, 300))
 
     def test_a_problem_that_is_not_a_timeout_skips_nothing_else(self):
         import workspaces

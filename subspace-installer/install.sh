@@ -1112,8 +1112,10 @@ prepare_services() {
 # directory, a broken checkout) costs its start timeout once and fails no strict unit. By then a healthy engine is
 # active; any other (activating covers a failed one waiting to restart, as Restart=on-failure has it) is a warning
 # naming its officer, once per run. The rest stay strict. If systemd refuses the engines' request, an old engine
-# may still run, active: then each engine whose InvocationID did not change is named too.
+# may still run, active: then each engine whose InvocationID is still the one it had before the run's first engine
+# request is named too.
 warned_engines=()
+declare -A restore_engine_invocation=()
 restore_engines() {
     local activation=$1 unit
     local -a engines=()
@@ -1121,9 +1123,12 @@ restore_engines() {
     for unit in "${service_units[@]}"; do
         if [[ $unit == subspace-fleet-engine-*.service ]]; then engines+=("$unit"); else strict_units+=("$unit"); fi
     done
-    restore_engine_units=("${engines[@]}") restore_engine_invocations=()
+    restore_engine_units=("${engines[@]}")
     (( ${#engines[@]} )) || return 0
-    for unit in "${engines[@]}"; do restore_engine_invocations+=("$(engine_invocation "$unit")"); done
+    # Once per run: a later request compares with what ran before the restore, not with what an earlier one started.
+    for unit in "${engines[@]}"; do
+        [[ -v restore_engine_invocation[$unit] ]] || restore_engine_invocation[$unit]=$(engine_invocation "$unit")
+    done
     # A refused start leaves no engine running, which is-active reports; a refused restart may leave an old one.
     if ! systemctl --no-block "$activation" -- "${engines[@]}" && [[ $activation == restart ]]; then
         restore_engines_refused=true
@@ -1135,17 +1140,16 @@ engine_invocation() {
 }
 
 warn_down_engines() {
-    local unit state names index
+    local unit state names
     local -a down=() old=()
-    for index in "${!restore_engine_units[@]}"; do
-        unit=${restore_engine_units[index]}
+    for unit in "${restore_engine_units[@]}"; do
         contains "$unit" "${warned_engines[@]}" && continue
         state=$(systemctl is-active -- "$unit") || true
         case $state in
             active|reloading)
                 # A refused request: one still running from before the restore was not newly started.
-                "$restore_engines_refused" && [[ -n ${restore_engine_invocations[index]} &&
-                    $(engine_invocation "$unit") == "${restore_engine_invocations[index]}" ]] || continue
+                "$restore_engines_refused" && [[ -n ${restore_engine_invocation[$unit]:-} &&
+                    $(engine_invocation "$unit") == "${restore_engine_invocation[$unit]}" ]] || continue
                 old+=("${unit#subspace-fleet-engine-}") ;;
             *) down+=("${unit#subspace-fleet-engine-}") ;;
         esac
@@ -1171,7 +1175,7 @@ submit_services() {
     if (( ${#service_units[@]} )); then
         # A plain start leaves already-running units alone. Only a restart targets every invocation.
         if [[ $activation == restart ]]; then services_submitted=true; fi
-        local -a units=("${service_units[@]}") strict_units=() restore_engine_units=() restore_engine_invocations=()
+        local -a units=("${service_units[@]}") strict_units=() restore_engine_units=()
         local restore_engines_refused=false
         if [[ -n ${restore:-} ]]; then
             restore_engines "$activation"
