@@ -242,6 +242,24 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual((self.fleet.record("alpha")["state"], self.fleet.record("alpha")["step"]),
                          ("interrupted", "lint"))
 
+    def test_a_derived_ending_that_cannot_be_written_down_never_fails_the_readers_own_command(self):
+        """Writing a derived ending down is advisory: one published but not synced (NotSynced), or not written at all
+        (a full disk), leaves the reader's status to run as usual; reading the records still fails loudly."""
+        directory = self.fleet.root / "alpha"
+        job = "20261221T150000Z-89abcdef"
+        (directory / f"{job}.lock").touch(mode=0o640)
+        fleet_job.write_record(directory, {"version": 1, "job": job, "officer": "alpha", "label": "check:a",
+                                           "state": "started", "queuedAt": "2026-12-21T15:00:00Z",
+                                           "startedAt": "2026-12-21T15:00:01Z"})
+        config = fleet_job.settings(self.fleet.env("alpha"))
+        for failure in ("sync_directory", "share"):  # After the rename (NotSynced), and before it.
+            with self.subTest(failure), mock.patch.object(fleet_job, failure, side_effect=OSError(28, "No space")):
+                fleet_job.persist_derived(config)
+                self.assertEqual(fleet_job.status(config, 24)["ended"][0]["state"], "interrupted")
+        with mock.patch.object(fleet_job, "read_records", side_effect=OSError(13, "Permission denied")), \
+                self.assertRaises(OSError):
+            fleet_job.persist_derived(config)
+
     def test_a_reader_leaves_a_job_whose_supervisor_holds_its_lock(self):
         directory = self.fleet.root / "alpha"
         job = "20261221T150000Z-4567cdef"
@@ -476,7 +494,7 @@ class FleetJobTests(unittest.TestCase):
 
     def short_writes(self, fail_after=None):
         """os.write for the writer, taking at most half the bytes given, and failing once fail_after writes are
-        done (after 4659a4f6f)."""
+        done."""
         real, writes = os.write, []
 
         def write(fd, data):
@@ -498,8 +516,8 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((directory / f"{record['job']}.json").stat().st_mode), 0o640)
 
     def test_a_record_is_json_with_no_trailing_line_feed_and_every_reader_takes_it(self):
-        """No optional byte after the JSON: a write that fits the record is the whole write (Sol P1 at 4659a4f6f),
-        and read_records, settle, status and follow all parse it."""
+        """No optional byte after the JSON: a write that fits the record is the whole write, and read_records,
+        settle, status and follow all parse it."""
         directory = self.fleet.root / "alpha"
         record = {"job": "20261221T000000Z-0123abcd", "officer": "alpha", "label": "check:demo", "state": "finished",
                   "exitStatus": 0, "queuedAt": fleet_job.now(), "endedAt": fleet_job.now()}
@@ -518,7 +536,7 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text())["state"], "interrupted")
 
     def test_a_write_that_fills_the_last_bytes_of_a_size_limit_still_publishes_the_ending(self):
-        """The case Sol found at 4659a4f6f: the file-size limit fits the JSON exactly. With no line feed to write
+        """The file-size limit fits the JSON exactly. With no line feed to write
         after it, the record is published and a finished job reads finished."""
         directory = self.fleet.root / "alpha"
         record = {"job": "20261221T000000Z-0123abcd", "state": "finished", "exitStatus": 0}
@@ -614,7 +632,7 @@ class FleetJobTests(unittest.TestCase):
 
     @unittest.skipIf(os.geteuid() == 0, "root writes to a read-only directory")
     def test_a_step_the_ledger_cannot_take_leaves_the_job_running(self):
-        """Only the step is advisory (after 971bf7789): the ledger refuses a step's save (a read-only directory, as
+        """Only the step is advisory: the ledger refuses a step's save (a read-only directory, as
         a full disk would), the job runs on to its end, and the record keeps its last step. The same event is not
         tried again, but the next one is, though it names the same step."""
         def at(gate):
@@ -701,8 +719,11 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual((supervisor.record["step"], self.fleet.record("alpha")["step"]), ("check:b", "check:b"))
         self.assertNotIn("was not recorded", said.getvalue())
 
-    def test_a_stop_during_a_step_save_exits_even_when_recording_the_stop_fails(self):
+    def test_a_stop_during_a_step_save_waits_for_it_then_exits_even_when_recording_the_stop_fails(self):
+        """A real SIGTERM lands during a step's save: held until the save is done, so the step is published; then
+        the stop's ending fails to save, and the supervisor still exits as stopped."""
         supervisor = self.started()
+        self.deliver_stops(supervisor)
         events = self.base / "job.events"
         events.write_text("check:a\n")
         real, calls = fleet_job.write_record, []
@@ -710,7 +731,7 @@ class FleetJobTests(unittest.TestCase):
         def stopped_during_the_step(directory, record):
             calls.append(record["state"])
             if len(calls) == 1:  # The step's save: the stop signal lands in it.
-                supervisor.stop(signal.SIGTERM, None)
+                os.kill(os.getpid(), signal.SIGTERM)
             if len(calls) == 2:  # Recording the stop fails, once.
                 raise OSError(28, "No space left on device")
             real(directory, record)
@@ -720,20 +741,21 @@ class FleetJobTests(unittest.TestCase):
             supervisor.follow_step(events)
         self.assertEqual(exited.exception.code, 128 + signal.SIGTERM)
         self.assertEqual(calls, ["started", "interrupted"])
-        self.assertEqual(self.fleet.record("alpha")["state"], "started")  # Never finished; readers derive it.
+        record = self.fleet.record("alpha")  # The step, published before the stop; never finished, readers derive it.
+        self.assertEqual((record["state"], record["step"]), ("started", "check:a"))
         self.assertNotIn("was not recorded", said.getvalue())
 
     def stop_in_share(self, supervisor):
-        """The stop lands in the writer's share() of the save under way, and closing that save's temporary file
-        then fails once: an OSError that replaces the stop's SystemExit as the writer unwinds. The stop's own save,
-        made meanwhile, closes its file as usual."""
+        """A real SIGTERM lands in the writer's share() of the save under way, and closing that save's temporary
+        file then fails once. The stop waits until that save has failed, then records its ending."""
+        self.deliver_stops(supervisor)
         real_share, real_close, interrupted, failed = fleet_job.share, os.close, [], []
 
         def share(fd, directory):
             real_share(fd, directory)
-            if supervisor.stopping is None:
+            if supervisor.stopping is None and not interrupted:
                 interrupted.append(fd)
-                supervisor.stop(signal.SIGTERM, None)
+                os.kill(os.getpid(), signal.SIGTERM)
 
         def close(fd):
             real_close(fd)
@@ -743,10 +765,10 @@ class FleetJobTests(unittest.TestCase):
 
         return mock.patch.multiple(fleet_job, share=share), mock.patch.object(fleet_job.os, "close", close), failed
 
-    def test_a_stop_survives_an_error_the_real_writer_raises_while_it_unwinds(self):
-        """The stop lands inside the real writer during a step's save; the stop's own save records the ending;
-        then closing the step's temporary file fails, and that OSError replaces the stop's SystemExit. The
-        supervisor still exits as stopped."""
+    def test_a_stop_during_a_save_that_fails_replaces_its_error_and_records_the_ending(self):
+        """The stop lands inside the real writer during a step's save, which then fails: once it has, the stop
+        records the ending and its SystemExit replaces the save's OSError, so the step is never taken for
+        failing. run() then takes the same exit, writing nothing."""
         supervisor = self.started()
         events = self.base / "job.events"
         events.write_text("check:a\n")
@@ -755,8 +777,9 @@ class FleetJobTests(unittest.TestCase):
             supervisor.follow_step(events)
         self.assertEqual((exited.exception.code, len(failed)), (143, 1))
         self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
+        self.assertEqual(list((self.fleet.root / "alpha").glob(".*.tmp")), [])
         self.assertNotIn("was not recorded", said.getvalue())
-        with self.assertRaises(SystemExit) as exited:  # run()'s failure path takes the same exit, writing nothing.
+        with self.assertRaises(SystemExit) as exited:
             with mock.patch.object(supervisor, "supervise", side_effect=OSError(5, "Input/output error")):
                 supervisor.run()
         self.assertEqual((exited.exception.code, self.fleet.record("alpha")["state"]), (143, "interrupted"))
@@ -777,7 +800,7 @@ class FleetJobTests(unittest.TestCase):
     def test_a_stop_signal_while_an_ending_is_published_never_overwrites_or_cuts_it_short(self):
         """A real SIGTERM lands right after the ending's rename, before it is latched, or during its directory's
         sync: either way the stop waits until the ending is published, latched and synced, then the supervisor
-        exits as stopped, the ending as it was (Sol P1 at 5fea6bbbe)."""
+        exits as stopped, the ending as it was."""
         real_replace, real_sync = os.replace, fleet_job.sync_directory
         for place in ("replace", "sync"):
             with self.subTest(place):
@@ -802,22 +825,88 @@ class FleetJobTests(unittest.TestCase):
                 self.assertEqual((code, self.fleet.record("alpha")["state"]), (143, "finished"))
                 self.assertTrue(synced, "the ending's directory sync was cut short")
 
-    def test_a_stop_during_another_save_records_its_change(self):
-        """The stop lands in the directory's sync of the remoteSha save, after the rename: the job had not ended,
-        so the stop's ending keeps the remoteSha the ledger already has."""
+    def test_a_stop_during_another_save_records_its_change_just_after_the_write(self):
+        """A real SIGTERM lands in the remoteSha save, before its rename or during its directory's sync: the save
+        is done first, then the stop's ending, which keeps the remoteSha."""
+        for name in ("share", "sync_directory"):
+            with self.subTest(name):
+                supervisor, real, seen = self.started(), getattr(fleet_job, name), []
+                self.deliver_stops(supervisor)
+
+                def stop_in(*args, real=real, supervisor=supervisor, seen=seen, name=name):
+                    if supervisor.stopping is None:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    real(*args)
+                    seen.append(self.fleet.record("alpha").get("state") if name == "sync_directory" else None)
+
+                with mock.patch.object(fleet_job, name, stop_in), self.assertRaises(SystemExit) as exited:
+                    supervisor.save(remoteSha="a" * 40)
+                record = self.fleet.record("alpha")
+                self.assertEqual((exited.exception.code, record["state"], record.get("remoteSha")),
+                                 (143, "interrupted", "a" * 40))
+                self.assertNotIn("interrupted", seen[:1], "the stop ran inside the save")
+
+    def test_a_stop_pending_when_stops_are_held_leaves_no_mask_behind(self):
+        """A stop already pending runs its handler inside the first pthread_sigmask call that holding_stops()
+        makes. That call only reads the mask, so the stop's exit leaves no stop blocked."""
+        real, calls = signal.pthread_sigmask, []
+        self.addCleanup(real, signal.SIG_UNBLOCK, fleet_job.STOPS)
+
+        def sigmask(how, mask):
+            result = real(how, mask)
+            if not calls:
+                calls.append(how)
+                raise SystemExit(143)  # The pending stop's handler, run as the call returns.
+            return result
+
+        with mock.patch.object(fleet_job.signal, "pthread_sigmask", sigmask), self.assertRaises(SystemExit):
+            with fleet_job.holding_stops():
+                self.fail("the held block ran")
+        self.assertFalse(set(fleet_job.STOPS) & real(signal.SIG_BLOCK, []), "a stop was left blocked")
+
+    def test_the_first_stop_is_the_first_the_handler_sees_once_the_held_stops_are_let_in(self):
+        """TERM, TERM, INT and HUP all come while a save holds the stops: the kernel merges the two TERMs and the
+        handler sees them in signal order, so HUP, though sent last, is the first stop. Its status is the exit,
+        and one ending is written."""
         supervisor = self.started()
+        self.deliver_stops(supervisor)
+        real, endings = fleet_job.write_record, []
+
+        def held(directory, record):
+            endings.append(record["state"])
+            if len(endings) == 1:
+                for signum in (signal.SIGTERM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                    os.kill(os.getpid(), signum)
+            real(directory, record)
+
+        with mock.patch.object(fleet_job, "write_record", held), self.assertRaises(SystemExit) as exited:
+            supervisor.save(step="check:a")
+        self.assertEqual((exited.exception.code, supervisor.stopping), (128 + signal.SIGHUP, signal.SIGHUP))
+        self.assertEqual(endings, ["started", "interrupted"])
+        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
+
+    def test_a_caller_gets_the_published_status_when_a_late_stop_ends_its_supervisor(self):
+        """The ending is published and latched, then a stop comes: the supervisor exits 128+signal, and the
+        foreground caller (follow()) returns the job's published status, not that."""
+        supervisor = self.started()
+        self.deliver_stops(supervisor)
         real = fleet_job.sync_directory
 
-        def stop_in_sync(directory):
-            if supervisor.stopping is None:
-                supervisor.stop(signal.SIGTERM, None)
+        def late(directory):
             real(directory)
+            if supervisor.stopping is None:
+                os.kill(os.getpid(), signal.SIGTERM)  # Held: it lands once the ending is latched.
 
-        with mock.patch.object(fleet_job, "sync_directory", stop_in_sync), self.assertRaises(SystemExit) as exited:
-            supervisor.save(remoteSha="a" * 40)
-        record = self.fleet.record("alpha")
-        self.assertEqual((exited.exception.code, record["state"], record.get("remoteSha")),
-                         (143, "interrupted", "a" * 40))
+        with mock.patch.object(fleet_job, "sync_directory", late), \
+                mock.patch.object(supervisor, "supervise", lambda: supervisor.end("finished")), \
+                redirect_stderr(io.StringIO()):
+            code = self.exit_of(supervisor.run)
+        log = self.base / "job.log"
+        log.touch()
+        path = self.fleet.root / "alpha" / "20261221T000000Z-0123abcd.json"
+        with mock.patch.object(fleet_job.sys, "stdout", io.TextIOWrapper(io.BytesIO())):
+            followed = fleet_job.follow(mock.Mock(**{"poll.return_value": code}), path, log)
+        self.assertEqual((code, followed), (128 + signal.SIGTERM, 0))
 
     def test_a_published_ending_stands_though_its_log_line_fails(self):
         """The ending is renamed into place, then the log (the job's, which its output may have filled) refuses the
@@ -858,6 +947,7 @@ class FleetJobTests(unittest.TestCase):
                 self.assertRaises(SystemExit) as exited:
             supervisor.run()
         self.assertEqual((exited.exception.code, self.fleet.record("alpha")["state"]), (143, "interrupted"))
+        supervisor.redirect_rules.unlink.assert_called_once_with(missing_ok=True)  # Though terminate failed first.
         with mock.patch.object(supervisor, "supervise", return_value=0), self.assertRaises(OSError):
             supervisor.stopping, supervisor.child = None, None  # Without a stop, a failed cleanup is still an error.
             supervisor.run()
@@ -866,11 +956,13 @@ class FleetJobTests(unittest.TestCase):
         supervisor = self.started()
         real_share, real_write, nested, endings = fleet_job.share, fleet_job.write_record, [], []
 
+        self.deliver_stops(supervisor)
+
         def share(fd, directory):
             real_share(fd, directory)
-            if not nested:  # The stop's own save: a second signal lands in it.
+            if not nested:  # The stop's own save: a second signal lands in it, held until it is done.
                 nested.append(True)
-                supervisor.stop(signal.SIGINT, None)
+                os.kill(os.getpid(), signal.SIGINT)
 
         def write_record(directory, record):
             endings.append(record["state"])
@@ -880,18 +972,6 @@ class FleetJobTests(unittest.TestCase):
                 self.assertRaises(SystemExit) as exited:
             supervisor.stop(signal.SIGTERM, None)
         self.assertEqual((exited.exception.code, endings), (143, ["interrupted"]))
-        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
-
-    def test_a_stop_during_the_fallback_ending_exits_as_stopped(self):
-        """supervise() fails; run()'s fallback ending is under way, in the real writer, when the stop lands; the stop
-        records its ending; closing the fallback's temporary file then fails, replacing the stop's exit. run()
-        still exits 143."""
-        supervisor = self.started()
-        share_patch, close_patch, failed = self.stop_in_share(supervisor)
-        with mock.patch.object(supervisor, "supervise", side_effect=OSError(5, "Input/output error")), \
-                share_patch, close_patch, self.assertRaises(SystemExit) as exited:
-            supervisor.run()
-        self.assertEqual((exited.exception.code, len(failed)), (143, 1))
         self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
 
     def test_a_label_outside_the_pattern_is_refused(self):

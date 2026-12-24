@@ -163,6 +163,17 @@ def share(fd, directory):
         os.fchown(fd, -1, group)
 
 
+@contextlib.contextmanager
+def holding_stops():
+    """Hold the stops until the block is done (nesting-safe: it reads the mask first, and puts that back)."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 class NotSynced(OSError):
     """write_record renamed the record into place, but syncing its directory failed: readers see the new record,
     though it may not be on disk yet. An OSError, so every caller that handles one still does."""
@@ -261,12 +272,13 @@ def read_records(root, officer=None):
 
 
 def persist_derived(config):
-    """Write down the derived endings of the calling officer's own jobs, which only it may write."""
+    """Write down the caller's own derived endings, which only it may write: advisory, one that fails waits."""
     if config["officer"] is None:
         return
     for record, directory in read_records(config["root"], config["officer"]):
         if record.get("derived"):
-            settle(directory, record["job"])
+            with contextlib.suppress(OSError):
+                settle(directory, record["job"])
 
 
 def settle(directory, job):
@@ -324,12 +336,12 @@ class Supervisor:
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
-        """Take changes into the record, then write it, as on main: a stop that lands during the write records them
-        too, and a save that fails keeps them, the ending written next among them. A record that was renamed into
-        place but whose directory did not sync is published: noted, never raised, so no fallback overwrites it."""
+        """Take changes into the record, then write it holding stops (one that comes records them just after), keeping
+        them if it fails. A record renamed but not synced is published: noted, never raised, nor overwritten."""
         self.record.update(changes)
         try:
-            write_record(self.directory, self.record)
+            with holding_stops():
+                write_record(self.directory, self.record)
         except NotSynced as error:
             with contextlib.suppress(OSError):
                 self.say(str(error))
@@ -338,15 +350,11 @@ class Supervisor:
         print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
 
     def end(self, state, reason=None, code=None):
-        """Record how the job ended; returns its exit status. A stop that comes meanwhile waits until the ending is
-        published, synced and latched (self.ended), so it never overwrites the ending nor cuts its sync short."""
+        """Record how the job ended, holding stops until it is published, synced and latched; returns its status."""
         code = EXIT[state] if code is None else code
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
-        try:
+        with holding_stops():
             self.save(state=state, reason=reason, exitStatus=code, endedAt=now(), waitingOn=None)
             self.ended = code  # save() returns once the ending is published (NotSynced, it notes).
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         with contextlib.suppress(OSError):  # Published: a log that cannot take the line (full) changes nothing.
             self.say(f"{self.record['job']} {state}" + (f" ({reason})" if reason else ""))
         return code
@@ -565,8 +573,8 @@ class Supervisor:
 
     def stop(self, signum, _frame):
         """The stop signal's handler: whatever recording the ending does, even failing, the supervisor exits
-        (SystemExit), so a stop that lands in a step's save is never taken for that save failing. The first signal
-        wins: a second one during the stop is ignored. Once an ending is published, a stop writes nothing."""
+        (SystemExit), never inside a save. The first stop is the first it sees once let in (of those held, not always
+        the first sent); a second is ignored. Once an ending is published, a stop writes nothing."""
         if self.stopping:
             return
         self.stopping = signum
@@ -588,23 +596,17 @@ class Supervisor:
         except (JobError, OSError, ValueError):
             if self.stopping:  # An error that replaced the stop while it unwound: stop() recorded the ending.
                 sys.exit(128 + self.stopping)
-            if self.ended is not None:  # An error after the ending was published: it stands.
-                return self.ended
-            try:
-                return self.end("failed", "supervisor-error")
-            except OSError:
-                if self.stopping:  # A stop that landed in this ending, then an error that replaced it.
-                    sys.exit(128 + self.stopping)
-                raise
+            return self.ended if self.ended is not None else self.end("failed", "supervisor-error")
         finally:
-            try:
-                if self.child is not None:
-                    terminate(self.child)
-                if self.redirect_rules:
-                    self.redirect_rules.unlink(missing_ok=True)
-            except OSError:
-                if not self.stopping:  # After a stop, its exit status wins over a cleanup that fails.
-                    raise
+            failure = None  # Each step on its own: one that fails never keeps the next from running.
+            for step in (lambda: self.child is not None and terminate(self.child),
+                         lambda: self.redirect_rules and self.redirect_rules.unlink(missing_ok=True)):
+                try:
+                    step()
+                except OSError as error:
+                    failure = failure or error
+            if failure is not None and not self.stopping:  # After a stop, its exit status wins over a failed cleanup.
+                raise failure
 
     def supervise(self):
         job_lock = os.open(self.directory / f"{self.record['job']}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
@@ -706,9 +708,7 @@ class Supervisor:
             return
         try:
             self.save(step=step)
-        except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
-            if self.stopping:  # An error that replaced the stop while it unwound.
-                raise SystemExit(128 + self.stopping) from error
+        except OSError as error:  # The step's own save only: a stop held during it replaces the error (stop()).
             self.record["step"] = previous  # Not published: the record keeps its last step.
             with contextlib.suppress(OSError):
                 self.say(f"the step {step} was not recorded: {error}")
