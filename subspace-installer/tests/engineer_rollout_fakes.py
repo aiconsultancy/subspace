@@ -141,8 +141,12 @@ class FakeDeploy:
         number = len(self.rows) + 1
         # Until it ends, the run's verification is incomplete; only an ended run's is the §3 result.
         self.rows[f"check-{number}"] = {"id": number, "kind": "check", "key": None, "state": "queued", "reads": 0,
-                                        "verification": {"checks": []}, "requested": self.clock()}
+                                        "verification": {"checks": []}}
         return number, f"result-{number}"
+
+    def last_check(self, db):
+        """The highest check run admitted so far, or 0: a later check gets a higher one, as A's does."""
+        return max((row["id"] for row in self.rows.values() if row["kind"] == "check"), default=0)
 
     def hold(self, db, key=None, until=None, reason=""):
         self.held[key] = (until, reason)
