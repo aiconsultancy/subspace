@@ -34,7 +34,7 @@ from engineer_deployment_evidence import (PublicationState, brief, compare_paths
                                           merge_currentness, read_default, selection_currentness)
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError,
+from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError, HTTPFailure,
                             PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable, RetryableForgeError,
                             Unconfirmed, VisibilityLag, branch_ref, engineer_branch, require_commit)
 from engineer_git import ORIGINAL_OBJECTS
@@ -278,12 +278,47 @@ def observe_publication(forge, checkpoint, history, surveyed, now, save, prior_a
     return reconcile_publication(forge, reserved, history, surveyed, pull=pull, selected=selected)
 
 
+TEMPORARY, LAG, DEFINITE = "temporary", "lag", "definite"
+
+
+def read_failure(error):
+    """How a failed publication read spends the observation budget: TEMPORARY, an outage that waits uncounted; LAG, a
+    completed read that does not yet show the publication, or a failure that cannot be told apart from an outage,
+    counted; or DEFINITE, which keeps the window and is held when it expires."""
+    if isinstance(error, StoreNeedsReconciliation):
+        return DEFINITE
+    if isinstance(error, (RetryableStoreError, StoreUnavailable)) or (
+            isinstance(error, RetryableForgeError) and not isinstance(error, VisibilityLag)):
+        return TEMPORARY
+    if isinstance(error, HTTPFailure):
+        return TEMPORARY if error.code >= 500 else LAG if error.code == 404 else DEFINITE
+    if isinstance(error, (VisibilityLag, FetchError, OSError)):
+        return LAG
+    return DEFINITE
+
+
+def spend_observation(checkpoint, kind):
+    """The checkpoint after a failed read of that kind. A temporary failure clears the observation window, so an
+    outage waits without expiring it. A lag counts one visibility poll and clears the window while the count is
+    below DELIVERY_POLLS; at the limit the window stays, expires and is held. A definite failure keeps it."""
+    pending = checkpoint.pending
+    if pending is None or kind == DEFINITE:
+        return checkpoint
+    if kind == TEMPORARY:
+        return replace(checkpoint, pending=replace(pending, reconcile_started=None, reconcile_passes=0))
+    polls = min(DELIVERY_POLLS, pending.visibility_polls + 1)
+    window = {"reconcile_started": None, "reconcile_passes": 0} if polls < DELIVERY_POLLS else {}
+    return replace(checkpoint, pending=replace(pending, visibility_polls=polls, **window))
+
+
 def reconcile_publication(forge, checkpoint, history, surveyed, *, pull=None, selected=None):
-    """Read exact forge facts once, then establish currentness separately from CI and historical proof."""
+    """Read exact forge facts once, then establish currentness separately from CI and historical proof. A read that
+    fails spends the observation window by its kind (read_failure): until this change, every unreadable publication
+    was held once the window ran out; now an outage waits and a lag is counted."""
     observed = checkpoint
 
-    def unverified(action, retry_after=60):
-        return PublicationReview(PublicationState.RETRY, observed, pull, action, retry_after)
+    def unverified(action, retry_after=60, kind=DEFINITE):
+        return PublicationReview(PublicationState.RETRY, spend_observation(observed, kind), pull, action, retry_after)
 
     def remember(number):
         nonlocal observed
@@ -317,10 +352,10 @@ def reconcile_publication(forge, checkpoint, history, surveyed, *, pull=None, se
         branch = forge.default_branch()
         tip = forge.remote_head(branch)
         if not tip or (surveyed is not None and surveyed != tip):
-            return unverified(REFRESH_HEAD)
+            return unverified(REFRESH_HEAD, kind=LAG)
         with history(branch) as (objects, fetched):
             if fetched != tip:
-                return unverified("The fetched deployment default ref does not match the forge-confirmed tip")
+                return unverified("The fetched deployment default ref does not match the forge-confirmed tip", kind=LAG)
             if unchanged:
                 state, action = selection_currentness(objects, selected, tip)
                 if state is PublicationState.RECONCILED:
@@ -335,7 +370,8 @@ def reconcile_publication(forge, checkpoint, history, surveyed, *, pull=None, se
             observed = replace(observed, pending=replace(pending, reconcile_started=None, reconcile_passes=0))
         return PublicationReview(PublicationState.RETRY, observed, prerequisite=error)
     except (ForgeError, FetchError, RetryableStoreError, StoreNeedsReconciliation, StoreUnavailable, OSError) as error:
-        return unverified(f"Verify the deployment pull request: {error_text(error)}", getattr(error, "retry_after", 60))
+        return unverified(f"Verify the deployment pull request: {error_text(error)}", getattr(error, "retry_after", 60),
+                          read_failure(error))
 
 
 @dataclass(frozen=True)
@@ -371,13 +407,10 @@ def publication_access_failure(context: DeploymentContext, access: Outcome):
         return replace(access, external=stored)
     if not (checkpoint.pending or checkpoint.head):
         checkpoint = replace(checkpoint, head=context.selected_commit)
-    now = int(context.clock())
-    try:
-        checkpoint = begin_observation(checkpoint, now)
-    except ReconciliationUnavailable:
-        pass  # The outcome uses the exhausted reservation and emits the same HELD reason as other failed reads.
-    return PublicationReview(PublicationState.RETRY, checkpoint, action=action,
-                             retry_after=access.retry_after or 60).outcome(now)
+    # A waiting forge setup failure is temporary: it waits uncounted and does not keep an observation window open,
+    # so it cannot be held once the window would have run out (until this change, it was).
+    checkpoint = spend_observation(checkpoint, TEMPORARY)
+    return Outcome(StepState.WAITING, {"action": action}, checkpoint.wire(), retry_after=access.retry_after or 60)
 
 
 def move_for(plan, selected):
@@ -460,6 +493,10 @@ class DeployRepoStep:
             outcome = forge_outcome(error, "deployment")
             if isinstance(error, PublicationPrerequisite) and run.checkpoint.pending is not None:
                 run.suspend_reconciliation()
+            elif outcome.state is StepState.WAITING and run.checkpoint.pull is not None and run.checkpoint.pending:
+                # A temporary failure reading a known pull request waits uncounted, without keeping the observation
+                # window that the next run would otherwise find expired and hold.
+                run.record(spend_observation(run.checkpoint, TEMPORARY))
         except DeployRepoError as error:
             receipt = getattr(error, "receipt", None)
             # What else failed meanwhile, such as reclaiming the scratch area after the script's own failure: the
@@ -800,7 +837,12 @@ class Run:
         checkpoint = self.checkpoint
         pending = checkpoint.pending
         polls = min(DELIVERY_POLLS, pending.visibility_polls + 1)
-        self.record(replace(checkpoint, pending=replace(pending, visibility_polls=polls)))
+        if checkpoint.pull is not None:
+            # A completed read of a known pull request that lags: counted, and below the limit it does not keep the
+            # observation window open, as with reconcile_publication's lags (spend_observation).
+            self.record(spend_observation(checkpoint, LAG))
+        else:
+            self.record(replace(checkpoint, pending=replace(pending, visibility_polls=polls)))
         if pending.delivered and polls == DELIVERY_POLLS:
             name = f"pull request #{checkpoint.pull}" if checkpoint.pull is not None else f"branch {checkpoint.branch}"
             if checkpoint.pull is None and isinstance(error, (BranchMissing, BranchMoved)):
@@ -932,7 +974,10 @@ class Run:
             return self.observe_delivered_pull(publication, pull) if pull is not None else self.bind_pending(publication)
         require_commit(seen, checkpoint.head, "the remote Engineer branch")
         if pending.attempted and pending.observations < REDELIVERY_POLLS:
-            self.record(replace(checkpoint, pending=replace(pending, observations=pending.observations + 1)))
+            observed = replace(checkpoint, pending=replace(pending, observations=pending.observations + 1))
+            # A completed read of the old ref, counted in observations; for a known pull request it does not keep the
+            # observation window open (spend_observation), which would be held before the next read.
+            self.record(spend_observation(observed, TEMPORARY) if checkpoint.pull is not None else observed)
             return forge_outcome(Unconfirmed("The Engineer branch has not confirmed the attempted push"))
         if pending.redeliveries >= MAX_REDELIVERIES:
             return self.refuse_publication(PushRejected("Git did not confirm delivery after guarded retries; verify the Engineer branch"))

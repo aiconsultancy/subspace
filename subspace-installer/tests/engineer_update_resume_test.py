@@ -20,7 +20,7 @@ from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_source_cache import UPDATE_STORE, SourceCache, StoreUnavailable
 import engineer_update_deploy as deploy
-from engineer_update_deploy import Checkpoint
+from engineer_update_deploy import DELIVERY_POLLS, Checkpoint
 from engineer_forge import RECONCILIATION_SECONDS
 from engineer_update_fixture import TAG_PATTERN, git, tag
 from engineer_update_runner import NAMES, UpdateInputs, collect_snapshot, host_for
@@ -473,7 +473,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(result["plan"], plan)
         self.assertNotIn("pair-test", [name for name, _ in self.calls])
 
-    def test_a_persistently_unverified_publication_holds_without_takeover(self):
+    def test_a_persistently_unreadable_publication_waits_uncharged_then_continues(self):
         plan, old = self.published()
         target = self.fx.newer_release()
         self.fx.commit_files(self.deployment, {"README.md": "Fixture documentation\n"}, "fixture: new tip")
@@ -492,15 +492,24 @@ class ResumeTests(fixtures.ProductionDeployFixture):
                 self.assertEqual(self.run_production()["plan"], plan)
                 self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1)
             self.assertGreaterEqual(len(reads), 3)
-            failed = self.deploy(plan)
-            self.assertEqual(failed.due, HELD, "the durable reconciliation budget must hold unreadable publications")
-            self.assertRegex(str(failed.result), r"(?i)pull request|publication")
-            self.assertEqual({**failed.external, "pending": None}, old)
-            self.assert_held(plan, "ReconciliationUnavailable", "deployment pull request")
-            self.assertEqual(self.run_production()["plan"], plan)
+            # Until this change an unreadable publication was held once the hour ran out. An outage now waits
+            # uncharged, without keeping the observation window, even a day later.
+            for _ in range(2):
+                self.clock.now += 24 * 3600
+                self.assertEqual(self.run_production()["plan"], plan)
+            waiting = self.deploy(plan)
+            self.assertEqual((waiting.state, waiting.failures), (StepState.WAITING, 0))
+            self.assertNotEqual(waiting.due, HELD)
+            self.assertEqual({**waiting.external, "pending": None}, old)
             self.assert_queued(target)
+        self.clock.now += 24 * 3600
+        self.assertEqual(self.run_production()["plan"], plan)
+        recovered = self.deploy(plan)
+        self.assertEqual((recovered.state, recovered.failures, recovered.external["pull"]),
+                         (StepState.WAITING, 0, old["pull"]))
+        self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1)
 
-    def test_final_confirmation_exhausts_the_saved_budget_without_retesting_the_pair(self):
+    def test_final_confirmation_waits_through_an_outage_without_retesting_the_pair(self):
         plan, old = self.published()
         self.forge.run_ci(REPO, old["pull"])
         self.forge.merge(REPO, old["pull"], "squash")
@@ -527,10 +536,12 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.clock.now += 60
             self.assertEqual(self.run_production()["state"], "waiting")
             confirmation = store.step(plan, CONFIRM_DEPLOYMENT)
-            self.assertEqual(confirmation.external["pending"]["reconcile_passes"], 2)
-            self.clock.now = confirmation.external["pending"]["reconcile_started"] + RECONCILIATION_SECONDS
-            self.assertEqual(self.run_production()["state"], "blocked")
-        self.assert_held(plan, "ReconciliationUnavailable", "deployment pull request", CONFIRM_DEPLOYMENT)
+            # The outage is temporary: it does not keep the observation window, so it is never held for it.
+            self.assertEqual((confirmation.external["pending"]["reconcile_started"], confirmation.failures), (None, 0))
+            self.clock.now += RECONCILIATION_SECONDS + 24 * 3600
+            self.assertEqual(self.run_production()["state"], "waiting")
+        self.clock.now += 24 * 3600
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
         self.assertEqual(store.step(plan, "pair-test"), pair_receipt)
         self.assertEqual(sum(name == "pair-test" for name, _ in self.calls), 1)
 
@@ -566,8 +577,9 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.assertEqual(self.run_production()["state"], "waiting")
         confirmation = store.step(plan, CONFIRM_DEPLOYMENT)
         self.assertNotEqual(confirmation.input_digest, previous.input_digest)
-        self.assertEqual(confirmation.external["pending"]["reconcile_started"], self.clock.now)
-        self.assertEqual(confirmation.external["pending"]["reconcile_passes"], 1)
+        # A temporary failure leaves no observation window open.
+        self.assertEqual(confirmation.external["pending"]["reconcile_started"], None)
+        self.assertEqual(confirmation.external["pending"]["reconcile_passes"], 0)
         self.assertEqual(store.step(plan, "pair-test").result, {"receipt": "replacement"})
         self.clock.now = confirmation.due
         self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
@@ -851,7 +863,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.assertFalse(store.queued("fleet"))
             self.assertIs(store.get(result["plan"]).state, PlanState.BLOCKED)
 
-    def test_an_unreadable_ready_tip_holds_the_successor_but_does_not_withdraw_ready(self):
+    def test_an_unreadable_ready_tip_waits_for_the_successor_and_does_not_withdraw_ready(self):
         previous, _ = self.ready_then_reset_default()
         real_open = self.github.open
 
@@ -864,9 +876,12 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             attempt = self.run_production()
             self.assertEqual(attempt["state"], "waiting")
             self.clock.now += RECONCILIATION_SECONDS
-            self.assertEqual(self.run_production()["state"], "blocked")
-        self.assert_held(attempt["plan"], "ReconciliationUnavailable", "deployment pull request", CONFIRM_DEPLOYMENT)
-        self.assertEqual(fixtures.PlanStore(self.db).get(previous.id), previous)
+            self.assertEqual(self.run_production()["state"], "waiting")
+            self.assertEqual(fixtures.PlanStore(self.db).get(previous.id), previous)
+        # Once the tip reads again, the reset default branch is seen as it is: the earlier merge was withdrawn.
+        self.clock.now += 24 * 3600
+        self.assertEqual(self.run_production()["plan"], attempt["plan"])
+        self.assert_held(attempt["plan"], "PublicationWithdrawn", "no longer on the default branch", CONFIRM_DEPLOYMENT)
 
     def test_a_newer_fetched_default_ref_does_not_prove_withdrawal(self):
         plan, old = self.published()
@@ -889,9 +904,54 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         production.deployment_history = restored_during_fetch
         self.assertEqual(self.run_production(production)["state"], "waiting")
         self.assertIn("fetched deployment default ref does not match", self.deploy(plan).result["action"])
-        self.clock.now += RECONCILIATION_SECONDS
-        self.assertEqual(self.run_production(production)["state"], "blocked")
+        # A lag, counted: it waits until DELIVERY_POLLS reads have lagged, then the window it keeps expires and is held.
+        states = []
+        for _ in range(DELIVERY_POLLS):
+            self.clock.now += RECONCILIATION_SECONDS
+            states.append(self.run_production(production)["state"])
+        self.assertEqual(states, ["waiting"] * (DELIVERY_POLLS - 1) + ["blocked"])
+        self.assertEqual(self.deploy(plan).external["pending"]["visibility_polls"], DELIVERY_POLLS)
         self.assert_held(plan, "ReconciliationUnavailable", "fetched deployment default ref does not match")
+
+    def test_one_fetched_default_ref_mismatch_then_a_normal_read_continues(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        base = fixtures.PlanStore(self.db).get(plan).base["deployment"]["commit"]
+        git("update-ref", "refs/heads/main", base, cwd=self.deployment)
+        production = self.observed_production()
+        history = production.deployment_history
+
+        @contextmanager
+        def restored_during_fetch(repository, branch):
+            git("update-ref", "refs/heads/main", merged, cwd=self.deployment)
+            try:
+                with history(repository, branch) as witnessed:
+                    yield witnessed
+            finally:
+                git("update-ref", "refs/heads/main", base, cwd=self.deployment)
+
+        production.deployment_history = restored_during_fetch
+        self.assertEqual(self.run_production(production)["state"], "waiting")
+        git("update-ref", "refs/heads/main", merged, cwd=self.deployment)
+        self.clock.now += 24 * 3600
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+
+    def test_a_forge_access_failure_on_one_day_continues_the_next(self):
+        plan, old = self.published()
+        production = self.observed_production()
+        with patch.object(production, "_publication_inputs",
+                          return_value=Outcome(StepState.WAITING, {"error": "fixture: no token"}, retry_after=60)):
+            self.assertEqual(self.run_production(production)["state"], "waiting")
+        waiting = self.deploy(plan)
+        self.assertEqual((waiting.state, waiting.failures), (StepState.WAITING, 0))
+        self.clock.now += 24 * 3600
+        self.assertEqual(self.run_production()["state"], "waiting")
+        self.assertEqual((self.deploy(plan).failures, self.deploy(plan).external["pull"]), (0, old["pull"]))
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        self.clock.now += 24 * 3600
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
 
     def test_a_transient_update_store_copy_failure_is_retried_without_charging_failure(self):
         plan, old = self.published()
