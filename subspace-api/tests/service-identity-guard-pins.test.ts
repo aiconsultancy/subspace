@@ -1,11 +1,14 @@
 /**
- * SUB-174 to-do 85 (D-00129-SUB condition 2): the service-identity guards, pinned as the migrated database holds them.
- * A change to a guard function's body or definition, or to a guard trigger's timing, event, table, WHEN or function,
- * fails here, on PostgreSQL and on SQLite, as does a dropped guard or a PostgreSQL trigger that is not enabled. Update a
- * pin only together with the migration that changes it, reviewed as a guard change.
+ * SUB-174 to-dos 85 and 87 (D-00129-SUB condition 2): the service-identity guards, pinned as the migrated database
+ * holds them. Each engine's inventory is read from the guarded tables, service_agents and agent_credentials (every
+ * trigger on them), plus the named guards on users and their functions, and the effective agent_credentials_scopes
+ * CHECK. One comparator reports what differs by name: a changed guard function, trigger or CHECK, a dropped one, an
+ * overloaded or shadowing function, a PostgreSQL trigger that is not enabled, and any trigger on a guarded table that
+ * is not pinned. Update a pin only together with the migration that changes it, reviewed as a guard change.
  *
- * The PostgreSQL text is as pg_get_functiondef and pg_get_triggerdef print it on PostgreSQL 17, the version
- * compose.yaml pins; the SQLite text is sqlite_master.sql, the statement as its migration wrote it.
+ * The PostgreSQL text is as pg_get_functiondef, pg_get_triggerdef and pg_get_constraintdef print it on PostgreSQL
+ * 17, the version compose.yaml pins, read with search_path set to public so the session's own path cannot change it;
+ * the SQLite text is sqlite_master.sql, the statement as its migration wrote it.
  */
 import { describe, expect, test } from "bun:test";
 import { Database as SqliteFile } from "bun:sqlite";
@@ -175,132 +178,415 @@ const sqliteTriggers: Record<string, string> = {
   ),
 };
 
-/** What differs from the pins: an empty list when every guard is as pinned. */
-async function postgresDrift(client: pg.Client) {
-  const drift: string[] = [];
-  const { rows: functions } = await client.query<{ name: string; definition: string }>(
-    `SELECT p.proname AS name, pg_get_functiondef(p.oid) AS definition FROM pg_proc p
-       JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = ANY($1)`,
-    [Object.keys(postgresFunctions)],
-  );
-  const { rows: triggers } = await client.query<{
-    name: string;
-    definition: string;
-    enabled: string;
-  }>(
-    `SELECT tgname AS name, pg_get_triggerdef(oid) AS definition, tgenabled AS enabled FROM pg_trigger
-       WHERE NOT tgisinternal AND tgname = ANY($1)`,
-    [Object.keys(postgresTriggers)],
-  );
-  for (const [name, pinned] of Object.entries(postgresFunctions)) {
-    const found = functions.filter((row) => row.name === name);
-    if (found.length !== 1) drift.push(`function ${name}: ${found.length} definitions`);
-    else if (found[0]!.definition !== pinned) drift.push(`function ${name}: changed`);
+/** The effective scope CHECK: decisions alone, or one or two of api and irc; never decisions with another. */
+const postgresChecks: Record<string, string> = {
+  agent_credentials_scopes:
+    "CHECK ((((cardinality(scopes) >= 1) AND (cardinality(scopes) <= 2)) AND (scopes <@ ARRAY['api'::text, 'irc'::text, 'decisions'::text]) AND ((cardinality(scopes) = 1) OR (NOT ('decisions'::text = ANY (scopes))))))",
+};
+
+const sqliteChecks: Record<string, string> = {
+  agent_credentials_scopes: `CONSTRAINT "agent_credentials_scopes" CHECK(json_valid("scopes") and json_type("scopes") = 'array' and json_array_length("scopes") between 1 and 2 and json_type("scopes", '$[0]') = 'text' and json_extract("scopes", '$[0]') in ('api', 'irc', 'decisions') and (json_array_length("scopes") < 2 or (json_type("scopes", '$[1]') = 'text' and json_extract("scopes", '$[0]') <> 'decisions' and json_extract("scopes", '$[1]') in ('api', 'irc'))))`,
+};
+
+const guardedTables = ["service_agents", "agent_credentials"];
+
+type Found = { name: string; definition: string };
+
+/** The one comparator: each pin found exactly once and unchanged, and nothing found that is not pinned. */
+function compare(kind: string, pinned: Record<string, string>, found: Found[]) {
+  const drift = found
+    .filter((row) => !Object.hasOwn(pinned, row.name))
+    .map((row) => `${kind} ${row.name}: not pinned`);
+  for (const [name, definition] of Object.entries(pinned)) {
+    const matches = found.filter((row) => row.name === name);
+    if (matches.length === 0) drift.push(`${kind} ${name}: missing`);
+    else if (matches.length > 1) drift.push(`${kind} ${name}: ${matches.length} definitions`);
+    else if (matches[0]?.definition !== definition) drift.push(`${kind} ${name}: changed`);
   }
-  for (const [name, pinned] of Object.entries(postgresTriggers)) {
-    const found = triggers.filter((row) => row.name === name);
-    if (found.length !== 1) drift.push(`trigger ${name}: ${found.length} definitions`);
-    else {
-      if (found[0]!.definition !== pinned) drift.push(`trigger ${name}: changed`);
-      if (found[0]!.enabled !== "O") drift.push(`trigger ${name}: tgenabled ${found[0]!.enabled}`);
-    }
-  }
-  return drift;
+  return drift.toSorted();
 }
 
-function sqliteDrift(file: SqliteFile) {
-  const rows = file
-    .query(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'service\\_%' ESCAPE '\\'",
-    )
-    .all() as { name: string; sql: string }[];
-  const drift = rows
-    .filter((row) => !(row.name in sqliteTriggers))
-    .map((row) => `trigger ${row.name}: not pinned`);
-  for (const [name, pinned] of Object.entries(sqliteTriggers)) {
-    const found = rows.find((row) => row.name === name);
-    if (!found) drift.push(`trigger ${name}: missing`);
-    else if (found.sql !== pinned) drift.push(`trigger ${name}: changed`);
+/** What differs from the pins on PostgreSQL: an empty list when every guard is as pinned. */
+async function postgresDrift(client: pg.Client) {
+  await client.query("BEGIN READ ONLY");
+  try {
+    await client.query("SET LOCAL search_path = public");
+    // Every function named like a guard, in any user schema: an overload or a shadowing copy shows as a second one.
+    const functions = await client.query<Found>(
+      `SELECT p.proname AS name, pg_get_functiondef(p.oid) AS definition
+         FROM pg_catalog.pg_proc p
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proname = ANY($1) AND n.nspname NOT IN ('pg_catalog', 'information_schema')`,
+      [Object.keys(postgresFunctions)],
+    );
+    // Every trigger on a guarded table, and the pinned guards on users.
+    const triggers = await client.query<Found & { enabled: string }>(
+      `SELECT t.tgname AS name, pg_get_triggerdef(t.oid) AS definition, t.tgenabled AS enabled
+         FROM pg_catalog.pg_trigger t
+         JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE NOT t.tgisinternal AND n.nspname = 'public'
+          AND (c.relname = ANY($1) OR (c.relname = 'users' AND t.tgname = ANY($2)))`,
+      [guardedTables, Object.keys(postgresTriggers)],
+    );
+    const checks = await client.query<Found & { validated: boolean }>(
+      `SELECT k.conname AS name, pg_get_constraintdef(k.oid) AS definition, k.convalidated AS validated
+         FROM pg_catalog.pg_constraint k
+        WHERE k.conrelid = 'public.agent_credentials'::regclass AND k.contype = 'c' AND k.conname = ANY($1)`,
+      [Object.keys(postgresChecks)],
+    );
+    return [
+      ...compare("function", postgresFunctions, functions.rows),
+      ...compare("trigger", postgresTriggers, triggers.rows),
+      ...triggers.rows
+        .filter((row) => row.enabled !== "O")
+        .map((row) => `trigger ${row.name}: tgenabled ${row.enabled}`),
+      ...compare("check", postgresChecks, checks.rows),
+      ...checks.rows
+        .filter((row) => !row.validated)
+        .map((row) => `check ${row.name}: not validated`),
+    ].toSorted();
+  } finally {
+    await client.query("ROLLBACK");
   }
-  return drift;
 }
+
+/** Each named CHECK clause in a CREATE TABLE statement, up to its balancing parenthesis. */
+function sqliteCheckClauses(statement: string): Found[] {
+  const found: Found[] = [];
+  for (const match of statement.matchAll(/CONSTRAINT "([a-z_]+)" CHECK\(/g)) {
+    let depth = 0;
+    let end = match.index + match[0].length - 1;
+    for (; end < statement.length; end += 1) {
+      if (statement[end] === "(") depth += 1;
+      else if (statement[end] === ")" && --depth === 0) break;
+    }
+    found.push({ name: match[1] ?? "", definition: statement.slice(match.index, end + 1) });
+  }
+  return found;
+}
+
+/** What differs from the pins on SQLite: an empty list when every guard is as pinned. */
+function sqliteDrift(file: SqliteFile) {
+  const triggers = file
+    .query(
+      `SELECT name, sql AS definition FROM sqlite_master
+        WHERE type = 'trigger'
+          AND (tbl_name IN ('service_agents', 'agent_credentials') OR name LIKE 'service!_%' ESCAPE '!')`,
+    )
+    .all() as Found[];
+  const table = file
+    .query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_credentials'")
+    .all() as { sql: string }[];
+  const checks = table
+    .flatMap((row) => sqliteCheckClauses(row.sql))
+    .filter((check) => Object.hasOwn(sqliteChecks, check.name));
+  return [
+    ...compare("trigger", sqliteTriggers, triggers),
+    ...compare("check", sqliteChecks, checks),
+  ].toSorted();
+}
+
+async function withPostgres(prefix: string, use: (client: pg.Client) => Promise<void>) {
+  const database = await isolatedDatabase(prefix);
+  try {
+    await use(database.client);
+  } finally {
+    await database.drop();
+  }
+}
+
+async function withSqliteFile(use: (file: SqliteFile) => void | Promise<void>, readonly = false) {
+  const fixture = await isolatedSqliteDatabase();
+  try {
+    const file = new SqliteFile(fixture.path, { readonly });
+    try {
+      await use(file);
+    } finally {
+      file.close();
+    }
+  } finally {
+    await fixture.drop();
+  }
+}
+
+/** Each scope list, and whether the effective CHECK accepts it. */
+const scopeCases: [string[], boolean][] = [
+  [["decisions"], true],
+  [["api"], true],
+  [["irc"], true],
+  [["api", "irc"], true],
+  [["irc", "api"], true],
+  [["decisions", "api"], false],
+  [["api", "decisions"], false],
+  [["decisions", "irc"], false],
+  [["irc", "decisions"], false],
+  [["decisions", "decisions"], false],
+];
 
 describe.skipIf(!testDatabase)("service-identity guard pins on PostgreSQL", () => {
-  test("the migrated guards are as pinned", async () => {
-    const database = await isolatedDatabase("guard_pins");
-    try {
-      expect(await postgresDrift(database.client)).toEqual([]);
-    } finally {
-      await database.drop();
-    }
+  test("the migrated guards are as pinned, whatever the session's search_path", async () => {
+    await withPostgres("guard_pins", async (client) => {
+      expect(await postgresDrift(client)).toEqual([]);
+      await client.query("SET search_path = pg_catalog");
+      expect(await postgresDrift(client)).toEqual([]);
+    });
   }, 120000);
 
-  test("a changed body, a changed WHEN, a disabled trigger and a dropped one each fail the pin", async () => {
-    const database = await isolatedDatabase("guard_pins_drift");
-    try {
-      const { client } = database;
-      const changed = postgresFunctions.subspace_service_credential_guard!.replace(
-        "ARRAY['decisions']",
-        "ARRAY['decisions', 'issues']",
-      );
-      expect(changed).not.toBe(postgresFunctions.subspace_service_credential_guard);
-      await client.query(changed);
-      const narrowed = postgresTriggers.subspace_service_credential_update!.replace(
-        " OR (new.organisation_id IS DISTINCT FROM old.organisation_id)",
-        "",
-      );
-      expect(narrowed).not.toBe(postgresTriggers.subspace_service_credential_update);
+  test("a changed body or WHEN, a disabled or dropped trigger and an unexpected one each fail by name", async () => {
+    await withPostgres("guard_pins_drift", async (client) => {
+      await client.query(`
+        CREATE OR REPLACE FUNCTION public.subspace_service_credential_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RETURN NEW;
+        END;
+        $$`);
       await client.query("DROP TRIGGER subspace_service_credential_update ON agent_credentials");
-      await client.query(narrowed);
+      await client.query(`
+        CREATE TRIGGER subspace_service_credential_update BEFORE UPDATE OF scopes ON agent_credentials
+          FOR EACH ROW EXECUTE FUNCTION subspace_service_credential_guard()`);
       await client.query(
         "ALTER TABLE agent_credentials DISABLE TRIGGER subspace_service_credential_insert",
       );
       await client.query("DROP TRIGGER subspace_restore_service ON agent_credentials");
+      await client.query(`
+        CREATE FUNCTION public.fixture_noop() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RETURN NEW;
+        END;
+        $$`);
+      await client.query(`
+        CREATE TRIGGER fixture_agents_extra BEFORE UPDATE ON service_agents
+          FOR EACH ROW EXECUTE FUNCTION fixture_noop()`);
+      await client.query(`
+        CREATE TRIGGER fixture_credentials_extra BEFORE DELETE ON agent_credentials
+          FOR EACH ROW EXECUTE FUNCTION fixture_noop()`);
       expect(await postgresDrift(client)).toEqual([
         "function subspace_service_credential_guard: changed",
-        "trigger subspace_restore_service: 0 definitions",
+        "trigger fixture_agents_extra: not pinned",
+        "trigger fixture_credentials_extra: not pinned",
+        "trigger subspace_restore_service: missing",
         "trigger subspace_service_credential_insert: tgenabled D",
         "trigger subspace_service_credential_update: changed",
       ]);
-    } finally {
-      await database.drop();
-    }
+    });
+  }, 120000);
+
+  test("a dropped guard function, an overload and a shadowing copy each fail by name", async () => {
+    await withPostgres("guard_pins_functions", async (client) => {
+      await client.query("DROP TRIGGER subspace_restore_service ON agent_credentials");
+      await client.query("DROP FUNCTION public.subspace_restore_service()");
+      await client.query(
+        "CREATE FUNCTION public.subspace_service_agent_guard(example integer) RETURNS integer LANGUAGE sql AS 'SELECT example'",
+      );
+      await client.query("CREATE SCHEMA fixture_shadow");
+      await client.query(`
+        CREATE FUNCTION fixture_shadow.subspace_service_credential_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RETURN NEW;
+        END;
+        $$`);
+      expect(await postgresDrift(client)).toEqual([
+        "function subspace_restore_service: missing",
+        "function subspace_service_agent_guard: 2 definitions",
+        "function subspace_service_credential_guard: 2 definitions",
+        "trigger subspace_restore_service: missing",
+      ]);
+    });
+  }, 120000);
+
+  test("a dropped scope CHECK and a changed one each fail by name", async () => {
+    await withPostgres("guard_pins_check", async (client) => {
+      await client.query("ALTER TABLE agent_credentials DROP CONSTRAINT agent_credentials_scopes");
+      expect(await postgresDrift(client)).toEqual(["check agent_credentials_scopes: missing"]);
+      await client.query(`
+        ALTER TABLE agent_credentials ADD CONSTRAINT agent_credentials_scopes
+          CHECK (cardinality(scopes) BETWEEN 1 AND 2 AND scopes <@ ARRAY['api', 'irc', 'decisions']::text[])`);
+      expect(await postgresDrift(client)).toEqual(["check agent_credentials_scopes: changed"]);
+    });
+  }, 120000);
+
+  test("the scope CHECK alone accepts decisions alone and api or irc, and refuses decisions with either", async () => {
+    await withPostgres("guard_pins_scopes", async (client) => {
+      // Only the CHECK decides here: the guard triggers, which also tie decisions to service identities, are off.
+      await client.query("ALTER TABLE agent_credentials DISABLE TRIGGER USER");
+      const organisation = await client.query<{ id: string }>(
+        "INSERT INTO organisations (provider, external_id) VALUES ('dev', 'guard-pins') RETURNING id",
+      );
+      const user = await client.query<{ id: string }>(
+        `INSERT INTO users (organisation_id, subject, display_name, role)
+         VALUES ($1, 'owner@example.com', 'Owner', 'admin') RETURNING id`,
+        [organisation.rows[0]?.id],
+      );
+      const ids = [organisation.rows[0]?.id, user.rows[0]?.id];
+      expect(ids.every((id) => typeof id === "string")).toBe(true);
+      const outcome = async (statement: string, values: unknown[]) => {
+        await client.query("SAVEPOINT attempt");
+        try {
+          await client.query(statement, values);
+          return "accepted";
+        } catch (error) {
+          return (error as { constraint?: string }).constraint ?? String(error);
+        } finally {
+          await client.query("ROLLBACK TO SAVEPOINT attempt");
+        }
+      };
+      await client.query("BEGIN");
+      try {
+        for (const [index, [scopes, accepted]] of scopeCases.entries()) {
+          const expected = accepted ? "accepted" : "agent_credentials_scopes";
+          const inserted = await outcome(
+            `INSERT INTO agent_credentials (organisation_id, user_id, fingerprint, algorithm, certificate, public_key, scopes)
+             VALUES ($1, $2, $3, 'EdDSA', 'certificate', 'key', $4)`,
+            [...ids, index.toString(16).padStart(64, "a"), scopes],
+          );
+          expect([scopes, inserted]).toEqual([scopes, expected]);
+          const fingerprint = index.toString(16).padStart(64, "b");
+          await client.query(
+            `INSERT INTO agent_credentials (organisation_id, user_id, fingerprint, algorithm, certificate, public_key, scopes)
+             VALUES ($1, $2, $3, 'EdDSA', 'certificate', 'key', '{api}')`,
+            [...ids, fingerprint],
+          );
+          const updated = await outcome(
+            "UPDATE agent_credentials SET scopes = $1 WHERE fingerprint = $2",
+            [scopes, fingerprint],
+          );
+          expect([scopes, updated]).toEqual([scopes, expected]);
+        }
+      } finally {
+        await client.query("ROLLBACK");
+      }
+    });
   }, 120000);
 });
 
 describe("service-identity guard pins on SQLite", () => {
   test("the migrated guards are as pinned", async () => {
-    const fixture = await isolatedSqliteDatabase();
-    const file = new SqliteFile(fixture.path, { readonly: true });
-    try {
+    await withSqliteFile((file) => {
       expect(sqliteDrift(file)).toEqual([]);
-    } finally {
-      file.close();
-      await fixture.drop();
-    }
+    }, true);
   }, 60000);
 
-  test("a changed WHEN, a dropped trigger and an added one each fail the pin", async () => {
-    const fixture = await isolatedSqliteDatabase();
-    const file = new SqliteFile(fixture.path);
-    try {
-      const changed = sqliteTriggers.service_credential_insert!.replace(
-        "= 'decisions'",
-        "IN ('decisions', 'issues')",
-      );
-      expect(changed).not.toBe(sqliteTriggers.service_credential_insert);
+  test("a changed WHEN, a dropped trigger and unexpected ones each fail by name", async () => {
+    await withSqliteFile((file) => {
       file.run("DROP TRIGGER service_credential_insert");
-      file.run(changed);
+      file.run(`
+        CREATE TRIGGER service_credential_insert BEFORE INSERT ON agent_credentials
+        FOR EACH ROW WHEN json_extract(NEW.scopes, '$[0]') = 'decisions'
+        BEGIN
+          SELECT RAISE(ABORT, 'changed');
+        END`);
       file.run("DROP TRIGGER service_restore_insert_only");
       file.run("CREATE TRIGGER service_extra BEFORE DELETE ON users BEGIN SELECT 1; END");
+      file.run(
+        "CREATE TRIGGER fixture_agents_extra BEFORE DELETE ON service_agents BEGIN SELECT 1; END",
+      );
+      file.run(
+        "CREATE TRIGGER fixture_credentials_extra BEFORE DELETE ON agent_credentials BEGIN SELECT 1; END",
+      );
       expect(sqliteDrift(file)).toEqual([
-        "trigger service_extra: not pinned",
+        "trigger fixture_agents_extra: not pinned",
+        "trigger fixture_credentials_extra: not pinned",
         "trigger service_credential_insert: changed",
+        "trigger service_extra: not pinned",
         "trigger service_restore_insert_only: missing",
       ]);
-    } finally {
-      file.close();
-      await fixture.drop();
-    }
+    });
+  }, 60000);
+
+  test("a dropped scope CHECK and a changed one each fail by name", async () => {
+    await withSqliteFile((file) => {
+      // SQLite cannot drop or alter a CHECK in place: rebuild the table, as a migration would, from its own statement.
+      // Dropping the table drops its triggers too, so only the CHECK lines are compared here.
+      const rebuild = (from: string, to: string) => {
+        const [table] = file
+          .query(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_credentials'",
+          )
+          .all() as { sql: string }[];
+        const statement = table?.sql.replace(
+          'CREATE TABLE "agent_credentials"',
+          'CREATE TABLE "agent_credentials_new"',
+        );
+        expect(statement?.includes(from)).toBe(true);
+        file.run("PRAGMA foreign_keys = OFF");
+        file.run("PRAGMA legacy_alter_table = ON"); // the rename leaves other tables' triggers unparsed
+        file.run(statement?.replace(from, to) ?? "");
+        file.run("INSERT INTO agent_credentials_new SELECT * FROM agent_credentials");
+        file.run("DROP TABLE agent_credentials");
+        file.run("ALTER TABLE agent_credentials_new RENAME TO agent_credentials");
+      };
+      const checkDrift = () => sqliteDrift(file).filter((line) => line.startsWith("check "));
+      rebuild(
+        `CONSTRAINT "agent_credentials_scopes" CHECK(`,
+        `CONSTRAINT "agent_credentials_scope_list" CHECK(`,
+      );
+      expect(checkDrift()).toEqual(["check agent_credentials_scopes: missing"]);
+      rebuild(
+        `CONSTRAINT "agent_credentials_scope_list" CHECK(`,
+        `CONSTRAINT "agent_credentials_scopes" CHECK(`,
+      );
+      expect(checkDrift()).toEqual([]);
+      rebuild(`json_extract("scopes", '$[0]') <> 'decisions' and `, "");
+      expect(checkDrift()).toEqual(["check agent_credentials_scopes: changed"]);
+    });
+  }, 60000);
+
+  test("the scope CHECK alone accepts decisions alone and api or irc, and refuses decisions with either", async () => {
+    await withSqliteFile((file) => {
+      // Only the CHECK decides here: the guard triggers, which also tie decisions to service identities, are dropped.
+      for (const { name } of file
+        .query(
+          "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'agent_credentials'",
+        )
+        .all() as { name: string }[]) {
+        file.run(`DROP TRIGGER "${name}"`);
+      }
+      const organisation = file
+        .query(
+          "INSERT INTO organisations (provider, external_id) VALUES ('dev', 'guard-pins') RETURNING id",
+        )
+        .get() as { id: string } | null;
+      const user = file
+        .query(
+          `INSERT INTO users (organisation_id, subject, display_name, role)
+           VALUES (?, 'owner@example.com', 'Owner', 'admin') RETURNING id`,
+        )
+        .get(organisation?.id ?? null) as { id: string } | null;
+      expect([typeof organisation?.id, typeof user?.id]).toEqual(["string", "string"]);
+      const outcome = (statement: string, values: (string | null)[]) => {
+        file.run("SAVEPOINT attempt");
+        try {
+          file.run(statement, values);
+          return "accepted";
+        } catch (error) {
+          const found = /CHECK constraint failed: (\w+)/.exec(String(error));
+          return found?.[1] ?? String(error);
+        } finally {
+          file.run("ROLLBACK TO attempt");
+          file.run("RELEASE attempt");
+        }
+      };
+      const ids = [organisation?.id ?? null, user?.id ?? null];
+      for (const [index, [scopes, accepted]] of scopeCases.entries()) {
+        const expected = accepted ? "accepted" : "agent_credentials_scopes";
+        const inserted = outcome(
+          `INSERT INTO agent_credentials (organisation_id, user_id, fingerprint, algorithm, certificate, public_key, scopes)
+           VALUES (?, ?, ?, 'EdDSA', 'certificate', 'key', ?)`,
+          [...ids, index.toString(16).padStart(64, "a"), JSON.stringify(scopes)],
+        );
+        expect([scopes, inserted]).toEqual([scopes, expected]);
+        file.run(
+          `INSERT INTO agent_credentials (organisation_id, user_id, fingerprint, algorithm, certificate, public_key, scopes)
+           VALUES (?, ?, ?, 'EdDSA', 'certificate', 'key', '["api"]')`,
+          [...ids, index.toString(16).padStart(64, "b")],
+        );
+        const updated = outcome("UPDATE agent_credentials SET scopes = ? WHERE fingerprint = ?", [
+          JSON.stringify(scopes),
+          index.toString(16).padStart(64, "b"),
+        ]);
+        expect([scopes, updated]).toEqual([scopes, expected]);
+      }
+    });
   }, 60000);
 });
