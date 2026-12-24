@@ -39,7 +39,9 @@ class StoreFixture(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.base = Path(directory.name).resolve()
+        # A child of the temporary directory: the store refuses a parent right under a world-writable /tmp.
+        self.base = Path(directory.name).resolve() / "fixture"
+        self.base.mkdir(mode=0o700)
         self.addCleanup(self.writable, self.base)
         os.chmod(self.base, 0o700)
         self.store = self.base / "store"
@@ -487,7 +489,7 @@ class Unreadable(StoreFixture):
 
         def same_bytes_new_file():
             data = (self.point / "02").read_bytes()
-            (self.point / "02").unlink()
+            (self.point / "02").rename(self.base / "old-item")  # Kept, so its inode is not used again.
             (self.point / "02").write_bytes(data)
             os.chmod(self.point / "02", 0o600)
         cases = {
