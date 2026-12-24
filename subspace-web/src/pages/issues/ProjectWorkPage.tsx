@@ -36,11 +36,9 @@ export function ProjectWorkPage({
   const search = useUrlIssueSearch(filters.q, changeFilters);
 
   const page = useProjectIssues(
-    { project: projectKey, view },
-    filters,
+    { project: projectKey, view, layout, ...filters },
     controls,
     trackersOnly,
-    layout,
   );
 
   const { project, selection } = page;

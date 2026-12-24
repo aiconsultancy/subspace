@@ -1,12 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import { Fragment } from "react";
 
+type SearchValue = string | number | boolean | readonly string[] | undefined;
+
 export interface Crumb {
   readonly label: string;
   /** The path the crumb links to, such as "/projects/PLAT"; the last crumb never links. */
   readonly to?: string;
   /** Query parameters for the link. */
-  readonly search?: Readonly<Record<string, string>>;
+  readonly search?: Readonly<Record<string, SearchValue>>;
 }
 
 export interface BreadcrumbsProps {
