@@ -158,6 +158,9 @@ choose **Archived projects**, then select its name. See
 [project settings](docs/changes/project-settings/README.md) for permissions
 and how to handle concurrent edits.
 
+Link up to 50 [GitHub repositories](docs/changes/repository-choices/README.md)
+to a project. If the lists fail to load, choose **Retry** to keep your draft.
+
 Use **Issue cycles** to set the start day, length, number of upcoming cycles
 and how to handle unfinished issues. See [cycle settings](docs/changes/cycle-settings/README.md).
 
