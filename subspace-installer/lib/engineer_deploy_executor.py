@@ -708,7 +708,10 @@ class Driver:
         if deploy["state"] != S.RECOVERING.value:
             raise Unknown("restore-state")
         entry, writes = frozen(deploy["phase_inputs"])
-        generation = self.generation(entry) if entry is not None else None
+        try:
+            generation = self.generation(entry) if entry is not None else None
+        except CorruptStep:
+            generation = None  # A corrupt quiesce step is LOST, but only once the record is shown unchanged.
         capture = (observe(self.ports.capture, entry) if writes is not None and generation is not None else None)
         if not unchanged(self.read(), deploy):
             raise Unknown("record-changed")  # Never a lost point: the record moved while the port answered.

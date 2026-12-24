@@ -451,7 +451,7 @@ class RecoveryCapture(RestoreFixture):
 
     def test_a_record_that_changes_while_the_port_answers_is_unknown_never_lost(self):
         for name, change in self.CHANGES:
-            for live in ("good", "mismatched", "missing"):
+            for live in ("good", "mismatched", "missing", "corrupt quiesce step", "corrupt capture step"):
                 with self.subTest(change=name, live=live):
                     self.setUp()
                     deploy_id, _, entry = self.at_recovering()
@@ -459,11 +459,20 @@ class RecoveryCapture(RestoreFixture):
                         self.capture.points[entry] = replace(self.capture.points[entry], handle="rp-elsewhere-0001")
                     elif live == "missing":
                         self.capture.points.pop(entry)
+                    elif live.startswith("corrupt"):
+                        self.db.execute("UPDATE deploy_steps SET evidence='{' WHERE deploy=? AND step=?",
+                                        (deploy_id, f"{live.split()[1]}:{entry}"))
+                        self.db.commit()
                     deploy = self.get(deploy_id)
-                    self.changing(deploy_id, change)
+                    if live == "corrupt quiesce step":  # No generation, so no port is asked: the record changed
+                        # since the caller read it, as it can at any moment before the check reads it again.
+                        self.db.execute(change, (deploy_id,))
+                        self.db.commit()
+                    else:
+                        self.changing(deploy_id, change)
                     self.assertUnknown(lambda: apply.recovery_handoff(
                         self.db, deploy, Ports(self.quiet, self.capture), config=self.config, clock=self.clock),
-                        "record-changed", writes=[(change, (deploy_id,))])
+                        "record-changed", writes=[] if live == "corrupt quiesce step" else [(change, (deploy_id,))])
 
     def test_at_applying_a_record_that_changes_while_the_port_answers_is_still_lost(self):
         for name, change in self.CHANGES:
