@@ -96,7 +96,7 @@ export function useDecisionMakers(enabled: boolean) {
  * project; with organisation-wide access the API lists everyone whatever
  * the project, so it asks once.
  */
-export function useProjectUsers(
+function useProjectDirectory(
   projectKeys: readonly string[],
   enabled: boolean,
   kind?: UserChoice["kind"],
@@ -122,9 +122,31 @@ export function useProjectUsers(
         if (kind === undefined || person.kind === kind)
           people.set(person.id, person);
 
-      return [...people.values()];
+      // Retrying a failed initial read sets it back to pending. Keep the
+      // warning and its focused retry button until the lookup succeeds.
+      const failed = results.filter(
+        (result) => result.isError || (result.isPending && result.isFetched),
+      );
+
+      return {
+        users: [...people.values()],
+        hasError: failed.length > 0,
+        retrying: failed.some((result) => result.isFetching),
+        retryFailed: () => {
+          for (const result of failed)
+            void result.refetch({ cancelRefetch: false });
+        },
+      };
     },
   });
+}
+
+/** People and agents available to the issue filters. */
+export function useProjectUsers(
+  projectKeys: readonly string[],
+  enabled: boolean,
+) {
+  return useProjectDirectory(projectKeys, enabled).users;
 }
 
 /** People who reach the projects, for workflows assigned only to humans. */
@@ -132,7 +154,7 @@ export function useProjectPeople(
   projectKeys: readonly string[],
   enabled: boolean,
 ) {
-  return useProjectUsers(projectKeys, enabled, "human");
+  return useProjectDirectory(projectKeys, enabled, "human");
 }
 
 /**
