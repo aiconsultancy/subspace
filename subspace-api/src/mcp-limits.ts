@@ -1,6 +1,6 @@
 import { maxImageBytes, maxIssueBytes } from "./file-validation";
 
-/** Covers the entire request, apart from the base64 field in direct issue and project uploads. */
+/** Covers the entire request, except the designated upload or document string. */
 export const maxMcpRequestBytes = 256_000;
 
 const maxFileBase64 = 4 * Math.ceil(maxIssueBytes / 3);

@@ -1,5 +1,8 @@
-/** Document types, picked from the generated API schema. */
+/** Document limits and types from the API contract. */
 import type { operations } from "@/lib/api/generated/schema.d.ts";
+
+/** The API counts UTF-16 code units in the Markdown source, as String.length does. */
+export const documentContentLimit = 200_000;
 
 type Json<Operation extends keyof operations> = operations[Operation] extends {
   readonly responses: {

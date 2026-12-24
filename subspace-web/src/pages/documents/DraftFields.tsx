@@ -1,5 +1,6 @@
 import { Suspense, lazy, useState } from "react";
 
+import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
@@ -78,9 +79,10 @@ export function DraftFields({
           />
         </Suspense>
       )}
-      {content.length > 65_536 ? (
+      {content.length > documentContentLimit ? (
         <Callout tone="error">
-          Keep the document to 65,536 characters or fewer.
+          Keep the document to {documentContentLimit.toLocaleString("en-GB")}{" "}
+          characters or fewer.
         </Callout>
       ) : null}
     </>

@@ -39,6 +39,49 @@ function edit(value: string) {
 }
 
 describe("private document editing", () => {
+  it.each([issue, project])(
+    "rejects overflow without truncating the draft on %s",
+    async (route) => {
+      await renderApp(route);
+      await click("Edit document");
+      const save = screen.getByRole("button", { name: "Save draft" });
+      const publish = screen.getByRole("button", { name: "Publish revision" });
+
+      for (const length of [65_536, 65_537]) {
+        edit("a".repeat(length));
+        expect(save).toBeEnabled();
+      }
+
+      const full = "界".repeat(199_998) + "🚀";
+      edit(full + "!");
+      expect(
+        screen.getByText("Keep the document to 200,000 characters or fewer."),
+      ).toBeVisible();
+      expect(save).toBeDisabled();
+      expect(publish).toBeDisabled();
+      expect(markdown()).toHaveValue(full + "!");
+    },
+  );
+
+  it.each([issue, project])(
+    "resumes and publishes a full-length draft on %s",
+    async (route) => {
+      await renderApp(route);
+      await click("Edit document");
+      const full = "界".repeat(199_998) + "🚀";
+      edit(full);
+      expect(screen.queryByText(/Keep the document/u)).toBeNull();
+      await click("Save draft");
+      await screen.findByText("Saved privately");
+      await click("Close editor");
+      await click("Resume draft");
+      expect(markdown()).toHaveValue(full);
+      await click("Publish revision");
+      await click("Edit document");
+      expect(markdown()).toHaveValue(full);
+    },
+  );
+
   it("opens a project editor with labelled controls", async () => {
     const { container } = await renderApp(`${project}?revision=3`);
     await click("Edit document");
