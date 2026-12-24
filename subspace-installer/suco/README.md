@@ -41,12 +41,12 @@ write call and stops the proxy to check failure handling.
 ## Stage and enable
 
 Transfer the two files to a private directory on the test VM. Set `out`
-to that directory on the VM. As an administrator, stage the files before
+to that directory on the VM and set `target` to the absolute directory printed
+by the build. As an administrator, stage the files before
 applying the fleet configuration.
 
 ```sh
-digest=$(sha256sum "$out/fleet.mjs" | cut -d ' ' -f1)
-target=/opt/subspace-suco/$digest-$(paste -sd- "$out/revisions")
+: "${target:?Use the staging directory printed by the build}"
 sudo install -d -o root -g root -m 0755 "$target"
 sudo install -o root -g root -m 0644 "$out/fleet.mjs" "$out/revisions" "$target/"
 ```

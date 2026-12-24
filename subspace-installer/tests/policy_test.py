@@ -1739,6 +1739,9 @@ class FleetPolicyTests(unittest.TestCase):
         denied = {"action": "suco_read-subspace-issue", "resource": "*", "effect": "deny"}
         config["harness"]["captain"] = {"extraPermissions": [denied]}
         home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        settings = Path(directory.name)
         # Initial setup, enable, reapply, then disable.
         for enabled in (False, True, True, False):
             cfg = validate({**config, "sucoReads": enabled}, officer_secrets(), check_files=False)
@@ -1746,12 +1749,12 @@ class FleetPolicyTests(unittest.TestCase):
             _, captain = cfg["members"]
             self.assertFalse(suco.enabled(cfg, {"harness": {"type": "claude"}}))
             documents = roles.role_documents(cfg, captain, None, home)
-            self.assertEqual("## Suco reads" in documents["instructions"], enabled)
-            with patch.object(runtime, "directory"), patch.object(runtime, "save_settings") as save, \
+            with patch.object(runtime, "directory"), patch.object(runtime, "ETC", settings), \
+                    patch.object(runtime, "write", side_effect=lambda path, body, *_: path.write_text(body)), \
                     patch.object(runtime, "serve_unit"):
                 runtime.render_engine(cfg, source, captain, home, home / "workspace", 4097, b"seed", documents,
                                       "ses_fixture", fleet_tools=True, ownership=ENGINE_OWNERSHIP)
-            engine = dict((call.args[0], call.args[1]) for call in save.call_args_list)["opencode-ouzel"]
+            engine = json.loads((settings / "opencode-ouzel.json").read_text())
             servers = engine["mcp"]["servers"]
             self.assertIn(runtime.SUBSPACE_MCP, servers)
             self.assertEqual("suco" in servers, enabled)
@@ -1759,7 +1762,12 @@ class FleetPolicyTests(unittest.TestCase):
                        if rule["action"].startswith("suco_") and rule["effect"] == "allow"}
             self.assertEqual(granted, {"suco_" + name for name in suco.READS} if enabled else set())
             if enabled:
-                self.assertEqual(servers["suco"]["command"], suco.server(source, runtime.SUBSPACE_REQUEST)["command"])
+                command = servers["suco"]["command"]
+                self.assertEqual(command[:4], ["/usr/bin/env", "-i", "-C", str(suco.DIRECTORY)])
+                self.assertIn(f"SUBSPACE_REQUEST={runtime.SUBSPACE_REQUEST}", command)
+                self.assertIn("--no-install", command)
+                self.assertEqual(command[-1], str(suco.DIRECTORY / "fleet.mjs"))
+                self.assertEqual(servers["suco"]["timeout"], 35_000)
                 for rules in (engine["permissions"], runtime.captain_permissions(cfg, source, captain)):
                     self.assertEqual(fixture.opencode_decision(rules, denied["action"], ["*"]), "deny")
                     self.assertEqual(fixture.opencode_decision(rules, "suco_find-subspace-issues", ["*"]), "allow")

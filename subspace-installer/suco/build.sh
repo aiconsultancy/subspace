@@ -24,10 +24,11 @@ import hashlib
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
-from suco import DIGEST
+from suco import DIGEST, DIRECTORY
 digest = hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
 if digest != DIGEST:
     sys.exit(f"Review the changed Suco build and pins before staging. Built SHA-256 {digest}")
+print(f"Stage both files in {DIRECTORY}")
 PYTHON
 mkdir -p "$out"
 cp "$stage/fleet.mjs" "$stage/revisions" "$out/"

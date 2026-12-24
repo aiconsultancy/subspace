@@ -57,6 +57,7 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
 `, home, process.execPath, join(checkout, "src/main.ts")], { cwd: join(import.meta.dir, "../lib") });
   assert.equal(wrapper.exitCode, 0, wrapper.stderr.toString());
   const command = join(home, "subspace-request");
+  assert(wrapper.stdout.toString().includes("$(id -un)"));
   writeFileSync(command, wrapper.stdout.toString().replace("$(id -un)", "ss-captain"), { mode: 0o700 });
   const other = join(home, ".agents/abilities/other");
   mkdirSync(other, { recursive: true });
