@@ -16,7 +16,9 @@ transaction in journal.transaction(), so concurrent callers on other connections
 state writes a runs row (target "deploy <scope>", Action.OBSERVE, which never blocks repairs or model jobs) and its
 queued report with it, and points deploys.run at that run. Each call reads the clock once. A refusal
 (DeployRefused) writes nothing, not even the expiry of holds already past their until (the next accepted write records
-it), except DeployWaiting, which says the supersede it recorded as a request was committed.
+it), except DeployWaiting, which says the supersede it recorded as a request was committed. Two refusals of a submit
+have their own type, so a caller can tell them apart without reading the status: ReleaseHeld for a release held after
+repeated failures, and DeployActive, with the active deploy's state, for another deploy that is active.
 
 Choices the contract leaves open:
 - Key: engineer_plans.digest({"fleet", "scope", "target"}) of the configured fleet name, the derived scope and the
@@ -24,16 +26,17 @@ Choices the contract leaves open:
   component (the settings' shared map) this fleet owns and the plan selects.
 - Supersede (revision 4): a submit supersedes the active deploy only if it has the same scope and another target, is
   not a retry, and the active deploy is queued, deferred or held. While it is quiescing or capturing, the supersede is
-  recorded as a request (DeployWaiting) unless a hold is requested; otherwise the submit is refused, naming the active
-  deploy, and its caller submits again later. Only one deploy is ever active on the VM (the active_deploy index).
+  recorded as a request (DeployWaiting) unless a hold is requested; otherwise the submit is refused (DeployActive),
+  naming the active deploy, and its caller submits again later, or, while it is held, once an operator releases it.
+  Only one deploy is ever active on the VM (the active_deploy index).
 - A first submit counts attempt 1. A submit of a superseded key, or retry of a restored or failed one, reopens the
   same row, one attempt more: phase times, previous, observed, recovery, phase_inputs, verification, failure and
   decision are cleared, and every step but a migration (migrate:*) is pending again, so the new attempt captures and
   applies afresh while an applied migration is never run again. Any other existing row is returned unchanged. A
   rollout key is recorded once, and only by an accepted submit.
 - Start state (start_state), the one policy for a new, reopened, released or expired deploy: a held release
-  (HOLD_AFTER failures) is refused; a backing-off release starts deferred until next_allowed, never sooner; under the
-  fleet hold it starts held, keeping that due.
+  (HOLD_AFTER failures) is refused (ReleaseHeld); a backing-off release starts deferred until next_allowed, never
+  sooner; under the fleet hold it starts held, keeping that due.
 - Controls live in deploy_controls, apart from phase's {state: time}: now (skip the maintenance window, never a
   back-off or hold), the holds ({"fleet"|"key": {until?, reason?}}, apart from the back-off's due) and a request for
   the executor ("held" or "superseded"). A row the revision 3 store held has no controls: it is held by the fleet if
@@ -99,6 +102,21 @@ class PlanMismatch(DeployRefused):
 
 class DeployWaiting(DeployRefused):
     """The submit waits for the active deploy, whose supersede was recorded as a request (and committed)."""
+
+
+class ReleaseHeld(DeployRefused):
+    """The release is held after repeated failures (HOLD_AFTER, start_state) until an operator releases it. Nothing
+    was written."""
+
+
+class DeployActive(DeployRefused):
+    """Another deploy is active and the submit may not supersede it now: another scope, a hold requested, a state it
+    cannot be superseded from, or a retry. state is that deploy's state (an S): held means an operator has to release
+    it, any other that it is still running. Nothing was written."""
+
+    def __init__(self, message, state):
+        super().__init__(message)
+        self.state = state
 
 
 def settings(config):
@@ -381,7 +399,7 @@ def start_state(journal, target_digest, hold, due=0):
     row = journal.db.execute("SELECT failures, next_allowed FROM release_failures WHERE target_digest=?",
                              (target_digest,)).fetchone()
     if row and row[0] >= HOLD_AFTER:
-        raise DeployRefused("This release is held after repeated failures; release it first")
+        raise ReleaseHeld("This release is held after repeated failures; release it first")
     due = max(due, row[1] if row else 0)
     due = due if due > journal.now() else 0
     if hold is not None:
@@ -444,12 +462,12 @@ def make_room(journal, scope):
     state, control = S(current["state"]), current["control"]
     wait = f"Deploy {current['id']} ({current['scope']}) is {state.value}; submit again when it ends"
     if current["scope"] != scope or state in REQUESTABLE and control.get("request") == S.HELD.value:
-        return DeployRefused(wait)
+        return DeployActive(wait, state)
     if state in REQUESTABLE:
         save_control(journal, current, with_control(control, request=S.SUPERSEDED.value))
         return DeployWaiting(wait + "; its supersede is requested")
     if EDGES[state].get(S.SUPERSEDED) != SUPERSEDE:
-        return DeployRefused(wait)
+        return DeployActive(wait, state)
     move(journal, current, S.SUPERSEDED, SUPERSEDE, " (a new target)",
          with_control(control, request=None, replaced=None, holds=None))
     return None
@@ -535,8 +553,9 @@ def admit_locked(journal, plan, target_digest, components, rollout, retry, now, 
     if scope == "fleet" and fleet_writes(selected, configured, shared) is None:
         raise DeployRefused("The fleet cannot apply this selection")
     state, due, control = starting(journal, {"now": bool(now)}, target_digest)
-    refused = DeployRefused(f"Deploy {active(db)['id']} is active; a retry never supersedes it") if (
-        retry and active(db)) else make_room(journal, scope)
+    current = active(db) if retry else None
+    refused = DeployActive(f"Deploy {current['id']} is active; a retry never supersedes it", S(current["state"])) if (
+        current) else make_room(journal, scope)
     if refused is not None and not isinstance(refused, DeployWaiting):
         raise refused  # Rolled back: a refused submit writes nothing, not even expiry (the next write records it).
     if refused is None and deploy is not None:
