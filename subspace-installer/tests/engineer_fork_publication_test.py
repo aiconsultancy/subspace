@@ -541,6 +541,50 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
         self.assertEqual(len(fx.pushes), 1)
 
+    def test_throttled_confirmation_of_an_accepted_create_waits_uncharged_and_adopts_the_pull_request(self):
+        self.throttled_confirmation(lost_reply=False)
+
+    def test_throttled_lookup_after_a_lost_create_reply_waits_uncharged_and_adopts_the_pull_request(self):
+        self.throttled_confirmation(lost_reply=True)
+
+    def throttled_confirmation(self, lost_reply):
+        """GitHub accepts the POST, then throttles the read that confirms it: the numbered status read, or with the
+        POST's reply lost, the reconciliation lookup."""
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = lost_reply
+        request = fx.transport.open
+        accepted, throttled = [], []
+
+        def throttle_after_create(req, *, timeout):
+            path = req.full_url.split("?", 1)[0]
+            if accepted and req.method == "GET" and "/pulls" in path:
+                throttled.append(path)  # The confirming read and the reconciliation lookup.
+                fx.transport.lose_lookup = False  # This throttle replaces the fixture's own lost lookup.
+                raise HTTPError(req.full_url, 429, "fixture", {}, BytesIO(b"{}"))
+            if req.method == "POST":
+                accepted.append(req.full_url)  # The local forge creates the pull request, even if its reply is lost.
+            return request(req, timeout=timeout)
+
+        with patch.object(fx.transport, "open", side_effect=throttle_after_create):
+            self.assertEqual(fx.run(101)["state"], "waiting", fx.read(plan)["result"])
+        [pull] = fx.local.pulls()
+        self.assertEqual(len(accepted), 1)
+        confirming = "/pulls" if lost_reply else f"/pulls/{pull['number']}"
+        self.assertEqual([path.rsplit("/repos/", 1)[-1].split("/", 2)[-1] for path in throttled],
+                         [confirming.lstrip("/")], "the forge throttled exactly the read that confirms the create")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+        self.assertIn("rate limited", step.result["error"])
+        self.assertEqual(fx.run(step.due)["state"], "waiting")
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["phase"], saved["number"]), ("follow", pull["number"]))
+        self.assertEqual(runner.PlanStore.reader(self.db).step(plan, "integrate:subspace").failures, 0)
+        self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
+        self.assertEqual(len(fx.local.pulls()), 1)
+        self.assertEqual(len(fx.pushes), 1)
+
     def test_uncertain_fetch_waits_in_compare_effective_and_pair_steps(self):
         self.fixture.clean_release()
         for seam, stage in (("compare", "compare"), ("effective", "effective"), ("pair_test", "pair-test")):
