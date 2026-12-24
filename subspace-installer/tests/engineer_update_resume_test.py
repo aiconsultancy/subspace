@@ -1131,7 +1131,32 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertLessEqual(self.push_count - pushes, fixtures.engineer_update_deploy.MAX_REDELIVERIES)
         self.assertEqual((self.github.calls.count(("POST", "/pulls")), len(self.forge.pulls(REPO))), (1, 1))
 
+    def test_guarded_a_saturated_visibility_count_after_an_outage_is_held_on_the_second_lagging_day(self):
+        # Advisory from the review: an outage clears the window while visibility_polls is already at DELIVERY_POLLS.
+        script = self.guarded_script()
+        script.numbered = "missing"
+        plan = self.run_production()["plan"]
+        while self.deploy(plan).external["pending"]["visibility_polls"] < DELIVERY_POLLS:
+            self.assertEqual(self.next_day()["state"], "waiting")
+        script.numbered, script.outage = None, True
+        self.assertEqual(self.next_day()["state"], "waiting")
+        pending = self.deploy(plan).external["pending"]
+        self.assertEqual((pending["visibility_polls"], pending["reconcile_started"]), (DELIVERY_POLLS, None))
+        script.numbered, script.outage = "missing", False
+        self.assertEqual(self.next_day()["state"], "waiting", "the first lagging day opens a window and keeps it")
+        self.assertEqual(self.next_day()["state"], "blocked", "the second lagging day finds it expired and holds")
+        self.assert_held(plan, "ReconciliationUnavailable", "deployment pull request")
+        self.assertEqual((self.push_count, self.github.calls.count(("POST", "/pulls"))), (1, 1))
+
     def test_a_lost_create_is_reconciled_without_republishing_after_the_merge(self):
+        self.assert_lost_create_reconciled_after_the_merge(61)
+
+    def test_a_lost_create_is_reconciled_without_republishing_after_the_merge_a_day_later(self):
+        # Reproduced by Jac's agent: a day later the observation window has expired, and the merged pull request must
+        # still be found by one read-only look, never posted again.
+        self.assert_lost_create_reconciled_after_the_merge(24 * 3600)
+
+    def assert_lost_create_reconciled_after_the_merge(self, interval):
         self.forge.lose_next_create = True
         plan, intent = self.published()
         self.assertIsNone(intent["pull"])
@@ -1141,7 +1166,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         merged = self.forge.merge(REPO, pull["number"], "squash")
         git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=self.deployment)
 
-        self.clock.now += 61
+        self.clock.now += interval
         self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
         self.assertEqual(self.deploy(plan).external["pull"], pull["number"])
         self.assertEqual(show(self.db, plan)["selected"]["deployment"]["commit"], merged)

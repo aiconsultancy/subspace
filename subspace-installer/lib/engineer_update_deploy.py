@@ -264,7 +264,7 @@ def has_publication(checkpoint):
     return checkpoint.pull is not None or (pending is not None and pending.create_attempted)
 
 
-def observe_publication(forge, checkpoint, history, surveyed, now, save, prior_action=None, *, pull=None, selected=None):
+def observe_publication(forge, checkpoint, history, surveyed, now, save, *, pull=None, selected=None):
     """Spend one saved observation under the caller's claim, before contacting the forge."""
     if not has_publication(checkpoint) and selected is None:
         if checkpoint.earlier:
@@ -388,7 +388,6 @@ class DeploymentContext:
     clock: Callable[[], float] = time.time
     attempts: int | None = None
     history: Callable[[str], AbstractContextManager] | None = None
-    prior_action: str | None = None
     original_base: dict | None = None
     may_select: bool = True
     may_create: bool = True
@@ -477,7 +476,7 @@ class DeployRepoStep:
             return publication_hold("PublicationIdentityUnproved",
                                     "The deployment evidence could not be read; reconcile the pull request or reset the plan", stored)
         run = Run(self, repository, base, move, settings, checkpoint, context.save, context.clock,
-                  context.deployment_head, context.history, context.prior_action, context.plans)
+                  context.deployment_head, context.history, context.plans)
         try:
             if context.attempts == 0:
                 run.reset_refusal()
@@ -539,7 +538,7 @@ class DeployRepoStep:
             checkpoint = Checkpoint(generation, head=commit)
         now = int(context.clock())
         review = observe_publication(self.forge, checkpoint, context.history, context.deployment_head,
-                                     now, context.save, context.prior_action, pull=pull, selected=commit)
+                                     now, context.save, pull=pull, selected=commit)
         if review.state is not PublicationState.RECONCILED:
             return review.outcome(now)
         if context.mode == "withdrawal":
@@ -571,7 +570,6 @@ class Run:
     clock: Callable[[], float] = time.time
     deployment_head: str | None = None
     read_history: Callable[[str], AbstractContextManager] | None = None
-    prior_action: str | None = None
     plans: PlanStore | None = None
 
     def record(self, checkpoint):
@@ -634,7 +632,7 @@ class Run:
 
         now = int(self.clock())
         review = observe_publication(self.step.forge, checkpoint, self.history, self.deployment_head,
-                                     now, reserve, self.prior_action)
+                                     now, reserve)
         if review.state is PublicationState.NO_PRIOR_CREATE:
             if may_create:
                 self.record(Checkpoint.resume(checkpoint.wire(), generation, self.repository))

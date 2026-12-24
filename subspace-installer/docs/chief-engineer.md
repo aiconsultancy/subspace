@@ -350,11 +350,15 @@ Shared publication requires byte-identical tested commits and immutable
 heads. A different head, including a manual repair, requires a fresh
 reviewed plan. Never treat another fleet’s repair as locally tested.
 
-Waits for GitHub or for one of the Engineer's Git stores, such as an
-unreadable reply, throttling, an outage or a busy store, are unbounded and
-cost the step no retry budget, by design: an outage must not use up a plan.
+A wait for an outage the Engineer can recognise, such as a timeout,
+throttling, a GitHub server error or a busy Git store, is unbounded and
+costs the step no retry budget, by design: an outage must not use up a plan.
 The step stays waiting, with the reason recorded in its result, and
-continues by itself once the cause clears.
+continues by itself once the cause clears. A read that completes but does
+not yet show the publication is counted instead, and so is a Git history
+read that fails in a way that cannot be told apart from an outage: after
+five of them the step is held for a person. A clock that runs backwards
+cannot extend a publication's write window beyond its 60 passes.
 
 `engineer.update` can opt in to `loadForgeApp` and `loadDecisionsKey`.
 They default off. `forgeRepositories` names the exact GitHub fork and

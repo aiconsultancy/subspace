@@ -796,7 +796,7 @@ class Planner:
             selected = self.deployment_inputs(plan, steps)
         deploy = DeploymentContext(plans=context.store, external=context.previous.external, save=context.save,
                                    deployment_head=self.steps.deployment_head, clock=context.store.now,
-                                   attempts=context.previous.attempts, prior_action=(context.previous.result or {}).get("action"),
+                                   attempts=context.previous.attempts,
                                    may_select=may_select, may_create=may_create, guarded=self.steps.guarded_deployment,
                                    mode=mode, evidence=prior.external if prior else None,
                                    unchanged=bool(prior and (prior.result or {}).get("unchanged") is True),
