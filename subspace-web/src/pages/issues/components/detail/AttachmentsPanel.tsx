@@ -1,4 +1,6 @@
 import { Panel } from "@/components/patterns/Panel.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { Button } from "@/components/ui/button.tsx";
 import { useAttachments } from "@/integrations/issues/queries.ts";
 
 import { FileDropArea } from "@/pages/issues/components/files/FileDropArea.tsx";
@@ -19,10 +21,9 @@ export interface AttachmentsPanelProps {
 }
 
 /**
- * The issue's files as tiles that open the file viewer. People who may
- * edit the issue add files (picked, dropped or pasted, each with its
- * progress, and Retry if sending failed) and remove them, with Undo and a list of removed files to
- * restore from. Without files or rights to add them, the panel is hidden.
+ * Editors always see the panel and can add files, retry failed uploads
+ * and restore removed files. Viewers see the panel unless a successful
+ * read finds no files.
  */
 export function AttachmentsPanel({
   issueKey,
@@ -34,13 +35,36 @@ export function AttachmentsPanel({
   const removal = useAttachmentRemoval(issueKey);
   const items = attachments.data ?? [];
 
-  if (items.length === 0 && !canEdit) return null;
+  if (!canEdit && attachments.isSuccess && items.length === 0) return null;
 
   return (
     <Panel
       title="Attachments"
       count={items.length > 0 ? String(items.length) : undefined}
     >
+      <RefreshNotice failed={attachments.isRefetchError} />
+      <div
+        className="flex flex-wrap items-center gap-2"
+        hidden={!attachments.isPending && !attachments.isError}
+      >
+        <output className="text-sm text-muted-foreground empty:hidden">
+          {attachments.isPending ? "Loading attachments…" : null}
+          {attachments.isLoadingError ? "Attachments did not load." : null}
+        </output>
+        {attachments.isError ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={attachments.isFetching}
+            onClick={() => {
+              void attachments.refetch();
+            }}
+          >
+            Retry
+          </Button>
+        ) : null}
+      </div>
       <FileDropArea
         target={{ key: issueKey, kind: "attachment" }}
         canEdit={canEdit}
