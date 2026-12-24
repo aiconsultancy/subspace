@@ -630,6 +630,91 @@ class PlanMismatchTest(Store):
         self.assertEqual(self.submit(self.other_plan()), (first, key, True))
 
 
+class TypedRefusalTest(Store):
+    """A held release (ReleaseHeld) and another active deploy (DeployActive, with its state) have their own types;
+    every other refusal stays a plain DeployRefused. Messages are unchanged and a refusal writes nothing."""
+
+    def dump(self):
+        return {name: self.db.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+                for name in sorted(tables(self.db))}
+
+    def refused(self, call):
+        before = self.dump()
+        with self.assertRaises(DeployRefused) as caught:
+            call()
+        self.assertEqual(self.dump(), before, "a refused submit writes nothing")
+        return caught.exception
+
+    def hold_release(self, deploy_id):
+        """deploy_id failed, and its release held after HOLD_AFTER failures."""
+        self.move(deploy_id, S.FAILED)
+        for _ in range(deploys.HOLD_AFTER):
+            deploys.release_failure(self.db, digest(self.plan.selected), deploy_id, "fixture", clock=self.clock)
+
+    def test_a_held_release_is_release_held(self):
+        deploy_id, _, _ = self.submit()
+        self.hold_release(deploy_id)
+        error = self.refused(lambda: self.submit(retry=True))
+        self.assertIs(type(error), deploys.ReleaseHeld)
+        self.assertEqual(str(error), "This release is held after repeated failures; release it first")
+
+    def test_a_held_release_is_reported_before_another_active_deploy(self):
+        deploy_id, _, _ = self.submit()
+        self.hold_release(deploy_id)
+        self.submit(self.ready(selected("b" * 40)))  # Another deploy of this scope is now active.
+        self.assertIs(type(self.refused(lambda: self.submit(retry=True))), deploys.ReleaseHeld)
+
+    def test_a_running_deploy_that_cannot_be_superseded_is_deploy_active(self):
+        first, _, _ = self.submit()
+        newer = self.ready(selected("b" * 40))
+        self.move(first, *TO_APPLYING)
+        error = self.refused(lambda: self.submit(newer))
+        self.assertIs(type(error), deploys.DeployActive)
+        self.assertEqual((error.state, str(error)),
+                         (S.APPLYING, f"Deploy {first} (fleet) is applying; submit again when it ends"))
+
+    def test_a_held_deploy_refuses_another_scope_as_held(self):
+        first, key, _ = self.submit()
+        self.assertTrue(deploys.hold(self.db, key, reason="operator", clock=self.clock))
+        self.assertEqual(self.state(first), "held")
+        error = self.refused(lambda: self.submit(components=["irc"]))
+        self.assertIs(type(error), deploys.DeployActive)
+        self.assertEqual((error.state, str(error)),
+                         (S.HELD, f"Deploy {first} (fleet) is held; submit again when it ends"))
+
+    def test_a_requested_hold_refuses_a_supersede_with_the_running_state(self):
+        first, key, _ = self.submit()
+        newer = self.ready(selected("b" * 40))
+        self.move(first, S.QUIESCING)
+        self.assertTrue(deploys.hold(self.db, key, reason="operator", clock=self.clock))
+        error = self.refused(lambda: self.submit(newer))
+        self.assertIs(type(error), deploys.DeployActive)
+        self.assertEqual((error.state, str(error)),
+                         (S.QUIESCING, f"Deploy {first} (fleet) is quiescing; submit again when it ends"))
+
+    def test_a_retry_while_another_deploy_is_active_is_deploy_active(self):
+        first, _, _ = self.submit()
+        newer = self.ready(selected("b" * 40))
+        second, _, _ = self.submit(newer)
+        self.move(second, S.FAILED)
+        self.submit()  # The superseded first reopens and is queued.
+        error = self.refused(lambda: self.submit(newer, retry=True))
+        self.assertIs(type(error), deploys.DeployActive)
+        self.assertEqual((error.state, str(error)),
+                         (S.QUEUED, f"Deploy {first} is active; a retry never supersedes it"))
+
+    def test_other_refusals_stay_plain_and_waiting_is_unchanged(self):
+        unready = self.ready(selected("c" * 40), make_ready=False)
+        error = self.refused(lambda: self.submit(unready))
+        self.assertIs(type(error), DeployRefused)
+        self.assertEqual(str(error), "A deploy takes a ready plan")
+        first, _, _ = self.submit()
+        self.move(first, S.QUIESCING)
+        with self.assertRaises(DeployRefused) as caught:
+            self.submit(self.ready(selected("b" * 40)))
+        self.assertIs(type(caught.exception), DeployWaiting)
+
+
 class ReopenTest(Store):
     def test_a_reopen_resets_every_step_but_migrations_and_clears_the_attempt(self):
         deploy_id, _, _ = self.submit()
