@@ -42,13 +42,15 @@ from engineer_plan_model import StepState
 from engineer_plans import CreateReservation, PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_source_cache import StoreUnavailable
-from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left, recovery_due,
+from engineer_updates import (Outcome, RepairDeferred, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left, recovery_due,
                               start_reconciliation)
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
 REFRESH_HEAD = "refresh the surveyed deployment default HEAD"
 REPAIR_ROUNDS = 2
+
+
 DELIVERY_POLLS = 5
 REDELIVERY_POLLS = 2
 MAX_REDELIVERIES = 2
@@ -739,16 +741,28 @@ class Run:
         if self.checkpoint.repairing == prepared.commit and not failures:
             return Outcome(StepState.WAITING, {"pull": self.checkpoint.pull, "testedHead": self.checkpoint.head})
         while failures:
-            if self.step.repair is None or not self.checkpoint.can_repair:
-                break
             parent = prepared.commit
-            self.reserve_repair(parent)
-            change = self.step.repair(prepared, failures)
-            if change is None:
-                self.refund_declined_repair()
+            # A repair a killed run reserved for this head is still in flight: finish it without counting it twice.
+            resumed = self.checkpoint.repairing == parent
+            if self.step.repair is None or not (resumed or self.checkpoint.can_repair):
                 break
-            with store.scratch(self.step.scratch) as workdir:
-                prepared = store.add_fix(prepared, workdir, *change)
+            if not resumed:
+                self.reserve_repair(parent)
+            # Only a round reserved by this run is refunded: a resumed one was spent by the run that reserved it.
+            unreserve = self.clear_repair if resumed else self.refund_declined_repair
+            try:
+                change = self.step.repair(prepared, failures)
+                if change is None:
+                    unreserve()
+                    break
+                with store.scratch(self.step.scratch) as workdir:
+                    prepared = store.add_fix(prepared, workdir, *change)
+            except RepairDeferred:
+                # Deferred before the repair ran (no time left in this run). This run's own round is refunded; a
+                # resumed one stays reserved, so the run that finishes it counts it once.
+                if not resumed:
+                    self.refund_declined_repair()
+                raise
             if prepared.commit != parent:
                 failures = failures_for(self.checkpoint, prepared, remote)
             else:

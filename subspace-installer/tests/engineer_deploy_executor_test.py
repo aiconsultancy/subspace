@@ -677,7 +677,10 @@ class Driver(DeployFixture):
                  "artefacts": tuple(f"rs:{index:02d}" + "x" * 195 for index in range(16))}
         self.assertTrue(all(executor.plain(value, executor.STORE_ID) and len(value) <= 200
                             for value in (shape["handle"], shape["data_point"], *shape["artefacts"])))
-        for artefacts, expected in ((16, Outcome.FAILED), (15, Outcome.APPLYING)):
+        # 16: the capture record itself is too big; 15: it fits, but its restore intent's record would not leave
+        # RESTORE_MARGIN (capture-oversized); 13: both fit.
+        for artefacts, expected, reason in ((16, Outcome.FAILED, "capture-unproved"),
+                                            (15, Outcome.FAILED, "capture-oversized"), (13, Outcome.APPLYING, None)):
             with self.subTest(artefacts=artefacts):
                 self.setUp()
                 self.config = {**CONFIG, "components": {name: {} for name in (*WRITTEN, *extra)}}
@@ -688,13 +691,13 @@ class Driver(DeployFixture):
                           "deployment": "7" * 40, "deploymentOrigin": digest(CONFIG["deploymentRepositoryUrl"]), "artefacts": list(shape["artefacts"][:artefacts]),
                           "configDigest": "d" * 64, "dataPoint": shape["data_point"]}
                 over = len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT
-                self.assertEqual(over, expected is Outcome.FAILED, "the combined proof, and only it, is too big")
+                self.assertEqual(over, artefacts == 16, "the combined proof, and only it, is too big")
                 self.assertIs(self.advance(deploy_id), expected)
-                if over:
+                if reason:
                     entry = self.entry(deploy_id)
-                    reason = self.db.execute("SELECT evidence FROM deploy_steps WHERE step=?",
-                                             (f"unwind:{entry}",)).fetchone()[0]
-                    self.assertEqual(json.loads(reason)["reason"], "capture-unproved")
+                    unwound = self.db.execute("SELECT evidence FROM deploy_steps WHERE step=?",
+                                              (f"unwind:{entry}",)).fetchone()[0]
+                    self.assertEqual(json.loads(unwound)["reason"], reason)
                     self.assertFalse(self.quiesce.paused)
 
     def test_capture_requires_the_installed_origin_even_for_the_same_commit(self):

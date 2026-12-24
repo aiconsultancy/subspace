@@ -31,12 +31,13 @@ import engineer_deploys as deploys
 from engineer_journal import LAST_PASS, Journal
 from engineer_model import CompletedPass, LastPass
 from engineer_plan_model import PlanState
-from engineer_plans import PlanStore, loaded
+from engineer_plans import UNFINISHED_PLANS, PlanStore, loaded
 import engineer_survey as survey
 
 SNAPSHOT_LIMIT = 16 * 1024  # bytes of the snapshot's JSON (engineer_plans.VALUE_LIMIT)
 TIME_LIMIT = 2**63 - 1  # the largest time a pass records (SQLite's largest integer)
 RECENT, HOLDS, DECISIONS, NAMES = 5, 10, 20, 64  # entries shown, and bytes of a name
+PENDING_READ = 256  # distinct identifiers read from each source of pendingDecisions (pending_decisions)
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DRIFT = {"match": "none", "drift": "drift"}  # the inventory's status; anything else is unknown
 
@@ -133,6 +134,37 @@ def page(db, **selector):
         db.execute("RELEASE deploy_status_page")
 
 
+def pending_decisions(db, plans, present):
+    """§4 pendingDecisions: the identifiers of open choices on current deploy attempts and of open questions on
+    unfinished plans (engineer_plans.UNFINISHED_PLANS, the plans PlanStore still lets answer), leaving out stale,
+    answered, earlier-attempt and unbound (no identifier) rows. Duplicates and names that cannot be shown go first;
+    of more than DECISIONS, the deploy choices are kept, newest deploy first, then the newest plans' questions; the
+    kept ones are sorted. A source whose tables are missing contributes nothing.
+
+    Each source reads at most PENDING_READ rows, already distinct, so within a source only an identifier that
+    name() refuses can take a row from a valid one: a valid one is lost only behind more than PENDING_READ -
+    2 * DECISIONS refused identifiers ranked ahead of it, which no writer produces (each is one attached tracker
+    identifier). That is at most 2 * PENDING_READ identifiers of engineer_plans.NAME_LIMIT bytes."""
+    sources = []
+    if {"deploy_decisions", "deploys"} <= present:
+        sources.append(db.execute(
+            "SELECT c.identifier FROM deploy_decisions c JOIN deploys d ON d.id=c.deploy WHERE c.disposition='open' "
+            "AND c.attempt=d.attempts AND c.identifier IS NOT NULL AND d.state IN ('failed','restored') "
+            "GROUP BY c.identifier ORDER BY max(c.deploy) DESC, c.identifier LIMIT ?", (PENDING_READ,)).fetchall())
+    if plans:
+        sources.append(db.execute(
+            "SELECT identifier FROM plan_decisions WHERE answered IS NULL AND identifier IS NOT NULL "
+            f"AND plan IN ({UNFINISHED_PLANS}) GROUP BY identifier ORDER BY max(plan) DESC, identifier LIMIT ?",
+            (PENDING_READ,)).fetchall())
+    kept = {}  # In priority order: deploy choices, then plans' questions.
+    for identifier, in (row for rows in sources for row in rows):
+        if len(kept) == DECISIONS:
+            break
+        if name(identifier):
+            kept.setdefault(identifier)
+    return sorted(kept)
+
+
 def snapshot(db, config=None, *, clock=time.time):
     """The §4 status object (the module docstring); it never writes."""
     if config is None:
@@ -162,16 +194,8 @@ def snapshot(db, config=None, *, clock=time.time):
                              "ORDER BY next_allowed DESC LIMIT ?", (HOLDS,))] if "release_failures" in present else [],
         "window": {"open": True, "next": None},
         "paused": None if hold is None else {"by": "control", "until": hold.get("until")},
-        "pendingDecisions": sorted(filter(None, (name(decision.identifier) for decision in plans._decisions(
-            "WHERE answered IS NULL AND identifier IS NOT NULL ORDER BY d.plan DESC LIMIT ?", DECISIONS)))) if plans
-        else [],
+        "pendingDecisions": pending_decisions(db, plans, present),
     }
-    if {"deploy_decisions", "deploys"} <= present:
-        pending = db.execute("SELECT c.identifier FROM deploy_decisions c JOIN deploys d ON d.id=c.deploy "
-                             "WHERE c.disposition='open' AND c.attempt=d.attempts AND c.identifier IS NOT NULL "
-                             "AND d.state IN ('failed','restored') ORDER BY c.deploy DESC LIMIT ?", (DECISIONS,))
-        identifiers = [name(identifier) for identifier, in pending]
-        result["pendingDecisions"] = sorted(filter(None, identifiers + result["pendingDecisions"]))[:DECISIONS]
     while len(json.dumps(result).encode()) > SNAPSHOT_LIMIT and result["components"]:
         result["components"].popitem()  # Only an inventory of very many components gets here.
     return result

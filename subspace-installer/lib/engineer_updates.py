@@ -96,6 +96,30 @@ def error_text(error):
     return str(error)[:ERROR_TEXT]
 
 
+class RepairDeferred(RetryableStoreError):
+    """The repair seam could not start a repair in this run (too little time, the model unreachable): the step waits
+    for a later run, and the round reserved for it is refunded."""
+
+
+TOO_LATE = "This planner run had too little time left for a repair; the next run repairs it"
+REPAIR_DEFERRALS = 3  # Consecutive uncharged deferrals of one model repair before its result says what to check.
+
+
+def deferred(outcome, previous):
+    """A model repair's uncharged deferral (too little time, or its model unavailable), counted in the step's result
+    from its previous one. Advisory only: the step still waits and every later due run tries again; from the
+    REPAIR_DEFERRALS-th in a row its result also says what to check. Any other outcome, as an attempt that starts
+    gives, drops the count."""
+    count = (previous or {}).get("deferrals")
+    result = {**(outcome.result or {}), "deferrals": (count if type(count) is int and count > 0 else 0) + 1}
+    if result["deferrals"] >= REPAIR_DEFERRALS:
+        result["action"] = (
+            f"{result['deferrals']} planner runs in a row had too little time left for a repair"
+            if TOO_LATE in str(result.get("reason") or result.get("error")) else
+            f"The Chief Engineer's model has been unavailable for {result['deferrals']} runs: check its provider access")
+    return replace(outcome, result=result)
+
+
 def credential_blocked(error):
     """Credential changes are external to plan inputs; never exhaust the plan's retry budget on them."""
     return Outcome.blocked({"action": f"Configure the scoped publication credential: {error_text(error)}"}, operator=True)
@@ -694,7 +718,7 @@ class Planner:
             stage, _, component = step.name.partition(":")
             if stage == "integrate" and component in forks:
                 selected["components"][component] = integrated_revision(part, component, forks[component].repository)
-            elif stage == "deploy-repo" and plan.base.get("deployment"):
+            elif step.name == "deploy-repo" and plan.base.get("deployment"):  # Not its repair attempts.
                 selected["deployment"] = part["deployment"]
             elif stage == "effective":
                 if part.get("settings"):
@@ -714,6 +738,9 @@ class Planner:
             outcome = perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})
+        except RepairDeferred as error:
+            outcome = deferred(Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60),
+                               steps[name].result)
         except RetryableStoreError as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except UnprovedRevision as error:

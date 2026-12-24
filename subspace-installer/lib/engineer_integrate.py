@@ -30,7 +30,7 @@ from engineer_plan_model import PlanState, StepState
 from engineer_plans import CreateReservation, digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
-from engineer_updates import (Outcome, StepContext, bound_reconciliation, error_text, forge_outcome, fork_inputs,
+from engineer_updates import (Outcome, StepContext, bound_reconciliation, deferred, error_text, forge_outcome, fork_inputs,
                               reconciliation_left, recovery_due, start_reconciliation)
 from git_source import remote_key
 
@@ -207,14 +207,17 @@ class StepRepair:
     def __init__(self, worker: IntegrationWorker, *, prepare, handoff, read_patch):
         self.worker, self.prepare, self.handoff, self.read_patch = worker, prepare, handoff, read_patch
 
-    def __call__(self, plan, step, prompt) -> bytes:
-        name = f"{step}:repair-{prompt.round}"
-        key = digest([plan.target, plan.base, step, prompt.kind, prompt.round])
-        plans = self.worker.plans
-
+    @staticmethod
+    def attempt_name(plans, plan, step, kind, round_):
+        """The plan step of this repair's attempt, and its input digest."""
+        name = f"{step}:repair-{round_}"
+        key = digest([plan.target, plan.base, step, kind, round_])
         previous = plans.step(plan.id, name)
-        if previous is not None and previous.input_digest != key:
-            name = f"{name}-{key}"
+        return (f"{name}-{key}" if previous is not None and previous.input_digest != key else name), key
+
+    def __call__(self, plan, step, prompt) -> bytes:
+        plans = self.worker.plans
+        name, key = self.attempt_name(plans, plan, step, prompt.kind, prompt.round)
         try:
             attempt = plans.ensure_step(plan.id, name, key)
         except ValueError:
@@ -227,6 +230,9 @@ class StepRepair:
         metadata = result.get("handoff")
         if result.get("status") == IntegrationResult.COMPLETED.value and isinstance(metadata, dict):
             return self.read_patch(prompt, metadata)
+        if attempt and attempt.state == StepState.PENDING:
+            # Requeued uncharged: not started (no time left, the model unreachable). A later run repairs it.
+            raise RepairNotConfirmed(StepState.WAITING, f"{prompt.kind} repair waits for a later run")
         state = StepState.FAILED if attempt and attempt.state == StepState.FAILED else StepState.BLOCKED
         raise RepairNotConfirmed(state, f"{prompt.kind} repair not confirmed")
 
@@ -708,6 +714,8 @@ class Integrator:
                          "the check repair commit")
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
+            if isinstance(error, RepairNotConfirmed) and error.state is StepState.WAITING:
+                outcome = deferred(outcome, preparation.context.previous.result)
             return replace(outcome, result=preparation.result(outcome.state, **(outcome.result or {})).result)
 
     def _checkpoint(self, plan, fork, context):
