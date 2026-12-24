@@ -292,6 +292,24 @@ for (const engine of ["sqlite", "postgres"] as const) {
         }
       });
 
+      test("uses the current route generation for attachment proofs", async () => {
+        const route = {
+          ...f.routes[1],
+          id: undefined,
+          generation: undefined,
+          conversationId: randomUUID(),
+        };
+        const added = await f.call(200, f.admin, "/project-chat/routes", "POST", route);
+        const issue = await createIssue();
+        const old = signed(issue, notes, {}, added);
+        const updated = await f.call(200, f.admin, "/project-chat/routes/" + added.id, "PUT", {
+          previousGeneration: added.generation,
+          route,
+        });
+        await refused(old);
+        expect((await tool(signed(issue, notes, {}, updated))).isError).toBe(false);
+      });
+
       test("checks signed files and image bytes before storage", async () => {
         const issue = await createIssue();
         const before = await readdir(directory);

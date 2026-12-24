@@ -116,7 +116,7 @@ export const managementGroup = HttpApiGroup.make("fleetManagement")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator on a paired device.",
+      "Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator with OfficerCode permission on a paired device.",
     ),
   )
   .add(
@@ -142,7 +142,7 @@ function permitted(authority: Authority, purpose: Purpose) {
     return Boolean(authority.role && authority.services[purpose]);
   if (!hasAdmiralAccess(authority)) return false;
   return purpose === "officerCode"
-    ? authority.services.officerCode
+    ? authority.officerCode && authority.services.officerCode
     : authority.providers && authority.services.providers;
 }
 

@@ -537,7 +537,7 @@ export const mcpTools = {
     (member, { reference }) => deleteChat(member, reference),
   ),
   subspace_create_chat_upload: tool(
-    "Create a temporary upload for an authorised IRC reply. Reuse uploadId on retry, then include the returned UPL reference. For an existing issue file, use subspace_share_attachment. Large local files use the authenticated chat upload HTTP endpoint.",
+    "Create a temporary upload for an authorised IRC reply. Reuse uploadId on retry, then include the returned UPL reference. For an existing issue file, use subspace_share_attachment. The file can contain up to 25,000,000 bytes before base64 encoding.",
     false,
     ChatUploadInput,
     createChatUpload,

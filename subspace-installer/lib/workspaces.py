@@ -12,7 +12,11 @@ import tempfile
 # that never answers ends as a problem of that piece. timeout(1), never with --foreground, stops the command's whole
 # process group, its hooks included, and kills it if it outlives the signal. While it is set, those commands' stderr,
 # which an officer's checkout controls, is discarded too. None outside a restore, which runs as it always has.
-RESTORE_STEP_SECONDS = 300
+RESTORE_STEP_SECONDS = 300  # The toolchains' (runtime.install_toolchains).
+# The workspace steps' own: each is local, and the slowest measured (a worktree add of a 280 MB checkout) took
+# 1.2 s, so a hanging officer costs about two minutes, well inside an updater's half hour even for several.
+RESTORE_WORKSPACE_SECONDS = 120
+TIMED_OUT = (124, 137)  # timeout(1)'s status after its signal, and after its kill.
 _step_limit = None
 
 
@@ -137,6 +141,8 @@ def trust_reference(member, dest):
                                                     "safe.directory"])],
         capture_output=True, text=True, check=False,
     )
+    if _step_limit and safe.returncode in TIMED_OUT:  # A restore's read that ran out of time: no second wait.
+        raise subprocess.CalledProcessError(safe.returncode, "git config --get-all")
     if str(dest) not in safe.stdout.splitlines():
         git(member, "config", "--global", "--add", "safe.directory", dest)
 
@@ -248,13 +254,14 @@ def prepare_workspaces(repos, people, homes, cache, cache_user, references, help
     nothing reads a repository's URL (restore_workspace) and each part left missing is appended to it as (repository
     ID, part, the officer or crew ID or None)."""
     rear = f"ss-{people[0]['id']}"
+    out_of_time = set()  # A restore's officers one of whose steps timed out, for every repository after it.
     for repo_id, repo in repos.items():
         source = repo["url"]
         mirror = None if repo["private"] else cache / f"{repo_id}.git"
         if offline is not None:
-            with step_limit(RESTORE_STEP_SECONDS):
+            with step_limit(RESTORE_WORKSPACE_SECONDS):
                 restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper,
-                                  refresh_only, offline)
+                                  refresh_only, offline, out_of_time)
             continue
         if mirror:
             refresh_mirror(cache_user, mirror, source)
@@ -269,7 +276,13 @@ def prepare_workspaces(repos, people, homes, cache, cache_user, references, help
 PROBLEMS = (ValueError, OSError, subprocess.CalledProcessError)
 
 
-def restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper, refresh_only, missing):
+def ran_out_of_time(error):
+    """Whether a step stopped at its time limit: timeout(1)'s status after its signal (124) or after its kill (137)."""
+    return isinstance(error, subprocess.CalledProcessError) and error.returncode in TIMED_OUT
+
+
+def restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper, refresh_only, missing,
+                      out_of_time=None):
     """One repository in a restore: its mirror is used as it is on disk, never refreshed; a missing reference or
     checkout is cloned from that mirror alone, and an existing one is left at its commit; a private repository, which
     has no mirror, is used as it is on disk. The local steps still run: trust, hooks and crew worktrees, whose new
@@ -279,30 +292,42 @@ def restore_workspace(repo_id, source, mirror, people, homes, cache_user, refere
     bring the fleet back. So the reference, each officer's checkout and each crew worktree is a piece of its own: one
     that fails (PROBLEMS) is left as it is on disk and appended as a problem, and the next goes on. A piece stopped
     part-way keeps the steps it took, as in a normal run that fails there; a crew worktree whose officer's checkout
-    failed is not tried."""
+    failed is not tried.
+
+    So that time limits do not add up, an officer one of whose steps ran out of time (out_of_time, kept across the
+    run's repositories) has the rest of its pieces skipped, its crew's included, each reported as "out of time"."""
+    out_of_time = set() if out_of_time is None else out_of_time
     rear = people[0]["id"]
     remote = mirror or source  # The reference's origin, as refresh_reference makes it.
     if mirror is not None and not present(mirror):
         missing.append((repo_id, "mirror", None))
         mirror = None
     reference = references / repo_id
-    try:
-        if not present(reference) and mirror is not None:
-            clone(cache_user, mirror, reference, "--shared", local_only=True)
-        if present(reference):
-            check_origin(cache_user, reference, remote)
-            trust_reference(f"ss-{rear}", reference)
-        else:
+    if rear in out_of_time:
+        missing.append((repo_id, "out of time", rear))
+    else:
+        try:
+            if not present(reference) and mirror is not None:
+                clone(cache_user, mirror, reference, "--shared", local_only=True)
+            if present(reference):
+                check_origin(cache_user, reference, remote)
+                trust_reference(f"ss-{rear}", reference)
+            else:
+                missing.append((repo_id, "reference", rear))
+        except Absent:
             missing.append((repo_id, "reference", rear))
-    except Absent:
-        missing.append((repo_id, "reference", rear))
-    except PROBLEMS:
-        missing.append((repo_id, "reference problem", rear))
+        except PROBLEMS as error:
+            missing.append((repo_id, "reference problem", rear))
+            if ran_out_of_time(error):
+                out_of_time.add(rear)
     if refresh_only:
         return
     for person in people[1:]:
         home = homes[person["id"]]
         crew = person.get("crew", ())
+        if person["id"] in out_of_time:
+            missing.extend((repo_id, "out of time", who) for who in (person["id"], *(w["id"] for w in crew)))
+            continue
         if mirror is None and not present(home / "workspace" / repo_id):
             missing.append((repo_id, "checkout", person["id"]))
             continue
@@ -312,18 +337,25 @@ def restore_workspace(repo_id, source, mirror, people, homes, cache_user, refere
         except Absent:  # Gone since the check above, and no mirror to clone it from.
             missing.append((repo_id, "checkout", person["id"]))
             continue
-        except PROBLEMS:
+        except PROBLEMS as error:
             missing.append((repo_id, "checkout problem", person["id"]))
             missing.extend((repo_id, "crew blocked", worker["id"]) for worker in crew)
+            if ran_out_of_time(error):
+                out_of_time.add(person["id"])
             continue
         for worker in crew:
+            if person["id"] in out_of_time:
+                missing.append((repo_id, "out of time", worker["id"]))
+                continue
             try:
                 prepare_crew(user, home / "workspace" / repo_id, crew_worktree(home, worker, repo_id),
                              worker["branch"], start_point)
             except Unreachable:
                 missing.append((repo_id, "crew", worker["id"]))
-            except PROBLEMS:
+            except PROBLEMS as error:
                 missing.append((repo_id, "crew problem", worker["id"]))
+                if ran_out_of_time(error):
+                    out_of_time.add(person["id"])
 
 
 def prune_worktrees(repos, people, homes, days):

@@ -18,7 +18,10 @@ export const ChatUploadInput = Schema.Struct({
   uploadId: Uuid,
   fileName: Line(200),
   contentType: Schema.Literals(chatTypes),
-  base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(33_333_336)),
+  base64: Schema.String.check(
+    Schema.isMinLength(4),
+    Schema.isMaxLength(largeUploadTools.subspace_create_chat_upload.maxBase64Length),
+  ),
 });
 const fields = {
   fileName: Line(200),
@@ -63,7 +66,10 @@ export function attachmentFields(name: keyof typeof largeUploadTools) {
     contentType: Schema.Literals(
       name === "subspace_upload_issue_image" ? imageTypes : issueFileTypes,
     ),
-    base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(largeUploadTools[name])),
+    base64: Schema.String.check(
+      Schema.isMinLength(4),
+      Schema.isMaxLength(largeUploadTools[name].maxBase64Length),
+    ),
   };
 }
 

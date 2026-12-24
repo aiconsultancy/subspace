@@ -10,11 +10,14 @@ import { Host, Port, Uuid } from "./validation";
 
 const path = "/fleets/:fleetId/access";
 const identity = { account: Schema.String, subjectId: Uuid };
-const permissionFlags = { pairing: Schema.Boolean, providers: Schema.Boolean };
+const permissionFlags = {
+  pairing: Schema.Boolean,
+  officerCode: Schema.Boolean,
+  providers: Schema.Boolean,
+};
 const version = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const services = Schema.Struct({
   ...permissionFlags,
-  officerCode: Schema.Boolean,
   stargate: Schema.NullOr(Schema.String),
   agentsview: Schema.NullOr(Schema.String),
 });
@@ -75,12 +78,17 @@ export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
     ),
     HttpApiEndpoint.put("updateFleetAccess", `${path}/:subject`, {
       params: { fleetId: Uuid, subject: FleetSubject },
-      payload: Schema.Struct({ ...permissionFlags, role: Schema.NullOr(FleetRole), version }),
+      payload: Schema.Struct({
+        ...permissionFlags,
+        officerCode: Schema.optionalKey(Schema.Boolean),
+        role: Schema.NullOr(FleetRole),
+        version,
+      }),
       success: access,
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Sets or removes a fleet grant at the supplied version. The subject is a person ID or all.",
+      "Sets or removes a fleet grant at the supplied version. The subject is a person ID or all. Omitting officerCode preserves an existing opt-in for admirals and fleet administrators. New grants default to false.",
     ),
   )
   .prefix(versionedApi)

@@ -3,6 +3,8 @@ import type {
   FleetGrant,
 } from "@/integrations/fleets/types.ts";
 
+export type GrantDraft = Required<FleetAccessUpdate>;
+
 export const allMembers = "all";
 
 export const fleetRoleOrder = {
@@ -20,11 +22,11 @@ export const fleetRoleLabels = {
 export const fleetRoleHelp = {
   observer: "Read Stargate and AgentsView through the fleet’s managed sites.",
   admiral:
-    "Read Stargate and AgentsView through the fleet’s managed sites, and use OfficerCode.",
+    "Read managed fleet sites. OfficerCode, pairing and provider management require separate grants.",
   fleetAdmin: "Use Admiral permissions and manage fleet grants.",
 } as const satisfies Record<FleetGrant["role"], string>;
 
-export function hasOfficerCode(role: FleetAccessUpdate["role"]) {
+export function eligibleForOptions(role: FleetAccessUpdate["role"]) {
   return role === "admiral" || role === "fleetAdmin";
 }
 
@@ -32,4 +34,28 @@ export function readFleetRole(value: string) {
   return value === "observer" || value === "admiral" || value === "fleetAdmin"
     ? value
     : null;
+}
+
+export function grantSummary(grant: Omit<GrantDraft, "version">) {
+  if (grant.role === null) return "No direct grant";
+
+  return [
+    fleetRoleLabels[grant.role],
+    grant.officerCode && "OfficerCode",
+    grant.pairing && "Pairing",
+    grant.providers && "Provider management",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function withinGrantLimit(draft: GrantDraft, maximum: GrantDraft) {
+  return (
+    draft.role === null ||
+    (maximum.role !== null &&
+      fleetRoleOrder[draft.role] <= fleetRoleOrder[maximum.role] &&
+      (!draft.officerCode || maximum.officerCode) &&
+      (!draft.pairing || maximum.pairing) &&
+      (!draft.providers || maximum.providers))
+  );
 }

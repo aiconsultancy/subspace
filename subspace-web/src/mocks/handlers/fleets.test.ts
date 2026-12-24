@@ -37,6 +37,38 @@ describe("mock fleet access", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("preserves omitted OfficerCode on eligible updates and clears it on downgrade", async () => {
+    const path = `${base}/${people.rui.id}`;
+
+    const update = await call<FleetAccess>(path, {
+      method: "PUT",
+      body: direct,
+    });
+
+    expect(update.body.grants).toContainEqual(
+      expect.objectContaining({ subject: people.rui.id, officerCode: true }),
+    );
+
+    const observer = {
+      ...direct,
+      role: "observer",
+      providers: false,
+      version: 2,
+    };
+
+    const invalid = await send("PUT", path, { ...observer, officerCode: true });
+    expect(invalid.status).toBe(400);
+
+    const result = await call<FleetAccess>(path, {
+      method: "PUT",
+      body: observer,
+    });
+
+    expect(result.body.grants).toContainEqual(
+      expect.objectContaining({ subject: people.rui.id, officerCode: false }),
+    );
+  });
+
   it("rejects ineligible grants and detects a stale version", async () => {
     const group = await send("PUT", `${base}/all`, direct);
     expect(group.status).toBe(400);

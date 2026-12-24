@@ -30,6 +30,7 @@ export type FleetServicesSpec = typeof FleetServicesSpec.Type;
 const bootstrapGrant = {
   role: FleetRole,
   pairing: Schema.optional(Schema.Boolean),
+  officerCode: Schema.optional(Schema.Boolean),
   providers: Schema.optional(Schema.Boolean),
 };
 
@@ -53,6 +54,7 @@ export type FleetAccessSpec = typeof FleetAccessSpec.Type;
 export type Capabilities = {
   readonly role: FleetRole | null;
   readonly pairing: boolean;
+  readonly officerCode: boolean;
   readonly providers: boolean;
 };
 
@@ -61,7 +63,8 @@ export const roleOrder = { observer: 1, admiral: 2, fleetAdmin: 3 } as const;
 export function validGrant(subject: string, grant: Capabilities) {
   return (
     (subject !== "all" || grant.role === null || grant.role === "observer") &&
-    ((grant.role !== null && grant.role !== "observer") || (!grant.pairing && !grant.providers))
+    ((grant.role !== null && grant.role !== "observer") ||
+      (!grant.pairing && !grant.providers && !grant.officerCode))
   );
 }
 

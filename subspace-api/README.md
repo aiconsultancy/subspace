@@ -464,10 +464,17 @@ kind, name, type and bytes returns the active copy. If it is still saving,
 retry after the 409.
 
 MCP requests can use up to 256,000 bytes. A larger call can carry one
-`base64` argument for either upload above or `subspace_create_project_attachment`,
-or one `content` argument for `subspace_create_document` or
+`base64` argument for either upload above, `subspace_create_project_attachment`,
+`subspace_import_teams_attachment` or `subspace_create_chat_upload`, or one
+`content` argument for `subspace_create_document` or
 `subspace_update_document` (up to 200,000 UTF-16 code units). The rest of
-the JSON must fit in 256,000 bytes and the whole request in 14,000,000 bytes.
+the JSON must fit in 256,000 bytes. The whole request can use up to 14,000,000
+bytes, or 33,589,336 bytes for `subspace_create_chat_upload`.
+
+The server can temporarily buffer any large request up to the chat upload
+limit before it parses the JSON and applies the specific tool’s limits.
+It handles at most two large requests at once. If it returns 503, wait for
+the time in `Retry-After` before retrying.
 
 To inspect content, use `subspace_view_image` or `subspace_read_text_page`
 with `kind: "attachment"` and the media UUID as `reference`. For an exact
@@ -1524,13 +1531,56 @@ The main listener supports two independent controls.
 
 The relay is off by default. Supply `PROJECT_CHAT_RELAY` as server-side JSON
 with a random `secret` (32–512 characters), a P-256 SPKI PEM `publicKey`,
-`organisationId` and a non-empty `routes` array. Each route binds UUIDs
+`organisationId` and a `routes` array (use `[]` to start without any routes).
+Each route binds UUIDs
 `id`, `generation` and `projectId` to an `appId`, `tenantId` (Slack workspace
 or Teams tenant), `conversationId`, `conversationKind` (`im`, `personal` or
 `groupChat`) and `people`, a map from verified provider actor IDs to human
 member UUIDs. Set `adviceTopic` to enable advice. Verify these identities
-before enrolment. Change generation when updating bindings and restart all
-instances. Keep the bearer secret and signing key out of agents' reach.
+before enrolment. Keep the bearer secret and signing key out of agents' reach.
+
+### Manage project chat routes
+
+Apply the database migration and upgrade all API instances with the same
+relay configuration before managing routes. Leave `PROJECT_CHAT_RELAY` unset
+to disable the integration, including administration. The relay secret,
+public key and organisation stay in server configuration.
+
+Sign in as a human administrator of that organisation. Use the normal API
+bearer token for these requests. A relay credential cannot manage routes.
+
+- `GET /api/v1/project-chat/routes` lists the active bindings and generations.
+  Treat the result as private because it contains provider and member IDs.
+- `POST /api/v1/project-chat/routes` takes one complete route without `id`
+  or `generation`. The API assigns both and returns the route. Each app,
+  tenant and conversation combination must be unique. Map 1–256 active
+  people with current project read access. For operations, set up the
+  officer and fleet first. Account links are still checked at use.
+- `PUT /api/v1/project-chat/routes/{id}` takes `previousGeneration` from the
+  current route and `route` with the same fields as POST. Even an unchanged
+  binding receives a new generation. Set `route` to `null` to disable it.
+  Reload on 409. Each change records a `ProjectChatRoute` audit event.
+
+The first successful change saves the entire route list in the database.
+After that, edit routes through the API. Changes to the environment's
+`routes` array no longer apply, even when every route is disabled. Until
+that first change, operators can still update the array with fresh
+generations and restart every API instance.
+
+Changes apply immediately to all API instances sharing the database,
+including pending operations, questions and Teams attachment proofs. Update
+the gateway with the returned ID, generation and binding before resuming
+traffic. Old proofs fail. Before rolling back to a configuration-only
+release, disable the relay or replace the bootstrap list with the current
+bindings to avoid restoring retired routes.
+
+If stored bindings fail validation, the API refuses relay requests. An
+administrator listing or editing routes receives HTTP 500. Stop the API
+instances and back up the database. Have the database operator repair
+the affected organisation's `project_chat_routes.routes` array or set it
+to `[]` to disable all routes. Keep the row in place. Deleting it would
+reactivate the bootstrap list. Restart the API, verify the list as an
+administrator and rotate any restored routes before reconnecting the relay.
 
 Point the gateway at `/api/v1/integrations/project-chat` over HTTPS. Send the
 secret as a bearer token. The request has a base64 `payload` and a base64
@@ -1553,8 +1603,8 @@ and run its own permission checks at the point of use.
 ### Read project status in a shared Teams chat
 
 To let an enrolled Teams group chat read a project snapshot, set
-`"sharedReads": true` on that API route, change the route generation and
-restart the API. Only a `groupChat` route can enable this option. Existing
+`"sharedReads": true` on that API route, rotate its generation and
+update the gateway. Only a `groupChat` route can enable this option. Existing
 routes continue to support permission checks without sharing project data.
 On the gateway, use the same generation and conversation, set
 `conversationKind` to `groupChat`, and enable `permissions: {}` and
@@ -1586,8 +1636,11 @@ Apply the database migration before enabling operations. Existing routes
 remain read-only. Add an `operations` object to each participating route,
 with `platform` (`slack` for an `im`, `teams` for a `personal` or `groupChat`),
 `officerId` and `fleetId` (lowercase UUIDs). Use the active rear admiral
-with a current API credential and a fleet assigned directly to the project's
-initiative. Rotate the route generation and restart all instances. Enable
+with a current API credential. Use any fleet assigned to the project's
+initiative or, if it has none, to the nearest ancestor with assignments.
+A child assignment replaces the entire inherited set. Route setup and
+each operation check the current assignment and require an active branch.
+Rotate the route and update the gateway generation. Enable
 permissions on the corresponding gateway route. The relay is trusted to
 verify provider events. Keep group membership appropriate for everything
 the gateway posts, including issue references, status and questions.
@@ -1629,9 +1682,11 @@ are pruned on new admissions after 24 hours. Event freshness still applies.
   adding `messageId` for the final step. Only the first claim returns text.
   Stop on uncertain delivery to avoid posting twice.
 - Admit, apply and deliver `reply` or `advice` with `{questionId, messageId, text}`.
-  Use the delivered message ID in direct chat and null in a group. Replies
-  require write access. Advice requires the configured topic and a current
-  grant. Neither counts as a vote.
+  Use the delivered message ID in direct chat and null in a group. Only
+  the addressed recipient with current project read access can reply to a
+  delivered question. Advice also requires the configured topic and a current
+  grant. Neither counts as a vote. Issue requests and document drafts still
+  require project write access.
 
 To verify setup, pair a test account, send `/project status`, then send
 `issue request` followed by a title and summary on separate lines. Repeat
@@ -3806,7 +3861,8 @@ When asked to attach an issue file to a conversation, call
 on retry. Include the exact returned UPL reference in the intended IRC reply.
 Desktop shows the file card there. The upload is readable by active members
 of the organisation for 30 days. For a new file, use `subspace_create_chat_upload`
-within the MCP request limit, or use the authenticated chat upload HTTP endpoint.
+or the authenticated chat upload HTTP endpoint. Both accept up to 25,000,000
+bytes before base64 encoding.
 Chat accepts common UTF-8 web and source files such as HTML, CSS, SVG and JSON
 as plain text, preserving their filenames, and accepts PPTX presentations.
 

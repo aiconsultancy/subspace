@@ -1,10 +1,11 @@
-import { operate } from "./stores/chat-operations/policy";
 import { Effect, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiBuilder } from "effect/http-api";
 import { handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, Unauthorised } from "./problems";
 import { type ChatRelay, Envelope, signedEvent } from "./project-chat-relay";
 import { ChatResult } from "./stores/chat-actions/contract";
+import { operate } from "./stores/chat-operations/policy";
+import { transaction } from "./stores/chat-operations/store";
 import { QuestionResult } from "./stores/chat-questions/contract";
 import { Uuid } from "./validation";
 
@@ -45,7 +46,10 @@ export const chatOperationsHandlers =
       handleDb(
         Effect.flatMap(
           signedEvent(relay, request.headers.authorization, params.id, payload, params.purpose),
-          operate,
+          ({ organisationId, resolve }) =>
+            transaction(organisationId, (store) =>
+              Effect.flatMap(resolve(store), (event) => operate(store, event)),
+            ),
         ),
       ),
     );

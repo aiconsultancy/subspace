@@ -454,13 +454,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(result).toMatchObject({ isError: false, content: [{ text: "true" }] });
       });
 
-      test("the project file tool allows large uploads with bounded metadata and chat keeps its limit", async () => {
+      test("the project file tool allows large uploads with bounded metadata and ordinary tools keep their limit", async () => {
         const base64 = Buffer.alloc(512_000, 65).toString("base64");
         const response = await api.call("/mcp", who("admin").token, "POST", {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "subspace_create_chat_upload", arguments: { base64 } },
+          params: { name: "subspace_list_projects", arguments: { base64 } },
         });
         expect(response.status).toBe(413);
         const oversizedEnvelope = await api.call("/mcp", who("admin").token, "POST", {
@@ -626,7 +626,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
                 project: "PAF",
                 fileName: "large.txt",
                 contentType: "text/plain",
-                base64: Buffer.alloc(maxMcpUploadRequestBytes, 97).toString("base64"),
+                base64: "A".repeat(maxMcpUploadRequestBytes),
               },
             },
           },

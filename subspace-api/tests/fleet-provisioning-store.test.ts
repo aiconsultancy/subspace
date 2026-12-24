@@ -57,7 +57,7 @@ type Adapter = {
   readonly snapshot: (externalId: string) => Effect.Effect<Snapshot, unknown>;
   readonly access: (
     result: Provisioned,
-    revoke?: boolean,
+    change?: Pick<Parameters<typeof updateFleetAccess>[2], "role" | "officerCode">,
   ) => Effect.Effect<Effect.Success<ReturnType<typeof getFleetAccess>>, unknown>;
   readonly services: (result: Provisioned) => Effect.Effect<unknown, unknown>;
   readonly bootstrap: (result: Provisioned) => Effect.Effect<unknown, unknown>;
@@ -181,7 +181,7 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
   return {
     organisation: uniqueOrganisation,
     provision: (spec) => provisionFleetSqlite(activity, spec, reserved),
-    access: (result, revoke) =>
+    access: (result, change) =>
       provide(
         Effect.gen(function* () {
           const [owner] = yield* db
@@ -189,11 +189,11 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
             .from(sqlite.users)
             .where(eq(sqlite.users.id, result.ownerId));
           const access = yield* getFleetAccess(owner!, result.fleetId);
-          return revoke
+          return change
             ? yield* updateFleetAccess(owner!, result.fleetId, {
                 subject: result.ownerId,
                 version: access.version,
-                role: null,
+                ...change,
                 pairing: false,
                 providers: false,
               })
@@ -299,7 +299,7 @@ function postgresAdapter(url: string): Adapter {
   return {
     organisation: uniqueOrganisation,
     provision: (spec) => provisionFleet(spec, reserved).pipe(Effect.provide(databaseLayer(url))),
-    access: (result, revoke) =>
+    access: (result, change) =>
       Effect.gen(function* () {
         const db = yield* Database;
         const [owner] = yield* db
@@ -307,11 +307,11 @@ function postgresAdapter(url: string): Adapter {
           .from(postgres.users)
           .where(eq(postgres.users.id, result.ownerId));
         const access = yield* getFleetAccess(owner!, result.fleetId);
-        return revoke
+        return change
           ? yield* updateFleetAccess(owner!, result.fleetId, {
               subject: result.ownerId,
               version: access.version,
-              role: null,
+              ...change,
               pairing: false,
               providers: false,
             })
@@ -434,7 +434,12 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         const spec = {
           ...specFor(externalId),
           fleetAccess: {
-            bootstrapOwner: { role: "fleetAdmin" as const, pairing: true, providers: false },
+            bootstrapOwner: {
+              role: "fleetAdmin" as const,
+              pairing: true,
+              providers: false,
+              officerCode: true,
+            },
             services: { stargate: "https://stargate.example.com", officerCode: true },
           },
         };
@@ -442,10 +447,29 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         expect(yield* a.access(first)).toMatchObject({
           role: "fleetAdmin",
           pairing: true,
+          officerCode: true,
           providers: false,
           services: { stargate: "https://stargate.example.com", officerCode: true },
         });
-        const revoked = yield* a.access(first, true);
+        const legacy = yield* a.access(first, { role: "admiral" });
+        expect(legacy).toMatchObject({
+          officerCode: true,
+          grants: [{ officerCode: true, pairing: false }],
+        });
+        const disabled = yield* a.access(first, { role: "admiral", officerCode: false });
+        expect(disabled).toMatchObject({
+          officerCode: false,
+          version: legacy.version + 1,
+          services: { officerCode: true },
+          grants: [{ officerCode: false }],
+        });
+        expect(
+          yield* a.access(first, { role: "admiral", officerCode: true }).pipe(Effect.flip),
+        ).toMatchObject({ status: 403 });
+        expect(
+          yield* a.access(first, { role: "observer", officerCode: true }).pipe(Effect.flip),
+        ).toMatchObject({ status: 400 });
+        const revoked = yield* a.access(first, { role: null });
         expect(revoked).toMatchObject({ role: null, pairing: false, canManage: true, grants: [] });
         yield* a.provision(spec);
         expect(yield* a.access(first)).toEqual(revoked);
@@ -457,6 +481,12 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           services: { stargate: null, officerCode: false },
         });
         const snapshot = yield* a.snapshot(externalId);
+        expect(snapshot.auditRows).toContainEqual(
+          expect.objectContaining({
+            action: "fleetAccessChanged",
+            changes: expect.objectContaining({ officerCode: true, role: "fleetAdmin" }),
+          }),
+        );
         expect(
           snapshot.auditRows.filter((row) => row.action === "fleetServicesChanged"),
         ).toHaveLength(2);
@@ -485,10 +515,11 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         yield* a.bootstrap(existing);
         expect(yield* a.access(existing)).toMatchObject({
           role: "fleetAdmin",
+          officerCode: false,
           pairing: false,
           providers: false,
         });
-        expect(yield* a.access(existing, true)).toMatchObject({ role: null, grants: [] });
+        expect(yield* a.access(existing, { role: null })).toMatchObject({ role: null, grants: [] });
         expect(yield* a.bootstrap(existing).pipe(Effect.flip)).toMatchObject({ status: 409 });
         expect(yield* a.access(existing)).toMatchObject({ role: null, grants: [] });
         const snapshot = yield* a.snapshot(externalId);

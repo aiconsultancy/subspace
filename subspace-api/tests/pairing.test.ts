@@ -1144,14 +1144,23 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     expect((await api.call(`${path}/check`, session)).status).toBe(204);
     const officerPath = `/api/v1/fleets/${managedFleet}/officer-code-session`;
     expect((await api.call(officerPath, undefined, "POST")).status).toBe(401);
-    const officerIssued = await api.call(
-      officerPath,
-      await deviceToken(key, deviceAudience),
-      "POST",
-    );
+    const issueOfficer = async () =>
+      api.call(officerPath, await deviceToken(key, deviceAudience), "POST");
+    expect((await issueOfficer()).status).toBe(403);
+    const setOfficer = (enabled: boolean) =>
+      database.client.query(
+        "UPDATE fleet_access_grants SET officer_code = $1 WHERE fleet_id = $2 AND user_id = $3",
+        [enabled, managedFleet, owner.id],
+      );
+    await setOfficer(true);
+    const officerIssued = await issueOfficer();
     expect(officerIssued.status).toBe(200);
     const { session: officerSession } = (await officerIssued.json()) as { session: string };
     expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(204);
+    await setOfficer(false);
+    expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(403);
+    expect((await api.call(`${path}/check`, session)).status).toBe(204);
+    await setOfficer(true);
     expect((await api.call(`${officerPath}/check`, session)).status).toBe(401);
     expect((await api.call(`${path}/check`, officerSession)).status).toBe(401);
     const [payload, signature] = session.split(".");

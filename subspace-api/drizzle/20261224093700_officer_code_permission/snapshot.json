@@ -1,0 +1,77 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f025cfc4-3814-45b1-b229-44fcc35e6ed5",
+  "prevIds": [
+    "f0ebe801-ad55-407c-916b-63db7bc43d50"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "fleet_access_grants",
+        "officer_code"
+      ],
+      "writes": [
+        "s|col|public.fleet_access_grants.officer_code",
+        "n|col|public.fleet_access_grants.officer_code",
+        "e|col|public.fleet_access_grants.officer_code"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_access_grants",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_access_grants"
+      ],
+      "writes": [
+        "s|ck|public.fleet_access_grants.fleet_access_grants_opt_ins"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_access_grants",
+        "n|sch|public",
+        "n|col|public.fleet_access_grants.role",
+        "n|col|public.fleet_access_grants.pairing",
+        "n|col|public.fleet_access_grants.providers",
+        "n|col|public.fleet_access_grants.officer_code",
+        "e|col|public.fleet_access_grants.role",
+        "e|col|public.fleet_access_grants.pairing",
+        "e|col|public.fleet_access_grants.providers"
+      ],
+      "sqlHash": "7ffa0877db7a506a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "officer_code",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"fleet_access_grants\",\"fleet_access_grants_opt_ins\"]",
+      "set": {
+        "value": "\"role\" <> 'observer' or (not \"pairing\" and not \"providers\" and not \"officer_code\")"
+      }
+    }
+  ]
+}

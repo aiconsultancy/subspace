@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
+import { maxInitiativeDepth } from "../../initiative-access";
 import { problem } from "../../problems";
 import { isUuid } from "../../validation";
 import type { postgresRows } from "../fleet-reads/queries";
@@ -49,17 +50,34 @@ export function chatLinks(rows: Rows, apiScope: SQL) {
     Effect.gen(function* () {
       const { organisationId, officerId, fleetId, projectId, userId } = target;
       const credentials = yield* rows<{ id: string }>(sql`
+      with recursive branch(id, parent_id, fleet_id, depth) as (
+        select i.id, i.parent_id, i.fleet_id, 1
+        from projects p
+        join initiatives i on i.organisation_id = p.organisation_id and i.id = p.initiative_id
+        where p.organisation_id = ${organisationId} and p.id = ${projectId}
+          and p.archived_at is null and not i.archived
+        union all
+        select i.id, i.parent_id, i.fleet_id, b.depth + 1
+        from branch b
+        join initiatives i on i.organisation_id = ${organisationId} and i.id = b.parent_id
+        where not i.archived and b.depth < ${maxInitiativeDepth}
+      ), nearest as (
+        select b.id, b.fleet_id from branch b
+        where b.fleet_id is not null or exists (
+          select 1 from initiative_fleets f
+          where f.organisation_id = ${organisationId} and f.initiative_id = b.id)
+        order by b.depth limit 1
+      )
       select k.id from users o
       join agent_credentials k on k.organisation_id = o.organisation_id and k.user_id = o.id
             and k.revoked_at is null and ${apiScope}
-      join projects p on p.organisation_id = o.organisation_id
-      join initiatives i on i.organisation_id = p.organisation_id and i.id = p.initiative_id
       where o.organisation_id = ${organisationId} and o.id = ${officerId} and o.active
         and o.agent_rank = 'rearAdmiral' and o.agent_fleet_id = ${fleetId} and o.agent_ship_id is null
-        and p.id = ${projectId} and p.archived_at is null and not i.archived
-        and (i.fleet_id = ${fleetId} or exists (
-          select 1 from initiative_fleets f where f.organisation_id = i.organisation_id
-            and f.initiative_id = i.id and f.fleet_id = ${fleetId}))
+        -- Require a complete active branch, then use the nearest set before matching the fleet.
+        and exists (select 1 from branch where parent_id is null)
+        and exists (select 1 from nearest n where n.fleet_id = ${fleetId} or exists (
+          select 1 from initiative_fleets f where f.organisation_id = ${organisationId}
+            and f.initiative_id = n.id and f.fleet_id = ${fleetId}))
         and not exists (select 1 from users other where other.organisation_id = o.organisation_id
           and other.agent_fleet_id = o.agent_fleet_id and other.active
           and other.agent_rank = 'rearAdmiral' and other.id <> o.id)
@@ -103,7 +121,7 @@ export function chatLinks(rows: Rows, apiScope: SQL) {
       on conflict do nothing returning id`);
       if (!link) return yield* refuse();
     });
-  return { verify, pair };
+  return { verify, pair, enrolment };
 }
 
 export type LinkChange =

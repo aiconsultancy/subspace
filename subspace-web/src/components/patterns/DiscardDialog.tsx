@@ -6,6 +6,9 @@ export interface DiscardDialogProps {
   readonly guard: DiscardGuard;
   /** The question, such as "Leave this page?". */
   readonly question: string;
+  readonly description?: string;
+  readonly confirm?: string;
+  readonly busy?: boolean;
 }
 
 /**
@@ -13,14 +16,21 @@ export interface DiscardDialogProps {
  * puts `DiscardFooter` in its footer instead). It shows while the guard
  * asks: leaving the page with a filled-in draft.
  */
-export function DiscardDialog({ guard, question }: DiscardDialogProps) {
+export function DiscardDialog({
+  guard,
+  question,
+  description = "What you entered is lost.",
+  confirm = "Discard",
+  busy = false,
+}: DiscardDialogProps) {
   return (
     <ConfirmDialog
       open={guard.asking}
       question={question}
-      description="What you entered is lost."
+      description={description}
       cancel="Keep editing"
-      confirm="Discard"
+      confirm={confirm}
+      busy={busy}
       onCancel={guard.handleKeep}
       onConfirm={guard.handleDiscard}
     />

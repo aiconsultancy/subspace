@@ -126,6 +126,7 @@ export const fleetAccessGrants = pgTable(
     preferredCrew: text("preferred_crew"),
     role: text().notNull(),
     pairing: boolean("pairing").notNull().default(false),
+    officerCode: boolean("officer_code").notNull().default(false),
     providers: boolean("providers").notNull().default(false),
   },
   (t) => [
@@ -141,7 +142,7 @@ export const fleetAccessGrants = pgTable(
     check("fleet_access_grants_role", sql`${t.role} in ('observer', 'admiral', 'fleetAdmin')`),
     check(
       "fleet_access_grants_opt_ins",
-      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers})`,
+      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers} and not ${t.officerCode})`,
     ),
   ],
 );
@@ -899,6 +900,15 @@ export const projectChatQuestions = pgTable(
       }).onDelete("cascade"),
     ),
   ],
+);
+
+export const projectChatRoutes = pgTable(
+  "project_chat_routes",
+  {
+    organisationId: organisationId().primaryKey(),
+    routes: jsonb("routes").$type<unknown[]>().notNull(),
+  },
+  (t) => [check("project_chat_routes_routes_json", sql`jsonb_typeof(${t.routes}) = 'array'`)],
 );
 
 export const projectChatAdmissions = pgTable(

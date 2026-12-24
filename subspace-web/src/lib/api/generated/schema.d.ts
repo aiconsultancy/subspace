@@ -2370,6 +2370,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/project-chat/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["chatRoutes.listProjectChatRoutes"];
+        put?: never;
+        post: operations["chatRoutes.createProjectChatRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/project-chat/routes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["chatRoutes.updateProjectChatRoute"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/project-chat/slack/{workspace}/challenge": {
         parameters: {
             query?: never;
@@ -3256,7 +3288,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Sets or removes a fleet grant at the supplied version. The subject is a person ID or all. */
+        /** @description Sets or removes a fleet grant at the supplied version. The subject is a person ID or all. Omitting officerCode preserves an existing opt-in for admirals and fleet administrators. New grants default to false. */
         put: operations["fleetAccess.updateFleetAccess"];
         post?: never;
         delete?: never;
@@ -3291,7 +3323,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator on a paired device. */
+        /** @description Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator with OfficerCode permission on a paired device. */
         post: operations["fleetManagement.officerCodeSession"];
         delete?: never;
         options?: never;
@@ -27369,6 +27401,413 @@ export interface operations {
             };
         };
     };
+    "chatRoutes.listProjectChatRoutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        appId: string;
+                        tenantId: string;
+                        conversationId: string;
+                        /** @enum {string} */
+                        conversationKind: "personal" | "im" | "groupChat";
+                        /** Format: uuid */
+                        projectId: string;
+                        operations?: {
+                            /** @enum {string} */
+                            platform: "slack" | "teams";
+                            /** Format: uuid */
+                            officerId: string;
+                            /** Format: uuid */
+                            fleetId: string;
+                        };
+                        sharedReads?: boolean;
+                        adviceTopic?: string;
+                        people: {
+                            [key: string]: string;
+                        };
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        generation: string;
+                    }[];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "chatRoutes.createProjectChatRoute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    appId: string;
+                    tenantId: string;
+                    conversationId: string;
+                    /** @enum {string} */
+                    conversationKind: "personal" | "im" | "groupChat";
+                    /** Format: uuid */
+                    projectId: string;
+                    operations?: {
+                        /** @enum {string} */
+                        platform: "slack" | "teams";
+                        /** Format: uuid */
+                        officerId: string;
+                        /** Format: uuid */
+                        fleetId: string;
+                    };
+                    sharedReads?: boolean;
+                    adviceTopic?: string;
+                    people: {
+                        [key: string]: string;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        appId: string;
+                        tenantId: string;
+                        conversationId: string;
+                        /** @enum {string} */
+                        conversationKind: "personal" | "im" | "groupChat";
+                        /** Format: uuid */
+                        projectId: string;
+                        operations?: {
+                            /** @enum {string} */
+                            platform: "slack" | "teams";
+                            /** Format: uuid */
+                            officerId: string;
+                            /** Format: uuid */
+                            fleetId: string;
+                        };
+                        sharedReads?: boolean;
+                        adviceTopic?: string;
+                        people: {
+                            [key: string]: string;
+                        };
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        generation: string;
+                    };
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "chatRoutes.updateProjectChatRoute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    previousGeneration: string;
+                    route: {
+                        appId: string;
+                        tenantId: string;
+                        conversationId: string;
+                        /** @enum {string} */
+                        conversationKind: "personal" | "im" | "groupChat";
+                        /** Format: uuid */
+                        projectId: string;
+                        operations?: {
+                            /** @enum {string} */
+                            platform: "slack" | "teams";
+                            /** Format: uuid */
+                            officerId: string;
+                            /** Format: uuid */
+                            fleetId: string;
+                        };
+                        sharedReads?: boolean;
+                        adviceTopic?: string;
+                        people: {
+                            [key: string]: string;
+                        };
+                    } | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        appId: string;
+                        tenantId: string;
+                        conversationId: string;
+                        /** @enum {string} */
+                        conversationKind: "personal" | "im" | "groupChat";
+                        /** Format: uuid */
+                        projectId: string;
+                        operations?: {
+                            /** @enum {string} */
+                            platform: "slack" | "teams";
+                            /** Format: uuid */
+                            officerId: string;
+                            /** Format: uuid */
+                            fleetId: string;
+                        };
+                        sharedReads?: boolean;
+                        adviceTopic?: string;
+                        people: {
+                            [key: string]: string;
+                        };
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        generation: string;
+                    } | null;
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
     "chatLinks.slackChallenge": {
         parameters: {
             query?: never;
@@ -34169,19 +34608,21 @@ export interface operations {
                 content: {
                     "application/json": {
                         pairing: boolean;
+                        officerCode: boolean;
                         providers: boolean;
                         version: number;
                         role: ("observer" | "admiral" | "fleetAdmin") | null;
                         canManage: boolean;
                         services: {
                             pairing: boolean;
-                            providers: boolean;
                             officerCode: boolean;
+                            providers: boolean;
                             stargate: string | null;
                             agentsview: string | null;
                         };
                         grants: {
                             pairing: boolean;
+                            officerCode: boolean;
                             providers: boolean;
                             subject: "all" | string;
                             /** @enum {string} */
@@ -34283,6 +34724,7 @@ export interface operations {
             content: {
                 "application/json": {
                     pairing: boolean;
+                    officerCode?: boolean;
                     providers: boolean;
                     role: ("observer" | "admiral" | "fleetAdmin") | null;
                     version: number;
@@ -34298,19 +34740,21 @@ export interface operations {
                 content: {
                     "application/json": {
                         pairing: boolean;
+                        officerCode: boolean;
                         providers: boolean;
                         version: number;
                         role: ("observer" | "admiral" | "fleetAdmin") | null;
                         canManage: boolean;
                         services: {
                             pairing: boolean;
-                            providers: boolean;
                             officerCode: boolean;
+                            providers: boolean;
                             stargate: string | null;
                             agentsview: string | null;
                         };
                         grants: {
                             pairing: boolean;
+                            officerCode: boolean;
                             providers: boolean;
                             subject: "all" | string;
                             /** @enum {string} */
