@@ -115,6 +115,10 @@ In **People → Fleet access**, choose a person with the Admiral or Fleet
 administrator role. Select **Allow OfficerCode** to grant access. Pairing
 and provider management have their own controls. See the [grant editor](docs/changes/officer-code-grant/README.md).
 
+Choose **All members** explicitly for an organisation-wide Observer grant.
+If another administrator changes access while you edit, [review your draft](docs/changes/fleet-grant-review/README.md)
+before saving or removing a grant.
+
 ## Project access
 
 In **People**, administrators can filter by project to see direct and inherited roles.

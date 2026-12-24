@@ -6,7 +6,7 @@ import { NativeSelect } from "@/components/ui/input.tsx";
 import { compareNames } from "@/integrations/identity/identity.ts";
 
 import { FleetGrantForm } from "./FleetGrantForm.tsx";
-import { allMembers, fleetRoleLabels } from "./fleet-access.ts";
+import { allMembers, grantSummary } from "./fleet-access.ts";
 
 import type { FleetAccess } from "@/integrations/fleets/types.ts";
 
@@ -26,14 +26,30 @@ export function FleetGrants({
   initialSubject,
   stale,
 }: FleetGrantsProps) {
-  const [subject, setSubject] = useState(initialSubject ?? allMembers);
+  const [subject, setSubject] = useState(
+    initialSubject === allMembers ? "" : (initialSubject ?? ""),
+  );
+
   const [busy, setBusy] = useState(false);
   const names = new Map(access.people.map(({ id, name }) => [id, name]));
+
+  // Keep the numbers stable while this fleet is open, including after a revocation.
+  const [former, setFormer] = useState<readonly string[]>([]);
+
+  const added = access.grants
+    .map((row) => row.subject)
+    .filter(
+      (id) => id !== allMembers && !names.has(id) && !former.includes(id),
+    );
+
+  const recipients = [...former, ...added];
+
+  if (added.length > 0) setFormer(recipients);
 
   const nameOf = (id: string) =>
     id === allMembers
       ? "All members"
-      : (names.get(id) ?? `Former member (${id})`);
+      : (names.get(id) ?? `Former member ${recipients.indexOf(id) + 1}`);
 
   const subjects = [
     ...new Set([
@@ -77,12 +93,7 @@ export function FleetGrants({
               <span className="break-all font-medium text-strong">
                 {nameOf(row.subject)}
               </span>
-              <span className="text-muted-foreground">
-                {fleetRoleLabels[row.role]}
-                {row.officerCode ? " · OfficerCode" : ""}
-                {row.pairing ? " · Pairing" : ""}
-                {row.providers ? " · Provider management" : ""}
-              </span>
+              <span className="text-muted-foreground">{grantSummary(row)}</span>
             </li>
           ))}
         </ul>
@@ -102,7 +113,9 @@ export function FleetGrants({
         >
           {selected === "" ? (
             <option value="" disabled>
-              Recipient unavailable. Choose a recipient.
+              {subject === ""
+                ? "Choose a recipient"
+                : "Recipient unavailable. Choose a recipient."}
             </option>
           ) : null}
           <option value={allMembers}>All members</option>
@@ -128,7 +141,7 @@ export function FleetGrants({
         key={selected}
         fleetId={fleetId}
         subject={selected}
-        name={nameOf(selected)}
+        name={selected === "" ? "" : nameOf(selected)}
         eligible={eligible}
         self={self}
         grant={grant}

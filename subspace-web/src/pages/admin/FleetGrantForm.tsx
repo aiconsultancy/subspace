@@ -6,12 +6,16 @@ import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
 import { FleetGrantFields } from "./FleetGrantFields.tsx";
+import { FleetGrantReview } from "./FleetGrantReview.tsx";
 import { RemoveControl } from "./RemoveControl.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
-import { allMembers, eligibleForOptions } from "./fleet-access.ts";
+import {
+  allMembers,
+  eligibleForOptions,
+  withinGrantLimit,
+} from "./fleet-access.ts";
 
 import type { GrantDraft } from "./fleet-access.ts";
-import type { FleetGrant } from "@/integrations/fleets/types.ts";
 
 interface FleetGrantFormProps {
   readonly fleetId: string;
@@ -19,7 +23,7 @@ interface FleetGrantFormProps {
   readonly name: string;
   readonly eligible: boolean;
   readonly self: boolean;
-  readonly grant: FleetGrant | undefined;
+  readonly grant: Omit<GrantDraft, "version"> | undefined;
   readonly version: number;
   readonly stale: boolean;
   readonly onBusy: (busy: boolean) => void;
@@ -71,7 +75,8 @@ export function FleetGrantForm({
       pairing !== base.pairing ||
       providers !== base.providers);
 
-  const blocked = stale || mutation.isPending;
+  const needsReview = draft !== null && (draft.version !== version || conflict);
+  const blocked = stale || mutation.isPending || needsReview;
   const optionalGrants = !isAll && eligibleForOptions(role);
 
   const maximum = self
@@ -84,12 +89,17 @@ export function FleetGrantForm({
         providers: !isAll,
       } as const);
 
-  const intent = role === null && draft !== null ? "revoke" : "set";
+  const canSave =
+    !blocked &&
+    eligible &&
+    role !== null &&
+    outstanding &&
+    withinGrantLimit(value, maximum);
 
   function update(next: Partial<GrantDraft>) {
     setDraft({ ...(draft ?? base), ...next });
 
-    if (!conflict) mutation.reset();
+    mutation.reset();
   }
 
   async function apply(body: GrantDraft) {
@@ -106,17 +116,15 @@ export function FleetGrantForm({
     onBusy(false);
   }
 
-  const requestedVersion = conflict ? version : (draft?.version ?? version);
-
   return (
     <form
       className="space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
 
-        if (!blocked && eligible && role !== null && outstanding) {
+        if (canSave) {
           void apply({
-            version: requestedVersion,
+            version,
             role,
             officerCode: optionalGrants && value.officerCode,
             pairing: optionalGrants && pairing,
@@ -132,13 +140,15 @@ export function FleetGrantForm({
         errors={fieldErrors}
         onChange={update}
       />
-      {conflict ? (
-        <StatusNotice
-          notice={{
-            tone: "warning",
-            text: stale
-              ? "Fleet grants changed. Refresh them before applying your change again."
-              : "Fleet grants changed. Review the current grants before applying your change again.",
+      {needsReview && !mutation.isPending ? (
+        <FleetGrantReview
+          current={base}
+          draft={draft}
+          stale={stale || draft.version === version}
+          allowed={eligible && withinGrantLimit(draft, maximum)}
+          onReview={(keep) => {
+            setDraft(keep ? { ...draft, version } : null);
+            mutation.reset();
           }}
         />
       ) : null}
@@ -159,21 +169,17 @@ export function FleetGrantForm({
         />
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          disabled={blocked || !eligible || role === null || !outstanding}
-        >
+        <Button type="submit" size="sm" disabled={!canSave}>
           Save grant
         </Button>
         {grant === undefined ? null : (
           <RemoveControl
-            key={grant.role}
+            key={version}
             name={`the grant for ${name}`}
             busy={blocked}
             onRemove={() => {
               void apply({
-                version: intent === "revoke" ? requestedVersion : version,
+                version,
                 role: null,
                 officerCode: false,
                 pairing: false,

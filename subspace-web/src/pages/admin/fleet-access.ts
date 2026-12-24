@@ -35,3 +35,27 @@ export function readFleetRole(value: string) {
     ? value
     : null;
 }
+
+export function grantSummary(grant: Omit<GrantDraft, "version">) {
+  if (grant.role === null) return "No direct grant";
+
+  return [
+    fleetRoleLabels[grant.role],
+    grant.officerCode && "OfficerCode",
+    grant.pairing && "Pairing",
+    grant.providers && "Provider management",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function withinGrantLimit(draft: GrantDraft, maximum: GrantDraft) {
+  return (
+    draft.role === null ||
+    (maximum.role !== null &&
+      fleetRoleOrder[draft.role] <= fleetRoleOrder[maximum.role] &&
+      (!draft.officerCode || maximum.officerCode) &&
+      (!draft.pairing || maximum.pairing) &&
+      (!draft.providers || maximum.providers))
+  );
+}
