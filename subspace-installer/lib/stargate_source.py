@@ -458,12 +458,16 @@ def acquire_bun(row, cache, stage):
             data = bundle.read(row.member)
     except (OSError, KeyError, zipfile.BadZipFile):
         raise Invalid(f"The Bun {row.version} archive has no {row.member}.") from None
+    stage_bun(stage, data)
+    return row.checksum
+
+
+def stage_bun(stage, data):
     target = stage / "bun"
     target.unlink(missing_ok=True)
     with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755), "wb") as stream:
         stream.write(data)
     target.chmod(0o755)
-    return row.checksum
 
 
 def install_dependencies(bun, checkout, cache):
