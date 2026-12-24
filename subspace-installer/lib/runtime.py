@@ -6953,36 +6953,43 @@ def unit_main_pid(unit, bun, deadline):
         else None
 
 
-def answers_get(sock, deadline, path=b"/api/fleet"):
-    """Whether GET path (by default /api/fleet, the Engineer probe's endpoint) has a successful status line on sock
-    before deadline: a response however slowly it arrives is bounded, and its body is not read."""
+def status_line(sock, deadline, target):
+    """The status line of GET target's response on sock before deadline: None if the deadline passes first, and b""
+    if the connection closes first. A response however slowly it arrives is bounded, and its body is not read."""
     sock.settimeout(max(deadline - time.monotonic(), 0.001))
-    sock.sendall(b"GET " + path + b" HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
+    sock.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
     line = b""
     while b"\r\n" not in line and len(line) < 256:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return False
+            return None
         sock.settimeout(remaining)
         chunk = sock.recv(256 - len(line))
         if not chunk:
-            return False
+            return b""
         line += chunk
-    return re.fullmatch(rb"HTTP/1\.[01] 2\d\d(?: .*)?", line.split(b"\r\n", 1)[0]) is not None
+    return line.split(b"\r\n", 1)[0]
+
+
+def answers_fleet(sock, deadline):
+    """Whether GET /api/fleet, the Engineer probe's endpoint, has a successful status line on sock before deadline."""
+    line = status_line(sock, deadline, b"/api/fleet")
+    return bool(line) and re.fullmatch(rb"HTTP/1\.[01] 2\d\d(?: .*)?", line) is not None
 
 
 def gateway_socket_ready(unit, path, bun, deadline):
     """Before deadline: the primary gateway unit's listening dashboard socket belongs to its active generation, not
-    a stale peer, and the gateway answers on it (answers_get). Each blocking call takes only the time left."""
+    a stale peer, and the gateway answers on it (answers_fleet). Each blocking call takes only the time left."""
     with socket.socket(socket.AF_UNIX) as sock:
         pid = unit_main_pid(unit, bun, deadline)
         if pid is None:
             return False
-        return socket_peer(sock, path, deadline) == pid and answers_get(sock, deadline)
+        return socket_peer(sock, path, deadline) == pid and answers_fleet(sock, deadline)
 
 
 def socket_peer(sock, path, deadline):
-    """The PID of the process that accepted sock's connection to path before deadline (SO_PEERCRED)."""
+    """The PID of the process listening on path, once sock connects to it before deadline (SO_PEERCRED). The kernel
+    completes the connection from the listen backlog and names the listener even if it never accepts."""
     sock.settimeout(max(deadline - time.monotonic(), 0.001))
     sock.connect(str(path))
     peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
@@ -7001,70 +7008,101 @@ def gateways_ready(generation, path, deadline):
         return False
 
 
-def wait_gateway_ready(generation, seconds=30, failed=None):
+def wait_gateway_ready(generation, seconds=30):
     """Whether every rendered gateway is ready (gateways_ready) before one deadline: each attempt has one deadline
-    of its own, the Engineer's probe timeout or what is left. failed(path), if given, runs after each failed one."""
+    of its own, the Engineer's probe timeout or what is left."""
     settings = read_json(ETC / "stargate.json")
     path = Path(settings["dataDirectory"]) / "dashboard.sock"
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
         if gateways_ready(generation, path, time.monotonic() + min(PROBE_TIMEOUT, remaining)):
             return True
-        if failed is not None:
-            failed(path)
         time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
     return False
 
 
-def gateway_pids(generation, path, deadline):
-    """Before deadline, each rendered gateway unit's main PID if every one runs the selected generation's Bun and the
-    primary's dashboard socket accepts a connection from its own main process, as gateways_ready checks, and that
-    process answers GET / (its own page) with a successful status; else None. Stargate serves that page without
-    asking any engine, so an officer's engine that never answers cannot hold this up, but a gateway that has stopped
-    accepting or answering (the kernel completes a connection from the listen backlog alone) still fails."""
+def gateway_get(path, pid, target, deadline):
+    """GET target on a new connection to the dashboard socket at path, before deadline: "unreached" (no socket,
+    refused, or a listener other than pid), "stuck" (no complete status line in time), "error" (closed, reset or no
+    status line), or the status code."""
+    with socket.socket(socket.AF_UNIX) as sock:
+        try:
+            if socket_peer(sock, path, deadline) != pid:
+                return "unreached"
+        except OSError:
+            return "unreached"
+        try:
+            line = status_line(sock, deadline, target)
+        except TimeoutError:
+            return "stuck"
+        except OSError:
+            return "error"
+    match = None if line is None else re.fullmatch(rb"HTTP/1\.[01] (\d{3})(?: .*)?", line)
+    return "stuck" if line is None else int(match[1]) if match else "error"
+
+
+def gateway_reading(generation, path, deadline, final=False):
+    """One reading of a restore's gateways: (each rendered gateway unit's main PID, the outcome of GET /api/fleet).
+    "unreached" unless every unit runs the selected generation's Bun and the primary's socket listener is its main
+    process; then "ok" for a 2xx before deadline, "stuck" for none in time or a 503 (Stargate's answer while eight
+    requests wait on an engine), else "error". A stuck reading, or a final one that is ok, also needs a 2xx for
+    GET /, Stargate's own page, which asks no engine, within its own PROBE_TIMEOUT; without it, "error". The units
+    and the socket have their own PROBE_TIMEOUT too, so a reading near the end of the wait is never refused for
+    lack of time."""
     bun = generation / stargate_source_tools.BUN
+    own = time.monotonic() + PROBE_TIMEOUT
     try:
-        checks, pids = gateway_record(), {}
-        for check in checks or ():
-            pid = pids[check.unit] = unit_main_pid(check.unit, bun, deadline)
-            if pid is None:
-                return None
-            if check.primary:
-                with socket.socket(socket.AF_UNIX) as sock:
-                    if socket_peer(sock, path, deadline) != pid or not answers_get(sock, deadline, b"/"):
-                        return None
-        return pids or None
-    except (OSError, ValueError, Invalid, subprocess.SubprocessError):
-        return None
+        checks, pids = gateway_record() or (), {}
+        for check in checks:
+            if (pid := unit_main_pid(check.unit, bun, own)) is None:
+                return None, "unreached"
+            pids[check.unit] = pid
+        primary = next(check.unit for check in checks if check.primary)
+    except (OSError, ValueError, Invalid, subprocess.SubprocessError, StopIteration):
+        return None, "unreached"
+    status = gateway_get(path, pids[primary], b"/api/fleet", deadline)
+    outcome = (status if isinstance(status, str) else "ok" if 200 <= status < 300
+               else "stuck" if status == 503 else "error")
+    if outcome == "stuck" or final and outcome == "ok":
+        page = gateway_get(path, pids[primary], b"/", time.monotonic() + PROBE_TIMEOUT)
+        if not (isinstance(page, int) and 200 <= page < 300):
+            outcome = "error"
+    return pids, outcome
 
 
 # How long a restore watches gateways that run without the fleet's state, at least: their main PIDs must not change.
 GATEWAY_SETTLE = 10
 STUCK_ENGINE_WARNING = ("subspace-fleet: warning: the gateway runs, but the fleet's state did not arrive; an officer's "
-                        "engine may be stuck. Check the officers' engine journals, then run the installer again.")
+                        "engine may be stuck. Check the officers' engine journals, restart the stuck engine, then run "
+                        "the installer again.")
 
 
 def restore_gateway_ready(generation, seconds=30, settle=GATEWAY_SETTLE):
-    """install.sh upgrade --restore's readiness: wait_gateway_ready first, unchanged. If the fleet's state never
-    arrives (a stuck officer's engine holds up /api/fleet), the gateways still pass, with one fixed warning, when
-    gateway_pids sees the same main PIDs, the primary answering its own page, during the wait and again at its end,
-    at least settle seconds apart: a gateway that restarts, stops answering, or never ran the selected generation,
-    still fails. Its readings during the wait end with it, so it takes at most seconds + settle + PROBE_TIMEOUT."""
-    seen, end = [], time.monotonic() + seconds
-
-    def failed(path):
-        if not seen and (pids := gateway_pids(generation, path, min(time.monotonic() + PROBE_TIMEOUT, end))):
-            seen.append((time.monotonic(), path, pids))
-
-    if wait_gateway_ready(generation, seconds, failed):
-        return True
-    if not seen:
+    """install.sh upgrade --restore's readiness (gateway_reading): a 2xx from /api/fleet during the wait passes, as
+    it would in any run. Otherwise the gateways pass when a stuck engine alone explains the missing fleet state: a
+    stuck reading counts, and an error, an unreached gateway or other PIDs throw away what was counted, so the wait
+    starts again from the next stuck one. The final reading, at least settle seconds after the first counted one,
+    asks again with its own PROBE_TIMEOUT: the same PIDs and a stuck answer pass with one fixed warning, a 2xx
+    without it, anything else fails. At most seconds + settle + 3 * PROBE_TIMEOUT."""
+    path = Path(read_json(ETC / "stargate.json")["dataDirectory"]) / "dashboard.sock"
+    deadline, first = time.monotonic() + seconds, None
+    while (remaining := deadline - time.monotonic()) > 0:
+        pids, outcome = gateway_reading(generation, path, time.monotonic() + min(PROBE_TIMEOUT, remaining))
+        if outcome == "ok":
+            return True
+        if outcome != "stuck" or first and first[1] != pids:
+            first = None
+        if outcome == "stuck" and first is None:
+            first = time.monotonic(), pids
+        time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
+    if first is None:
         return False
-    at, path, pids = seen[0]
-    time.sleep(max(at + settle - time.monotonic(), 0))
-    if gateway_pids(generation, path, time.monotonic() + PROBE_TIMEOUT) != pids:
+    time.sleep(max(first[0] + settle - time.monotonic(), 0))
+    pids, outcome = gateway_reading(generation, path, time.monotonic() + PROBE_TIMEOUT, final=True)
+    if pids != first[1] or outcome not in ("ok", "stuck"):
         return False
-    print(STUCK_ENGINE_WARNING, file=sys.stderr)
+    if outcome == "stuck":
+        print(STUCK_ENGINE_WARNING, file=sys.stderr)
     return True
 
 

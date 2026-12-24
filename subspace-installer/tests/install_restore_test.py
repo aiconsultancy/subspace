@@ -954,63 +954,66 @@ class EngineStart(unittest.TestCase):
                          "one batch, as on main, then the preview publisher's restart on failure")
 
 
-# A gateway's dashboard socket in its own process, logging each request line. As reply says: "answers" every request;
-# "hangs" answers its own page, GET /, and holds every other request, as a gateway does while an officer's engine is
-# stuck; "once" answers GET / once and then holds everything; "fails" answers GET / with 500; "silent" accepts and
-# answers nothing; "closes" closes every connection at once; "backlog" listens and never accepts.
-GATEWAY_SERVER = """
-import socket, sys, time
+# A gateway's dashboard socket in its own process, logging each request line. It answers GET /, its own page, as
+# the plan `page` says and every other request, GET /api/fleet, as `api` says; once the flag file exists, `after`
+# replaces `api`. A plan is a comma list, the nth request taking the nth item (the last repeating): a status code,
+# "hold" (never answer, as a gateway while an officer's engine is stuck), "slow502" (502 after 0.2 s) or "close".
+# A page of "backlog" listens and never accepts.
+GATEWAY_SERVER = r"""
+import os, socket, sys, time
+path, page, api, after, log, flag = sys.argv[1:7]
 server = socket.socket(socket.AF_UNIX)
-server.bind(sys.argv[1])
+server.bind(path)
 server.listen(16)
 print("listening", flush=True)
-reply, held, pages = sys.argv[2], [], 0
-while reply == "backlog":
+held, asked = [], {True: 0, False: 0}
+while page == "backlog":
     time.sleep(60)
 while True:
     connection, _ = server.accept()
-    line = connection.recv(65536).split(b"\\r\\n", 1)[0]
-    with open(sys.argv[3], "ab") as log:
-        log.write(line + b"\\n")
-    if reply == "closes":
-        connection.close()
-        continue
-    page = line.startswith(b"GET / ")
-    pages += page
-    if reply == "answers" or page and (reply == "hangs" or reply == "once" and pages == 1):
-        connection.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\n{}")
-        connection.close()
-    elif page and reply == "fails":
-        connection.sendall(b"HTTP/1.1 500 Internal Server Error\\r\\nContent-Length: 0\\r\\n\\r\\n")
-        connection.close()
-    else:
+    line = connection.recv(65536).split(b"\r\n", 1)[0]
+    with open(log, "ab") as stream:
+        stream.write(line + b"\n")
+    own = line.startswith(b"GET / ")
+    plan = (page if own else after if after and os.path.exists(flag) else api).split(",")
+    reply = plan[min(asked[own], len(plan) - 1)]
+    asked[own] += 1
+    if reply == "hold":
         held.append(connection)
+        continue
+    if reply == "slow502":
+        time.sleep(0.2)
+        reply = "502"
+    if reply != "close":
+        connection.sendall(b"HTTP/1.1 " + reply.encode() + b" Fixture\r\nContent-Length: 2\r\n\r\n{}")
+    connection.close()
 """
 
 
 class GatewayActivation(unittest.TestCase):
-    """activate-stargate in a restore: the gateway's full answer first, as before. Without it, gateways that run the
-    selected generation, the primary's socket its own main process's and answering its own page, with the same main
-    PIDs throughout, pass with one fixed warning. Anything else still fails, and a run without --restore is as it
-    was."""
+    """activate-stargate in a restore: a 2xx from /api/fleet passes at once, as before. Without one, gateways that run
+    the selected generation, the primary's socket its own main process's and answering its own page, pass with one
+    fixed warning when /api/fleet only times out or gets a 503, with the same main PIDs, from a first counted reading
+    to a final one. An error or an unreached gateway starts the count again. A run without --restore is as it was."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.path = self.root / "dashboard.sock"
+        self.flag = self.root / "final"
         self.generation = self.root / "generation"
         self.servers = []
         self.addCleanup(lambda: [self.stop(server) for server in self.servers])
-        self.main_pid = None
+        self.main_pid = 0
         self.same_bun = True
 
-    def serve(self, reply):
+    def serve(self, page="200", api="hold", after=""):
         """A gateway process listening on the dashboard socket; it becomes the unit's main PID."""
+        self.plans = page, api, after
         self.path.unlink(missing_ok=True)
-        server = subprocess.Popen([sys.executable, "-c", GATEWAY_SERVER, str(self.path), reply,
-                                   str(self.root / "requests")],
-                                  stdout=subprocess.PIPE, text=True)
+        server = subprocess.Popen([sys.executable, "-c", GATEWAY_SERVER, str(self.path), page, api, after,
+                                   str(self.root / "requests"), str(self.flag)], stdout=subprocess.PIPE, text=True)
         self.servers.append(server)
         self.assertEqual(server.stdout.readline(), "listening\n")
         self.main_pid = server.pid
@@ -1022,44 +1025,103 @@ class GatewayActivation(unittest.TestCase):
         server.wait()
         server.stdout.close()
 
-    def restart(self, reply):
+    def restart(self):
         """systemd restarting the gateway: a new main process, on the same socket."""
         self.stop(self.servers[-1])
-        self.serve(reply)
+        self.serve(*self.plans)
+
+    def requests(self, line):
+        log = self.root / "requests"
+        return log.read_bytes().splitlines().count(line) if log.exists() else 0
 
     def show(self, command, **_):
         return Mock(stdout=f"ActiveState=active\nMainPID={self.main_pid}\n")
 
-    def ready(self, *, restore=True, during=None):
+    def ready(self, *, restore=True, during=None, before_final=None):
+        """restore_gateway_ready over a 1.5 s wait, 0.5 s settle and 0.3 s probes, with during running alongside.
+        The flag file appears, and before_final runs, just before the final reading."""
         checks = [runtime.GatewayCheck("ss-fleet-gateway", str(runtime.ETC / "gateway.json"))]
+        reading = runtime.gateway_reading
+
+        def flagged(*args, final=False, **kwargs):
+            if final:
+                self.flag.touch()
+                if before_final:
+                    before_final()
+            return reading(*args, final=final, **kwargs)
+
         err = StringIO()
         with patch.object(runtime, "read_json", return_value={"dataDirectory": str(self.root)}), \
                 patch.object(runtime, "gateway_record", return_value=checks), \
+                patch.object(runtime, "gateway_reading", side_effect=flagged), \
                 patch.object(runtime.subprocess, "run", side_effect=self.show), \
                 patch.object(runtime.os.path, "samefile", side_effect=lambda *_: self.same_bun), \
                 patch.object(runtime, "PROBE_TIMEOUT", 0.3), patch("sys.stderr", err):
-            if during is not None:
-                timer = threading.Timer(0.8, during)
-                timer.start()
-                self.addCleanup(timer.cancel)
+            alongside = threading.Thread(target=during, daemon=True) if during else None
+            if alongside:
+                alongside.start()
             started = time.monotonic()
             ready = (runtime.restore_gateway_ready(self.generation, 1.5, settle=0.5) if restore
                      else runtime.wait_gateway_ready(self.generation, 1.5))
-            if during is not None:
-                timer.join()
-        self.assertLess(time.monotonic() - started, 3, "the wait is bounded")
+            if alongside:
+                alongside.join(5)
+        self.assertLess(time.monotonic() - started, 1.5 + 0.5 + 3 * 0.3 + 0.5, "the wait is bounded")
         return ready, err.getvalue()
 
+    def warned(self):
+        return True, runtime.STUCK_ENGINE_WARNING + "\n"
+
     def test_the_full_answer_needs_no_warning(self):
-        self.serve("answers")
+        self.serve(api="200")
         self.assertEqual(self.ready(), (True, ""))
 
     def test_a_running_gateway_without_the_fleet_s_state_passes_with_one_warning(self):
-        self.serve("hangs")
-        self.assertEqual(self.ready(), (True, runtime.STUCK_ENGINE_WARNING + "\n"))
+        self.serve()
+        self.assertEqual(self.ready(), self.warned())
+
+    def test_a_restore_asks_the_gateway_for_its_own_page(self):
+        self.serve()
+        self.assertEqual(self.ready(), self.warned())
+        self.assertGreaterEqual(self.requests(b"GET / HTTP/1.1"), 2, "the counted readings and the final one")
+
+    def test_stargate_s_503_for_too_many_waiting_requests_is_a_stuck_engine(self):
+        self.serve(api="503")
+        self.assertEqual(self.ready(), self.warned())
+
+    def test_an_error_from_the_fleet_state_still_fails(self):
+        for api in ("502", "500", "404", "close"):
+            with self.subTest(api):
+                self.serve(api=api)
+                self.assertEqual(self.ready(), (False, ""))
+
+    def test_an_early_error_then_only_timeouts_passes_counted_from_the_first_timeout(self):
+        self.serve(api="502,hold")
+        self.assertEqual(self.ready(), self.warned())
+
+    def test_timeouts_then_errors_until_the_end_still_fail(self):
+        self.serve(api="hold,502")
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_errors_that_begin_after_the_wait_are_seen_at_the_final_reading(self):
+        for after in ("502", "close", "slow502"):  # slow502: after a short last attempt, within the probe timeout
+            with self.subTest(after):
+                self.flag.unlink(missing_ok=True)
+                self.serve(after=after)
+                self.assertEqual(self.ready(), (False, ""))
+
+    def test_the_fleet_state_arriving_only_at_the_final_reading_passes_without_a_warning(self):
+        self.serve(after="200")
+        self.assertEqual(self.ready(), (True, ""))
+
+    def test_a_socket_that_appears_near_the_end_of_the_wait_passes_with_the_warning(self):
+        def late():
+            time.sleep(1.2)
+            self.serve()
+
+        self.assertEqual(self.ready(during=late), self.warned())
 
     def test_another_process_on_the_socket_still_fails(self):
-        self.serve("hangs")
+        self.serve()
         self.main_pid = os.getpid()  # The unit's main process is not the one listening.
         self.assertEqual(self.ready(), (False, ""))
 
@@ -1068,45 +1130,68 @@ class GatewayActivation(unittest.TestCase):
         self.assertEqual(self.ready(), (False, ""))
 
     def test_another_generation_s_bun_still_fails(self):
-        self.serve("hangs")
+        self.serve()
         self.same_bun = False
         self.assertEqual(self.ready(), (False, ""))
 
-    def test_a_gateway_that_restarts_during_the_wait_still_fails(self):
-        self.serve("hangs")
-        self.assertEqual(self.ready(during=lambda: self.restart("hangs")), (False, ""))
+    def test_a_gateway_restarted_once_during_the_wait_is_counted_again_from_its_new_process(self):
+        self.serve()
+
+        def restart():
+            time.sleep(0.8)
+            self.restart()
+
+        self.assertEqual(self.ready(during=restart), self.warned())
+
+    def test_a_gateway_restarted_before_the_final_reading_still_fails(self):
+        self.serve()
+        self.assertEqual(self.ready(before_final=self.restart), (False, ""))
+
+    def test_a_gateway_that_keeps_restarting_still_fails(self):
+        self.serve()
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def restarts():
+            while not done.wait(0.3):
+                self.restart()
+
+        alongside = threading.Thread(target=restarts, daemon=True)
+        alongside.start()
+        self.assertEqual(self.ready(), (False, ""))
+        done.set()
+        alongside.join(5)
 
     def test_the_same_stuck_answer_without_restore_still_fails_as_on_main(self):
-        self.serve("hangs")
+        self.serve()
         self.assertEqual(self.ready(restore=False), (False, ""))
         asked = set((self.root / "requests").read_bytes().splitlines())
         self.assertEqual(asked, {b"GET /api/fleet HTTP/1.1"}, "never its own page")
 
-    def test_a_restore_asks_the_gateway_for_its_own_page_at_both_readings(self):
-        self.serve("hangs")
-        self.assertEqual(self.ready(), (True, runtime.STUCK_ENGINE_WARNING + "\n"))
-        pages = (self.root / "requests").read_bytes().splitlines().count(b"GET / HTTP/1.1")
-        self.assertEqual(pages, 2, "the first reading and the final one")
-
     def test_a_gateway_that_stopped_answering_still_fails(self):
         # The kernel completes a connection from the listen backlog, and SO_PEERCRED names the listener, whether or
         # not the gateway still accepts or answers.
-        for reply in ("silent", "closes", "backlog", "fails"):
-            with self.subTest(reply):
-                self.serve(reply)
+        for page, api in (("hold", "hold"), ("close", "close"), ("backlog", "hold"), ("500", "hold")):
+            with self.subTest(page=page, api=api):
+                self.serve(page, api)
                 self.assertEqual(self.ready(), (False, ""))
 
     def test_a_gateway_that_answers_its_page_first_and_not_at_the_end_still_fails(self):
-        server = self.serve("once")
+        server = self.serve("200,hold")
         self.assertEqual(self.ready(), (False, ""))
         self.assertEqual(self.main_pid, server.pid, "the same main process throughout")
 
     def test_a_gateway_stopped_after_its_first_good_reading_still_fails(self):
-        server = self.serve("hangs")
-        stopped = lambda: os.kill(server.pid, signal.SIGSTOP)  # noqa: E731
-        self.assertEqual(self.ready(during=stopped), (False, ""))
-        self.assertEqual((self.root / "requests").read_bytes().splitlines().count(b"GET / HTTP/1.1"), 1,
-                         "one good reading before the stop")
+        server = self.serve()
+
+        def stop_after_first_reading():
+            # The second /api/fleet request comes only once the first reading, its page included, has ended.
+            while self.requests(b"GET /api/fleet HTTP/1.1") < 2:
+                time.sleep(0.01)
+            os.kill(server.pid, signal.SIGSTOP)
+
+        self.assertEqual(self.ready(during=stop_after_first_reading), (False, ""))
+        self.assertEqual(self.requests(b"GET / HTTP/1.1"), 1, "one good reading before the stop")
 
     def test_only_restore_activation_takes_the_restore_readiness(self):
         parse = runtime.installer_actions()["activate-stargate"].parse_args

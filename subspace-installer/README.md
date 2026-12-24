@@ -4457,13 +4457,17 @@ The settings are whatever `--config` and `--secrets` pass, as in any upgrade.
   warning, and the rest of the fleet starts. So is a captain whose root
   session cannot be pinned. A failed `fleetctl register` is a warning too.
   An engine that starts but never answers can hold up the gateway's fleet
-  state: if that state does not arrive within the usual 30 seconds, the
+  state. If that state does not arrive within the usual 30 seconds, the
   gateways still pass, with one fixed warning, when each runs the selected
-  Stargate build, the dashboard socket is its own, the main gateway still
-  answers its own page, and no gateway's main process changed for at least
-  10 seconds from the first such reading. The whole check takes at most
-  45 seconds. Every other unit and
-  step still stops the run as in an upgrade.
+  Stargate build, the dashboard socket is its own, the main gateway answers
+  its own page, and the fleet state times out (or gets Stargate's 503 for
+  too many waiting requests) rather than failing. That must hold for at
+  least 10 seconds from the first such reading, with no gateway's main
+  process changed, and again at a last reading. An error in between starts
+  the 10 seconds again. Passing this check completes the restore; the
+  warning says to restart the stuck engine. The whole check takes about 55
+  seconds at most. Every other unit and step still stops the run as in an
+  upgrade.
 - **What it reports.** One fixed line for each part it skipped or left as
   it was, with the repository and the officer or crew member, and for each
   officer who cannot start without it. Nothing an officer controls, such as
