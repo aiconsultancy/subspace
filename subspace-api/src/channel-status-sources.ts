@@ -477,12 +477,13 @@ export function channelStatusSources(
         );
         for (const pull of sharedPulls)
           versioned.set(pullBinding(pull), digest([pull.state, pull.head]));
+        const trackerDependencies = sharedItems.map((i) => digest([i.id, i.shipId, i.reference]));
         const sharedDependencies = [
           ...assignments.filter(inChannel).map((a) => assignment(a.id)),
           ...currentDecisions
             .filter((d) => shared.some((p) => p.id === d.projectId))
             .map((d) => digest([d.id, d.identifier])),
-          ...sharedItems.map((i) => digest([i.id, i.shipId, i.reference])),
+          ...trackerDependencies,
         ];
         const pullDependencies = sharedPulls.map((p) => ({
           issue: p.issue,
@@ -498,6 +499,7 @@ export function channelStatusSources(
           work,
           pulls,
           dependencies,
+          trackerDependencies,
           authoredDependencies: (issueReferences: readonly string[]) => [
             ...sharedDependencies,
             ...pullDependencies

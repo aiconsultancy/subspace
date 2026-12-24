@@ -20,6 +20,8 @@ const briefing = Schema.Struct({
   nextStep: Schema.String,
   phase: Schema.String,
   generated: Schema.Boolean,
+  detailsHref: Schema.optional(Schema.String),
+  shipDetailsHref: Schema.optional(Schema.String),
 }).annotate({ identifier: "ChannelBriefing" });
 const action = Schema.Struct({
   id: Schema.String,

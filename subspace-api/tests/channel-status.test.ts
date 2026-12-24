@@ -848,6 +848,109 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
   });
 }
 
+function secondShip(f: ReturnType<typeof fixture>) {
+  const ship = { ...f.ship, id: crypto.randomUUID(), name: "Beacon" };
+  const officer = {
+    ...f.agents[1]!,
+    ...agentNameValues({ name: "kite" }),
+    id: crypto.randomUUID(),
+    subject: "kite",
+    agentIrcNick: "kite",
+    username: "kite",
+    agentShip: ship.name,
+    agentShipId: ship.id,
+  };
+  return {
+    ship,
+    officer,
+    membership: {
+      organisationId: f.organisation.id,
+      initiativeId: f.initiative.id,
+      userId: officer.id,
+      role: "contributor" as const,
+    },
+  };
+}
+
+function verifyCondensed(owner: Member, admiral: Member, captain: Member, other: Member) {
+  return Effect.gen(function* () {
+    const fleet = admiral.agentFleetId!;
+    const ships = `/api/v1/fleets/${fleet}/channel-statuses`;
+    const read = () => channelStatus(owner, fleet, {});
+    const refresh = () =>
+      reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
+    const publish = (officer: Member, headline: string) =>
+      Effect.gen(function* () {
+        const view = yield* channelStatus(signed(officer), fleet, { shipId: officer.agentShipId! });
+        yield* reconcileChannelStatus(signed(officer), fleet, {
+          briefing: {
+            ...fence(view),
+            headline,
+            body: "",
+            nextStep: "",
+            confirmed: true,
+            issueReferences: [],
+          },
+        });
+      });
+    const first = "First ".repeat(60).trim();
+    const second = "Second ".repeat(60).trim();
+    yield* publish(captain, first);
+    yield* publish(other, second);
+    const original = yield* refresh();
+    const full = yield* read();
+    expect(full).toMatchObject({
+      confirmed: false,
+      freshness: "current",
+      enabled: true,
+      current: {
+        generated: true,
+        phase: "condensed",
+        detailsHref: "/api/v1/issues",
+        shipDetailsHref: ships,
+        headline: "WEB-1 is in progress.",
+      },
+    });
+    expect(full.actions).toHaveLength(1);
+    expect(yield* refresh()).toEqual({ ...original, changed: false });
+
+    // Withdrawing the issue invalidates the tracker facts and the first ship.
+    // The remaining published revision is still available without a write.
+    yield* alter(sql`update issues set assignee_id=${admiral.id} returning id`);
+    const partial = yield* read();
+    expect(partial).toMatchObject({
+      freshness: "pending",
+      confirmed: false,
+      enabled: true,
+      current: {
+        revision: original.revision,
+        phase: "condensed",
+        detailsHref: ships,
+        headline: second,
+      },
+      actions: [{ ...full.actions[0]!, shipId: null }],
+    });
+    expect(partial.current).not.toHaveProperty("shipDetailsHref");
+    expect(yield* read()).toEqual(partial);
+    expect(
+      (yield* channelStatuses(owner, fleet)).items.find((item) => item.shipId === null)?.current,
+    ).toEqual(partial.current);
+    yield* publish(other, "Newer update.");
+    expect((yield* read()).current).toBeNull();
+    const updated = yield* refresh();
+    expect(updated.revision).toBe(original.revision! + 1);
+    expect(yield* refresh()).toEqual({ ...updated, changed: false });
+    expect(yield* read()).toMatchObject({
+      current: { headline: "Newer update." },
+      history: [],
+      actions: [{ ...full.actions[0]!, shipId: null }],
+    });
+    yield* alter(sql`update issues set assignee_id=${captain.id} returning id`);
+    yield* alter(sql`delete from channel_requests returning channel_key`);
+    yield* alter(sql`delete from channel_statuses returning revision`);
+  });
+}
+
 function verifyIdleShip(
   owner: Member,
   admiral: Member,
@@ -1076,6 +1179,25 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
           ...sqliteIssueActivity(db, () => Effect.void),
         }),
       );
+      const second = secondShip(f);
+      yield* db.insert(sqlite.ships).values({ ...second.ship, ...shipNameValues(second.ship) });
+      const [secondCaptain] = yield* db.insert(sqlite.users).values(second.officer).returning();
+      yield* db.insert(sqlite.agentCredentials).values(credential(secondCaptain!));
+      yield* db.insert(sqlite.initiativeMemberships).values(second.membership);
+      yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!).pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      );
+      yield* db
+        .delete(sqlite.initiativeMemberships)
+        .where(eq(sqlite.initiativeMemberships.userId, secondCaptain!.id));
+      yield* db
+        .delete(sqlite.agentCredentials)
+        .where(eq(sqlite.agentCredentials.userId, secondCaptain!.id));
+      yield* db.delete(sqlite.users).where(eq(sqlite.users.id, secondCaptain!.id));
+      yield* db.delete(sqlite.ships).where(eq(sqlite.ships.id, second.ship.id));
       yield* verify(
         owner!,
         ra!,
@@ -1386,6 +1508,23 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
           yield* verifyIdleShip(owner!, ra!, captain!, f);
+          const second = secondShip(f);
+          yield* db.insert(postgres.ships).values(second.ship);
+          const [secondCaptain] = yield* db
+            .insert(postgres.users)
+            .values(second.officer)
+            .returning();
+          yield* db.insert(postgres.agentCredentials).values(credential(secondCaptain!));
+          yield* db.insert(postgres.initiativeMemberships).values(second.membership);
+          yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!);
+          yield* db
+            .delete(postgres.initiativeMemberships)
+            .where(eq(postgres.initiativeMemberships.userId, secondCaptain!.id));
+          yield* db
+            .delete(postgres.agentCredentials)
+            .where(eq(postgres.agentCredentials.userId, secondCaptain!.id));
+          yield* db.delete(postgres.users).where(eq(postgres.users.id, secondCaptain!.id));
+          yield* db.delete(postgres.ships).where(eq(postgres.ships.id, second.ship.id));
           yield* verify(
             owner!,
             ra!,

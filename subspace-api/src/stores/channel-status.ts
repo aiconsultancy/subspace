@@ -13,6 +13,7 @@ import {
   type Publication,
 } from "./channel-maintenance";
 import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
+import { starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
 import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
@@ -59,23 +60,32 @@ function excerpt(text: string, words: number, characters: number) {
     : units.join("");
 }
 
-function briefing(s: Stored, facts: Facts, own = false) {
+function briefing(s: Stored, facts: Facts, fleet: string, own = false) {
   const state = meta(s);
   const text = { headline: s.headline, body: s.body, nextStep: s.nextStep };
   // A signed officer edits only their own words. Readers see the batch
   // alongside it, within the same briefing budget.
-  if (!own && state?.authored && state.batch?.summary && covers(facts, state.batch.bindings)) {
-    const body = [s.body, state.batch.summary].filter(Boolean).join(" ");
+  const batch = state?.batch;
+  const attached = !own && state?.authored && batch?.summary && covers(facts, batch.bindings);
+  if (attached) {
+    const body = [s.body, batch.summary].filter(Boolean).join(" ");
     if (fits({ ...text, body })) text.body = body;
     else {
       text.headline = excerpt(s.headline, 15, 115);
-      text.body = [excerpt(s.body, 12, 95), excerpt(state.batch.summary, 18, 145)]
+      text.body = [excerpt(s.body, 12, 95), excerpt(batch.summary, 18, 145)]
         .filter(Boolean)
         .join(" ");
       text.nextStep = excerpt(s.nextStep, 15, 115);
     }
   }
+  const ships = `/api/v1/fleets/${fleet}/channel-statuses`;
+  const linked = batch && (!state?.authored || attached) && s.phase !== "unavailable";
   return {
+    ...(linked && batch.tracker && s.phase === "condensed"
+      ? { detailsHref: "/api/v1/issues", shipDetailsHref: ships }
+      : linked
+        ? { detailsHref: ships }
+        : {}),
     revision: s.revision,
     author: s.author,
     updatedAt: new Date(Number(s.publishedAt)).toISOString(),
@@ -213,19 +223,39 @@ function aggregate(
   return result.sort((a, b) => a.key.localeCompare(b.key));
 }
 
-function withShips<
-  T extends { fingerprint: string; headline: string; body: string; nextStep: string },
->(facts: T, ships: ReturnType<typeof aggregate>) {
-  if (!ships.length) return facts;
-  const fingerprint = digest([facts.fingerprint, ships]);
-  const first = ships[0]!;
-  const summary = { headline: first.headline, body: "", nextStep: first.nextStep };
-  for (const ship of ships.slice(1)) {
-    const body = [summary.body, ship.headline].filter(Boolean).join(" ");
-    if (fits({ ...summary, body })) summary.body = body;
-    else return { ...facts, fingerprint, body: `${ships.length} ship briefings available.` };
-  }
-  return { ...facts, ...summary, fingerprint };
+function withShips<T extends { fingerprint: string }>(
+  facts: T,
+  ships: ReturnType<typeof aggregate>,
+) {
+  return ships.length ? { ...facts, fingerprint: digest([facts.fingerprint, ships]) } : facts;
+}
+
+type Tracker = Parameters<typeof starbaseRollup>[0] & Facts;
+
+// A withdrawal must not expose an update published after the cut-off.
+// Only recombine surviving revisions from this batch, without writing a cursor.
+function recover(current: Stored, facts: Tracker, ships: ReturnType<typeof aggregate>) {
+  const state = meta(current);
+  if (
+    current.audienceVersion !== facts.audienceVersion ||
+    state?.authored ||
+    !state?.batch?.revisions?.length ||
+    facts.phase === "unavailable"
+  )
+    return;
+  const stamps = new Set(state.batch.revisions);
+  const remaining = ships.filter((ship) => stamps.has(shipStamp(ship)));
+  if (!remaining.length) return;
+  const summary = starbaseRollup(facts, remaining);
+  if (summary.tracker) return;
+  return {
+    ...current,
+    headline: summary.headline,
+    body: summary.body,
+    nextStep: summary.nextStep,
+    phase: "condensed",
+    maintenance: JSON.stringify({ ...state, batch: { ...state.batch, tracker: false } }),
+  };
 }
 
 function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
@@ -278,11 +308,16 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
       const facts =
         shipId === null ? withShips(source.forShip(null), rollup) : source.forShip(shipId);
       const visible = current && current.authorId === officer && valid(current, facts);
+      const recovered =
+        !visible && shipId === null && current && current.authorId === officer
+          ? recover(current, facts, rollup)
+          : undefined;
+      const display = visible ? current : recovered;
       const info = visible ? meta(current) : null;
       const state = writeState(current, !!visible, saved.get(keyOf(shipId)));
       const coverage = !current
         ? "empty"
-        : visible &&
+        : display &&
             !uncertain.has(shipId) &&
             !facts.pulls.some((p) => p.failure) &&
             facts.phase !== "unavailable"
@@ -293,6 +328,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
         confirmed: !!(
           visible &&
           coverage === "current" &&
+          current.phase !== "condensed" &&
           info?.authored &&
           info.observed === observed(facts) &&
           info.confirmedAt === state.previous
@@ -305,8 +341,8 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
             }
           : { baseRevision: null }),
         issueReferences: info?.issueReferences ?? [],
-        enabled: !!visible && now - Number(current.checkedAt) < 10 * minute,
-        current: visible ? briefing(current, facts, member.id === officer) : null,
+        enabled: !!display && now - Number(display.checkedAt) < 10 * minute,
+        current: display ? briefing(display, facts, fleet, member.id === officer) : null,
         freshness: coverage,
         actions: [
           ...facts.actions,
@@ -359,7 +395,7 @@ export function readChannel(
       history: candidates
         .slice(0, pageSize)
         .filter((row) => valid(row, facts))
-        .map((row) => briefing(row, facts)),
+        .map((row) => briefing(row, facts, fleet)),
       nextBefore: candidates.length > pageSize ? candidates[pageSize - 1]!.revision : null,
     };
   });
@@ -504,17 +540,16 @@ export function reconcile(
         ? aggregate(yield* currentHeads(tx, org, fleet, cutoff), officers, sources.forShip)
         : [];
     const source = withShips(facts, ships);
-    const batch =
-      ship === null
-        ? {
-            through: cutoff ?? now,
-            summary: ships.length ? [source.headline, source.body].filter(Boolean).join(" ") : "",
-            bindings: {
-              dependencies: [...new Set(ships.flatMap((s) => s.dependencies))],
-              citations: [...new Map(ships.flatMap((s) => s.citations))],
-            },
-          }
-        : undefined;
+    const rollup = ship === null ? starbaseRollup(facts, ships) : undefined;
+    const batch = rollup
+      ? {
+          through: cutoff ?? now,
+          summary: ships.length ? [rollup.headline, rollup.body].filter(Boolean).join(" ") : "",
+          bindings: rollup.bindings,
+          revisions: rollup.revisions,
+          tracker: rollup.tracker,
+        }
+      : undefined;
     const visible = prior && prior.authorId === member.id && valid(prior, source);
     const metadata = visible ? meta(prior) : null;
     const { previous, base, pending } = writeState(prior, !!visible, ledger);
@@ -596,7 +631,10 @@ export function reconcile(
       });
       return receipt;
     }
-    const material = source.fingerprint !== prior?.fingerprint;
+    // Re-render a legacy overflow once even if the ship inputs are unchanged.
+    const material =
+      source.fingerprint !== prior?.fingerprint ||
+      (rollup?.phase === "condensed" && prior?.phase !== "condensed");
     // Give the captain a chance to publish first. Only two consecutive renewals
     // of the same changed tracker outcome can retire a confirmed ship briefing.
     // A turn start or private write moves the cursor beyond confirmedAt.
@@ -652,7 +690,7 @@ export function reconcile(
     }
     if (changed) {
       const preserve = visible && metadata?.authored && !write && ship === null;
-      const text = write ? write : preserve ? prior : fitBriefing(source);
+      const text = write ? write : preserve ? prior : fitBriefing(rollup ?? source);
       const state: Maintenance = next ?? {
         authored: !!preserve,
         trackerReplacement: replace || metadata?.trackerReplacement,
@@ -660,7 +698,11 @@ export function reconcile(
         issueReferences: preserve ? metadata.issueReferences : [],
         confirmedAt: null,
         observed: observed(source),
-        dependencies: preserve ? metadata.dependencies : [...source.dependencies],
+        dependencies: preserve
+          ? metadata.dependencies
+          : ships.length && batch
+            ? batch.bindings.dependencies
+            : [...source.dependencies],
         citations: preserve ? metadata.citations : batch?.bindings.citations,
       };
       state.batch = batch;
@@ -668,7 +710,7 @@ export function reconcile(
         (organisation_id, fleet_id, ship_id, channel_key, revision, author_id, author, published_at,
          checked_at, next_due_at, audience_version, fingerprint, phase, headline, body, next_step, write_revision, maintenance)
         values (${org},${fleet},${ship},${key},${revision},${member.id},${member.displayName},${now},
-         ${now},${nextDue},${source.audienceVersion},${source.fingerprint},${source.phase},
+         ${now},${nextDue},${source.audienceVersion},${source.fingerprint},${rollup?.phase ?? source.phase},
          ${text.headline},${text.body},${text.nextStep},${writeRevision},${state ? JSON.stringify(state) : null}) returning revision`);
     } else {
       const maintenance =

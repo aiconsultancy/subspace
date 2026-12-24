@@ -1,0 +1,58 @@
+import { digest } from "../channel-status-sources";
+import { fits, type Bindings } from "./channel-maintenance";
+
+type Text = { headline: string; body: string; nextStep: string };
+type Tracker = Text & { phase: string; trackerDependencies: readonly string[] };
+type Ship = Text & Bindings & { key: string; revision: number };
+
+const limit = 128;
+const notice = "More updates in ship channels.";
+const neutral = {
+  headline: "Updates available.",
+  body: "",
+  nextStep: "Open ship channels for details.",
+};
+
+// Include the content in the stamp so a recreated channel cannot reuse a revision.
+export const shipStamp = (ship: Ship) => digest(ship);
+
+export function starbaseRollup(facts: Tracker, ships: readonly Ship[]) {
+  const { headline, body, nextStep, phase } = facts;
+  const tracker = { headline, body, nextStep };
+  const bindings: Bindings = { dependencies: facts.trackerDependencies };
+  const candidates = ships.slice(0, limit);
+  const revisions = candidates.map(shipStamp);
+  const first = candidates[0];
+  if (!first || phase === "unavailable")
+    return { ...tracker, phase, bindings, revisions: [], tracker: true };
+
+  // Prefer whole headlines and the lead next step. Reserve space for an
+  // explicit omission notice before binding the sources actually quoted.
+  while (candidates.length) {
+    const omitted = candidates.length < ships.length;
+    const summary = {
+      headline: first.headline,
+      body: [...candidates.slice(1).map((ship) => ship.headline), omitted ? notice : ""]
+        .filter(Boolean)
+        .join(" "),
+      nextStep: first.nextStep,
+    };
+    const dependencies = [...new Set(candidates.flatMap((ship) => ship.dependencies))];
+    const citations = [...new Map(candidates.flatMap((ship) => ship.citations ?? []))];
+    if (dependencies.length + citations.length <= limit && fits(summary)) {
+      return {
+        ...summary,
+        phase: omitted ? "condensed" : phase,
+        revisions,
+        tracker: false,
+        bindings: { dependencies, citations },
+      };
+    }
+    candidates.pop();
+  }
+
+  // Never attach an omitted officer's citations to a tracker summary.
+  return facts.trackerDependencies.length <= limit && fits(tracker)
+    ? { ...tracker, phase: "condensed", revisions, tracker: true, bindings }
+    : { ...neutral, phase: "condensed", revisions, tracker: false, bindings: { dependencies: [] } };
+}

@@ -3656,8 +3656,22 @@ Starbase, but it never confirms that a reader has nothing to do. Existing
 requests keep their IDs. An unchanged outcome creates no new revision.
 
 The scheduled Starbase roll-up uses the shared ship briefings available at
-its cut-off and preserves valid admiral prose. Requests bypass the
-schedule. The recipient retains access
+its cut-off and preserves valid admiral prose. A generated Starbase briefing
+links to the authorised fleet channel list through `detailsHref`. If the
+headlines and lead next step exceed 60 words, 480 characters or 128 source
+bindings, Starbase drops whole entries and marks the result `condensed`.
+If the lead and omission notice cannot fit, Starbase uses checked tracker
+facts, with `detailsHref` pointing to the reader’s paginated issue list and
+`shipDetailsHref` to the fleet channels. If those facts also exceed the
+budget, a neutral message links to the channels. Follow these relative
+API links with the reader’s usual credentials.
+
+Condensation does not indicate an outage or confirm an officer’s review.
+When a source is withdrawn, a pending view can still show surviving ship
+revisions from that batch. Reading it never advances the schedule or
+publishes newer updates.
+
+Requests bypass the schedule. The recipient retains access
 to unresolved requests during a vacancy. A replacement officer does not
 inherit the previous officer's personal requests. Historical text is
 withheld on source or audience revocation. An hourly cleanup replaces
