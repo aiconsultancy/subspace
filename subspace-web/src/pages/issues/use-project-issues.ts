@@ -59,6 +59,7 @@ export function useProjectIssues(
           trackersOnly,
         )
       : undefined,
+    trackersOnly ? undefined : project?.key,
   );
 
   const filtered = isFiltered(applied);

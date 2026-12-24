@@ -311,7 +311,12 @@ shows a preview of the issue. My issues is always a list. Details:
 
 After following issue links, choose **Issues** or **Trackers** in the
 breadcrumb to [return to your filtered list or board](docs/changes/issue-return-view/README.md).
-The trail lasts until you reload, sign out or your access changes.
+The tab also remembers the [last issue view for each project](docs/changes/project-issue-views/README.md).
+Use **Issues** to return to it after opening a link from elsewhere. If the
+trail leads to **Trackers** or another project, choose **Issue board** or
+**Issue list** beside the project name. Reloading, signing out or changing
+access clears the trails and filters held in memory. Open tabs follow
+changes to the saved List or Board choice unless the address sets a layout.
 
 The project picker on **Issues** and **My issues** remembers the last choice in
 this browser. A project in the address takes precedence. Choose **All projects**

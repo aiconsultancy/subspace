@@ -1,6 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { storeIssueLayout, storedIssueLayout } from "@/lib/issue-layout.ts";
+import {
+  issueLayoutKey,
+  storeIssueLayout,
+  storedIssueLayout,
+} from "@/lib/issue-layout.ts";
 
 import type { IssueLayout } from "@/lib/issue-layout.ts";
 
@@ -14,6 +18,18 @@ export function useIssueLayout(
   clearOverride: () => void,
 ) {
   const [saved, setSaved] = useState(storedIssueLayout);
+
+  useEffect(() => {
+    function followLayout({ key }: StorageEvent) {
+      if (key === issueLayoutKey || key === null) setSaved(storedIssueLayout());
+    }
+
+    globalThis.addEventListener("storage", followLayout);
+
+    return () => {
+      globalThis.removeEventListener("storage", followLayout);
+    };
+  }, []);
 
   return {
     layout: override ?? saved,
