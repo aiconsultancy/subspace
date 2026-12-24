@@ -1749,6 +1749,7 @@ class FleetPolicyTests(unittest.TestCase):
             _, captain = cfg["members"]
             self.assertFalse(suco.enabled(cfg, {"harness": {"type": "claude"}}))
             documents = roles.role_documents(cfg, captain, None, home)
+            self.assertEqual("## Suco reads" in documents["instructions"], enabled)
             with patch.object(runtime, "directory"), patch.object(runtime, "ETC", settings), \
                     patch.object(runtime, "write", side_effect=lambda path, body, *_: path.write_text(body)), \
                     patch.object(runtime, "serve_unit"):
