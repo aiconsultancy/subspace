@@ -21,7 +21,7 @@ DECISION_ROOTS = frozenset({
     "captainMergeRepositories", "captainMergeTargets", "peerMergeAuthors", "workflowRepositories",
     "captainReviewPeers", "sites",
     "api", "irc", "agentDispatch", "integrations", "officerCode", "loopbackGateway",
-    "dashboard", "screenshots", "mockupPreviews", "impeccable", "usageGuard", "captainPeerMessages",
+    "dashboard", "screenshots", "sucoReads", "mockupPreviews", "impeccable", "usageGuard", "captainPeerMessages",
     "agentsview", "memory", "maintenance",
 })
 REPAIR_ROUNDS = 2  # bounded integration repairs before an unported override can be asked about

@@ -1962,6 +1962,11 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             "Crew have no IRC accounts. Local mode also accepts passwords for allowlisted humans.")
     for password in passwords.values():
         irc_password(password, irc, "IRC password")
+    suco_reads = boolean(cfg.get("sucoReads", False))
+    if suco_reads:
+        require(api and api.get("enrolment"), "sucoReads requires api.enrolment.")
+        if check_files:
+            verify_suco()
     token, dispatch_token = validate_api_credentials(api, dispatch_options, private)
     if api and api.get("enrolment"):
         require(any(person["harness"]["type"] == "opencode" for person in agents),
@@ -2033,6 +2038,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "systemPackages": toolchains.package_config(cfg.get("systemPackages", [])),
         # The base screenshot tools (lib/screenshots.py): on unless fleet.json says "screenshots": false.
         "screenshots": boolean(cfg.get("screenshots", True)),
+        "sucoReads": suco_reads,
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
@@ -2663,6 +2669,37 @@ def enrolled(cfg):
     return bool((cfg.get("api") or {}).get("enrolment"))
 
 
+SUCO_READS = ("find-subspace-issues", "find-subspace-projects", "find-subspace-decisions",
+              "read-subspace-issue", "read-subspace-decision")
+SUCO_OWNER = 0
+SUCO_DIGEST = "a4f9aa8260ce0ed37fb925de51fedbb06022116842756a9c83d4ac307c40f31d"
+SUCO_DIR = Path("/opt/subspace-suco") / SUCO_DIGEST
+SUCO_REVISIONS = ("82315930ca1e9b21f14243373b7de782b8a80708\n"
+                  "5adde8e3c4491778496026943249f771e1ea12e5\n")
+
+
+def verify_suco():
+    """Only the independently staged, immutable read bundle. Restore never fetches code."""
+    bundle = SUCO_DIR / "fleet.mjs"
+    receipt = SUCO_DIR / "revisions"
+    for path in (SUCO_DIR.parent, SUCO_DIR, bundle, receipt):
+        folder = path in (SUCO_DIR.parent, SUCO_DIR)
+        require(not path.is_symlink() and (path.is_dir() if folder else path.is_file()),
+                f"Stage the pinned Suco reads before enabling sucoReads. Missing or invalid {path}.")
+        info = path.stat()
+        require(info.st_uid == SUCO_OWNER and not info.st_mode & 0o022 and info.st_mode & (1 if folder else 4),
+                f"{path} must be accessible to officers and writable only by root.")
+    require(receipt.read_bytes() == SUCO_REVISIONS.encode()
+            and hashlib.sha256(bundle.read_bytes()).hexdigest() == SUCO_DIGEST,
+            "The staged Suco reads do not match the pinned revisions and digest.")
+
+
+def suco_command(source):
+    return ["/usr/bin/env", "-i", "-C", str(SUCO_DIR), "PATH=/usr/bin:/bin", "HOME=" + str(SUCO_DIR),
+            str(source.bun), "--no-install", "--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null",
+            str(SUCO_DIR / "fleet.mjs")]
+
+
 def agent_socket(agent_id):
     return AGENT_SOCKETS / agent_id / "api.sock"
 
@@ -2999,6 +3036,8 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
         commands.append({"action": f"{agentsview.MCP}_*", "resource": "*", "effect": "allow"})
     if enrolled(cfg):
         commands.append(SUBSPACE_REQUEST_GRANT)
+        if cfg.get("sucoReads") and person["harness"]["type"] == "opencode":
+            commands.extend({"action": "suco_" + name, "resource": "*", "effect": "allow"} for name in SUCO_READS)
     if crew_mapping.enabled(cfg, person):
         commands.extend({"action": "shell", "resource": command, "effect": "allow"}
                         for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
@@ -3371,6 +3410,8 @@ def render_engine(cfg, source, person, home, workspace, engine_port, seed, docum
         # A hosted API: Stargate's stdio bridge to the officer's signing proxy, which signs as the officer with
         # its enrolled key. The engine holds no credential and names no agent.
         engine["mcp"] = {"servers": {SUBSPACE_MCP: {"type": "local", "command": subspace_bridge(cfg, source, agent_id)}}}
+        if cfg.get("sucoReads"):
+            engine["mcp"]["servers"]["suco"] = {"type": "local", "command": suco_command(source), "timeout": 35000}
     elif mcp_url := subspace_mcp_url(cfg):
         # The Subspace API's agent listener: the officer, and the crew sessions on this server, act as the
         # officer's own agent record, named by its IRC account. The listener needs no token.
@@ -5763,6 +5804,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
         # key and signing-proxy socket.
         own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", owners.gateway)
+        if cfg.get("sucoReads"):
+            verify_suco()
         write(SUBSPACE_REQUEST, subspace_request_script(cfg, source), 0o755)
     elif AGENT_TMPFILES.exists():
         AGENT_TMPFILES.unlink()

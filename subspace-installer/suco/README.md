@@ -1,0 +1,77 @@
+# Pilot Suco reads on an enrolled OpenCode fleet
+
+Leave `sucoReads` out of fleet.json to keep the current setup. With
+`api.enrolment` and `sucoReads` both true, OpenCode keeps native MCP and
+gets a separate local server. Legacy listeners and Claude SDK officers do
+not use it. It adds no writes. Test each proposed write separately before
+changing that boundary.
+
+## Prepare once per revision
+
+On a build machine with Git, Python 3.12 and Bun 1.5.0, use a checkout of
+each repository containing the commits in [build.sh](build.sh). Start in
+`subspace-installer`. Use a fresh directory for the output.
+
+```sh
+out=$(mktemp -d)
+bash suco/build.sh /path/to/suco "$out"
+```
+
+The build reads committed sources, installs Suco's frozen dependencies
+without lifecycle scripts, and bundles its catalogue and MCP tools with five
+static imports. The fleet client replaces the personal account module before
+bundling. There is no discovery, sign-in helper, token fallback or tool for
+installing more abilities. The build checks the result against the installer's
+SHA-256 and both Git revisions. Keep the two output files together.
+
+Run the local pilot with the frozen dependencies installed in `../abilities`,
+`../subspace-api` and a compatible Stargate checkout (tested at
+`8bda1e573a66a24c05999529b6a25cfe904d9c2f`).
+
+```sh
+TMPDIR=/tmp bun suco/pilot.mjs "$out/fleet.mjs" /path/to/stargate
+```
+
+It uses a temporary SQLite API, Stargate's test enrolment and real signing
+proxy. It simulates a crew session's Linux username and verifies each GET
+against the captain's certificate. It checks the MCP inventory, rejects a
+write call and stops the proxy to check failure handling.
+
+## Stage and enable
+
+Transfer the two files to a private directory on the test VM. Set `out`
+to that directory on the VM. As an administrator, stage the files before
+applying the fleet configuration.
+
+```sh
+digest=$(sha256sum "$out/fleet.mjs" | cut -d ' ' -f1)
+target=/opt/subspace-suco/$digest
+sudo install -d -o root -g root -m 0755 "$target"
+sudo install -o root -g root -m 0644 "$out/fleet.mjs" "$out/revisions" "$target/"
+```
+
+Set `"sucoReads": true` in fleet.json and reapply. The installer checks
+ownership, modes, revisions and digest. Its five permission grants precede
+operator rules. Check the effective permissions and connected tools on the
+test officer before giving it work. Expect only these actions from Suco.
+
+- `suco_find-subspace-issues`
+- `suco_read-subspace-issue`
+- `suco_find-subspace-projects`
+- `suco_find-subspace-decisions`
+- `suco_read-subspace-decision`
+
+Check that a matching operator deny still wins. Verify a captain read and a
+crew read against the same captain's audit identity. The existing
+`subspace-request` command selects the socket from the Linux user. If it is
+unavailable, fix the proxy. Do not supply a token.
+
+## Upgrade, restore or disable
+
+Keep the digest directory with the matching installer backup. Stage each new
+reviewed bundle in its own directory before upgrading. Reapplying reuses
+that directory. For offline restore, restore the matching directory with
+its original ownership and modes before running the installer. Missing or
+changed files stop validation. To disable, remove `sucoReads` and reapply.
+Confirm Suco is absent and native MCP still works. Retain the old files for
+rollback until the corresponding backup expires.
