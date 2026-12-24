@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -58,6 +59,7 @@ class GuestPassTests(unittest.TestCase):
                 for number, (pause, how) in enumerate(guest.SCHEDULES[case]):
                     os.environ.pop("GUEST_PAUSE", None)
                     os.environ["GUEST_BUDGET"] = str(guest.budget(pause))
+                    os.environ["GUEST_RUN"] = str(number + 1)
                     if pause and pause != "mid":
                         os.environ["GUEST_PAUSE"] = pause
                     systemd.modes = {"die", "running"} if pause == "mid" else set()  # Ended while its model runs.
@@ -100,9 +102,94 @@ class GuestPassTests(unittest.TestCase):
                                           "finds it published")
         self.assertIsNone(guest.expect("deployment-killed-after-import", results), results)
 
+    def test_teardown_runs_even_when_the_evidence_cannot_be_written(self):
+        torn = []
+        fixture = SimpleNamespace(teardown=lambda keep: torn.append(keep) or [])
+        with tempfile.TemporaryDirectory() as folder:
+            blocked = Path(folder) / "evidence"
+            blocked.write_text("a file where the evidence directory should be")
+            with self.assertRaises(OSError):
+                guest.finish(fixture, {"cases": {}}, blocked, False)
+            self.assertEqual(torn, [False], "torn down once, after the failed write")
+
+            def failing(keep):
+                raise RuntimeError("teardown failed too")
+
+            with self.assertRaises(OSError), patch.object(sys, "stderr", new=open(os.devnull, "w")):
+                guest.finish(SimpleNamespace(teardown=failing), {"cases": {}}, blocked, False)  # The save's error.
+
+    def test_a_case_with_no_results_never_passes(self):
+        for case in guest.CASES:
+            with self.subTest(case=case):
+                failure = guest.case_failure(case, {"results": [], "commands": []})
+                self.assertIn(case, failure or "")
+
+    def planner_run(self, work, *, code, stderr, finishing=None, state="inactive"):
+        """Fixture.planner_run 2 of conflict against a fake systemctl whose start exits code with stderr; finishing,
+        if given, is what the unit still does as the driver waits for it to settle."""
+        fixture = guest.Fixture.__new__(guest.Fixture)
+        fixture.notes, settled = [], []
+        started = SimpleNamespace(poll=lambda: code, returncode=code, kill=lambda: None,
+                                  communicate=lambda timeout: ("", stderr))
+
+        def settle(self, *args):
+            settled.append(args)
+            if finishing:
+                finishing()
+
+        with patch.object(guest.Fixture, "planner_unit", lambda *args: None), \
+                patch.object(guest.Fixture, "sample", lambda self: None), \
+                patch.object(guest.Fixture, "settle", settle), \
+                patch.object(guest.subprocess, "Popen", lambda *args, **kwargs: started), \
+                patch.object(guest, "unit_state", lambda: {"ActiveState": state}), \
+                patch.object(guest, "journal", lambda *args, **kwargs: ""):
+            fixture.planner_run("conflict", work, 2)
+        return fixture, settled
+
+    def record(self, work, *runs):
+        (work / "results.jsonl").write_text("".join(json.dumps({"run": run}) + "\n" for run in runs))
+
+    def test_a_start_that_returns_0_without_its_own_record_fails_with_systemctls_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            self.record(work, 1)  # Only the earlier run's: this start joined a leftover run.
+            with self.assertRaisesRegex(RuntimeError, r"conflict run 2: no result of its own.*joined a running"):
+                self.planner_run(work, code=0, stderr="Job for the unit joined a running one")
+            self.record(work, 1, 2)
+            fixture, settled = self.planner_run(work, code=0, stderr="")
+            self.assertEqual((settled, fixture.notes), ([("conflict", 2, None)], []))
+
+    def test_a_start_that_exits_1_while_its_unit_goes_on_is_judged_by_the_unit_and_its_record(self):
+        # The first Debian run: systemctl start exited 1 while the unit ran on and finished normally.
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            self.record(work, 1)
+            fixture, settled = self.planner_run(work, code=1, stderr="Job canceled",
+                                                finishing=lambda: self.record(work, 1, 2))
+            self.assertEqual(settled, [("conflict", 2, None)], "waited for the unit, then judged it")
+            self.assertEqual(fixture.notes, [{"case": "conflict", "run": 2, "systemctlStart": 1, "stderr": "Job canceled"}])
+            with self.assertRaisesRegex(RuntimeError, r"run 2: the planner unit failed.*exited 1: 'Job canceled'"):
+                self.planner_run(work, code=1, stderr="Job canceled", state="failed")
+            self.record(work, 1)
+            with self.assertRaisesRegex(RuntimeError, r"run 2: no result of its own"):
+                self.planner_run(work, code=1, stderr="Job canceled")
+
+    def test_a_missing_or_extra_record_fails_the_case(self):
+        results = self.passes("check")
+        for spoiled in ([results[1]], [results[0], results[1], results[1]], [{**results[0], "run": None}, results[1]]):
+            with self.subTest(runs=[result.get("run") for result in spoiled]):
+                self.assertIn("should each have one record", guest.expect("check", spoiled))
+
+    def test_the_short_run_is_too_short_for_a_launch(self):
+        self.assertLess(guest.budget(guest.SHORT), repair.RESERVE + repair.MINIMUM)
+        modelled = repair.ModelRepair(None, None, None, None, deadline=1000.0 + guest.budget(guest.SHORT),
+                                      clock=lambda: 1000.0)
+        self.assertIsNone(modelled.seconds(), "only a replay or a recovery can happen in it")
+        self.assertEqual(guest.budget(None), guest.budget("after-seal"))
+
     def test_a_planner_pass_runs_from_the_guest_layout_in_a_bare_environment(self):
         # The pass imports every fixture from src/, whose lib/ is the app root's: past every import and the
-        # fixture's own setup, for a fork case and a deployment case. Without the root launcher it stops there.
+        # fixture's own setup, for a fork case and a deployment case, in a run too short to launch anything.
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             app, src = root / "app", root / "src"
@@ -114,11 +201,15 @@ class GuestPassTests(unittest.TestCase):
                     scratch.mkdir()
                     ran = subprocess.run(
                         ("/usr/bin/env", "-i", "PATH=/usr/bin:/bin", f"GUEST_WORK={work}", f"GUEST_SCRATCH={scratch}",
-                         f"GUEST_SETTINGS={root / 'engineer.json'}", "GUEST_BUDGET=1200", f"GUEST_APP={app}",
+                         f"GUEST_SETTINGS={root / 'engineer.json'}", f"GUEST_BUDGET={guest.budget(guest.SHORT)}",
+                         f"GUEST_APP={app}", "GUEST_RUN=1",
                          "/usr/bin/python3", "-I", "-B", str(src / "subspace-installer/tests/engineer_repair_guest.py"),
                          "--child", "--case", case, "--work", str(work)), capture_output=True, text=True, timeout=600)
                     self.assertTrue((work / "case.pickle").is_file(), ran.stderr[-3000:])  # Set up, then saved.
                     self.assertTrue((work / "results.jsonl").is_file(), ran.stderr[-3000:])  # The pass finished.
+                    # Too short to launch: no repair unit is ever started, whatever sudo this host allows.
+                    self.assertFalse((work / "launches.jsonl").exists())
+                    self.assertFalse((work / "units.jsonl").exists())
                     for fault in ("ModuleNotFoundError", "ImportError", "FileNotFoundError"):
                         self.assertNotIn(fault, ran.stderr)
             self.assertEqual((src / "subspace-installer/lib").resolve(), app / "lib")
@@ -132,7 +223,7 @@ class GuestPassTests(unittest.TestCase):
             fixture.root, fixture.scratch, fixture.settings = root, root / "pairs", root / "engineer.json"
             fixture.units, fixture.ballast = [root / "pairs.mount", root / guest.UNIT], 0
             with patch.object(guest, "checked", lambda *args, **kwargs: None):
-                fixture.planner_unit("killed-mid", root / "work-killed-mid", "mid")
+                fixture.planner_unit("killed-mid", root / "work-killed-mid", 1, "mid")
             text = fixture.units[1].read_text()
         shipped = update_unit(guest.APP, root / "unused.json", enabled=True, user=ENGINEER_USER,
                               home=root / "work-killed-mid", scratch=root / "pairs", memory_mib=guest.memory_mib(),
@@ -164,7 +255,8 @@ class GuestPassTests(unittest.TestCase):
             model.script(({"rules.py": "fixed\n"}, "Fixed."))
             (model.directory / "slow").touch()
             text = model.path.read_text()
-            self.assertLess(text.index('if "run" in args:'), text.index("sleep(900)"))
+            self.assertLess(text.index('if "run" in args:'), text.index('(here / "waiting")'))
+            self.assertLess(text.index('(here / "waiting")'), text.index("sleep(900)"), "written as it starts to wait")
             self.assertLess(text.index("sleep(900)"), text.index("step-*.json"))
             with patch.dict(os.environ, {}):
                 (model.directory / "slow").unlink()

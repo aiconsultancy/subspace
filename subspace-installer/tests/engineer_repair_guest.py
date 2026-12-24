@@ -74,6 +74,9 @@ DIFFERENCES = (
     "production's is a root-owned binary",
     "the Engineer's settings are the driver's own engineer.json, not /etc/subspace-fleet/engineer.json",
     "each planner unit's ExecStart is one pass of this driver, and its ExecCondition is dropped",
+    "the fixture writes its own sudoers drop-in granting ss-fleet-engineer full passwordless sudo, as production's "
+    "rule does",
+    "the model is the ScriptedModel, swapped in for the real one",
 )
 
 
@@ -114,14 +117,15 @@ def guest_model():
     from engineer_update_fixture import ScriptedModel
 
     class GuestModel(ScriptedModel):
-        """The ScriptedModel, which waits 15 minutes in the run it finds a "slow" file for, once marked started:
-        the root side then ends its planner mid-attempt."""
+        """The ScriptedModel, which waits 15 minutes in the run it finds a "slow" file for, writing "waiting" as it
+        starts to: the root side then ends its planner mid-attempt, with the model really running."""
 
         def __init__(self, directory):
             super().__init__(directory)
             text = self.path.read_text()
             slow = text.replace('if "run" in args:\n', 'if "run" in args:\n    if (here / "slow").exists():\n'
-                                '        (here / "slow").unlink()\n        __import__("time").sleep(900)\n', 1)
+                                '        (here / "slow").unlink()\n        (here / "waiting").write_text("")\n'
+                                '        __import__("time").sleep(900)\n', 1)
             if slow == text:
                 raise ValueError("The ScriptedModel changed; update GuestModel")
             self.path.write_text(slow)
@@ -316,12 +320,12 @@ def child(case, work):
 
     def imported(self, prompt, metadata):
         patch = read(self, prompt, metadata)
-        (work / "paused").write_text("after-import")
+        (work / "paused").write_text(f"after-import {run_number()}")
         pause()  # Killed here by the root side, before its commit: the fork's retest commit, or add_fix's.
         return patch
 
     def sealed(self, attempt, prompt):
-        (work / "paused").write_text("after-seal")
+        (work / "paused").write_text(f"after-seal {run_number()}")
         pause()  # Killed here: the unit ended and its command sealed its result, which the planner has not read.
         return handoff(self, attempt, prompt)
 
@@ -334,7 +338,7 @@ def child(case, work):
              "late-staging": ("prepare", late)}
     hook = hooks.get(os.environ.get("GUEST_PAUSE"))
     with tests_patch().object(engineer_repair.ModelRepair, *hook) if hook else nullcontext():
-        outcome = guest.pass_(case)
+        outcome = {"run": run_number(), **guest.pass_(case)}
     with (work / "results.jsonl").open("a") as log:
         log.write(json.dumps(outcome, default=str) + "\n")
 
@@ -396,6 +400,31 @@ def build_layout(archive, app, src):
     shutil.copytree(archive / "deployment-repo", src / "deployment-repo", symlinks=False)
 
 
+def unit_state():
+    return shown(UNIT, "LoadState", "ActiveState", "SubState", "Result", "ExecMainStatus", "Job", "InvocationID")
+
+
+def run_number():
+    return int(os.environ.get("GUEST_RUN", "0"))
+
+
+def paused(work, number):
+    """Whether planner run number reached its pause (child writes "<pause> <run>")."""
+    try:
+        return (work / "paused").read_text().split()[-1] == str(number)
+    except (FileNotFoundError, IndexError):
+        return False
+
+
+def recorded(work, number):
+    """Whether planner run number appended its own result."""
+    try:
+        lines = (work / "results.jsonl").read_text().splitlines()
+    except FileNotFoundError:
+        return False
+    return bool(lines) and json.loads(lines[-1]).get("run") == number
+
+
 def remove(path):
     """Remove what the driver created at path, never through a link: a link is reported and left alone."""
     if os.path.islink(path):
@@ -418,7 +447,7 @@ class Fixture:
         self.mount = checked("mount unit name", "/usr/bin/systemd-escape", "--path", "--suffix=mount",
                              str(self.scratch)).stdout.strip()
         self.units = [Path("/run/systemd/system") / self.mount, Path("/run/systemd/system") / UNIT]
-        self.peak, self.teardowns, self.ballast, self.seen, self.created = 0, [], 0, {}, []
+        self.peak, self.teardowns, self.ballast, self.seen, self.created, self.notes = 0, [], 0, {}, [], []
         self.created_user = self.created_group = False
         self.last = {"results": [], "commands": [], "units": {}, "journal": ""}
 
@@ -526,7 +555,7 @@ class Fixture:
         shutil.rmtree(check)
         return result
 
-    def planner_unit(self, case, work, pause=None):
+    def planner_unit(self, case, work, number=1, pause=None):
         from engineer_install import update_unit
         from engineer_model import ENGINEER_USER
         text = update_unit(APP, self.root / "unused.json", enabled=True, user=ENGINEER_USER, home=work,
@@ -535,7 +564,7 @@ class Fixture:
                  f"--case {case} --work {work}")
         environment = [f"Environment=GUEST_WORK={work}", f"Environment=GUEST_SCRATCH={self.scratch}",
                        f"Environment=GUEST_SETTINGS={self.settings}", f"Environment=GUEST_BUDGET={budget(pause)}",
-                       f"Environment=GUEST_BALLAST={self.ballast}",
+                       f"Environment=GUEST_BALLAST={self.ballast}", f"Environment=GUEST_RUN={number}",
                        *([f"Environment=GUEST_PAUSE={pause}"] if pause else [])]
         lines = [child if line.startswith("ExecStart=") else line
                  for line in text.split("\n") if not line.startswith("ExecCondition=")]
@@ -543,50 +572,75 @@ class Fixture:
         self.units[1].write_text("\n".join([*lines[:index], *environment, *lines[index:]]))
         checked("daemon reload", SYSTEMCTL, "daemon-reload")
 
-    def planner_run(self, case, work, pause=None, how=None):
-        """One planner run. pause: where its pass stops (SCHEDULES); how: then SIGKILL ("kill") or systemctl stop
-        ("stop") at that point: "mid" while its repair's model runs (marked started), "after-seal" once the unit has
-        ended and sealed but before the planner reads it, "after-import" once the patch was read, before its
-        commit (the fork's retest commit, or the deployment's add_fix)."""
-        self.planner_unit(case, work, pause)
-        # A blocking start: its exit is the oneshot's result, even if systemd unloads the unit straight after.
+    def planner_run(self, case, work, number, pause=None, how=None):
+        """Planner run number of case. pause: where its pass stops (SCHEDULES); how: then SIGKILL ("kill") or
+        systemctl stop ("stop") at that point: "mid" while its repair's model runs (marked started), "after-seal"
+        once the unit has ended and sealed but before the planner reads it, "after-import" once the patch was read,
+        before its commit (the fork's retest commit, or the deployment's add_fix). Every run must leave its own
+        record, its result or its pause, and the planner and its scratch must have settled before the next."""
+        self.planner_unit(case, work, number, pause)
+        # A blocking start; but its exit status is not the verdict: the unit's end and the run's own record are.
         start = subprocess.Popen((SYSTEMCTL, "start", "--", UNIT), stdout=subprocess.DEVNULL,
                                  stderr=subprocess.PIPE, text=True)
         deadline = time.monotonic() + (600 if how else 1500)
         while time.monotonic() < deadline:
             self.sample()
             if how is None and start.poll() is not None:
-                if start.returncode:
-                    raise RuntimeError(f"{case}: the planner run failed (systemctl start exited {start.returncode}):"
-                                       f"\n{journal(UNIT)}")
-                return
-            marked = any((work / "state" / "integration-attempts").glob("*/started"))
+                break
             running = any(shown(unit, "ActiveState").get("ActiveState") == "active" for unit in repair_units())
-            if how and ((pause == "mid" and marked and running) or (pause != "mid" and (work / "paused").exists())):
+            if how and ((pause == "mid" and running and (work / "model" / "waiting").exists())
+                        or (pause != "mid" and paused(work, number))):
                 break
             time.sleep(0.2)
         else:
             start.kill()
-            raise RuntimeError(f"{case}: the planner run never {'finished' if how is None else f'reached {pause}'}:\n"
-                               f"{journal(UNIT)}")
+            raise RuntimeError(f"{case} run {number}: never {'finished' if how is None else f'reached {pause}'} "
+                               f"({unit_state()}):\n{journal(UNIT)}")
         if how == "stop":
             checked("planner stop", SYSTEMCTL, "stop", "--", UNIT, timeout=120)
-        else:
+        elif how:
             checked("planner kill", SYSTEMCTL, "kill", "--signal=SIGKILL", "--", UNIT)
-        start.wait(timeout=120)  # Its start fails, as the kill or stop ends it.
+        _, stderr = start.communicate(timeout=120)  # A kill or stop makes its start fail.
+        self.settle(case, number, how)  # Whatever systemctl returned: the unit has ended, and its scratch is gone.
+        if how:
+            run(SYSTEMCTL, "reset-failed", "--", UNIT)
+            (work / "paused").unlink(missing_ok=True)
+            return
+        state = unit_state()
+        if state.get("ActiveState") == "failed" or not recorded(work, number):
+            raise RuntimeError(f"{case} run {number}: {'the planner unit failed' if state.get('ActiveState') == 'failed' else 'no result of its own'} "
+                               f"(systemctl start exited {start.returncode}: {stderr.strip()!r}; {state}):\n{journal(UNIT)}")
+        if start.returncode:  # The unit ended well and the run recorded itself: noted, not a failure.
+            self.notes.append({"case": case, "run": number, "systemctlStart": start.returncode,
+                               "stderr": stderr.strip()[-500:]})
+
+    def quiesce(self, case):
+        """Stop anything a run left unfinished, then wait for it to settle: before a case changes the model link or
+        the unit file, and after one fails."""
+        run(SYSTEMCTL, "stop", "--", UNIT, timeout=120)
+        for unit in repair_units():
+            run(SYSTEMCTL, "stop", "--", unit, timeout=120)
+            run(SYSTEMCTL, "reset-failed", "--", unit)
         run(SYSTEMCTL, "reset-failed", "--", UNIT)
-        (work / "paused").unlink(missing_ok=True)
-        ended, live = time.monotonic(), []
-        while time.monotonic() < ended + 30:  # The slice teardown, then the mount stopping once unneeded.
+        self.settle(case, 0, "quiesce")
+
+    def settle(self, case, number, how, limit=60):
+        """Wait until the planner unit is inactive or failed, no repair unit runs and the scratch is unmounted, as
+        its ExecStopPost and the mount's StopWhenUnneeded leave them; then the next run may be rendered and start."""
+        ended, live, state = time.monotonic(), [], {}
+        while time.monotonic() < ended + limit:
+            state = shown(UNIT, "ActiveState", "SubState", "Job")
             live = [unit for unit in repair_units()
                     if shown(unit, "ActiveState").get("ActiveState") in {"active", "activating", "deactivating"}]
-            if not live and not os.path.ismount(self.scratch):
+            if (state.get("ActiveState") in {"inactive", "failed"} and not state.get("Job") and not live
+                    and not os.path.ismount(self.scratch)):
                 break
             time.sleep(0.5)
         else:
-            raise RuntimeError(f"30 s after the {how}: repair units {live}, scratch mounted "
-                               f"{os.path.ismount(self.scratch)}")
-        self.teardowns.append({"case": case, "how": how, "seconds": round(time.monotonic() - ended, 1)})
+            raise RuntimeError(f"{case} run {number}: {limit} s after its {how or 'end'}, the planner is {state}, "
+                               f"repair units {live} run, scratch mounted {os.path.ismount(self.scratch)}")
+        self.teardowns.append({"case": case, "run": number, "how": how,
+                               "seconds": round(time.monotonic() - ended, 1)})
 
     def sample(self):
         self.peak = max(self.peak, scratch_used(self.scratch))
@@ -596,12 +650,16 @@ class Fixture:
             self.seen.setdefault(unit, {}).update({key: value for key, value in state.items() if value})
 
     def case(self, name):
+        self.quiesce(name)  # Nothing of an earlier case may still run once its link and unit change.
         work = self.engineer_directory(self.root / f"work-{name}")
         self.point_model(work / "model")
         self.seen, started = {}, time.monotonic()
         try:
-            for pause, how in SCHEDULES[name]:
-                self.planner_run(name, work, pause, how)
+            for number, (pause, how) in enumerate(SCHEDULES[name], 1):
+                self.planner_run(name, work, number, pause, how)
+        except BaseException:
+            self.quiesce(name)
+            raise
         finally:
             log, units = work / "results.jsonl", work / "units.jsonl"
             results = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -650,8 +708,9 @@ def expect(name, results):
     """The case's pass condition, from its planner passes' results (a killed pass writes none); a failure message,
     or None."""
     from engineer_update_fixture import PORT, RESOLUTION
-    if not results:
-        return f"{name}: no planner pass finished"
+    expected = [number for number, (_, how) in enumerate(SCHEDULES[name], 1) if how is None]
+    if [result.get("run") for result in results] != expected:  # None, missing or extra: each normal run, once.
+        return f"{name}: planner runs {expected} should each have one record, got {results}"
     last = results[-1]
     if name == "conflict":
         waits = results[:3]
@@ -713,6 +772,28 @@ def scratch_note(ballast):
             "From the fixture's small fork: no measure of a full Subspace checkout's scratch need (use --ballast)")
 
 
+def case_failure(name, outcome):
+    """The case's failure message, or None: expect() for every case, one with no results too, then its commands."""
+    results = outcome["results"]
+    return expect(name, results) or (expect_commands(name, outcome["commands"], results[-1]["launches"])
+                                     if results else None)
+
+
+def finish(fixture, report, evidence, keep):
+    """Save the evidence, then tear down however the save went; a failed save stays the error reported, and a
+    teardown failing after it is only printed. What teardown left."""
+    try:
+        evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (evidence / "item90-repair-guest.json").write_text(json.dumps(report, indent=2, default=str))
+    except BaseException:
+        try:
+            fixture.teardown(keep)
+        except Exception as error:  # noqa: BLE001 - the save's error is the one to report.
+            print(f"Teardown also failed: {error}", file=sys.stderr)
+        raise
+    return fixture.teardown(keep)
+
+
 def exercise(archive, cases, evidence, ballast=0, keep=False):
     from engineer_acceptance_update import require_disposable
     require_disposable(Path("/etc/subspace-disposable"))  # First, before anything is created.
@@ -723,7 +804,7 @@ def exercise(archive, cases, evidence, ballast=0, keep=False):
     head = archive / "SOURCE_COMMIT"
     report = {"head": head.read_text().strip() if head.is_file() else None, "cases": {},
               "differencesFromProduction": list(DIFFERENCES)}
-    failures, logs = [], evidence / "item90-repair-guest-logs"
+    failures, logs, stopped = [], evidence / "item90-repair-guest-logs", None
     try:
         fixture.setup()
         report["startupCheck"] = fixture.preflight()
@@ -736,19 +817,23 @@ def exercise(archive, cases, evidence, ballast=0, keep=False):
             report["cases"][name] = {key: value for key, value in outcome.items() if key != "journal"}
             logs.mkdir(mode=0o700, parents=True, exist_ok=True)
             (logs / f"{name}.log").write_text(outcome["journal"])
-            if outcome["results"] and (failure := expect(name, outcome["results"]) or expect_commands(
-                    name, outcome["commands"], outcome["results"][-1]["launches"])):
+            if failure := case_failure(name, outcome):
                 failures.append(failure)
             report["cases"][name]["passed"] = not any(failure.startswith(f"{name}:") for failure in failures)
     except BaseException as error:
         failures.append(f"stopped: {type(error).__name__}: {error}")
+        stopped = error
         raise
     finally:
         report.update(peakScratchBytes=fixture.peak, peakScratchNote=scratch_note(ballast),
-                      secondsFromEndToTeardown=fixture.teardowns, failures=failures)
-        evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
-        (evidence / "item90-repair-guest.json").write_text(json.dumps(report, indent=2, default=str))
-        left = fixture.teardown(keep)  # Only after the evidence is saved.
+                      secondsToSettle=fixture.teardowns, systemctlNotes=fixture.notes, failures=failures)
+        try:
+            left = finish(fixture, report, evidence, keep)
+        except Exception as error:
+            if stopped is None:
+                raise
+            print(f"Saving the evidence also failed: {error}", file=sys.stderr)  # The first error is the one raised.
+            left = []
         if keep or failures:
             print(f"Evidence: {evidence / 'item90-repair-guest.json'} and {logs}/", file=sys.stderr)
         if keep:
