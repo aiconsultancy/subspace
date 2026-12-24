@@ -306,10 +306,7 @@ class IntegrationWorker:
                 return self._preparation_failed(attempt, record, error)
             launched = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
         if record.status is None:
-            status = self.outcome(attempt, launched)
-            if attempt.area and sealed_handoff(attempt, self.state_dir, record.claim) is not None:
-                status = IntegrationResult.COMPLETED  # Sealed by its own command: however its unit then ended.
-            record = replace(record, status=status)
+            record = replace(record, status=self.outcome(attempt, launched))
         if record.status is not None:
             try:
                 record.save(record_path)
@@ -318,11 +315,19 @@ class IntegrationWorker:
                     release_unit(attempt.unit, self.root, self.run)
                 raise
             release_unit(attempt.unit, self.root, self.run)
+        sealed = None
+        if attempt.area and record.handoff is None:
+            if record.status is None:
+                release_unit(attempt.unit, self.root, self.run)  # Before a requeue discards anything.
+            # Decided once its unit is stopped, when nothing can write any more: an area attempt's command sealed
+            # its result for this claim, however its unit ended or what was provisionally saved, or it did not.
+            sealed = sealed_handoff(attempt, self.state_dir, record.claim)
+            if sealed is not None:
+                record = replace(record, status=IntegrationResult.COMPLETED)
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             # The workspace's tmpfs is gone after a reboot, or a stopped planner's scratch, though the receipt remains.
-            # An area attempt's command sealed its result beside the receipt, which survives both.
-            kept = (sealed_handoff(attempt, self.state_dir, record.claim) is not None if attempt.area
-                    else mounted(attempt, self.root))
+            # An area attempt's sealed record is beside the receipt, which survives both.
+            kept = sealed is not None if attempt.area else mounted(attempt, self.root)
             record = record.with_handoff(handoff(attempt)) if kept else record.lost()
         return self.settle(attempt, record)
 

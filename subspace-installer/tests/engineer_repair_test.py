@@ -39,7 +39,7 @@ class FakeSystemd:
 
     def __init__(self, area=None):
         self.units, self.launched, self.modes, self.area, self.removed = {}, [], set(), area, []
-        self.environments = []
+        self.environments, self.pending = [], {}
 
     def planner_stopped(self):
         self.units.clear()
@@ -54,12 +54,19 @@ class FakeSystemd:
             return subprocess.CompletedProcess(args, 4, f"Id={unit}\nLoadState=not-found\nActiveState=inactive\nJob=0\n")
         state, result, code, status = found
         return subprocess.CompletedProcess(args, 0, f"Id={unit}\nLoadState=loaded\nActiveState={state}\nJob=\n"
-                                           f"SubState=exited\nResult={result}\nExecMainCode={code}\n"
+                                           f"SubState={'exited' if result else 'running'}\nResult={result}\n"
+                                           f"ExecMainCode={code}\n"
                                            f"ExecMainStatus={status}\n")
 
     def root(self, *args, **kwargs):
         if args[0] == "/usr/bin/systemd-run":
             return self.systemd_run(args)
+        if args[:2] == (SYSTEMCTL, "stop") and args[-1] in self.pending:
+            if "die-on-stop" in self.modes:
+                self.modes.discard("die-on-stop")
+                raise KeyboardInterrupt  # The planner is killed before its stop.
+            argv, cwd, env = self.pending.pop(args[-1])
+            subprocess.run(argv, cwd=cwd, capture_output=True, timeout=60, env=env)  # It finishes as it stops.
         if args[:2] == (SYSTEMCTL, "stop") or args[:2] == (SYSTEMCTL, "reset-failed"):
             self.units.pop(args[-1], None)  # Stopped, then collected.
         if args[0] == "/usr/bin/rm":
@@ -75,7 +82,10 @@ class FakeSystemd:
         argv = list(args[args.index("--") + 1:])
         self.launched.append((unit, properties, argv))
         self.environments.append(environment)
-        if self.modes & {"timeout", "running"}:
+        if "seal-on-stop" in self.modes:  # Still running when the wait ends; it seals while being stopped.
+            self.pending[unit] = argv, properties["WorkingDirectory"], {**os.environ, **environment}
+            self.units[unit] = ("active", "", "", "")
+        elif self.modes & {"timeout", "running"}:
             Path(environment[repair.STARTED_ENV]).write_text(BOOT)  # Its model had started, and is not done.
             # Killed by its RuntimeMaxSec, or still running when the planner dies.
             self.units[unit] = ("failed", "timeout", "2", "15") if "timeout" in self.modes else ("active", "", "", "")
@@ -291,6 +301,46 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
                     self.boot = "00000000-0000-4000-8000-000000000002"
                     self.systemd.units[self.systemd.launched[0][0]] = ("active", "success", "1", "0")  # RemainAfterExit
                 self.assert_charged_once(candidate)
+
+    def sealing_on_stop(self, *, die=False, die_on_stop=False):
+        """A run whose attempt outlives the wait for it and seals as the worker stops it."""
+        candidate = self.conflict()
+        self.systemd.modes = {"seal-on-stop", *(["die"] if die else []), *(["die-on-stop"] if die_on_stop else [])}
+        with patch.object(repair.ModelRepair, "wait", lambda _self: 0.05):
+            if die or die_on_stop:
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_fork(candidate, RESOLUTION)
+                self.systemd.modes.discard("die")
+                self.plans.recover_running(self.current.id)
+                return candidate, self.run_fork(candidate)
+            return candidate, self.run_fork(candidate, RESOLUTION)
+
+    def assert_sealed_result_used(self, prepared):
+        self.assertEqual((prepared.get("repairs"), prepared.get("repairPaths"), self.launches()),
+                         (1, sorted(RESOLUTION), 1), prepared)
+        self.assertEqual((self.attempt().state, self.attempt().failures), (StepState.DONE, 0))
+
+    def test_a_fresh_launch_whose_wait_ends_uses_a_result_sealed_as_its_unit_stops(self):
+        self.assert_sealed_result_used(self.sealing_on_stop()[1])  # Provisionally STOPPED, then sealed.
+
+    def test_a_recovered_attempt_whose_wait_ends_uses_a_result_sealed_as_its_unit_stops(self):
+        self.assert_sealed_result_used(self.sealing_on_stop(die=True)[1])  # Provisionally requeued, then sealed.
+
+    def test_a_restart_with_stopped_saved_uses_a_result_sealed_as_its_unit_stops(self):
+        self.assert_sealed_result_used(self.sealing_on_stop(die_on_stop=True)[1])  # STOPPED saved, killed, sealed.
+
+    def test_nothing_sealed_as_the_unit_stops_keeps_the_charge_or_the_requeue(self):
+        self.runner.seal = "no"
+        _, result = self.sealing_on_stop()
+        self.assertIn("not confirmed", result["reason"])
+        self.assertEqual((self.attempt().state, self.attempt().failures), (StepState.FAILED, 1))
+        self.doCleanups()
+        self.setUp()
+        self.current = None
+        self.runner.seal = "no"
+        _, result = self.sealing_on_stop(die=True)
+        self.assertIn("waits for a later run", result["reason"])
+        self.assertEqual((self.attempt().state, self.attempt().failures), (StepState.PENDING, 0))
 
     def test_a_unit_that_succeeds_without_sealing_is_one_charge_not_a_requeue(self):
         self.runner.seal = "no"
@@ -585,6 +635,15 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
                 self.assertEqual((result["state"], self.repairs(result), self.launches()), ("waiting", 1, 1))
                 pull, = self.forge.pulls(deploy_tests.REPO)
                 self.assertEqual(len(self.forge.commits(deploy_tests.REPO, pull["number"])), 2, "the model's fix")
+
+    def test_a_deployment_launch_whose_wait_ends_uses_a_result_sealed_as_its_unit_stops(self):
+        self.failing_remote()
+        self.model.script((KIT_FIX, "Listed the synced helper."))
+        self.systemd.modes = {"seal-on-stop"}
+        with patch.object(repair.ModelRepair, "wait", lambda _self: 0.05):
+            result = self.run_plan()
+        self.assertEqual((result["state"], self.repairs(result), self.launches()), ("waiting", 1, 1))
+        self.assertEqual(len(self.forge.pulls(deploy_tests.REPO)), 1)
 
     def test_a_truncated_deployment_record_is_one_round_and_one_charge(self):
         self.killed_after_the_seal(spoil=lambda record: record.write_text(record.read_text()[:-5]))
