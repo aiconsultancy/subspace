@@ -25,6 +25,11 @@ The rules:
   receipt. Only a guard that passes every check claims it. A genuinely new grant can be claimed again. The guard
   serves only the thread that created it (calls from any other are refused without ending it), and one section at
   a time.
+- close() ends the guard, and belongs to its owner too: from any other thread it raises RuntimeError and changes
+  nothing (a supervisor elsewhere stops work through the lease's own exit, which waits for an admitted section).
+  Outside admitted work it ends the token at once, so a section it interrupts before admission runs nothing. From
+  inside admitted work it is deferred: nothing new is admitted, but that section keeps its token until it has
+  settled and released its pause hold, resources and pin, and then the guard ends. A second close() does nothing.
 - Each section pins the grant: a lease exit asked for during work ends the token at once, so nothing new starts,
   but the locks stay held until the section, its observation, journal writes, receipt settlement and pause hold
   included, has ended; the exit waits for it from another thread, and from work itself is completed as the section
@@ -140,7 +145,7 @@ class InstallationGuard:
         self._pause, self._store, self._handoff, self._db = pause, store, handoff, db
         self._owner, self._section = threading.get_ident(), threading.Lock()
         self._token = self._held = None
-        self._active = None
+        self._active, self._closing = None, False
         self.cleanups = []  # Resource failures also preserve an interrupted work exception.
         try:
             acquisition = lease.acquisition if type(lease) is Lease else None
@@ -158,6 +163,12 @@ class InstallationGuard:
                 self._held = None
 
     def close(self):
+        """End the guard (the module docstring): owner only, deferred inside admitted work, idempotent."""
+        if threading.get_ident() != self._owner:
+            raise RuntimeError("Only the deployment guard's owner can close it")
+        if self._active is not None:
+            self._closing = True  # The admitted section settles first; guarded() ends the guard as it returns.
+            return
         self._held = self._token = None
 
     def holding(self):
@@ -206,6 +217,8 @@ class InstallationGuard:
                 return self.settled(done, "release", error)
         finally:
             self._section.release()
+            if self._closing:  # A close() asked for inside the work, now that it has settled and been released.
+                self._closing, self._held, self._token = False, None, None
 
     def _section_in(self, pinned, acquisition, lease, generation, work, done):
         with ExitStack() as stack:

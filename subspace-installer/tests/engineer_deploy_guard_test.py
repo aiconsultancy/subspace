@@ -966,5 +966,85 @@ class Guarded(GuardFixture):
         self.assertEqual(self.state(), "recovering")
 
 
+class Closing(GuardFixture):
+    """close() belongs to the guard's owner, and inside admitted work waits for the work to settle."""
+
+    def elsewhere(self, call):
+        """call() on another thread, waited for: what it raised, if anything."""
+        raised = []
+
+        def run():
+            try:
+                call()
+            except Exception as error:  # noqa: BLE001 - recorded for the assertion
+                raised.append(error)
+        other = threading.Thread(target=run)
+        other.start()
+        other.join(10)
+        return raised
+
+    def test_a_close_from_another_thread_just_before_admission_is_refused_and_changes_nothing(self):
+        with self.held() as guard:
+            token, ran, admitted, seen = guard.lease(), [], reapplier.Lease.admitted, []
+
+            def at_admission(lease, acquisition):  # The gap after the last ready() check, before admission.
+                seen.append(self.elsewhere(guard.close))
+                return admitted(lease, acquisition)
+            with patch.object(reapplier.Lease, "admitted", at_admission):
+                self.assertTrue(guard.guarded(token, None, lambda: ran.append(guard.lease()) or True))
+            self.assertEqual([type(error) for error in seen[0]], [RuntimeError])
+            self.assertEqual(ran, [token], "the section ran as if close() had never been called")
+            self.assertEqual(guard.lease(), token)
+
+    def test_a_close_from_another_thread_during_work_is_refused_and_the_receipt_settles(self):
+        seen = []
+        self.installation.during = lambda: seen.append(self.elsewhere(self.guard.close))
+        self.assertIs(self.tick(), Outcome.MIGRATING)
+        self.assertEqual([type(error) for error in seen[0]], [RuntimeError])
+        self.assertEqual((self.step(), self.state()), (("done", self.installation.applied[0]), "migrating"))
+
+    def test_an_owner_close_before_admission_runs_nothing(self):
+        before = self.journal()
+        self.pause.entering = lambda: self.guard.close()  # Inside the pause hold, on the owner's thread.
+        self.assertIs(self.tick(), Outcome.DENIED)
+        self.assertEqual((self.journal(), self.installation.applied, self.step()), (before, [], None),
+                         "no work, effect or receipt")
+
+    def test_an_owner_close_inside_work_waits_for_the_section_to_settle_with_both_locks_held(self):
+        seen, settled, transition = [], [], deploys.transition
+
+        def close():
+            self.guard.close()
+            seen.append((self.guard.lease() is not None, self.contend(0), self.contend(1)))
+        self.installation.during = close
+
+        def settling(db, deploy_id, state, **fields):
+            settled.append((state, self.guard.lease() is not None, self.contend(0), self.contend(1)))
+            return transition(db, deploy_id, state, **fields)
+        with patch.object(deploys, "transition", settling), self.held() as guard:
+            token = guard.lease()
+            outcome = tick(self.db, self.deploy, Ports(guard, self.installation, Identities()), clock=self.clock)
+            after = guard.lease(), guard.guarded(token, None, lambda: True), self.contend(0), self.contend(1)
+        self.assertIs(outcome, Outcome.MIGRATING)
+        self.assertEqual(seen, [(True, False, False)], "still served, both locks held")
+        self.assertEqual(settled, [(DeployState.MIGRATING, True, False, False)], "through settlement")
+        self.assertEqual((self.step(), len(self.installation.applied)), (("done", self.installation.applied[0]), 1))
+        self.assertEqual(after, (None, False, False, False), "ended once settled: no second section")
+        self.assertEqual((self.contend(0), self.contend(1)), (True, True), "released with the lease")
+
+    def test_close_is_idempotent_and_held_ends_the_guard_when_its_body_raises(self):
+        with self.held() as guard:
+            guard.close()
+            guard.close()
+            self.assertIsNone(guard.lease())
+        for raised in (ValueError("body"), Crash()):
+            with self.subTest(raised=type(raised).__name__):
+                with self.assertRaises(type(raised)) as caught, self.held() as guard:
+                    self.assertIsNotNone(guard.lease())
+                    raise raised
+                self.assertIs(caught.exception, raised, "the body's own exception")
+                self.assertIsNone(guard.lease())
+
+
 if __name__ == "__main__":
     unittest.main()
