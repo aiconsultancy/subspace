@@ -106,6 +106,11 @@ function sending(job: UploadJob, id: number, percent = 0): IssueUpload {
   return { ...uploadIdentity(job, id), state: "sending", percent };
 }
 
+// The queue outlives the issue page. Internal navigation keeps uploads running.
+function warnOnUnload(event: BeforeUnloadEvent) {
+  event.preventDefault();
+}
+
 function createIssueUploads(services: Services) {
   let lists: ReadonlyMap<string, readonly IssueUpload[]> = new Map();
   const listeners = new Set<() => void>();
@@ -113,6 +118,21 @@ function createIssueUploads(services: Services) {
   const files = new Map<number, UploadJob>();
   // Uploads already seen published whose own reply has yet to arrive, to refresh after it.
   const published = new Set<number>();
+
+  const notify = () => {
+    const sendingIssueFiles = Array.from(lists.values()).some((list) =>
+      list.some(
+        (entry) =>
+          entry.state === "sending" && files.get(entry.id)?.kind !== "project",
+      ),
+    );
+
+    if (sendingIssueFiles)
+      globalThis.addEventListener("beforeunload", warnOnUnload);
+    else globalThis.removeEventListener("beforeunload", warnOnUnload);
+
+    for (const listener of listeners) listener();
+  };
 
   const update = (
     key: string,
@@ -126,7 +146,7 @@ function createIssueUploads(services: Services) {
 
     lists = next;
 
-    for (const listener of listeners) listener();
+    notify();
   };
 
   const replace = (key: string, id: number, entry: IssueUpload) => {
@@ -268,7 +288,7 @@ function createIssueUploads(services: Services) {
       published.clear();
       lists = new Map();
 
-      for (const listener of listeners) listener();
+      notify();
     },
   };
 }

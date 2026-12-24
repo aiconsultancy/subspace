@@ -68,6 +68,13 @@ made by someone else, then choose **Save** or **Discard**. If the property
 becomes read-only, the editor closes and drops queued changes.
 See the [property editor change record](docs/changes/property-autosave/README.md).
 
+## Issue uploads
+
+Issue attachments and evidence images keep uploading when you move to
+another page in Subspace. If you reload or close the tab during an upload,
+your browser may ask you to stay. Stay until the transfer finishes.
+Reloading or closing the tab clears the upload queue.
+
 ## Issue evidence
 
 On an issue, use **Add evidence** between To-dos and Attachments to record
