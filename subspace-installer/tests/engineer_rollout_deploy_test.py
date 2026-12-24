@@ -1163,8 +1163,9 @@ class CompatRequestTest(Harness):
                 self.assertEqual(self.checks(b), 2)
 
     def test_a_clock_set_back_after_the_step_was_seen_never_lets_an_old_check_count(self):
-        # Sol's case: the step is seen, the fleet's clock is then set back past that moment, and the old joined check
-        # ends after the shared deploy. Run numbers, not the clock, decide.
+        # The step is seen while A has a check pending from before the shared deploy; the fleet's clock is then set
+        # back to between the shared deploy and that moment, and the old check ends after the shared deploy. Run
+        # numbers, not the clock, decide: the old check never counts, and a new one does with the clock still behind.
         b = self.to_compat_with_an_old_check()
         shared_at, seen_at = self.document()["sharedAt"], self.seen_at
         self.time += 1

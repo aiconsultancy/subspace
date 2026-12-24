@@ -586,8 +586,11 @@ class Rollouts:
         checking = document["state"] == RolloutState.COMPAT.value
         halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
         seen = self.compat_seen(document, note=checking or halted)
-        if run_id is not None and not (self.after_seen(run_id, seen) and self.deploy.get(self.db, id=run_id)):
+        kept = self.deploy.get(self.db, id=run_id) if self.after_seen(run_id, seen) else None
+        if not kept:  # a kept result counts only beside a proven run that A records,
             run_id, check = None, None
+        elif kept.get("state") not in ENDING:
+            check = None  # and only once that run has ended: until then, wait for the run
         if (checking or halted) and check and not self.recent(check.get("at")):
             run_id, check = None, None
         if run_id is None and (checking or halted) and own != TargetState.HEALTHY.value and not self.deferred() and \

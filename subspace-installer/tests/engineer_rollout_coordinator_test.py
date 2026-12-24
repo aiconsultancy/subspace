@@ -826,20 +826,23 @@ class CompatRequestTest(Rollout):
         b = self.fleets(check_delay=check_delay)["fleet-b"]
         return b
 
-    def old_check(self, b):
-        """A check A has pending since before the step was seen, which its next check_now joins: its run."""
+    def old_check(self, b, join=True):
+        """A check A has pending since before the step was seen: (its run, join()), where join() makes the next
+        check_now join it, once. With join, that starts now."""
         old, _ = b.deploy.check_now(b.db)
-        real, joined = b.deploy.check_now, []
+        real, joining = b.deploy.check_now, []
 
         def check_now(db):
-            if not joined:
-                joined.append(old)
+            if joining:
+                joining.clear()
                 b.deploy.calls.append(("check-now", False))
                 return old, f"result-{old}"
             return real(db)
 
         b.deploy.check_now = check_now
-        return old
+        if join:
+            joining.append(True)
+        return old, lambda: joining.append(True)
 
     def step(self, b, document, previous, tick=1):
         status = b.rollouts.compat_check(document, TargetState.PENDING.value, previous)
@@ -872,6 +875,41 @@ class CompatRequestTest(Rollout):
                     self.assertTrue(status["checkNow"]["healthy"], "a new check, which counts")
                     self.assertEqual(self.asks(b), 2)
 
+    def test_a_kept_result_without_a_proven_ended_run_never_counts(self):
+        healthy = {"at": None, "healthy": True}
+        cases = {"no run": {"checkRun": None}, "run missing": {}, "run a bool": {"checkRun": True},
+                 "run a string": {"checkRun": "1"}, "run still pending": "pending"}
+        for start in ("compat", "deferred"):
+            for name, kept in cases.items():
+                with self.subTest(start=start, kept=name):
+                    self.setUp()
+                    b = self.member(check_delay=6)
+                    previous = {"fleet": "fleet-b", "rollout": "k"}
+                    if kept == "pending":
+                        previous = self.step(b, self.compat(), {})  # a proven run, still pending
+                        kept = {"checkRun": previous["checkRun"]}
+                    previous = {**previous, **kept, "checkNow": {**healthy, "at": self.time}}
+                    if start == "deferred":
+                        previous = self.step(b, self.deferred(), previous)
+                        self.assertIsNone(previous["checkNow"])
+                    published = []
+                    for _ in range(10):
+                        previous = self.step(b, self.compat(), previous)
+                        published.append(previous["checkNow"])
+                    ended = [index for index, check in enumerate(published) if check is not None]
+                    self.assertTrue(ended, "the run's own result is published once it ends")
+                    self.assertTrue(all(check is None for check in published[:ended[0]]), "nothing before")
+                    run = b.deploy.get(b.db, id=previous["checkRun"])
+                    self.assertEqual((run["state"], published[-1]), ("done", run["verification"]))
+
+    def test_the_step_is_noted_inside_the_writer_transaction(self):
+        b = self.member()
+        seen = []
+        real = b.deploy.last_check
+        b.deploy.last_check = lambda db: seen.append(db.in_transaction) or real(db)
+        self.step(b, self.compat(), {})
+        self.assertEqual(seen, [True])
+
     def test_the_seen_row_never_moves_with_the_clock_and_is_replaced_for_another_rollout(self):
         b = self.member()
         previous = self.step(b, self.compat(), {})
@@ -903,7 +941,7 @@ class CompatRequestTest(Rollout):
 
     def test_in_the_second_the_step_was_seen_an_old_check_never_counts_and_a_new_one_does(self):
         b = self.member()
-        old = self.old_check(b)
+        old, _ = self.old_check(b)
         previous = self.step(b, self.compat(), {}, tick=0)  # seen, and A joins the old check: not kept
         self.assertEqual((previous["checkRun"], previous["checkNow"]), (None, None))
         status = self.step(b, self.compat(), previous, tick=0)  # the same second
@@ -920,15 +958,13 @@ class CompatRequestTest(Rollout):
     def test_a_retry_after_a_halt_in_the_step_discards_a_joined_older_check(self):
         b = self.member()
         b.deploy.compatible = False
-        old, _ = b.deploy.check_now(b.db)  # pending since before the step
+        _, join = self.old_check(b, join=False)  # pending since before the step
         failed = self.step(b, self.compat(), {})
         self.assertIs(failed["checkNow"]["healthy"], False)
         b.deploy.compatible = True
         self.time += STALE + 1
         halted = {**self.compat(), "state": S.HALTED.value, "haltedIn": S.COMPAT.value}
-        real = b.deploy.check_now
-        b.deploy.check_now = lambda db: (b.deploy.check_now.__setattr__("joined", True) or (old, f"result-{old}")) \
-            if not getattr(b.deploy.check_now, "joined", False) else real(db)
+        join()
         retried = self.step(b, halted, failed)  # the failed result expired; A joins the old pending check
         self.assertEqual((retried["checkRun"], retried["checkNow"]), (None, None))
         self.assertTrue(self.step(b, halted, retried)["checkNow"]["healthy"])
