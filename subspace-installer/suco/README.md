@@ -33,7 +33,7 @@ TMPDIR=/tmp bun suco/pilot.mjs "$out/fleet.mjs" /path/to/stargate
 ```
 
 It uses a temporary SQLite API, Stargate's test enrolment and real signing
-proxy. It simulates a crew session's Linux username and verifies each GET
+proxy. It simulates the captain's Linux username and verifies each GET
 against the captain's certificate. After verification the proxy fixture uses
 a test account for SQLite, so this does not establish live API permissions. It checks the MCP inventory, rejects a
 write call and stops the proxy to check failure handling.
@@ -46,7 +46,7 @@ applying the fleet configuration.
 
 ```sh
 digest=$(sha256sum "$out/fleet.mjs" | cut -d ' ' -f1)
-target=/opt/subspace-suco/$digest
+target=/opt/subspace-suco/$digest-$(paste -sd- "$out/revisions")
 sudo install -d -o root -g root -m 0755 "$target"
 sudo install -o root -g root -m 0644 "$out/fleet.mjs" "$out/revisions" "$target/"
 ```
@@ -71,7 +71,7 @@ unavailable, fix the proxy. Do not supply a token.
 
 ## Upgrade, restore or disable
 
-Keep the digest directory with the matching installer backup. Stage each new
+Keep the directory named for the digest and both revisions with the matching installer backup. Stage each new
 reviewed bundle in its own directory before upgrading. Reapplying reuses
 that directory. For offline restore, restore the matching directory with
 its original ownership and modes before running the installer. Missing or

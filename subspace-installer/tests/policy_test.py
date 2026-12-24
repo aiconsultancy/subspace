@@ -1731,6 +1731,11 @@ class FleetPolicyTests(unittest.TestCase):
             validate(config, officer_secrets(), check_files=False)
         config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
         config["stargate"] = {"ref": runtime.SUBSPACE_AGENTS_COMMIT}
+        with patch.object(suco, "verify", side_effect=Invalid("missing bundle")):
+            with self.assertRaisesRegex(Invalid, "missing bundle"):
+                validate(config, officer_secrets())
+            with self.assertRaisesRegex(Invalid, "missing bundle"):
+                runtime.render_fleet({"sucoReads": True}, {}, None, False, install=True)
         denied = {"action": "suco_read-subspace-issue", "resource": "*", "effect": "deny"}
         config["harness"]["captain"] = {"extraPermissions": [denied]}
         home = Path("/var/lib/subspace-fleet/agents/ouzel")

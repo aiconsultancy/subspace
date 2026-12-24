@@ -14,7 +14,7 @@ const api = await mcpEvidenceFixture("sqlite");
 const stub = new f.StubApi();
 const home = await f.privateDirectory("sg-");
 const socketPath = join(await f.childDirectory(home, "captain", 0o700), "api.sock");
-const client = new Client({ name: "crew", version: "1" });
+const client = new Client({ name: "captain", version: "1" });
 let gateway;
 try {
   const auth = await api.call("/api/v1/auth/dev/token", undefined, "POST", {

@@ -1963,11 +1963,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             "Crew have no IRC accounts. Local mode also accepts passwords for allowlisted humans.")
     for password in passwords.values():
         irc_password(password, irc, "IRC password")
-    suco_reads = boolean(cfg.get("sucoReads", False))
-    if suco_reads:
-        require(api and api.get("enrolment"), "sucoReads requires api.enrolment.")
-        if check_files:
-            suco.verify()
+    suco_reads = suco.validate(cfg, api, check_files=check_files)
     token, dispatch_token = validate_api_credentials(api, dispatch_options, private)
     if api and api.get("enrolment"):
         require(any(person["harness"]["type"] == "opencode" for person in agents),
@@ -5701,6 +5697,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     """Install the firewall with resolved people, or render for maintenance without resolving them. A restore
     reads no repository's URL (reconcile_workspaces offline) and, unless restore_report is False, as for
     commission's render after the install's own, names each officer that cannot start for it."""
+    if cfg.get("sucoReads"):
+        suco.verify()
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5774,8 +5772,6 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
         # key and signing-proxy socket.
         own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", owners.gateway)
-        if cfg.get("sucoReads"):
-            suco.verify()
         write(SUBSPACE_REQUEST, subspace_request_script(cfg, source), 0o755)
     elif AGENT_TMPFILES.exists():
         AGENT_TMPFILES.unlink()
