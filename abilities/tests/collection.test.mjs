@@ -9,6 +9,7 @@ import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixtur
 const source = join(import.meta.dir, "..");
 const suco = join(source, "node_modules/suco/src/main.ts");
 const reads = [
+  "prepare-issue-work",
   "read-subspace-issue",
   "find-subspace-issues",
   "find-subspace-projects",
@@ -96,20 +97,48 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
       return result;
     }
     const { id: projectId } = await post("/projects", { name: "Navigation", key: "NAV" });
-    const { identifier } = await post("/issues", {
+    const { identifier, id: issueId } = await post("/issues", {
       projectId,
       title: "Map",
       summary: "Show the route.",
     });
     issue.issue = identifier;
+    await post("/issues", {
+      projectId,
+      title: "Obtain chart",
+      summary: "Use the latest edition.",
+      relations: { blocks: [identifier] },
+    });
     await post("/issues/" + identifier + "/comments", { body: "Ready" });
     const decision = await post("/decisions", {
       projectId,
       title: "Map type",
+      issueIds: [issueId],
       decision: "Use paper",
       decidedOn: "2026-01-02",
       status: "proposed",
     });
+    const selected = await cli({}, "add", revision, "prepare-issue-work");
+    expect(selected.abilities).toContain("example/read-subspace-decision");
+    const briefing = await run(settings, "prepare-issue-work", issue);
+    expect(briefing).toMatchObject({
+      issue: { identifier, blocked: true },
+      discussion: { items: [{ body: "Ready" }] },
+      relations: { items: [{ kind: "blockedBy", title: "Obtain chart" }] },
+      decisions: {
+        items: [
+          {
+            identifier: decision.identifier,
+            status: "proposed",
+            detail: { decision: "Use paper" },
+          },
+        ],
+      },
+      projectRules: { key: "NAV" },
+      reviewRules: { kinds: { general: [] } },
+      gaps: [],
+    });
+    expect(briefing.sources).toContain("/api/v1/decisions/" + decision.identifier);
     const detail = await run(settings, "read-subspace-issue", issue);
     expect(detail).toMatchObject({ issue: { identifier }, comments: [{ body: "Ready" }] });
     expect((await cli({}, "add", revision)).abilities.sort()).toEqual(
@@ -151,6 +180,23 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
     ).toBe(true);
     const result = await client.callTool({ name: "example_read-subspace-issue", arguments: issue });
     expect(result.structuredContent).toEqual(detail);
+    const call = async (name, args) =>
+      (await client.callTool({ name: "example_" + name, arguments: args })).structuredContent;
+    const start = performance.now();
+    const manual = await call("read-subspace-issue", issue);
+    const linked = await call("find-subspace-decisions", issue);
+    const choice = await call("read-subspace-decision", {
+      decision: linked.decisions[0].identifier,
+    });
+    const middle = performance.now();
+    const prepared = await call("prepare-issue-work", issue);
+    console.info("Local MCP elapsed ms", {
+      manual: middle - start,
+      briefing: performance.now() - middle,
+    });
+    expect(prepared).toEqual(briefing);
+    expect(prepared.discussion.items[0].body).toBe(manual.comments[0].body);
+    expect(prepared.decisions.items[0].detail).toEqual(choice);
     await checkWrites(run, settings, client);
   } finally {
     await client.close();
@@ -192,6 +238,24 @@ test("the installed pairing helper signs each page request separately", async ()
           description: null,
           parent: null,
           children: null,
+        });
+      if (url.pathname === "/api/v1/issues/NAV-1/relations")
+        return Response.json({
+          items: [],
+          nextCursor: url.searchParams.get("cursor") === "related +" ? null : "related +",
+        });
+      if (url.pathname === "/api/v1/decisions" && url.searchParams.get("cursor") === "choice +")
+        return Response.json({
+          items: [
+            {
+              identifier: "D-00001-NAV",
+              projectKey: "NAV",
+              title: "Map",
+              status: "accepted",
+              decidedOn: "2026-01-02",
+            },
+          ],
+          nextCursor: null,
         });
       if (url.pathname === "/api/v1/decisions")
         return Response.json({ detail: "Access denied" }, { status: 403 });
@@ -263,6 +327,21 @@ test("the installed pairing helper signs each page request separately", async ()
     ).toBeNull();
     expect(cursors).toEqual([null, "more + data"]);
     expect(tokens.size).toBe(4);
+    const brief = await run("prepare-issue-work", { issue: "NAV-1" });
+    expect(brief.gaps).toContain("discussion has another page");
+    expect(brief.gaps).toContain("decisions unavailable");
+    expect(brief.decisions).toBeNull();
+    const more = await run("prepare-issue-work", {
+      issue: "NAV-1",
+      commentsAfter: brief.discussion.nextCursor,
+      relationsAfter: brief.relations.nextCursor,
+      decisionsAfter: "choice +",
+    });
+    expect(more.discussion.nextCursor).toBeNull();
+    expect(more.relations.nextCursor).toBeNull();
+    expect(more.decisions.items[0].detail).toBeNull();
+    expect(more.gaps).toContain("D-00001-NAV detail unavailable");
+    expect(cursors.at(-1)).toBe("more + data");
     expect((await run("find-subspace-decisions", {})).error).toMatchObject({
       _tag: "SubspaceRefused",
       status: 403,
