@@ -53,6 +53,7 @@ export type Maintenance = Bindings & {
   // Private renewal evidence. Neither field grants officer confirmation.
   pendingOutcome?: string;
   trackerReplacement?: boolean;
+  retry?: { tick: number; ships: readonly string[] };
   batch?: {
     through: number;
     summary: string;

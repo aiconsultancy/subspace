@@ -223,6 +223,34 @@ function aggregate(
   return result.sort((a, b) => a.key.localeCompare(b.key));
 }
 
+// Only a previously incomplete ship can replace its publication after the cut-off.
+// Retain the full retry set until all repairs land, including across empty renewals.
+function scheduledHeads(
+  boundary: ReadonlyMap<string, Stored>,
+  live: ReadonlyMap<string, Stored>,
+  officers: ReturnType<typeof officerMap>,
+  factsFor: (ship: string) => Facts,
+  { tick, now, prior }: { tick: number; now: number; prior: Maintenance["retry"] },
+) {
+  const heads = new Map(boundary);
+  const repairs = new Set(prior?.tick === tick ? prior.ships : []);
+  let incomplete = false;
+  for (const [key, latest] of live) {
+    if (key === "starbase" || latest.authorId !== officers.get(key)) continue;
+    if (repairs.has(key)) heads.set(key, latest);
+    // A genuinely later publication belongs to the next scheduled batch.
+    if (heads.get(key)?.revision !== latest.revision) continue;
+    const state = meta(latest);
+    if (!state?.authored && !state?.trackerReplacement) continue;
+    const facts = factsFor(key);
+    if (freshness(latest, facts.fingerprint, now) !== "current" || !valid(latest, facts)) {
+      incomplete = true;
+      repairs.add(key);
+    }
+  }
+  return { heads, retry: incomplete ? { tick, ships: [...repairs] } : undefined };
+}
+
 function withShips<T extends { fingerprint: string }>(
   facts: T,
   ships: ReturnType<typeof aggregate>,
@@ -554,10 +582,20 @@ export function reconcile(
       ship === null && !input && !beginTurn && !refresh && oldDue !== null && due && interval
         ? deadline(now, oldDue, interval) - interval * minute
         : undefined;
-    const ships =
-      ship === null
-        ? aggregate(yield* currentHeads(tx, org, fleet, cutoff), officers, sources.forShip)
-        : [];
+    const heads =
+      ship === null ? yield* currentHeads(tx, org, fleet, cutoff) : new Map<string, Stored>();
+    // A scheduled check needs both the boundary and live publications to
+    // distinguish a missed renewal from a later, unrelated update.
+    const liveHeads = cutoff === undefined ? heads : yield* currentHeads(tx, org, fleet);
+    const scheduled =
+      cutoff === undefined
+        ? undefined
+        : scheduledHeads(heads, liveHeads, officers, sources.forShip, {
+            tick: cutoff,
+            now,
+            prior: prior?.authorId === member.id ? meta(prior)?.retry : undefined,
+          });
+    const ships = aggregate(scheduled?.heads ?? heads, officers, sources.forShip);
     const source = withShips(facts, ships);
     const rollup = ship === null ? starbaseRollup(facts, ships) : undefined;
     const batch = rollup
@@ -680,16 +718,18 @@ export function reconcile(
     // on separate PostgreSQL snapshots without triggering a retry.
     if (changed || write) yield* storeRequests(tx, org, fleet, ship, { actions });
     const writeRevision = previous + Number(changed || !!write);
-    const nextDue = interval === undefined ? null : deadline(now, oldDue, interval);
+    // A ship can stay offline across several intervals. Hold only the most
+    // recent tick so the rest of the fleet still advances on schedule.
+    // An officer edit leaves the outstanding check untouched.
+    const retry = write ? metadata?.retry : scheduled?.retry;
+    const nextDue =
+      interval === undefined ? null : (retry?.tick ?? deadline(now, oldDue, interval));
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
     // A scheduled batch can cover an older cut-off than the work visible
     // to the next officer edit. Issue the same write tokens as a live GET.
     const live =
       conditioned && cutoff !== undefined
-        ? withShips(
-            facts,
-            aggregate(yield* currentHeads(tx, org, fleet), officers, sources.forShip),
-          )
+        ? withShips(facts, aggregate(liveHeads, officers, sources.forShip))
         : source;
     const receipt = {
       changed,
@@ -705,12 +745,14 @@ export function reconcile(
     };
     if (next) {
       next.receipt = receipt;
+      next.retry = retry;
       next.batch = material || !metadata?.batch ? batch : metadata.batch;
     }
     if (changed) {
       const preserve = visible && metadata?.authored && !write && ship === null;
       const text = write ? write : preserve ? prior : fitBriefing(rollup ?? source);
       const state: Maintenance = next ?? {
+        retry,
         authored: !!preserve,
         trackerReplacement: replace || metadata?.trackerReplacement,
         request: "",
@@ -734,8 +776,8 @@ export function reconcile(
     } else {
       const maintenance =
         next ??
-        (metadata && metadata.pendingOutcome !== pendingOutcome
-          ? { ...metadata, pendingOutcome }
+        (metadata && (metadata.pendingOutcome !== pendingOutcome || retry || metadata.retry)
+          ? { ...metadata, pendingOutcome, retry }
           : null);
       yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue},write_revision=${next ? writeRevision : prior.writeRevision},
         maintenance=${maintenance ? JSON.stringify(maintenance) : prior.maintenance}
