@@ -36,7 +36,7 @@ from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRep
                                   Unchanged)
 from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError,
                             PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable, RetryableForgeError,
-                            Unconfirmed, VisibilityLag, branch_ref, engineer_branch, recovery_windows, require_commit)
+                            Unconfirmed, VisibilityLag, branch_ref, engineer_branch, require_commit)
 from engineer_git import ORIGINAL_OBJECTS
 from engineer_plan_model import StepState
 from engineer_plans import CreateReservation, PlanStore, digest, encoded
@@ -71,8 +71,6 @@ class Pending:
     refused: str | None = None
     reconcile_started: int | None = None
     reconcile_passes: int = 0
-    create_recovered: bool = False
-    recovery_windows: int = 0
 
 
 @dataclass(frozen=True)
@@ -133,7 +131,10 @@ class Checkpoint:
             polls = stored.pop("delivery_polls", 0)
             stored.pop("create_pull", None)  # Legacy checkpoints cached PR text; the tested commit owns it now.
             if isinstance(stored.get("pending"), dict):
-                stored["pending"] = Pending(**{"attempted": True, "create_attempted": True, **stored["pending"]})
+                # Recovery no longer needs the fields older checkpoints kept for it.
+                saved = {key: value for key, value in stored["pending"].items()
+                         if key not in ("create_recovered", "recovery_windows")}
+                stored["pending"] = Pending(**{"attempted": True, "create_attempted": True, **saved})
             elif intended is not None:
                 stored["pending"] = Pending(intended, delivered, 0 if delivered else polls, polls if delivered else 0,
                                             attempted=True, create_attempted=stored.get("pull") is None)
@@ -894,18 +895,18 @@ class Run:
                 self.suspend_reconciliation()
                 pending = self.checkpoint.pending
             if recovery_due(pending.reconcile_started, int(self.clock())):
-                publication = self.publication()
-                window = publication.first_create_window(
-                    pending.intended, int(self.clock()), pushed=pending.attempted,
-                    posted=checkpoint.pull or checkpoint.head or pending.create_attempted,
-                    windows=recovery_windows(pending.recovery_windows, pending.create_recovered))
-                if window:
-                    self.update_pending(**window)
-                    return self.bind_pending(publication)
-                pull = publication.recover(checkpoint.pull, pending.intended)
-                self.confirm(pull)
-                return pull
-            self.start_reconciliation()
+                if (pending.create_attempted and checkpoint.pull is None) or (checkpoint.pull is not None
+                                                                               and not pending.delivered):
+                    # A create may have been sent, or a known PR waits for an unconfirmed push: only a read-only
+                    # lookup may resume it. A temporary read failure waits uncharged.
+                    pull = self.publication().recover(checkpoint.pull, pending.intended)
+                    self.confirm(pull)
+                    return pull
+                # Nothing was posted, or a delivered head's PR is known: renew the window and run the in-window
+                # flow, whose counters bound every completed read that lags.
+                self.update_pending(reconcile_started=int(self.clock()), reconcile_passes=1)
+            else:
+                self.start_reconciliation()
         publication = self.publication()
         try:
             pull = verified or (publication.pending_status(checkpoint.pull) if checkpoint.pull is not None else None)

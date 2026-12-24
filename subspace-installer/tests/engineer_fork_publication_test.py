@@ -15,7 +15,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from engineer_update_runner_test import ProductionFixture, runner
-from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable
+from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable, HeadNotVisible
 from engineer_git import GroupUncertain, Terminated, run
 from engineer_integrate import MAX_REF_OBSERVATIONS, Integrator
 from engineer_inventory_fixture import git
@@ -586,6 +586,124 @@ class ForkPublicationTests(ProductionFixture):
 
     def test_a_second_ref_lag_on_the_next_daily_run_still_recovers(self):
         self.assert_daily_recovery_after_ref_lags(2)
+
+    def forge_script(self, fx):
+        """A transport whose answers each daily run sets: the pushed branch missing from ref reads, an outage of every
+        read, a timeout or 404 of the numbered pull request read, or an outage of the pull request lookup."""
+        original = fx.transport.reply
+        script = SimpleNamespace(ref=None, outage=False, numbered=None, lookup=None)
+
+        def reply(method, path, **kwargs):
+            if script.outage:
+                raise URLError("fixture outage")
+            if path.startswith("/git/ref/heads/engineer") and fx.pushes and script.ref == "missing":
+                raise FileNotFoundError(path)
+            if path.startswith("/pulls/") and script.numbered == "timeout":
+                raise URLError("fixture timeout")
+            if path.startswith("/pulls/") and script.numbered == "missing":
+                raise FileNotFoundError(path)
+            if path == "/pulls" and method == "GET" and script.lookup == "outage":
+                raise URLError("fixture lookup outage")
+            return original(method, path, **kwargs)
+
+        self.enterContext(patch.object(fx.transport, "reply", side_effect=reply))
+        return script
+
+    def daily(self, fx, plan, now):
+        """One planner run a day: the step's state and failures after a run at now."""
+        out = fx.run(now)
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        return out["state"], step.failures, step.result
+
+    def assert_published_once(self, fx, plan):
+        self.assertEqual(fx.read(plan)["external"]["integration"]["phase"], "follow")
+        self.assertEqual((len(fx.local.pulls()), len(fx.pushes), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
+
+    def test_a_stale_read_then_an_outage_at_the_recovery_gate_publish_on_a_later_daily_run(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.ref = "missing"
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        # The next day, the window has expired and the pushed branch still reads as missing once more.
+        self.assertEqual(self.daily(fx, plan, 101 + DAY)[:2], ("waiting", 0))
+        script.ref, script.outage = None, True
+        self.assertEqual(self.daily(fx, plan, 101 + 2 * DAY)[:2], ("waiting", 0))
+        script.outage = False
+        self.assertEqual(self.daily(fx, plan, 101 + 3 * DAY)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_numbered_pull_request_read_that_times_out_after_expiry_waits_then_follows(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.numbered = "missing"
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        self.assertIsNotNone(fx.read(plan)["external"]["integration"]["number"])
+        script.numbered = "timeout"
+        self.assertEqual(self.daily(fx, plan, 101 + DAY)[:2], ("waiting", 0))
+        script.numbered = None
+        self.assertEqual(self.daily(fx, plan, 101 + 2 * DAY)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_branch_that_stays_missing_ends_at_the_ref_observation_limit_on_daily_runs(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.ref = "missing"
+        now, states = 101, []
+        for _ in range(MAX_REF_OBSERVATIONS):
+            states.append(self.daily(fx, plan, now)[:2])
+            now += DAY
+        self.assertEqual(states, [("waiting", 0)] * (MAX_REF_OBSERVATIONS - 1) + [("blocked", 1)])
+        action = fx.read(plan)["result"]["action"]
+        self.assertIn("Restore the tested Engineer branch", action)
+        self.assertEqual(fx.read(plan)["external"]["integration"]["ref_polls"], MAX_REF_OBSERVATIONS)
+        self.assertEqual((len(fx.pushes), fx.transport.requests.count(("POST", "/pulls"))), (1, 0))
+
+    def test_a_reserved_create_with_a_lookup_outage_after_expiry_waits_and_never_posts_again(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["create_attempted"], saved["number"]), (True, None))
+        script = self.forge_script(fx)
+        script.lookup = "outage"
+        self.assertEqual(self.daily(fx, plan, 101 + DAY)[:2], ("waiting", 0))
+        script.lookup = None
+        self.assertEqual(self.daily(fx, plan, 101 + 2 * DAY)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_checkpoint_with_retired_recovery_fields_still_loads(self):
+        from engineer_integrate import Checkpoint
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        external = fx.read(plan)["external"]
+        external["integration"].update(create_recovered=True, recovery_windows=1)
+        loaded = Checkpoint.load(external)
+        self.assertNotIn("create_recovered", loaded.external()["integration"])
+        self.assertNotIn("recovery_windows", loaded.external()["integration"])
+
+    def test_a_head_github_cannot_see_yet_counts_as_a_ref_observation(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        refused = HeadNotVisible("GitHub cannot yet resolve the pushed pull request head")
+        self.enterContext(patch("engineer_forge.Publication._create", side_effect=refused))
+        now, states = 101, []
+        for _ in range(MAX_REF_OBSERVATIONS):
+            states.append(self.daily(fx, plan, now)[:2])
+            now += DAY
+        self.assertEqual(states, [("waiting", 0)] * (MAX_REF_OBSERVATIONS - 1) + [("blocked", 1)])
+        self.assertEqual(fx.read(plan)["external"]["integration"]["ref_polls"], MAX_REF_OBSERVATIONS)
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 0))
 
     def test_throttled_confirmation_of_an_accepted_create_waits_uncharged_and_adopts_the_pull_request(self):
         self.throttled_confirmation(lost_reply=False)

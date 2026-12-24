@@ -7,12 +7,13 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 import subprocess
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import engineer_update_deploy_test as fixture
 from engineer_update_deploy_test import DeploymentStore, DeployStepTestCase, REPO, add_notes, run, updates
 import engineer_update_deploy
-from engineer_forge import CREATE_POLLS, MAX_RECOVERY_WINDOWS, RECONCILIATION_SECONDS
+from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS
 from engineer_git import Result
 from engineer_inventory_fixture import git
 from engineer_plan_model import StepState
@@ -21,6 +22,8 @@ from engineer_update_deploy import DELIVERY_POLLS, MAX_REDELIVERIES, REDELIVERY_
 from engineer_update_fixture import PagedPublicationLookup
 from engineer_updates import HELD
 
+DAY = 24 * 3600
+
 
 class InitialDeliveryTests(fixture.DeployStepTestCase):
     def setUp(self):
@@ -28,18 +31,19 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.fx.clean_release()
         self.deployment_remote()
 
-    def test_expired_push_after_delivery_gets_a_bounded_number_of_fresh_first_create_windows(self):
+    def test_expired_push_after_delivery_renews_the_window_without_pushing_again(self):
         with patch("engineer_forge.Publication.bind", side_effect=SystemExit):
             with self.assertRaises(SystemExit):
                 self.plan()
-            for window in range(1, MAX_RECOVERY_WINDOWS + 1):
+            for _ in range(3):
                 self.clock.now += 7200
                 with self.assertRaises(SystemExit):
                     self.plan()
-                self.assertEqual(self.deploy(1).external["pending"]["recovery_windows"], window)
+                pending = self.deploy(1).external["pending"]
+                self.assertEqual((pending["delivered"], pending["reconcile_started"]), (True, self.clock.now))
         self.clock.now += 7200
-        self.assertEqual(self.plan()["state"], "blocked")
-        self.assertEqual((self.push_count, self.github.posts), (1, 0))
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual((self.push_count, self.github.posts, self.deploy(1).external["pull"]), (1, 1, 1))
 
     def test_throttled_create_stops_requests_and_does_not_count_a_visibility_poll(self):
         headers = Message()
@@ -262,6 +266,80 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
     def test_a_second_ref_lag_on_the_next_daily_run_still_recovers(self):
         self.assert_daily_recovery_after_ref_lags(2)
 
+    def forge_script(self):
+        """The GitHub fixture's answers, as each daily run sets them: the pushed branch missing from ref reads, an
+        outage of every read, a timeout or 404 of the numbered pull request read, or an outage of the lookup."""
+        original = self.github.open
+        script = SimpleNamespace(ref=None, outage=False, numbered=None, lookup=None)
+
+        def answer(request, *, timeout):
+            path = urlsplit(request.full_url).path.removeprefix(f"/repos/{REPO}")
+            if script.outage:
+                raise URLError("fixture outage")
+            if path.startswith("/git/ref/heads/engineer") and self.push_count and script.ref == "missing":
+                raise HTTPError(request.full_url, 404, "Not Found", None, None)
+            if path.startswith("/pulls/") and script.numbered == "timeout":
+                raise URLError("fixture timeout")
+            if path.startswith("/pulls/") and script.numbered == "missing":
+                raise HTTPError(request.full_url, 404, "Not Found", None, None)
+            if path == "/pulls" and request.method == "GET" and script.lookup == "outage":
+                raise URLError("fixture lookup outage")
+            return original(request, timeout=timeout)
+
+        self.enterContext(patch.object(self.github, "open", side_effect=answer))
+        return script
+
+    def daily(self, plan=None):
+        """One planner run a day later than the last: the deploy step's state and failures."""
+        if plan is not None:
+            self.clock.now += DAY
+        plan = self.plan()["plan"] if plan is None else (self.plan(), plan)[1]
+        row = self.deploy(plan)
+        return plan, (row.state, row.failures)
+
+    def test_a_stale_read_then_an_outage_at_the_recovery_gate_publish_on_a_later_daily_run(self):
+        script = self.forge_script()
+        script.ref = "missing"
+        plan, first = self.daily()
+        self.assertEqual(first, (StepState.WAITING, 0))
+        self.assertEqual(self.daily(plan)[1], (StepState.WAITING, 0))
+        script.ref, script.outage = None, True
+        self.assertEqual(self.daily(plan)[1], (StepState.WAITING, 0))
+        script.outage = False
+        self.assertEqual(self.daily(plan)[1], (StepState.WAITING, 0))
+        self.assertEqual(self.deploy(plan).external["pull"], 1)
+        self.assertEqual((self.push_count, self.github.posts, len(self.forge.pulls(REPO))), (1, 1, 1))
+
+    def test_a_branch_that_stays_missing_ends_at_the_visibility_limit_on_daily_runs(self):
+        script = self.forge_script()
+        script.ref = "missing"
+        plan, state = self.daily()
+        states = [state]
+        for _ in range(DELIVERY_POLLS - 1):
+            states.append(self.daily(plan)[1])
+        self.assertEqual(states, [(StepState.WAITING, 0)] * (DELIVERY_POLLS - 1) + [(StepState.BLOCKED, 1)])
+        self.assertIn("Restore the tested branch", self.deploy(plan).result["action"])
+        self.assertEqual((self.push_count, self.github.posts), (1, 0))
+
+    def test_a_reserved_create_with_a_lookup_outage_after_expiry_waits_and_never_posts_again(self):
+        self.forge.lose_next_create = True
+        plan, first = self.daily()
+        pending = self.deploy(plan).external["pending"]
+        self.assertEqual((first, pending["create_attempted"], self.deploy(plan).external["pull"]),
+                         ((StepState.WAITING, 0), True, None))
+        script = self.forge_script()
+        script.lookup = "outage"
+        self.assertEqual(self.daily(plan)[1], (StepState.WAITING, 0))
+        script.lookup = None
+        self.assertEqual(self.daily(plan)[1], (StepState.WAITING, 0))
+        self.assertEqual(self.deploy(plan).external["pull"], 1)
+        self.assertEqual((self.push_count, self.github.posts), (1, 1))
+
+    def test_an_expired_window_does_not_shorten_a_wait(self):
+        waiting = updates.Outcome(StepState.WAITING, retry_after=60)
+        self.assertEqual(updates.bound_reconciliation(waiting, 0, RECONCILIATION_SECONDS + 3600).retry_after, 60)
+        self.assertEqual(updates.bound_reconciliation(waiting, 0, RECONCILIATION_SECONDS - 10).retry_after, 10)
+
     def test_persistently_missing_acknowledged_first_branch_can_be_held(self):
         self.github.missing_ref = True
         plan = self.plan()["plan"]
@@ -344,11 +422,12 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
 
 
 class PendingMigrationTest(unittest.TestCase):
-    def test_nested_legacy_pending_and_consumed_recovery_survive_round_trip(self):
-        wire = {"inputs": "digest", "pending": {"intended": "a" * 40}}
-        self.assertFalse(Checkpoint.load(wire).pending.create_recovered)
-        wire["pending"]["create_recovered"] = True
-        self.assertTrue(Checkpoint.load(Checkpoint.load(wire).wire()).pending.create_recovered)
+    def test_nested_legacy_pending_with_retired_recovery_fields_still_loads(self):
+        wire = {"inputs": "digest", "pending": {"intended": "a" * 40, "create_recovered": True, "recovery_windows": 1}}
+        loaded = Checkpoint.load(wire)
+        self.assertEqual(loaded.pending.intended, "a" * 40)
+        self.assertNotIn("create_recovered", loaded.wire()["pending"])
+        self.assertNotIn("recovery_windows", loaded.wire()["pending"])
 
     def test_flat_pending_is_read_and_written_nested_without_pr_text(self):
         old = {"inputs": "digest", "intended": "a" * 40, "delivered": True, "delivery_polls": 2,
@@ -357,8 +436,7 @@ class PendingMigrationTest(unittest.TestCase):
         self.assertEqual(wire["pending"], {"intended": "a" * 40, "delivered": True, "observations": 0,
                                            "visibility_polls": 2, "redeliveries": 0, "attempted": True,
                                            "create_attempted": True, "create_polls": 0, "refused": None,
-                                           "reconcile_started": None, "reconcile_passes": 0, "create_recovered": False,
-                                           "recovery_windows": 0})
+                                           "reconcile_started": None, "reconcile_passes": 0})
         self.assertNotIn("create_pull", wire)
         self.assertNotIn("intended", wire)
         self.assertEqual(Checkpoint.resume(wire, "digest").wire(), wire)

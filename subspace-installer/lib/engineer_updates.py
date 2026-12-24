@@ -146,10 +146,12 @@ def start_reconciliation(started, passes, now):
 
 
 def bound_reconciliation(outcome, started, now):
-    """Wake at the durable deadline even if a transport retry asks for a longer delay."""
-    if started is not None and outcome.state is StepState.WAITING:
-        return replace(outcome, retry_after=min(outcome.retry_after or 60, max(1, reconciliation_left(started, now))))
-    return outcome
+    """Wake at the durable deadline even if a transport retry asks for a longer delay. Once the deadline has passed
+    the wait keeps its own delay: recovery reads next, and a shorter one would only spin."""
+    if started is None or outcome.state is not StepState.WAITING:
+        return outcome
+    left = reconciliation_left(started, now)
+    return replace(outcome, retry_after=min(outcome.retry_after or 60, left) if left > 0 else outcome.retry_after or 60)
 
 
 def done(result=None, external=None, *, selected=None):

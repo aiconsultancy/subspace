@@ -20,10 +20,9 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import MANIFEST_BYTES, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (CREATE_POLLS, MAX_RECOVERY_WINDOWS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag,
-                            CreateRejected, ForgeError, MergeNotMirrored, PublicationPrerequisite, Pull, PushRejected,
-                            PushUnavailable, ReconciliationUnavailable, VisibilityLag, branch_ref, commit_sha, merge_record,
-                            recovery_windows)
+from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
+                            ForgeError, HeadNotVisible, MergeNotMirrored, PublicationPrerequisite, Pull, PushRejected,
+                            PushUnavailable, ReconciliationUnavailable, VisibilityLag, branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
@@ -137,8 +136,6 @@ class Checkpoint:
     merge_polls: int = 0
     reconcile_started: int | None = None
     reconcile_passes: int = 0
-    create_recovered: bool = False
-    recovery_windows: int = 0
     refused: str | None = None
 
     @classmethod
@@ -154,6 +151,8 @@ class Checkpoint:
             return None
         fields = dict(row)
         attempts = fields.pop("push_failures", 0)
+        for retired in ("create_recovered", "recovery_windows"):  # Recovery no longer needs either.
+            fields.pop(retired, None)
         if row["phase"] == Phase.PUBLISH:
             fields.setdefault("create_attempted", True)
         saved = cls(**{"push_attempts": attempts, **fields, "phase": Phase(row["phase"]),
@@ -173,8 +172,6 @@ class Checkpoint:
         if any(type(polls) is not int or not 0 <= polls <= MAX_REF_OBSERVATIONS
                for polls in (saved.ref_polls, saved.number_polls, saved.merge_polls)):
             raise IntegrationError("The stored integration has an invalid ref observation count")
-        if type(saved.recovery_windows) is not int or not 0 <= saved.recovery_windows <= MAX_RECOVERY_WINDOWS:
-            raise IntegrationError("The stored integration has an invalid recovery window count")
         return saved
 
     def external(self):
@@ -311,7 +308,8 @@ class ForgePublication:
 
             creation = CreateReservation(self.plans, checkpoint.create_attempted, record_create, guard)
             return self.pull.bind(commit, lambda: (title, body), delivered=True, remember=remember, creation=creation)
-        except (BranchMissing, BranchMoved):
+        except (BranchMissing, BranchMoved, HeadNotVisible):
+            # A create GitHub refused because it cannot yet see the pushed head is another completed lagging read.
             polls = checkpoint.ref_polls + 1
             if polls < MAX_REF_OBSERVATIONS:
                 record(ref_polls=polls)
@@ -803,16 +801,16 @@ class Integrator:
                             raise ReconciliationUnavailable()
 
                     now = context.store.now()
-                    if recovery_due(checkpoint.reconcile_started, now):
-                        window = publication.pull.first_create_window(
-                            checkpoint.tested_head, now, pushed=checkpoint.push_attempts,
-                            posted=checkpoint.number or checkpoint.create_attempted,
-                            windows=recovery_windows(checkpoint.recovery_windows, checkpoint.create_recovered))
-                        if window:
-                            record(**window)
-                            pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
-                        else:
-                            pull = publication.pull.recover(checkpoint.number, checkpoint.tested_head)
+                    if recovery_due(checkpoint.reconcile_started, now) and checkpoint.create_attempted \
+                            and checkpoint.number is None:
+                        # A create may have been sent: only a read-only lookup may adopt it, never a second POST.
+                        pull = publication.pull.recover(None, checkpoint.tested_head)
+                    elif recovery_due(checkpoint.reconcile_started, now):
+                        # Nothing was posted, or the PR's number is known: renew the window and run the in-window
+                        # flow. Its counters bound every completed read that lags (ref, number and create polls, and
+                        # the push allowance); a temporary read failure waits uncharged, as within the window.
+                        record(reconcile_started=now, reconcile_passes=1)
+                        pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
                     else:
                         record(**start_reconciliation(checkpoint.reconcile_started, checkpoint.reconcile_passes, now))
                         pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
