@@ -6108,6 +6108,14 @@ def commission(prune, existing=False, *, restart_marker=None, stage=None, prepar
                 # Keep going: one captain's failure must not hold back the others' pins.
                 failed.append((f"{'Rear admiral' if rear else 'Captain'} {person['id']}", error))
             continue
+        except sessions.ENGINE_FAILURES as error:
+            # In a restore, an engine that stops answering mid-pin (a stuck checkout) is that captain's failure too;
+            # a reserved ID stays pending for the next run. Elsewhere it stops the run, as it always has.
+            if not restore:
+                raise
+            if not existing:
+                failed.append((f"{'Rear admiral' if rear else 'Captain'} {person['id']}", error))
+            continue
         if new:
             pinned.append(person["id"])
     if pinned:
@@ -6945,22 +6953,28 @@ def unit_main_pid(unit, bun, deadline):
         else None
 
 
-def answers_fleet(sock, deadline):
-    """Whether GET /api/fleet, the Engineer probe's endpoint, has a successful status line on sock before deadline:
-    a response however slowly it arrives is bounded, and its body is not read."""
+def status_line(sock, deadline, target):
+    """The status line of GET target's response on sock before deadline: None if the deadline passes first, and b""
+    if the connection closes first. A response however slowly it arrives is bounded, and its body is not read."""
     sock.settimeout(max(deadline - time.monotonic(), 0.001))
-    sock.sendall(b"GET /api/fleet HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
+    sock.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
     line = b""
     while b"\r\n" not in line and len(line) < 256:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return False
+            return None
         sock.settimeout(remaining)
         chunk = sock.recv(256 - len(line))
         if not chunk:
-            return False
+            return b""
         line += chunk
-    return re.fullmatch(rb"HTTP/1\.[01] 2\d\d(?: .*)?", line.split(b"\r\n", 1)[0]) is not None
+    return line.split(b"\r\n", 1)[0]
+
+
+def answers_fleet(sock, deadline):
+    """Whether GET /api/fleet, the Engineer probe's endpoint, has a successful status line on sock before deadline."""
+    line = status_line(sock, deadline, b"/api/fleet")
+    return bool(line) and re.fullmatch(rb"HTTP/1\.[01] 2\d\d(?: .*)?", line) is not None
 
 
 def gateway_socket_ready(unit, path, bun, deadline):
@@ -6970,10 +6984,16 @@ def gateway_socket_ready(unit, path, bun, deadline):
         pid = unit_main_pid(unit, bun, deadline)
         if pid is None:
             return False
-        sock.settimeout(max(deadline - time.monotonic(), 0.001))
-        sock.connect(str(path))
-        peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-        return peer == pid and answers_fleet(sock, deadline)
+        return socket_peer(sock, path, deadline) == pid and answers_fleet(sock, deadline)
+
+
+def socket_peer(sock, path, deadline):
+    """The PID of the process listening on path, once sock connects to it before deadline (SO_PEERCRED). The kernel
+    completes the connection from the listen backlog and names the listener even if it never accepts."""
+    sock.settimeout(max(deadline - time.monotonic(), 0.001))
+    sock.connect(str(path))
+    peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    return peer
 
 
 def gateways_ready(generation, path, deadline):
@@ -6999,6 +7019,91 @@ def wait_gateway_ready(generation, seconds=30):
             return True
         time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
     return False
+
+
+def gateway_get(path, pid, target, deadline):
+    """GET target on a new connection to the dashboard socket at path, before deadline: "unreached" (no socket,
+    refused, or a listener other than pid), "stuck" (no complete status line in time), "error" (closed, reset or no
+    status line), or the status code."""
+    with socket.socket(socket.AF_UNIX) as sock:
+        try:
+            if socket_peer(sock, path, deadline) != pid:
+                return "unreached"
+        except OSError:
+            return "unreached"
+        try:
+            line = status_line(sock, deadline, target)
+        except TimeoutError:
+            return "stuck"
+        except OSError:
+            return "error"
+    match = None if line is None else re.fullmatch(rb"HTTP/1\.[01] (\d{3})(?: .*)?", line)
+    return "stuck" if line is None else int(match[1]) if match else "error"
+
+
+def gateway_reading(generation, path, deadline, final=False):
+    """One reading of a restore's gateways: (each rendered gateway unit's main PID, the outcome of GET /api/fleet).
+    "unreached" unless every unit runs the selected generation's Bun and the primary's socket listener is its main
+    process; then "ok" for a 2xx before deadline, "stuck" for none in time or a 503 (Stargate's answer while eight
+    requests wait on an engine), else "error". A stuck reading, or a final one that is ok, also needs a 2xx for
+    GET /, Stargate's own page, which asks no engine, within its own PROBE_TIMEOUT; without it, "error". The units
+    and the socket have their own PROBE_TIMEOUT too, so a reading near the end of the wait is never refused for
+    lack of time."""
+    bun = generation / stargate_source_tools.BUN
+    own = time.monotonic() + PROBE_TIMEOUT
+    try:
+        checks, pids = gateway_record() or (), {}
+        for check in checks:
+            if (pid := unit_main_pid(check.unit, bun, own)) is None:
+                return None, "unreached"
+            pids[check.unit] = pid
+        primary = next(check.unit for check in checks if check.primary)
+    except (OSError, ValueError, Invalid, subprocess.SubprocessError, StopIteration):
+        return None, "unreached"
+    status = gateway_get(path, pids[primary], b"/api/fleet", deadline)
+    outcome = (status if isinstance(status, str) else "ok" if 200 <= status < 300
+               else "stuck" if status == 503 else "error")
+    if outcome == "stuck" or final and outcome == "ok":
+        page = gateway_get(path, pids[primary], b"/", time.monotonic() + PROBE_TIMEOUT)
+        if not (isinstance(page, int) and 200 <= page < 300):
+            outcome = "error"
+    return pids, outcome
+
+
+# How long a restore watches gateways that run without the fleet's state, at least: their main PIDs must not change.
+GATEWAY_SETTLE = 10
+STUCK_ENGINE_WARNING = ("subspace-fleet: warning: the gateway runs, but the fleet's state did not arrive; an officer's "
+                        "engine may be stuck. Check the officers' engine journals, restart the stuck engine, then run "
+                        "the installer again.")
+
+
+def restore_gateway_ready(generation, seconds=30, settle=GATEWAY_SETTLE):
+    """install.sh upgrade --restore's readiness (gateway_reading): a 2xx from /api/fleet during the wait passes, as
+    it would in any run. Otherwise the gateways pass when a stuck engine alone explains the missing fleet state: a
+    stuck reading counts, and an error, an unreached gateway or other PIDs throw away what was counted, so the wait
+    starts again from the next stuck one. The final reading, at least settle seconds after the first counted one,
+    asks again with its own PROBE_TIMEOUT: the same PIDs and a stuck answer pass with one fixed warning, a 2xx
+    without it, anything else fails. At most seconds + settle + 3 * PROBE_TIMEOUT."""
+    path = Path(read_json(ETC / "stargate.json")["dataDirectory"]) / "dashboard.sock"
+    deadline, first = time.monotonic() + seconds, None
+    while (remaining := deadline - time.monotonic()) > 0:
+        pids, outcome = gateway_reading(generation, path, time.monotonic() + min(PROBE_TIMEOUT, remaining))
+        if outcome == "ok":
+            return True
+        if outcome != "stuck" or first and first[1] != pids:
+            first = None
+        if outcome == "stuck" and first is None:
+            first = time.monotonic(), pids
+        time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
+    if first is None:
+        return False
+    time.sleep(max(first[0] + settle - time.monotonic(), 0))
+    pids, outcome = gateway_reading(generation, path, time.monotonic() + PROBE_TIMEOUT, final=True)
+    if pids != first[1] or outcome not in ("ok", "stuck"):
+        return False
+    if outcome == "stuck":
+        print(STUCK_ENGINE_WARNING, file=sys.stderr)
+    return True
 
 
 def invocation_id(unit):
@@ -7083,15 +7188,17 @@ def stop_gateways(invocations, every=False):
           "subspace-fleet: no gateway ran the new settings, so the live gateways were left running.")
 
 
-def activate_prepared(directory):
+def activate_prepared(directory, restore=False):
     """The commit point: the selected generation is the one applied, and every rendered gateway runs it, the
-    primary answering. Nothing is pruned yet (prune_prepared): a failed activation leaves the previous one intact."""
+    primary answering (in a restore, restore_gateway_ready). Nothing is pruned yet (prune_prepared): a failed
+    activation leaves the previous one intact."""
     handoff = PreparedInstall.parse(directory)
     require(handoff.generation is not None and applied_stargate() == handoff.generation,
             "The activated gateway does not match the prepared generation.")
     require(stargate_source_tools.selected_checkout(APP, handoff.source.repo, handoff.source.ref) == handoff.generation,
             "The activated gateway does not match the selected Stargate generation.")
-    require(wait_gateway_ready(handoff.generation), "The new Stargate gateway did not become ready. "
+    ready = restore_gateway_ready(handoff.generation) if restore else wait_gateway_ready(handoff.generation)
+    require(ready, "The new Stargate gateway did not become ready. "
             "Previous Stargate generations were kept; check the gateway and run the installer again.")
 
 
@@ -7356,7 +7463,9 @@ def installer_actions():
     publish = action("publish-stargate", lambda options: publish_prepared(options.directory, options.late))
     publish.add_argument("directory", type=Path)
     publish.add_argument("--late", type=Path)
-    activate = action("activate-stargate", lambda options: activate_prepared(options.directory))
+    activate = action("activate-stargate", lambda options: activate_prepared(options.directory, options.restore))
+    # install.sh upgrade --restore: gateways that run without the fleet's state pass (restore_gateway_ready).
+    activate.add_argument("--restore", action="store_true")
     activate.add_argument("directory", type=Path)
     prune = action("prune-stargate", lambda options: prune_prepared(options.directory))
     prune.add_argument("directory", type=Path)

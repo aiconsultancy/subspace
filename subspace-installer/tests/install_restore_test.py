@@ -3,13 +3,17 @@ Engineer's access list and the registration that may fail. The runs go through i
 
 import argparse
 from contextlib import redirect_stdout
+import errno
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -264,6 +268,8 @@ class RestoreRun(unittest.TestCase):
                 call = [*call[:5], "--reapply", "--restore", "<root>/restore/restore.json", *call[5:]]
             elif call[1:3] in (["<root>/opt/lib/runtime.py", "render"], ["<root>/opt/lib/runtime.py", "commission"]):
                 call = [*call[:5], "--restore", *call[5:]]
+            elif call[1:3] == ["<root>/opt/lib/runtime.py", "activate-stargate"]:
+                call = [*call[:3], "--restore", *call[3:]]
             elif call[2:4] == ["<root>/opt/lib/engineer_admission.py", "publish"]:
                 call = [*call, "--reapply"]
             elif call[:3] in (["systemctl", "restart", "--"], ["systemctl", "start", "--"]) and any(
@@ -644,6 +650,220 @@ class Commission(unittest.TestCase):
 DEAD = "subspace-fleet-engine-alpha.service"
 
 
+MODEL = {"providerID": "fixture", "id": "model"}
+PERMISSIONS = [{"action": "*", "resource": "*", "effect": "deny"}]
+
+
+class Engine(ThreadingHTTPServer):
+    """A captain's OpenCode engine on loopback. It answers the session GET with self.session (404 while None), or
+    with self.broken's raw bytes; with hold set it never answers anything else, as an engine whose checkout makes
+    Git hang, and with drop it closes the connection instead. Otherwise it creates, updates and switches the session
+    as OpenCode does."""
+
+    daemon_threads = True
+
+    def __init__(self, session=None, *, hold=False, drop=False, broken=None):
+        super().__init__(("127.0.0.1", 0), EngineHandler)
+        self.session, self.hold, self.drop, self.broken = session, hold, drop, broken
+        self.release, self.asked = threading.Event(), []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.release.set()
+        self.shutdown()
+        self.server_close()
+
+    def answer(self, handler):
+        length = int(handler.headers.get("Content-Length") or 0)
+        body = json.loads(handler.rfile.read(length)) if length else None
+        self.asked.append((handler.command, handler.path))
+        if handler.command != "GET" and (self.hold or self.drop):
+            if self.hold:
+                self.release.wait(10)
+            handler.close_connection = True
+            return
+        if handler.command == "GET" and self.broken is not None:
+            handler.wfile.write(self.broken)
+            return
+        if handler.command == "POST" and handler.path == "/api/session":
+            self.session = {"id": body["id"], "agent": body["agent"], "location": body["location"],
+                            "permissions": body["permissions"], "model": body["model"]}
+        elif handler.command == "PATCH":
+            self.session = {**self.session, "permissions": body["permissions"]}
+        elif handler.path.endswith("/model"):
+            self.session = {**self.session, "model": body["model"]}
+        payload = json.dumps({"data": self.session}).encode()
+        handler.send_response(404 if self.session is None else 200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(payload)))
+        handler.end_headers()
+        handler.wfile.write(payload)
+
+
+class EngineHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):  # noqa: N802
+        self.server.answer(self)
+
+    do_POST = do_PATCH = do_GET  # noqa: N815
+
+
+class StuckEngine(unittest.TestCase):
+    """commission with real session records and real engines on loopback: in a restore, an engine that answers the
+    session GET and then never answers (a create, a permissions update or a model switch), or answers with something
+    cut short or not JSON, is that captain's failure, as a SessionError is. Captain beta's healthy engine is still
+    pinned. Without --restore the same engine stops the run with the same error as before."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.sessions = self.root / "sessions"
+        self.sessions.mkdir(mode=0o700)
+        self.engines = {}
+
+    def directory(self, name):
+        return str(self.root / name / "workspace")
+
+    def record(self, name, *, confirmed):
+        """The record commission finds: alpha's reserved or pinned session, which its engine knows as session."""
+        value = {"sessionID": f"ses_{name}0000", "directory": self.directory(name),
+                 "project": str(self.root / "state/agents" / name / "workspace/public"), "agent": "build",
+                 "crew": [f"{name}-1"], "confirmed": confirmed}
+        (self.sessions / f"{name}{'' if confirmed else '.pending'}.json").write_text(json.dumps(value))
+        return value
+
+    def session(self, name, **changes):
+        return {"id": f"ses_{name}0000", "agent": "build", "location": {"directory": self.directory(name)},
+                "permissions": PERMISSIONS, "model": MODEL, **changes}
+
+    def engine(self, name, **options):
+        engine = self.engines[name] = Engine(**options)
+        self.addCleanup(engine.stop)
+        return engine
+
+    def stuck(self, case):
+        """alpha's engine and record for case: what it answers before it stops answering."""
+        if case == "create":
+            self.record("alpha", confirmed=False)
+            return self.engine("alpha", hold=True)
+        self.record("alpha", confirmed=True)
+        changed = {"permissions": [{"action": "read", "resource": "*", "effect": "allow"}]} if case == "permissions" \
+            else {"model": {"providerID": "fixture", "id": "other"}}
+        return self.engine("alpha", session=self.session("alpha", **changed), hold=True)
+
+    def settings(self, path, *_args, **_kwargs):
+        name = Path(path).stem.removeprefix("engine-")
+        if name not in self.engines:
+            raise Invalid(f"Cannot read JSON from {path}.")
+        return {"directory": self.directory(name), "port": self.engines[name].server_address[1],
+                "environment": {"OPENCODE_PASSWORD": "fixture"}}
+
+    def commission(self, *, restore, existing=False):
+        cfg = {"screenshots": False, "slug": "fleet", "repositories": {"public": {}},
+               "members": [{"id": name, "role": "captain", "crew": [{"id": f"{name}-1"}], "harness": {}}
+                           for name in ("alpha", "beta")]}
+        opencode = runtime.sessions.OpenCode
+        err, out = StringIO(), StringIO()
+        with patch.object(runtime, "prepared_configuration", return_value=(Mock(generation=Path("/g")), cfg)), \
+                patch.object(runtime, "stargate_features"), patch.object(runtime, "rear_root", return_value=False), \
+                patch.object(runtime, "SESSIONS", self.sessions), patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.sessions, "OpenCode",
+                             lambda url, password: opencode(url, password, timeout=0.3)), \
+                patch.object(runtime, "read_json", side_effect=self.settings), \
+                patch.object(runtime, "session_model", return_value=MODEL), \
+                patch.object(runtime, "captain_permissions", return_value=PERMISSIONS), \
+                patch.object(runtime, "render") as rendered, patch("sys.stderr", err), redirect_stdout(out):
+            runtime.commission(False, existing=existing, prepared_stage=Path("/stage"),
+                               **({"restore": True} if restore else {}))
+        return rendered, err.getvalue()
+
+    def warning(self, name):
+        return (f"subspace-fleet: warning: the restore could not pin Captain {name}'s root session; the gateway serves "
+                "the rest of the fleet.\n")
+
+    def test_a_stuck_engine_is_one_warning_in_a_restore_and_the_next_captain_is_pinned(self):
+        for case in ("create", "permissions", "model"):
+            with self.subTest(case):
+                self.setUp()
+                engine = self.stuck(case)
+                beta = self.engine("beta")
+                rendered, err = self.commission(restore=True)
+                self.assertEqual(err, self.warning("alpha"))
+                self.assertEqual(engine.asked[-1][0], "PATCH" if case == "permissions" else "POST", "it was held")
+                self.assertTrue((self.sessions / "beta.json").is_file(), "beta is pinned")
+                self.assertEqual(beta.session["id"], json.loads((self.sessions / "beta.json").read_text())["sessionID"])
+                self.assertEqual(rendered.call_count, 1)
+
+    def test_a_create_that_timed_out_leaves_the_same_reservation_for_the_next_run(self):
+        self.record("alpha", confirmed=False)
+        engine = self.engine("alpha", hold=True)
+        self.engine("beta")
+        self.commission(restore=True)
+        self.assertFalse((self.sessions / "alpha.json").exists())
+        self.assertEqual(json.loads((self.sessions / "alpha.pending.json").read_text())["sessionID"], "ses_alpha0000")
+        # The engine comes back, its create never made: the next ordinary run creates that same ID.
+        engine.hold = False
+        self.commission(restore=False)
+        self.assertEqual(engine.session["id"], "ses_alpha0000")
+        self.assertTrue(json.loads((self.sessions / "alpha.json").read_text())["confirmed"])
+
+    def test_the_early_pass_skips_a_stuck_engine_silently_and_updates_the_next(self):
+        for case in ("permissions", "model"):
+            with self.subTest(case):
+                self.setUp()
+                self.stuck(case)
+                self.record("beta", confirmed=True)
+                beta = self.engine("beta", session=self.session("beta", permissions=[]))
+                rendered, err = self.commission(restore=True, existing=True)
+                self.assertEqual(err, "")
+                self.assertIn(("PATCH", "/api/session/ses_beta0000"), beta.asked, "beta's policy still reaches it")
+                self.assertEqual(rendered.call_count, 0)
+
+    def test_an_answer_cut_short_or_not_json_or_a_dropped_create_is_the_engine_s_failure_in_a_restore(self):
+        cut = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"data\""
+        garbage = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\nnot json!"
+        for name, options in (("cut short", {"broken": cut}), ("not JSON", {"broken": garbage}),
+                              ("dropped", {"drop": True})):
+            with self.subTest(name):
+                self.setUp()
+                self.record("alpha", confirmed=False)
+                self.engine("alpha", **options)
+                self.engine("beta")
+                _, err = self.commission(restore=True)
+                self.assertEqual(err, self.warning("alpha"))
+                self.assertTrue((self.sessions / "beta.json").is_file())
+
+    def test_without_restore_a_stuck_engine_stops_the_run_as_before(self):
+        for case, existing in (("create", False), ("permissions", False), ("model", False),
+                               ("permissions", True), ("model", True)):
+            with self.subTest(case=case, existing=existing):
+                self.setUp()
+                self.stuck(case)
+                self.engine("beta")
+                with self.assertRaises(TimeoutError):
+                    self.commission(restore=False, existing=existing)
+
+    def test_a_record_that_cannot_be_written_still_stops_a_restore(self):
+        self.stuck("create")
+        self.engine("beta")  # No record yet: its reservation is written first.
+        for error in (PermissionError(errno.EACCES, "fixture"), OSError(errno.ENOSPC, "fixture")):
+            with self.subTest(errno.errorcode[error.errno]), \
+                    patch.object(runtime.sessions.durable_file, "write_durable", side_effect=error), \
+                    self.assertRaises(OSError) as caught:
+                self.commission(restore=True)
+            self.assertIs(caught.exception, error)
+
+    def test_a_missing_engine_settings_file_is_still_that_captain_s_warning_in_a_restore(self):
+        # As before this change: read_json turns it into Invalid, which a restore reports for that captain.
+        self.engine("beta")
+        _, err = self.commission(restore=True)
+        self.assertEqual(err, self.warning("alpha"))
+        self.assertTrue((self.sessions / "beta.json").is_file())
+
+
 class EngineStart(unittest.TestCase):
     """A restore queues the officers' engines without waiting, then starts everything else strictly: one engine that
     is not active afterwards, as one whose officer's working directory is gone, waiting to restart, is a warning
@@ -732,6 +952,262 @@ class EngineStart(unittest.TestCase):
         self.assertEqual(self.starts(run), [["systemctl", "restart", "--", *install_trace.UNITS],
                                             ["systemctl", "start", "subspace-fleet-previews.service"]],
                          "one batch, as on main, then the preview publisher's restart on failure")
+
+
+# A gateway's dashboard socket in its own process, logging each request line. It answers GET /, its own page, as
+# the plan `page` says and every other request, GET /api/fleet, as `api` says; once the flag file exists, `after`
+# replaces `api`. A plan is a comma list, the nth request taking the nth item (the last repeating): a status code,
+# "hold" (never answer, as a gateway while an officer's engine is stuck), "slow502" (502 after 0.2 s) or "close".
+# A page of "backlog" listens and never accepts.
+GATEWAY_SERVER = r"""
+import os, socket, sys, time
+path, page, api, after, log, flag = sys.argv[1:7]
+server = socket.socket(socket.AF_UNIX)
+server.bind(path)
+server.listen(16)
+print("listening", flush=True)
+held, asked = [], {True: 0, False: 0}
+while page == "backlog":
+    time.sleep(60)
+while True:
+    connection, _ = server.accept()
+    line = connection.recv(65536).split(b"\r\n", 1)[0]
+    with open(log, "ab") as stream:
+        stream.write(line + b"\n")
+    own = line.startswith(b"GET / ")
+    plan = (page if own else after if after and os.path.exists(flag) else api).split(",")
+    reply = plan[min(asked[own], len(plan) - 1)]
+    asked[own] += 1
+    if reply == "hold":
+        held.append(connection)
+        continue
+    if reply == "slow502":
+        time.sleep(0.2)
+        reply = "502"
+    if reply != "close":
+        connection.sendall(b"HTTP/1.1 " + reply.encode() + b" Fixture\r\nContent-Length: 2\r\n\r\n{}")
+    connection.close()
+"""
+
+
+class GatewayActivation(unittest.TestCase):
+    """activate-stargate in a restore: a 2xx from /api/fleet passes at once, as before. Without one, gateways that run
+    the selected generation, the primary's socket its own main process's and answering its own page, pass with one
+    fixed warning when /api/fleet only times out or gets a 503, with the same main PIDs, from a first counted reading
+    to a final one. An error or an unreached gateway starts the count again. A run without --restore is as it was."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = self.root / "dashboard.sock"
+        self.flag = self.root / "final"
+        self.generation = self.root / "generation"
+        self.servers = []
+        self.addCleanup(lambda: [self.stop(server) for server in self.servers])
+        self.main_pid = 0
+        self.same_bun = True
+
+    def serve(self, page="200", api="hold", after=""):
+        """A gateway process listening on the dashboard socket; it becomes the unit's main PID."""
+        self.plans = page, api, after
+        self.path.unlink(missing_ok=True)
+        server = subprocess.Popen([sys.executable, "-c", GATEWAY_SERVER, str(self.path), page, api, after,
+                                   str(self.root / "requests"), str(self.flag)], stdout=subprocess.PIPE, text=True)
+        self.servers.append(server)
+        self.assertEqual(server.stdout.readline(), "listening\n")
+        self.main_pid = server.pid
+        return server
+
+    @staticmethod
+    def stop(server):
+        server.kill()
+        server.wait()
+        server.stdout.close()
+
+    def restart(self):
+        """systemd restarting the gateway: a new main process, on the same socket."""
+        self.stop(self.servers[-1])
+        self.serve(*self.plans)
+
+    def requests(self, line):
+        log = self.root / "requests"
+        return log.read_bytes().splitlines().count(line) if log.exists() else 0
+
+    def show(self, command, **_):
+        return Mock(stdout=f"ActiveState=active\nMainPID={self.main_pid}\n")
+
+    def ready(self, *, restore=True, during=None, before_final=None):
+        """restore_gateway_ready over a 1.5 s wait, 0.5 s settle and 0.3 s probes, with during running alongside.
+        The flag file appears, and before_final runs, just before the final reading."""
+        checks = [runtime.GatewayCheck("ss-fleet-gateway", str(runtime.ETC / "gateway.json"))]
+        reading = runtime.gateway_reading
+
+        def flagged(*args, final=False, **kwargs):
+            if final:
+                self.flag.touch()
+                if before_final:
+                    before_final()
+            return reading(*args, final=final, **kwargs)
+
+        err = StringIO()
+        with patch.object(runtime, "read_json", return_value={"dataDirectory": str(self.root)}), \
+                patch.object(runtime, "gateway_record", return_value=checks), \
+                patch.object(runtime, "gateway_reading", side_effect=flagged), \
+                patch.object(runtime.subprocess, "run", side_effect=self.show), \
+                patch.object(runtime.os.path, "samefile", side_effect=lambda *_: self.same_bun), \
+                patch.object(runtime, "PROBE_TIMEOUT", 0.3), patch("sys.stderr", err):
+            alongside = threading.Thread(target=during, daemon=True) if during else None
+            if alongside:
+                alongside.start()
+            started = time.monotonic()
+            ready = (runtime.restore_gateway_ready(self.generation, 1.5, settle=0.5) if restore
+                     else runtime.wait_gateway_ready(self.generation, 1.5))
+            if alongside:
+                alongside.join(5)
+        self.assertLess(time.monotonic() - started, 1.5 + 0.5 + 3 * 0.3 + 0.5, "the wait is bounded")
+        return ready, err.getvalue()
+
+    def warned(self):
+        return True, runtime.STUCK_ENGINE_WARNING + "\n"
+
+    def test_the_full_answer_needs_no_warning(self):
+        self.serve(api="200")
+        self.assertEqual(self.ready(), (True, ""))
+
+    def test_a_running_gateway_without_the_fleet_s_state_passes_with_one_warning(self):
+        self.serve()
+        self.assertEqual(self.ready(), self.warned())
+
+    def test_a_restore_asks_the_gateway_for_its_own_page(self):
+        self.serve()
+        self.assertEqual(self.ready(), self.warned())
+        self.assertGreaterEqual(self.requests(b"GET / HTTP/1.1"), 2, "the counted readings and the final one")
+
+    def test_stargate_s_503_for_too_many_waiting_requests_is_a_stuck_engine(self):
+        self.serve(api="503")
+        self.assertEqual(self.ready(), self.warned())
+
+    def test_an_error_from_the_fleet_state_still_fails(self):
+        for api in ("502", "500", "404", "close"):
+            with self.subTest(api):
+                self.serve(api=api)
+                self.assertEqual(self.ready(), (False, ""))
+
+    def test_an_early_error_then_only_timeouts_passes_counted_from_the_first_timeout(self):
+        self.serve(api="502,hold")
+        self.assertEqual(self.ready(), self.warned())
+
+    def test_timeouts_then_errors_until_the_end_still_fail(self):
+        self.serve(api="hold,502")
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_errors_that_begin_after_the_wait_are_seen_at_the_final_reading(self):
+        for after in ("502", "close", "slow502"):  # slow502: after a short last attempt, within the probe timeout
+            with self.subTest(after):
+                self.flag.unlink(missing_ok=True)
+                self.serve(after=after)
+                self.assertEqual(self.ready(), (False, ""))
+
+    def test_the_fleet_state_arriving_only_at_the_final_reading_passes_without_a_warning(self):
+        self.serve(after="200")
+        self.assertEqual(self.ready(), (True, ""))
+
+    def test_a_socket_that_appears_near_the_end_of_the_wait_passes_with_the_warning(self):
+        def late():
+            time.sleep(1.2)
+            self.serve()
+
+        self.assertEqual(self.ready(during=late), self.warned())
+
+    def test_another_process_on_the_socket_still_fails(self):
+        self.serve()
+        self.main_pid = os.getpid()  # The unit's main process is not the one listening.
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_no_socket_still_fails(self):
+        self.main_pid = os.getpid()
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_another_generation_s_bun_still_fails(self):
+        self.serve()
+        self.same_bun = False
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_a_gateway_restarted_once_during_the_wait_is_counted_again_from_its_new_process(self):
+        self.serve()
+
+        def restart():
+            time.sleep(0.8)
+            self.restart()
+
+        self.assertEqual(self.ready(during=restart), self.warned())
+
+    def test_a_gateway_restarted_before_the_final_reading_still_fails(self):
+        self.serve()
+        self.assertEqual(self.ready(before_final=self.restart), (False, ""))
+
+    def test_a_gateway_that_keeps_restarting_still_fails(self):
+        self.serve()
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def restarts():
+            while not done.wait(0.3):
+                self.restart()
+
+        alongside = threading.Thread(target=restarts, daemon=True)
+        alongside.start()
+        self.assertEqual(self.ready(), (False, ""))
+        done.set()
+        alongside.join(5)
+
+    def test_the_same_stuck_answer_without_restore_still_fails_as_on_main(self):
+        self.serve()
+        self.assertEqual(self.ready(restore=False), (False, ""))
+        asked = set((self.root / "requests").read_bytes().splitlines())
+        self.assertEqual(asked, {b"GET /api/fleet HTTP/1.1"}, "never its own page")
+
+    def test_a_gateway_that_stopped_answering_still_fails(self):
+        # The kernel completes a connection from the listen backlog, and SO_PEERCRED names the listener, whether or
+        # not the gateway still accepts or answers.
+        for page, api in (("hold", "hold"), ("close", "close"), ("backlog", "hold"), ("500", "hold")):
+            with self.subTest(page=page, api=api):
+                self.serve(page, api)
+                self.assertEqual(self.ready(), (False, ""))
+
+    def test_a_gateway_that_answers_its_page_first_and_not_at_the_end_still_fails(self):
+        server = self.serve("200,hold")
+        self.assertEqual(self.ready(), (False, ""))
+        self.assertEqual(self.main_pid, server.pid, "the same main process throughout")
+
+    def test_a_gateway_stopped_after_its_first_good_reading_still_fails(self):
+        server = self.serve()
+
+        def stop_after_first_reading():
+            # The second /api/fleet request comes only once the first reading, its page included, has ended.
+            while self.requests(b"GET /api/fleet HTTP/1.1") < 2:
+                time.sleep(0.01)
+            os.kill(server.pid, signal.SIGSTOP)
+
+        self.assertEqual(self.ready(during=stop_after_first_reading), (False, ""))
+        self.assertEqual(self.requests(b"GET / HTTP/1.1"), 1, "one good reading before the stop")
+
+    def test_only_restore_activation_takes_the_restore_readiness(self):
+        parse = runtime.installer_actions()["activate-stargate"].parse_args
+        self.assertFalse(parse(["/stage"]).restore)
+        self.assertTrue(parse(["--restore", "/stage"]).restore)
+        handoff = Mock(generation=self.generation)
+        for restore in (False, True):
+            with self.subTest(restore=restore), \
+                    patch.object(runtime.PreparedInstall, "parse", return_value=handoff), \
+                    patch.object(runtime, "applied_stargate", return_value=self.generation), \
+                    patch.object(runtime.stargate_source_tools, "selected_checkout", return_value=self.generation), \
+                    patch.object(runtime, "wait_gateway_ready", return_value=False) as plain, \
+                    patch.object(runtime, "restore_gateway_ready", return_value=False) as restoring:
+                with self.assertRaisesRegex(Invalid, "^The new Stargate gateway did not become ready. Previous"):
+                    runtime.activate_prepared(Path("/stage"), *([True] if restore else []))
+                self.assertEqual((plain.called, restoring.called), (not restore, restore))
 
 
 REPOS = ("public", "second")

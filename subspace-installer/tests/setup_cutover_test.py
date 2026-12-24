@@ -441,7 +441,7 @@ class SetupCutoverTest(SourcePreflightCase):
         # install.sh: once activate-stargate has passed readiness, a failing fleetctl register exits 76, and a child's
         # own 76 before the commit point is an ordinary failure, as a child's 75 is.
         finish, install = self.finish_install()
-        activation = re.search(r'activate-stargate\s+"\$inputs"\s+activated=true', install)
+        activation = re.search(r'activate-stargate\s+"\$\{render_options\[@\]\}"\s+"\$inputs"\s+activated=true', install)
         self.assertLess(activation.start(), re.search(r'"\$app/lib/fleetctl\.py"\s+register', install).start())
         for activated, child, code, notice in (("true", "false", runtime.POST_ACTIVATION_EXIT, True),
                                                ("false", "false", 1, False),

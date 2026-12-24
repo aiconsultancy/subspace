@@ -534,7 +534,7 @@ class PreparedInstallTest(SourcePreflightCase):
         self.assertTrue(kept[2].is_dir(), "the selected generation stays")
         # In install.sh pruning runs once activation has passed, so its failure exits 76: retried, never undone.
         script = (setup.INSTALLER / "install.sh").read_text()
-        activated = re.search(r'activate-stargate\s+"\$inputs"\s+activated=true', script).start()
+        activated = re.search(r'activate-stargate\s+"\$\{render_options\[@\]\}"\s+"\$inputs"\s+activated=true', script).start()
         self.assertLess(activated, re.search(r'prune-stargate\s+"\$inputs"', script).start())
 
     def test_a_gateway_is_ready_only_once_it_answers_its_fleet_endpoint(self):
