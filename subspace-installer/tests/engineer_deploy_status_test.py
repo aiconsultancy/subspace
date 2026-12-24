@@ -97,6 +97,27 @@ class Snapshot(unittest.TestCase):
         Journal(self.db).set_status(LAST_PASS, {"at": 1050, "checks": {"Subspace API": False}, "deferred": True})
         self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": False, "failing": []})
 
+    def test_a_failed_check_is_kept_whatever_the_passs_time(self):
+        journal, held = Journal(self.db), HeldPass(1050, 1000, {"api": True, "gateway": False}, ()).to_status()
+        for at in (None, -1, 2**63, True, "1050"):
+            timed = {} if at is None else {"at": at}
+            cases = [({**timed, "checks": {"api": True, "gateway": False}}, False, ["gateway"]),
+                     ({**timed, "checks": {"api": True}}, None, []),  # every check passed: a bad time is unknown
+                     ({**timed, "checks": {"gateway": False}, "faults": "malformed"}, False, ["gateway"]),
+                     ({**timed, "checks": {"api": True}, "faults": ["gateway"]}, None, []),  # fault-only: unknown
+                     ({**{k: v for k, v in held.items() if k != "at"}, **timed}, False, ["gateway"])]
+            for last, ok, failing in cases:
+                with self.subTest(last=last):
+                    journal.set_status(LAST_PASS, last)
+                    self.assertEqual(self.snapshot()["health"], {"at": None, "ok": ok, "failing": failing})
+        for last, ok in (({"at": 1050, "checks": {"api": True}, "faults": ["gateway"]}, False),  # fault-only failure
+                         ({"at": 1050, "checks": {"api": True}, "faults": [1]}, None),  # malformed faults: unknown
+                         ({"at": 1050, "checks": {"gateway": False}, "faults": [1]}, False),
+                         (held, False)):
+            with self.subTest(last=last):
+                journal.set_status(LAST_PASS, last)
+                self.assertEqual(self.snapshot()["health"]["ok"], ok)
+
     def ready(self, commit):
         plans = PlanStore(self.db, self.clock)
         plan = plans.create(f"scope-{commit[:4]}", selected(commit), {})
@@ -213,10 +234,10 @@ class Snapshot(unittest.TestCase):
 
     # pendingDecisions (SUB-DOC-10 §4).
 
-    def question(self, identifier, scope=None):
+    def question(self, identifier):
         """An unfinished plan, in its own scope, with one open question attached to identifier."""
         plans = PlanStore(self.db, self.clock)
-        plan = plans.create(scope or f"scope-{plans.db.execute('SELECT count(*) FROM update_plans').fetchone()[0]}",
+        plan = plans.create(f"scope-{self.db.execute('SELECT count(*) FROM update_plans').fetchone()[0]}",
                             selected("c" * 40), {})
         plans.ask(plan.id, "question")
         self.assertTrue(plans.attach(plan.id, "question", "00000000-0000-4000-8000-000000000001", identifier))
@@ -289,6 +310,18 @@ class Snapshot(unittest.TestCase):
         newest = [f"D-B{index:04}" for index in range(29, 12, -1)]  # 17 valid distinct after the choices
         self.assertEqual(found, sorted(["D-Z0001", "D-Z0002", "D-B0000", *newest]))
         self.assertEqual((len(found), len(set(found))), (status.DECISIONS, status.DECISIONS))
+
+    def test_a_valid_question_behind_many_refused_identifiers_is_listed_without_a_write(self):
+        self.question("D-00001-SUB")
+        plans, newer = self.question("D-00002-SUB")
+        for index in range(260):  # A newer plan's refused names rank ahead of the older valid one.
+            plans.ask(newer.id, f"refused-{index}")
+            plans.attach(newer.id, f"refused-{index}", "00000000-0000-4000-8000-000000000001", f"bad name {index:03}")
+        before = self.path.read_bytes()
+        with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as reader:
+            self.assertEqual(self.snapshot(reader)["pendingDecisions"], ["D-00001-SUB", "D-00002-SUB"])
+            self.assertEqual(reader.total_changes, 0)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_an_older_journal_without_deploy_or_plan_tables_contributes_nothing_and_is_not_written(self):
         self.choice("D-choice")
