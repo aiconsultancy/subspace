@@ -12,7 +12,7 @@ request is found again, never made twice.
 """
 
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 import json
@@ -62,6 +62,15 @@ GIVE_BACK = (
 
 
 RECLAIM_SECONDS = 60
+# A deployment tree's bounds. MAX_BLOB still bounds every file read as text or JSON, and every file a script writes;
+# a file the update leaves untouched may be larger. The planner is the tighter bound: its MemoryMax is RAM/8 (256 MiB
+# to 4 GiB, engineer_install.supervisor_memory_mib) with no swap, the tmpfs pages it writes count against it, and Git
+# reads a blob whole. An update holds up to three copies of the tree in that scratch at once (a script's projection
+# and the checks' export; in a repair, its export, the repair's copy and its record), so 3 x 128 MiB fits a 4 GiB
+# VM's 512 MiB planner with room for its own work, and a 32 MiB file is a quarter of that tree.
+DEPLOYMENT_FILE_BYTES = 32 << 20
+DEPLOYMENT_TREE_BYTES = 128 << 20
+COPY_CHUNK = 1 << 20
 
 
 def reclaim_as_root(path, *, spawn=subprocess.Popen, run=command):
@@ -404,28 +413,87 @@ def inode(path):
     return stat.S_ISDIR(info.st_mode), info.st_dev, info.st_ino
 
 
-def copy_regular_tree(source, target, limit=MAX_BLOB):
+def open_tree_file(root, relative):
+    """(stream, size, Git mode) of the regular file at relative, or None when it is absent (engineer_paths.open_existing:
+    a link anywhere on the path is refused)."""
+    with safely(relative):
+        found = open_existing(root, relative, os.O_RDONLY)
+    if isinstance(found, Obstructed):
+        raise DeployRepoError(f"{relative} is not a regular file")
+    if isinstance(found, Absent):
+        return None
+    stream = os.fdopen(found, "rb")
+    info = os.fstat(stream.fileno())
+    return stream, info.st_size, git_mode(info.st_mode)
+
+
+def same_bytes(left, right):
+    """Whether two streams, read from their start, hold the same bytes; both are left at their start."""
+    try:
+        while True:
+            chunk = left.read(COPY_CHUNK)
+            if chunk != right.read(COPY_CHUNK):
+                return False
+            if not chunk:
+                return True
+    finally:
+        left.seek(0)
+        right.seek(0)
+
+
+def copy_regular_tree(source, target, limit=DEPLOYMENT_FILE_BYTES, *, original=None):
     """Copy source's directories and regular files into the new directory target, reading each file without
     following a link and refusing anything else (check_regular_tree); the copies are the caller's own, with only
-    the owner's execute bit kept."""
+    the owner's execute bit kept. Each file is at most limit bytes, and all of them DEPLOYMENT_TREE_BYTES.
+
+    With original, the tree source was projected from (a script's result taken back): a file over limit is taken
+    only when it is original's own file at that path, byte for byte with the same mode, and then from original."""
     with safely(source.name):
         check_regular_tree(source)
     target.mkdir(mode=0o700)
     def unreadable(error):
         raise DeployRepoError("cannot read the full deployment tree") from error
 
+    total = 0
     for folder, directories, files in os.walk(source, onerror=unreadable):
         relative = Path(folder).relative_to(source)
         for name in directories:
             (target / relative / name).mkdir(mode=0o700)
         for name in files:
             path = (relative / name).as_posix()
-            entry = read_tree_file(source, path, limit)
+            entry = open_tree_file(source, path)
             if entry is None:
                 raise DeployRepoError(f"{path} is not a regular file")
-            data, mode = entry
-            with safely(path):
-                write_regular(target, path, data, 0o750 if mode == "100755" else 0o640, create=True)
+            stream, size, mode = entry
+            with stream:
+                if size > limit:
+                    kept = open_tree_file(original, path) if original is not None else None
+                    with kept[0] if kept else nullcontext():
+                        if kept is None or kept[1:] != (size, mode) or not same_bytes(stream, kept[0]):
+                            whose = "a file a script writes" if original is not None else "a deployment file"
+                            raise DeployRepoError(f"{path} is {size} bytes, over the {limit}-byte limit for {whose}")
+                        total += copy_stream(kept[0], target, path, mode, size)
+                else:
+                    total += copy_stream(stream, target, path, mode, limit)
+            if total > DEPLOYMENT_TREE_BYTES:
+                raise DeployRepoError(f"the deployment tree is over the {DEPLOYMENT_TREE_BYTES}-byte limit")
+
+
+def copy_stream(stream, target, path, mode, limit):
+    """Write stream's bytes, at most limit of them, to a new file at target/path with only the owner's execute bit
+    kept: the bytes written."""
+    with safely(path):
+        fd = create_new(target, path, 0o750 if mode == "100755" else 0o640)
+    if not isinstance(fd, int):
+        raise DeployRepoError(f"{path} cannot be written: it is not an existing regular file")
+    written = 0
+    with os.fdopen(fd, "wb") as out:
+        while chunk := stream.read(COPY_CHUNK):
+            written += len(chunk)
+            if written > limit:
+                raise DeployRepoError(f"{path} grew past the {limit}-byte limit while it was copied")
+            out.write(chunk)
+    return written
 
 
 @dataclass(frozen=True)
@@ -538,8 +606,29 @@ class DeploymentStore:
         return lambda *args, env=None, **options: git(runner, store or self.store, *args, work_tree=work_tree,
                                                       env={**environment, **(env or {})}, grouped=True, **options)
 
+    def tree_bytes(self, commit):
+        """The total size of commit's files, refused before anything is written when one is over
+        DEPLOYMENT_FILE_BYTES or all of them over DEPLOYMENT_TREE_BYTES, naming the file or the total and the limit."""
+        listed = checked_git(self.objects(), "ls-tree", "-r", "-l", "-z", "--full-tree", commit,
+                             what=f"size {commit[:12]}")
+        total = 0
+        for entry in filter(None, listed.split("\0")):
+            meta, _, path = entry.partition("\t")
+            _, kind, _, size = meta.split()
+            if kind != "blob":
+                continue  # anything but a file: what the export writes is checked as regular files (commit_tree)
+            if int(size) > DEPLOYMENT_FILE_BYTES:
+                raise DeployRepoError(f"{path} is {size} bytes, over the {DEPLOYMENT_FILE_BYTES}-byte limit for a "
+                                      "deployment file")
+            total += int(size)
+        if total > DEPLOYMENT_TREE_BYTES:
+            raise DeployRepoError(f"the deployment tree is {total} bytes, over the {DEPLOYMENT_TREE_BYTES}-byte limit")
+        return total
+
     def export(self, commit, workdir, name):
-        """commit's files in a new directory workdir/name, with its index in the private directory."""
+        """commit's files in a new directory workdir/name, with its index in the private directory: refused, with
+        nothing written, when the tree is over its bounds (tree_bytes)."""
+        self.tree_bytes(commit)
         tree, index = workdir / name, self.private / f"{name}.index"
         try:
             tree.mkdir(mode=0o700)
@@ -589,7 +678,8 @@ class DeploymentStore:
             if inode(projection) != made:
                 raise DeployRepoError("the deployment projection was replaced while the script ran", receipt)
             incoming = copy.tree.with_name("incoming")
-            copy_regular_tree(projection, incoming)
+            # What the script wrote is bounded as text (MAX_BLOB); a larger file must be the Engineer's own, untouched.
+            copy_regular_tree(projection, incoming, MAX_BLOB, original=copy.tree)
             shutil.rmtree(copy.tree)
             incoming.rename(copy.tree)
             self.share(copy.tree)

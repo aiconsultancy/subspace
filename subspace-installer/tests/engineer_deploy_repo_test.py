@@ -104,6 +104,27 @@ class Fixture(unittest.TestCase):
         return git("show", f"{commit}:{path}", cwd=deployment.store)
 
 
+def commit_binary(remote, files, message, root):
+    """Commit binary files ({path: (bytes, executable)}) to remote's main in one commit."""
+    work = Path(tempfile.mkdtemp(dir=root))
+    git("clone", "--quiet", "--branch", "main", str(remote), str(work))
+    for path, (data, executable) in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_bytes(data)
+        (work / path).chmod(0o755 if executable else 0o644)
+        git("add", path, cwd=work)
+    git("-c", "user.name=Example Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "-m",
+        message, cwd=work)
+    git("push", "--quiet", str(remote), "HEAD:main", cwd=work)
+    shutil.rmtree(work)
+
+
+def tree_entry(deployment, commit, path):
+    """(mode, blob) of path in commit."""
+    mode, _, oid = git("ls-tree", commit, "--", path, cwd=deployment.store).split("\t")[0].split(" ")
+    return mode, oid
+
+
 class DeploymentUpdateTest(Fixture):
     def setUp(self):
         super().setUp()
@@ -383,6 +404,52 @@ class DeploymentUpdateTest(Fixture):
             deployment.prepare(base, self.move, self.workdir())
         self.assertEqual([path.name for path in deployment.private.iterdir()], ["deployment.index"],
                          "nothing of the projection is kept")
+
+    def large(self, size=3 << 20):
+        """An incompressible size, as an image is: never one MAX_BLOB could hold."""
+        return os.urandom(size)
+
+    def test_an_untouched_large_file_reaches_the_update_byte_for_byte_with_its_mode(self):
+        # SUB-179 to-do 104: one tracked file over 1 MiB stopped every deployment update.
+        commit_binary(self.remote, {"assets/logo.png": (self.large(), False), "bin/tool": (self.large(), True)},
+                      "chore: a logo and a tool", self.root)
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        for path in ("assets/logo.png", "bin/tool"):
+            self.assertEqual(tree_entry(deployment, prepared.commit, path), tree_entry(deployment, base, path))
+        self.assertNotIn("assets/logo.png", prepared.changed)
+        self.assertEqual(tree_entry(deployment, prepared.commit, "bin/tool")[0], "100755")
+
+        def fix(tree):
+            for path, text in KIT_FIX.items():
+                (tree / path).write_text(text)
+
+        fixed = deployment.add_fix(prepared, self.workdir(), fix, "fix(kit): list the synced helper")
+        self.assertEqual(tree_entry(deployment, fixed.commit, "assets/logo.png"), tree_entry(deployment, base, "assets/logo.png"))
+
+    def test_a_file_or_tree_over_its_bound_stops_the_update_before_anything_changes(self):
+        commit_binary(self.remote, {"assets/logo.png": (self.large(), False)}, "chore: a logo", self.root)
+        for limit, message in (("DEPLOYMENT_FILE_BYTES", r"assets/logo\.png is 3145728 bytes, over the 2097152-byte limit"),
+                               ("DEPLOYMENT_TREE_BYTES", r"the deployment tree is \d+ bytes, over the 2097152-byte limit")):
+            with self.subTest(limit=limit):
+                deployment, base = self.store(self.remote)
+                with patch(f"engineer_deploy_repo.{limit}", 2 << 20), self.assertRaisesRegex(DeployRepoError, message):
+                    deployment.prepare(base, self.move, self.workdir())
+                branch = deployment.branch_for(base, self.move, {})
+                self.assertIsNone(deployment.branch_tip(branch), "no branch, no commit")
+                self.assertEqual([path.name for path in deployment.private.iterdir()], [], "nothing exported")
+
+    def test_a_script_that_creates_or_changes_a_large_file_is_still_refused(self):
+        commit_binary(self.remote, {"assets/logo.png": (self.large(), False)}, "chore: a logo", self.root)
+        for change, message in (("open('deployment/assets/logo.png', 'ab').write(b'x')", "assets/logo.png"),
+                                ("open('deployment/big.bin', 'wb').write(os.urandom(2 << 20))", "big.bin")):
+            with self.subTest(change=change):
+                self.fx.commit_files(self.remote, {"scripts/update-pins.py": f"import os\n{change}\n" + UPDATE_PINS_TAIL},
+                                     "chore: a pin script that writes a large file")
+                deployment, base = self.store(self.remote)
+                with self.assertRaisesRegex(DeployRepoError, rf"{message} is \d+ bytes, over the 1048576-byte limit "
+                                                             r"for a file a script writes"):
+                    deployment.prepare(base, self.move, self.workdir())
 
     def test_empty_release_tags_move_by_commit(self):
         deployment, base = self.store(self.remote)
