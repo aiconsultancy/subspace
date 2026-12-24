@@ -73,7 +73,66 @@ async function failedUpload() {
   return { services, uploads };
 }
 
+function wouldWarnOnUnload() {
+  const event = new Event("beforeunload", { cancelable: true });
+
+  globalThis.dispatchEvent(event);
+
+  return event.defaultPrevented;
+}
+
 describe("issue uploads", () => {
+  it("warns until the last issue transfer ends, including a retry", async () => {
+    const { services, uploads } = await failedUpload();
+
+    expect(wouldWarnOnUnload()).toBe(false);
+
+    const response = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      response.resolve();
+    });
+    server.use(
+      http.post("*/api/v1/issues/PLAT-4/attachments", async () => {
+        await response.promise;
+
+        return HttpResponse.json({}, { status: 201 });
+      }),
+      http.post(imageRoute, () => HttpResponse.error()),
+    );
+
+    for (const { id } of uploads.entries(attachment))
+      uploads.retry(attachment, id);
+    expect(wouldWarnOnUnload()).toBe(true);
+    uploads.send(evidence, [screenshot]);
+    await expect
+      .poll(() => uploads.entries(evidence))
+      .toMatchObject([{ state: "failed" }]);
+
+    services.accessResets.run();
+    expect(wouldWarnOnUnload()).toBe(true);
+
+    response.resolve();
+    await expect.poll(() => uploads.entries(attachment)).toHaveLength(0);
+    expect(wouldWarnOnUnload()).toBe(false);
+  });
+
+  it("stops warning on failure and when the session ends", async () => {
+    const { services, uploads } = await failedUpload();
+
+    uploads.send(attachment, [notes]);
+    expect(wouldWarnOnUnload()).toBe(true);
+    await expect
+      .poll(() => uploads.entries(attachment))
+      .toMatchObject([{ state: "failed" }, { state: "failed" }]);
+    expect(wouldWarnOnUnload()).toBe(false);
+
+    uploads.send(attachment, [notes]);
+    expect(wouldWarnOnUnload()).toBe(true);
+    services.sessionResets.run();
+    expect(wouldWarnOnUnload()).toBe(false);
+  });
+
   it("keeps a failed file, with Retry, across an access change", async () => {
     const { services, uploads } = await failedUpload();
 
