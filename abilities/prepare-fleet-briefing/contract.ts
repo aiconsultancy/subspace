@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
+  Gap,
   SUBSPACE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceReference,
@@ -42,16 +43,6 @@ export const Channel = Schema.Struct({
     }),
   ),
   issueReferences: Schema.Array(Schema.String),
-});
-export const Gap = Schema.Struct({
-  path: Schema.String,
-  reason: Schema.Literals([
-    "more",
-    "SubspaceNotConnected",
-    "SubspaceRefused",
-    "SubspaceUnavailable",
-  ]),
-  status: Schema.optionalKey(Schema.Int),
 });
 export class PrepareFleetBriefing extends Ability("prepare-fleet-briefing", {
   description:

@@ -183,3 +183,16 @@ export const ReviewRules = Schema.Struct({
   version: Schema.Int,
   kinds: Schema.Struct({ spec: Reviews, requirements: Reviews, design: Reviews, general: Reviews }),
 });
+
+/** A continuation or a failed read in a partial briefing. */
+export const Gap = Schema.Union([
+  Schema.Struct({
+    path: Schema.String,
+    reason: Schema.Literals(["more", "threadLimit", "SubspaceNotConnected", "SubspaceUnavailable"]),
+  }),
+  Schema.Struct({
+    path: Schema.String,
+    reason: Schema.Literal("SubspaceRefused"),
+    status: Schema.Int,
+  }),
+]);

@@ -57,7 +57,7 @@ channel access before reading issues and never posts or refreshes a channel.
 Pending decisions are those awaiting your response, counted once even if they
 appear at both Starbase and a ship.
 
-The briefing lists visible issues assigned to the current roster. Active work
+The briefing lists visible issues assigned to active fleet members. Active work
 has started. Blockers include any open issue waiting on a dependency. Deliveries
 are issues completed in the preceding 24 hours, with linked PR counts where
 available. Completion alone does not establish a deployment.

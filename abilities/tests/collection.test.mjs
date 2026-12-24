@@ -743,7 +743,18 @@ test("selective fleet briefing keeps scoped, partial and empty reads distinct", 
             slug: "survey",
             name: "Survey",
             vmHost: "hidden",
-            agents: mode === "empty" ? [] : [{ userId: "one" }, { userId: "two" }],
+            agents:
+              mode === "empty"
+                ? []
+                : [
+                    { userId: "former", available: false },
+                    ...(mode === "inactive"
+                      ? []
+                      : [
+                          { userId: "one", available: true },
+                          { userId: "two", available: true },
+                        ]),
+                  ],
           });
         case "/api/v1/fleets/fleet/channel-statuses":
           if (mode === "restricted") return Response.json({}, { status: 403 });
@@ -792,9 +803,12 @@ test("selective fleet briefing keeps scoped, partial and empty reads distinct", 
       gaps: [],
     });
     expect(requests).toHaveLength(2);
+    mode = "inactive";
+    expect((await run()).sources).toHaveLength(2);
+    expect(requests).toHaveLength(4);
     mode = "restricted";
     expect(await run()).toMatchObject({ error: { _tag: "SubspaceRefused", status: 403 } });
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(6);
     mode = "partial";
     const partial = await run();
     expect(partial.channels[0].freshness).toBe("stale");
@@ -812,7 +826,12 @@ test("selective fleet briefing keeps scoped, partial and empty reads distinct", 
     expect(full.gaps).toEqual([]);
     expect(full.fleet).not.toHaveProperty("vmHost");
     expect(Date.parse(full.observedAt) - Date.parse(full.deliveriesSince)).toBe(86400000);
-    expect(full.sources).toEqual(requests.slice(-4).map(([, url]) => url.pathname + url.search));
+    expect([...full.sources].sort()).toEqual(
+      requests
+        .slice(-4)
+        .map(([, url]) => url.pathname + url.search)
+        .sort(),
+    );
     for (const [method, url] of requests) {
       expect(method).toBe("GET");
       if (url.pathname === "/api/v1/issues")
