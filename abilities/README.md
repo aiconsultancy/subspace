@@ -1,12 +1,13 @@
 # Use Subspace with Suco
 
-The optional collection exposes seven reads and six writes. Tracker abilities use
+The optional collection exposes eight reads and six writes. Tracker abilities use
 the Subspace API directly. Review clearance uses the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
 cards, evidence and IRC.
 
 | Ability                   | Result                                                |
 | ------------------------- | ----------------------------------------------------- |
 | `check-review-clearance`  | Independent review coverage for an open GitHub PR     |
+| `prepare-fleet-briefing`  | Fleet work, blockers, decisions and recent deliveries |
 | `prepare-issue-work`      | Issue briefing, dependencies, decisions and rules     |
 | `find-subspace-projects`  | Projects, status and latest health                    |
 | `find-subspace-issues`    | Issues filtered by project, text, tracker or assignee |
@@ -44,6 +45,28 @@ and the helper in `~/.subspace/bin` or under `SUBSPACE_HOME`. Paired devices
 sign each request separately. For automation, supply `SUBSPACE_TOKEN` through
 the secret store and set `SUBSPACE_API_URL` to the API origin. Use HTTPS
 outside loopback. An explicit token requires an explicit API origin, even for local development.
+
+## Prepare a fleet briefing
+
+```sh
+suco run aiconsultancy/prepare-fleet-briefing --input '{"fleet":"survey"}'
+```
+
+Use a fleet slug or UUID. The briefing is private to the caller. It checks
+channel access before reading issues and never posts or refreshes a channel.
+Pending decisions are those awaiting your response, counted once even if they
+appear at both Starbase and a ship.
+
+The briefing lists visible issues assigned to the current roster. Active work
+has started. Blockers include any open issue waiting on a dependency. Deliveries
+are issues completed in the preceding 24 hours, with linked PR counts where
+available. Completion alone does not establish a deployment.
+
+Check each channel's freshness and confirmation alongside its update time.
+`observedAt` anchors the delivery window. Each issue page is ordered by activity.
+`sources` records successful reads. Inspect `gaps` before treating an empty
+section as complete. Use a signed GET on a relative path marked `more` to
+continue. Restricted or unavailable pages have an error tag instead.
 
 ## Prepare issue work
 

@@ -9,6 +9,7 @@ import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixtur
 const source = join(import.meta.dir, "..");
 const suco = join(source, "node_modules/suco/src/main.ts");
 const reads = [
+  "prepare-fleet-briefing",
   "check-review-clearance",
   "prepare-issue-work",
   "read-subspace-issue",
@@ -197,6 +198,45 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
     expect(prepared.discussion.items[0].body).toBe(manual.comments[0].body);
     expect(prepared.decisions.items[0].value).toEqual(choice);
     await checkWrites(run, settings, client);
+    const fleet = "survey";
+    await post("/fleets", {
+      name: "Survey",
+      slug: fleet,
+      ircHost: "irc.example.com",
+      ircPort: 6697,
+      ircTls: true,
+    });
+    const { userId } = await post("/agents", {
+      name: "Survey-admiral",
+      rank: "rearAdmiral",
+      fleet,
+      defaultModel: "example-model",
+      serviceTokenClientId: "admiral@example.test",
+    });
+    const assigned = await post("/issues", {
+      projectId,
+      assigneeId: userId,
+      title: "Survey the coast",
+      summary: "Record depth.",
+      relations: { blockedBy: [identifier] },
+    });
+    expect(await run(settings, "prepare-fleet-briefing", { fleet })).toMatchObject({
+      error: { _tag: "SubspaceRefused", status: 404 },
+    });
+    const officer = await api.call("/api/v1/auth/dev/token", undefined, "POST", {
+      email: "admiral@example.test",
+      organisation: "test",
+    });
+    const report = await run(
+      { ...settings, SUBSPACE_TOKEN: (await officer.json()).accessToken },
+      "prepare-fleet-briefing",
+      { fleet },
+    );
+    expect(report).toMatchObject({
+      fleet: { slug: fleet },
+      blockers: [{ identifier: assigned.identifier }],
+      gaps: [],
+    });
   } finally {
     await client.close();
     await api.close();
@@ -650,6 +690,136 @@ esac
       ),
     ).toBe(true);
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("selective fleet briefing keeps scoped, partial and empty reads distinct", async () => {
+  const home = mkdtempSync(join(tmpdir(), "suco-fleet-"));
+  const requests = [];
+  const timestamp = "2026-03-01T10:00:00Z";
+  const action = {
+    id: "decision",
+    shipId: "ship",
+    kind: "decision",
+    reference: "D-1-NAV",
+    title: "Choose route",
+    urgent: true,
+    createdAt: timestamp,
+  };
+  const channel = {
+    shipId: "ship",
+    freshness: "stale",
+    confirmed: false,
+    current: {
+      headline: "Charting",
+      phase: "started",
+      nextStep: "Check depth",
+      updatedAt: timestamp,
+    },
+    issueReferences: ["NAV-1"],
+    actions: [action, { ...action, id: "other", kind: "review" }],
+  };
+  const issue = {
+    identifier: "NAV-1",
+    title: "Map",
+    assignee: { displayName: "Pilot" },
+    state: { name: "Started", type: "started" },
+    blocked: true,
+    lastActivityAt: timestamp,
+    pullRequestSummary: null,
+  };
+  let mode = "empty";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      requests.push([req.method, url]);
+      switch (url.pathname) {
+        case "/api/v1/fleets/survey":
+          return Response.json({
+            id: "fleet",
+            slug: "survey",
+            name: "Survey",
+            vmHost: "hidden",
+            agents: mode === "empty" ? [] : [{ userId: "one" }, { userId: "two" }],
+          });
+        case "/api/v1/fleets/fleet/channel-statuses":
+          if (mode === "restricted") return Response.json({}, { status: 403 });
+          return Response.json({
+            items: mode === "empty" ? [] : [channel, { ...channel, shipId: null }],
+          });
+        case "/api/v1/issues":
+          if (url.searchParams.has("completedSince")) {
+            if (mode === "partial") return Response.json({}, { status: 403 });
+            return Response.json({
+              items: [
+                {
+                  ...issue,
+                  identifier: "NAV-2",
+                  state: { name: "Done", type: "completed" },
+                  blocked: false,
+                  pullRequestSummary: { open: 0, merged: 1, lastObservedAt: timestamp },
+                },
+              ],
+              nextCursor: null,
+            });
+          }
+          return Response.json({ items: [issue], nextCursor: mode === "partial" ? "a + b" : null });
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+  });
+  try {
+    const { cli, revision } = collection(home);
+    await cli({}, "add", revision, "prepare-fleet-briefing");
+    const run = () =>
+      cli(
+        { SUBSPACE_TOKEN: "fixture-only", SUBSPACE_API_URL: server.url.origin },
+        "run",
+        "example/prepare-fleet-briefing",
+        "--input",
+        JSON.stringify({ fleet: "survey" }),
+      );
+    expect(await run()).toMatchObject({
+      channels: [],
+      activeWork: [],
+      pendingDecisions: [],
+      blockers: [],
+      deliveries: [],
+      gaps: [],
+    });
+    expect(requests).toHaveLength(2);
+    mode = "restricted";
+    expect(await run()).toMatchObject({ error: { _tag: "SubspaceRefused", status: 403 } });
+    expect(requests).toHaveLength(4);
+    mode = "partial";
+    const partial = await run();
+    expect(partial.channels[0].freshness).toBe("stale");
+    expect(partial.pendingDecisions).toEqual([action]);
+    expect(partial.activeWork).toEqual([issue]);
+    expect(partial.blockers).toEqual([issue]);
+    expect(partial.gaps[0].path).toContain("cursor=a+%2B+b");
+    expect(partial.gaps[1]).toMatchObject({ reason: "SubspaceRefused", status: 403 });
+    expect(partial.sources).toHaveLength(3);
+    mode = "full";
+    const full = await run();
+    expect(full.deliveries).toMatchObject([
+      { identifier: "NAV-2", pullRequestSummary: { merged: 1 } },
+    ]);
+    expect(full.gaps).toEqual([]);
+    expect(full.fleet).not.toHaveProperty("vmHost");
+    expect(Date.parse(full.observedAt) - Date.parse(full.deliveriesSince)).toBe(86400000);
+    expect(full.sources).toEqual(requests.slice(-4).map(([, url]) => url.pathname + url.search));
+    for (const [method, url] of requests) {
+      expect(method).toBe("GET");
+      if (url.pathname === "/api/v1/issues")
+        expect(url.searchParams.getAll("assignee")).toEqual(["one", "two"]);
+    }
+  } finally {
+    server.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
 }, 30000);
