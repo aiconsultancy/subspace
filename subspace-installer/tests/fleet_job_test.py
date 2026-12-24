@@ -242,6 +242,27 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual((self.fleet.record("alpha")["state"], self.fleet.record("alpha")["step"]),
                          ("interrupted", "lint"))
 
+    def test_a_derived_ending_that_cannot_be_written_down_never_fails_the_readers_own_command(self):
+        """Writing a derived ending down is advisory: one published but not synced (NotSynced), or not written at all
+        (a full disk), leaves the reader's status to run as usual; reading the records still fails loudly."""
+        directory = self.fleet.root / "alpha"
+        job = "20261221T150000Z-89abcdef"
+        (directory / f"{job}.lock").touch(mode=0o640)
+        active = {"version": 1, "job": job, "officer": "alpha", "label": "check:a", "state": "started",
+                  "queuedAt": "2026-12-21T15:00:00Z", "startedAt": "2026-12-21T15:00:01Z"}
+        config = fleet_job.settings(self.fleet.env("alpha"))
+        for failure, raw in (("sync_directory", "interrupted"), ("share", "started")):  # After the rename, and before.
+            with self.subTest(failure):
+                fleet_job.write_record(directory, active)  # Each case from the active record.
+                with mock.patch.object(fleet_job, failure, side_effect=OSError(28, "No space")) as fault:
+                    fleet_job.persist_derived(config)
+                    self.assertTrue(fault.called, "the fault never fired")
+                    self.assertEqual(json.loads((directory / f"{job}.json").read_text())["state"], raw)
+                    self.assertEqual(fleet_job.status(config, 24)["ended"][0]["state"], "interrupted")
+        with mock.patch.object(fleet_job, "read_records", side_effect=OSError(13, "Permission denied")), \
+                self.assertRaises(OSError):
+            fleet_job.persist_derived(config)
+
     def test_a_reader_leaves_a_job_whose_supervisor_holds_its_lock(self):
         directory = self.fleet.root / "alpha"
         job = "20261221T150000Z-4567cdef"
@@ -818,6 +839,29 @@ class FleetJobTests(unittest.TestCase):
         record = self.fleet.record("alpha")
         self.assertEqual((exited.exception.code, record["state"], record.get("remoteSha")),
                          (143, "interrupted", "a" * 40))
+
+    def test_a_caller_gets_the_published_status_when_a_late_stop_ends_its_supervisor(self):
+        """The ending is published and latched, then a stop comes: the supervisor exits 128+signal, and the
+        foreground caller (follow()) returns the job's published status, not that."""
+        supervisor = self.started()
+        self.deliver_stops(supervisor)
+        real = fleet_job.sync_directory
+
+        def late(directory):
+            real(directory)
+            if supervisor.stopping is None:
+                os.kill(os.getpid(), signal.SIGTERM)  # Held: it lands once the ending is latched.
+
+        with mock.patch.object(fleet_job, "sync_directory", late), \
+                mock.patch.object(supervisor, "supervise", lambda: supervisor.end("finished")), \
+                redirect_stderr(io.StringIO()):
+            code = self.exit_of(supervisor.run)
+        log = self.base / "job.log"
+        log.touch()
+        path = self.fleet.root / "alpha" / "20261221T000000Z-0123abcd.json"
+        with mock.patch.object(fleet_job.sys, "stdout", io.TextIOWrapper(io.BytesIO())):
+            followed = fleet_job.follow(mock.Mock(**{"poll.return_value": code}), path, log)
+        self.assertEqual((code, followed), (128 + signal.SIGTERM, 0))
 
     def test_a_published_ending_stands_though_its_log_line_fails(self):
         """The ending is renamed into place, then the log (the job's, which its output may have filled) refuses the

@@ -261,12 +261,13 @@ def read_records(root, officer=None):
 
 
 def persist_derived(config):
-    """Write down the derived endings of the calling officer's own jobs, which only it may write."""
+    """Write down the caller's own derived endings, which only it may write: advisory, one that fails waits."""
     if config["officer"] is None:
         return
     for record, directory in read_records(config["root"], config["officer"]):
         if record.get("derived"):
-            settle(directory, record["job"])
+            with contextlib.suppress(OSError):
+                settle(directory, record["job"])
 
 
 def settle(directory, job):
