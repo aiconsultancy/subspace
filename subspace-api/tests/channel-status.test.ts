@@ -848,6 +848,105 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
   });
 }
 
+function verifyIdleShip(
+  owner: Member,
+  admiral: Member,
+  captain: Member,
+  f: ReturnType<typeof fixture>,
+) {
+  return Effect.gen(function* () {
+    const fleet = admiral.agentFleetId!;
+    const shipId = captain.agentShipId!;
+    const view = () => channelStatus(owner, fleet, { shipId });
+    const officer = () => channelStatus(signed(captain), fleet, { shipId }).pipe(Effect.map(fence));
+    const renew = () => reconcileChannelStatus(signed(captain), fleet, {});
+    const batch = () => reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240 });
+    const move = (state: string) =>
+      alter(sql`update issues set state_id=${state}
+        where id=${f.issue.id} returning id`);
+    const draft = {
+      headline: "Working on the release.",
+      body: "",
+      nextStep: "Check the build.",
+      confirmed: true,
+      issueReferences: ["WEB-1"],
+    };
+    const manual = {
+      id: crypto.randomUUID(),
+      assigneeId: owner.id,
+      kind: "question" as const,
+      reference: "channel",
+      title: "Which date?",
+    };
+    yield* reconcileChannelStatus(signed(captain), fleet, {
+      briefing: { ...draft, ...(yield* officer()), actions: [manual] },
+    });
+    const before = yield* view();
+    expect(before.confirmed).toBe(true);
+    yield* batch();
+    yield* move(f.completed);
+    expect((yield* renew()).changed).toBe(false);
+    expect(yield* view()).toMatchObject({ freshness: "pending", current: before.current });
+    // The change reversed before the next observation. Keep the original text.
+    yield* move(f.issue.stateId);
+    expect((yield* renew()).changed).toBe(false);
+    yield* move(f.completed);
+    expect((yield* renew()).changed).toBe(false);
+    expect((yield* renew()).changed).toBe(true);
+    const automatic = yield* view();
+    expect(automatic).toMatchObject({
+      freshness: "current",
+      confirmed: false,
+      current: { generated: true, phase: "completed" },
+    });
+    expect(automatic.actions).toEqual(before.actions);
+    expect(automatic.history[0]).toEqual(before.current!);
+    expect((yield* renew()).changed).toBe(false);
+
+    // Skip a four-hour interval. One scheduled check catches up on the original cadence.
+    const due = Date.now() - 241 * minute;
+    yield* alter(sql`update channel_statuses set next_due_at=${due}
+        where channel_key='starbase' returning revision`);
+    const rolled = yield* batch();
+    expect(rolled.nextDueAt).toBe(new Date(due + 480 * minute).toISOString());
+    // The automatic replacement postdates that cut-off. The subsequent
+    // scheduled check can include it without the captain taking a turn.
+    expect((yield* channelStatus(owner, fleet, {})).freshness).toBe("pending");
+    expect(yield* batch()).toEqual({ ...rolled, changed: false });
+    const tick = Date.now();
+    yield* alter(sql`update channel_statuses set next_due_at=${tick}
+        where channel_key='starbase' returning revision`);
+    const included = yield* batch();
+    expect(included.nextDueAt).toBe(new Date(tick + 240 * minute).toISOString());
+    expect(yield* channelStatus(owner, fleet, {})).toMatchObject({
+      confirmed: false,
+      freshness: "current",
+      actions: automatic.actions,
+      current: { generated: true, phase: "completed" },
+    });
+    expect(yield* batch()).toEqual({ ...included, changed: false });
+
+    yield* reconcileChannelStatus(signed(captain), fleet, {
+      briefing: { ...draft, ...(yield* officer()), headline: "Release complete." },
+    });
+    const confirmed = yield* view();
+    expect(confirmed.confirmed).toBe(true);
+    yield* move(f.issue.stateId);
+    expect((yield* renew()).changed).toBe(false);
+    const turn = yield* reconcileChannelStatus(signed(captain), fleet, {
+      beginTurn: true,
+      operationId: crypto.randomUUID(),
+      ...(yield* officer()),
+    });
+    expect((yield* renew()).changed).toBe(false);
+    expect((yield* renew()).changed).toBe(false);
+    expect((yield* officer()).baseRevision).toBe(turn.baseRevision!);
+    expect(yield* view()).toMatchObject({ current: confirmed.current, confirmed: false });
+    yield* alter(sql`delete from channel_requests returning channel_key`);
+    yield* alter(sql`delete from channel_statuses returning revision`);
+  });
+}
+
 function verify(
   owner: Member,
   admiral: Member,
@@ -971,6 +1070,12 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         }),
       );
       yield* db.delete(sqlite.channelStatuses);
+      yield* verifyIdleShip(owner!, ra!, captain!, f).pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      );
       yield* verify(
         owner!,
         ra!,
@@ -1280,6 +1385,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* db.delete(postgres.channelStatuses);
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
+          yield* verifyIdleShip(owner!, ra!, captain!, f);
           yield* verify(
             owner!,
             ra!,

@@ -197,7 +197,7 @@ function aggregate(
       officers.get(key) !== row.authorId ||
       !valid(row, source) ||
       row.fingerprint !== source.fingerprint ||
-      !state?.authored
+      !(state?.authored || state?.trackerReplacement)
     )
       continue;
     result.push({
@@ -596,14 +596,27 @@ export function reconcile(
       });
       return receipt;
     }
-    // Reconfirming the same content advances only the write version. A lease
-    // check must never replace a captain's statement with a generated baseline.
     const material = source.fingerprint !== prior?.fingerprint;
+    // Give the captain a chance to publish first. Only two consecutive renewals
+    // of the same changed tracker outcome can retire a confirmed ship briefing.
+    // A turn start or private write moves the cursor beyond confirmedAt.
+    const pendingOutcome =
+      !write &&
+      ship !== null &&
+      material &&
+      metadata?.authored &&
+      metadata.confirmedAt === previous &&
+      sources.complete &&
+      source.phase !== "unavailable" &&
+      !source.pulls.some((pull) => pull.failure)
+        ? source.fingerprint
+        : undefined;
+    const replace = pendingOutcome !== undefined && metadata?.pendingOutcome === pendingOutcome;
     const changed =
       !visible ||
       (write && next
         ? material || !sameBriefing(prior, metadata, write, next)
-        : material && due && (!metadata?.authored || ship === null));
+        : material && due && (!metadata?.authored || ship === null || replace));
     const revision = (prior?.revision ?? 0) + (changed ? 1 : 0);
     // Every write advancing the cursor must touch the same row. Otherwise
     // concurrent first renewals and private turns can both claim version 1
@@ -642,6 +655,7 @@ export function reconcile(
       const text = write ? write : preserve ? prior : fitBriefing(source);
       const state: Maintenance = next ?? {
         authored: !!preserve,
+        trackerReplacement: replace || metadata?.trackerReplacement,
         request: "",
         issueReferences: preserve ? metadata.issueReferences : [],
         confirmedAt: null,
@@ -657,8 +671,13 @@ export function reconcile(
          ${now},${nextDue},${source.audienceVersion},${source.fingerprint},${source.phase},
          ${text.headline},${text.body},${text.nextStep},${writeRevision},${state ? JSON.stringify(state) : null}) returning revision`);
     } else {
+      const maintenance =
+        next ??
+        (metadata && metadata.pendingOutcome !== pendingOutcome
+          ? { ...metadata, pendingOutcome }
+          : null);
       yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue},write_revision=${next ? writeRevision : prior.writeRevision},
-        maintenance=${next ? JSON.stringify(next) : prior.maintenance}
+        maintenance=${maintenance ? JSON.stringify(maintenance) : prior.maintenance}
         where organisation_id=${org} and fleet_id=${fleet} and channel_key=${key}
         and revision=${revision} returning revision`);
     }
