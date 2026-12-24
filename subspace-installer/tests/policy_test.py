@@ -1724,7 +1724,7 @@ class FleetPolicyTests(unittest.TestCase):
         # The agent listener has no REST command of its own; a hosted API's is granted to every officer.
         self.assertNotIn(runtime.SUBSPACE_REQUEST_GRANT, runtime.harness_permissions(cfg, stargate_features(cfg), person))
 
-    def test_suco_only_adds_the_five_reads_to_opted_in_enrolled_opencode(self):
+    def test_suco_only_adds_the_selected_reads_to_opted_in_enrolled_opencode(self):
         config = example_config()
         config["sucoReads"] = True
         with self.assertRaisesRegex(Invalid, "api.enrolment"):
@@ -1736,6 +1736,9 @@ class FleetPolicyTests(unittest.TestCase):
                 validate(config, officer_secrets())
             with self.assertRaisesRegex(Invalid, "missing bundle"):
                 runtime.render_fleet({"sucoReads": True}, {}, None, False, install=True)
+        with patch.object(suco, "verify") as verify:
+            suco.validate({"sucoReads": "briefings"}, config["api"], check_files=True)
+            verify.assert_called_once_with(suco.BRIEFINGS)
         denied = {"action": "suco_read-subspace-issue", "resource": "*", "effect": "deny"}
         config["harness"]["captain"] = {"extraPermissions": [denied]}
         home = Path("/var/lib/subspace-fleet/agents/ouzel")
@@ -1743,8 +1746,14 @@ class FleetPolicyTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         settings = Path(directory.name)
         # Initial setup, enable, reapply, then disable.
-        for enabled in (False, True, True, False):
-            cfg = validate({**config, "sucoReads": enabled}, officer_secrets(), check_files=False)
+        with self.assertRaisesRegex(Invalid, "Expected true, false"):
+            validate({**config, "sucoReads": "all"}, officer_secrets(), check_files=False)
+        for mode in (False, True, "briefings", "briefings", True, False):
+            enabled = bool(mode)
+            expected = suco.BRIEFINGS if mode == "briefings" else suco.BASIC
+            directory_path = expected.directory
+            names = expected.reads
+            cfg = validate({**config, "sucoReads": mode}, officer_secrets(), check_files=False)
             source = stargate_features(cfg)
             _, captain = cfg["members"]
             self.assertFalse(suco.enabled(cfg, {"harness": {"type": "claude"}}))
@@ -1761,14 +1770,14 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertEqual("suco" in servers, enabled)
             granted = {rule["action"] for rule in engine["permissions"]
                        if rule["action"].startswith("suco_") and rule["effect"] == "allow"}
-            self.assertEqual(granted, {"suco_" + name for name in suco.READS} if enabled else set())
+            self.assertEqual(granted, {"suco_" + name for name in names} if enabled else set())
             if enabled:
                 command = servers["suco"]["command"]
-                self.assertEqual(command[:4], ["/usr/bin/env", "-i", "-C", str(suco.DIRECTORY)])
+                self.assertEqual(command[:4], ["/usr/bin/env", "-i", "-C", str(directory_path)])
                 self.assertIn(f"SUBSPACE_REQUEST={runtime.SUBSPACE_REQUEST}", command)
                 self.assertIn("--no-install", command)
-                self.assertEqual(command[-1], str(suco.DIRECTORY / "fleet.mjs"))
-                self.assertEqual(servers["suco"]["timeout"], 35_000)
+                self.assertEqual(command[-1], str(directory_path / "fleet.mjs"))
+                self.assertEqual(servers["suco"]["timeout"], 120_000 if mode == "briefings" else 35_000)
                 for rules in (engine["permissions"], runtime.captain_permissions(cfg, source, captain)):
                     self.assertEqual(fixture.opencode_decision(rules, denied["action"], ["*"]), "deny")
                     self.assertEqual(fixture.opencode_decision(rules, "suco_find-subspace-issues", ["*"]), "allow")
@@ -1781,34 +1790,37 @@ class FleetPolicyTests(unittest.TestCase):
             Path(root).chmod(0o755)
             bundle = directory / "fleet.mjs"
             receipt = directory / "revisions"
-            with patch.object(suco, "DIRECTORY", directory), \
-                    patch.object(suco, "DIGEST", hashlib.sha256(b"bundle").hexdigest()):
+            from dataclasses import replace
+            selected = replace(suco.BASIC, digest=hashlib.sha256(b"bundle").hexdigest())
+            with patch.object(suco.Catalogue, "directory", directory):
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
                 bundle.write_bytes(b"bundle")
-                receipt.write_text(suco.RECEIPT)
+                receipt.write_text(selected.receipt)
                 for path in (receipt, bundle):
                     path.chmod(0o644)
-                suco.verify(owner=os.getuid())
+                suco.verify(selected, owner=os.getuid())
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid() + 1)
+                    suco.verify(selected, owner=os.getuid() + 1)
+                with self.assertRaises(Invalid):
+                    suco.verify(suco.BRIEFINGS, owner=os.getuid())
                 bundle.chmod(0o666)
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
                 bundle.chmod(0o644)
                 receipt.unlink()
                 receipt.symlink_to(bundle)
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
                 receipt.unlink()
                 receipt.write_text("obsolete")
                 receipt.chmod(0o644)
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
-                receipt.write_text(suco.RECEIPT)
+                    suco.verify(selected, owner=os.getuid())
+                receipt.write_text(selected.receipt)
                 bundle.write_bytes(b"changed")
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
 
     def test_a_hosted_api_gives_every_officer_its_rest_command_and_the_operator_the_last_word(self):
         def hosted(harness=None):
