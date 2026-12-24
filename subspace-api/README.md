@@ -3667,6 +3667,13 @@ and `"confirmed": false`. Private requests do not create public revisions.
 The gateway renews each active channel every minute without invoking a
 model. A renewal cannot confirm a briefing. After 180 seconds without
 renewal the channel is unverified. After 10 minutes `enabled` is false.
+Starbase also reports `unverified` when the rear admiral is absent, a
+ship misses that 180-second limit or a fleet summary that used ship
+briefings loses a ship’s coverage. Other ships retain their own status.
+A captain’s pending tracker change keeps an otherwise current Starbase
+summary pending. Renewing a ship restores its coverage without requiring
+a new fleet publication when the work is unchanged.
+
 Preserve known requests on a failed check. Only indicate that nothing
 is needed when coverage is current, `confirmed` is true and the reader
 has no actions. Older responses and generated fallback summaries do not

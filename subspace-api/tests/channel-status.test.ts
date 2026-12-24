@@ -371,6 +371,10 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     // Before publication a private request and turn start must leave the
     // public page empty, even when the response is lost and retried.
     const empty = yield* read();
+    expect((yield* starbase()).freshness).toBe("empty");
+    yield* alter(sql`update users set active=false where id=${admiral.id} returning id`);
+    expect(yield* starbase()).toMatchObject({ freshness: "unverified", enabled: false });
+    yield* alter(sql`update users set active=true where id=${admiral.id} returning id`);
     const ask = {
       ...(yield* officer()),
       headline: "",
@@ -915,6 +919,22 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
     expect(full.actions).toHaveLength(1);
     expect(yield* refresh()).toEqual({ ...original, changed: false });
 
+    // A ship can stop checking in while Starbase and its other ship are healthy.
+    yield* alter(sql`update channel_statuses set checked_at=${Date.now() - 3 * minute}
+      where channel_key=${other.agentShipId!} returning revision`);
+    const gap = {
+      freshness: "unverified",
+      confirmed: false,
+      current: full.current,
+      actions: full.actions,
+    };
+    expect(yield* read()).toMatchObject(gap);
+    const channels = (yield* channelStatuses(owner, fleet)).items;
+    expect(channels.find((item) => item.shipId === null)).toMatchObject(gap);
+    expect(channels.find((item) => item.shipId === captain.agentShipId)?.freshness).toBe("current");
+    expect((yield* reconcileChannelStatus(signed(other), fleet, {})).changed).toBe(false);
+    expect(yield* read()).toEqual(full);
+
     // Withdrawing the issue invalidates the tracker facts and the first ship.
     // The remaining published revision is still available without a write.
     yield* alter(sql`update issues set assignee_id=${admiral.id} returning id`);
@@ -976,6 +996,10 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
     );
     yield* publish(lead === other ? captain : other, "Second update.", "Check the second build.");
     expect(yield* read()).toMatchObject({ freshness: "pending", current: both.current });
+    yield* alter(
+      sql`delete from channel_statuses where channel_key=${other.agentShipId!} returning revision`,
+    );
+    expect((yield* read()).freshness).toBe("unverified");
     yield* alter(sql`update issues set assignee_id=${captain.id} returning id`);
     yield* alter(sql`delete from channel_requests returning channel_key`);
     yield* alter(sql`delete from channel_statuses returning revision`);
@@ -1021,6 +1045,9 @@ function verifyIdleShip(
     yield* move(f.completed);
     expect((yield* renew()).changed).toBe(false);
     expect(yield* view()).toMatchObject({ freshness: "pending", current: before.current });
+    // A fresh fleet summary cannot confirm a captain's outstanding tracker change.
+    yield* reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
+    expect((yield* channelStatus(owner, fleet, {})).freshness).toBe("pending");
     // The change reversed before the next observation. Keep the original text.
     yield* move(f.issue.stateId);
     expect((yield* renew()).changed).toBe(false);
