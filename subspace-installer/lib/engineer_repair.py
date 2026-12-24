@@ -214,9 +214,11 @@ def record_tree(tree, git_dir, objects=None):
 
 
 def tree_diff(git_dir, tree):
-    """A binary-safe patch from the recorded tree to tree as it is now, with no renames, within one Git timeout."""
+    """A binary-safe patch from the recorded tree to tree as it is now, with no renames, within one Git timeout.
+    Without --force here: the recorded tracked files stay in the index, ignored or not, so their edits and deletions
+    are in the patch, but new ignored output the model's tools leave (logs, builds) is not."""
     deadline = time.monotonic() + GIT_TIMEOUT
-    _git(git_dir, "add", "--all", "--force", ".", tree=tree, deadline=deadline)
+    _git(git_dir, "add", "--all", ".", tree=tree, deadline=deadline)
     after = _git(git_dir, "write-tree", tree=tree, deadline=deadline).decode().strip()
     return _git(git_dir, "diff-tree", "-p", "--binary", "--no-renames", "--full-index",
                 (git_dir / "BEFORE").read_text(), after, deadline=deadline)

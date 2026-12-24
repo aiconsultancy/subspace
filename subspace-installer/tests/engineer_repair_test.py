@@ -699,6 +699,44 @@ class RecordedTreeTests(unittest.TestCase):
             (tree / "two.txt").write_text("changed\n")
             self.assertIn(b"+changed", repair.tree_diff(root / "before.git", tree))
 
+    def ignored_tree(self, root):
+        """A recorded tree whose .gitignore covers two tracked files, as a fork may track a generated file."""
+        tree = root / "tree"
+        tree.mkdir()
+        (tree / ".gitignore").write_text("*.log\n")
+        for name in ("edited.log", "deleted.log", "rules.py"):
+            (tree / name).write_text(f"{name}\n")
+        repair.record_tree(tree, root / "before.git")
+        return tree
+
+    def test_the_patch_keeps_tracked_ignored_files_and_leaves_out_new_ignored_output(self):
+        # Opus's re-review of #726: staging with --force put the model tools' ignored output in the patch.
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            tree = self.ignored_tree(Path(folder))
+            (tree / "edited.log").write_text("edited by the repair\n")
+            (tree / "deleted.log").unlink()
+            (tree / "build-output.log").write_text("a tool's log\n")
+            (tree / "new_rule.py").write_text("RULE = 1\n")
+            patch = repair.tree_diff(Path(folder) / "before.git", tree)
+            changed = {line.split(" b/")[-1] for line in patch.decode().splitlines() if line.startswith("diff --git")}
+            self.assertEqual(changed, {"edited.log", "deleted.log", "new_rule.py"})
+
+    def test_new_ignored_output_alone_is_an_empty_patch_and_refused(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            tree = self.ignored_tree(root)
+            (tree / "build-output.log").write_text("a tool's log\n")
+            workspace, private = root / "workspace", root / "private"
+            workspace.mkdir()
+            private.mkdir()
+            (root / "before.git").rename(workspace / "before.git")
+            tree.rename(workspace / "checkout")
+            repair.seal_handoff(workspace, private, "claim-1")
+            self.assertEqual(json.loads((private / integration.HANDOFF).read_text()),
+                             {"claim": "claim-1", "refused": "empty"})
+
 
 def load_tests(loader, tests, pattern):
     """Only this file's tests: the fixtures' own classes run in their own files."""
