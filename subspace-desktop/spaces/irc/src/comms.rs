@@ -63,6 +63,7 @@ struct Channel {
 
 struct Projection {
     roster: Rc<Roster>,
+    nick: Option<String>,
     rows: Vec<Rc<Summary>>,
 }
 
@@ -137,23 +138,24 @@ impl Inbox {
         }
     }
 
-    // Rebuild only on transcript, read or roster changes. Filter individual
+    // Rebuild only on transcript, read, nick or roster changes. Filter individual
     // events before grouping so a routine reply cannot hide a human mention.
     pub(crate) fn projected(
         &self,
         key: &BufferKey,
         buffer: &Buffer,
-        roster: Option<Rc<Roster>>,
+        managed: Option<(Rc<Roster>, Option<&str>)>,
     ) -> Vec<Rc<Summary>> {
         let Some(channel) = self.channels.get(key) else {
             return Vec::new();
         };
-        let Some(roster) = roster else {
+        let Some((roster, nick)) = managed else {
             return channel.summaries.clone();
         };
         let mut cache = channel.managed.borrow_mut();
         if let Some(view) = cache.as_ref()
             && Rc::ptr_eq(&view.roster, &roster)
+            && view.nick.as_deref() == nick
         {
             return view.rows.clone();
         }
@@ -162,13 +164,14 @@ impl Inbox {
             buffer,
             &channel.unread,
             &mut channel.participated.clone(),
-            Some(&roster),
+            Some((&roster, nick)),
         )
         .into_values()
         .map(Rc::new)
         .collect();
         *cache = Some(Projection {
             roster,
+            nick: nick.map(str::to_owned),
             rows: rows.clone(),
         });
         rows
@@ -234,18 +237,36 @@ impl Channel {
     }
 }
 
-pub(crate) fn routine(roster: &Roster, line: &Line, direct: bool) -> bool {
-    (!direct
-        || line
-            .client_tags
-            .contains_key(subspace_client_irc::PROGRESS_TAG)
-        || line
-            .client_tags
-            .contains_key(subspace_client_irc::DECISION_QUESTION_TAG))
-        && line
-            .from
-            .as_deref()
-            .is_some_and(|nick| roster.verified(nick, line.account.as_deref()).is_some())
+#[derive(Clone, Copy)]
+pub(crate) struct Activity {
+    pub(crate) reply: bool,
+    mention: bool,
+}
+
+/// A fleet operator can own a broadcast. Its automatic replies belong in
+/// the transcript. Officers raise action through the request feed instead.
+pub(crate) fn directed(
+    roster: &Roster,
+    nick: Option<&str>,
+    line: &Line,
+    highlight: bool,
+    reply: bool,
+) -> Option<Activity> {
+    if line.own || !is_message(line.kind) {
+        return None;
+    }
+    if line
+        .from
+        .as_deref()
+        .is_some_and(|from| roster.verified(from, line.account.as_deref()).is_some())
+    {
+        return None;
+    }
+    // A keyword highlight alone does not address the reader.
+    let mention = nick.map_or(highlight, |nick| {
+        subspace_irc_core::nick::addresses(&line.text, nick)
+    });
+    (mention || reply).then_some(Activity { reply, mention })
 }
 
 fn summaries(
@@ -253,7 +274,7 @@ fn summaries(
     buffer: &Buffer,
     unread: &HashSet<i64>,
     participated: &mut HashMap<String, (DateTime<Utc>, i64)>,
-    managed: Option<&Roster>,
+    managed: Option<(&Roster, Option<&str>)>,
 ) -> HashMap<String, Summary> {
     let entries = buffer
         .entries
@@ -278,19 +299,26 @@ fn summaries(
         if buffer.folded.contains(&entry.seq) {
             return None;
         }
-        if let Some(roster) = managed {
+        if let Some((roster, nick)) = managed {
             let direct = entry
                 .line
                 .reply_to
                 .as_deref()
                 .and_then(|id| original.get(id))
                 .is_some_and(|parent| parent.line.own);
-            return ((entry.highlight || direct) && !routine(roster, &entry.line, direct))
-                .then_some((root, entry, direct));
+            let activity = directed(roster, nick, &entry.line, entry.highlight, direct)?;
+            return Some((root, entry, activity));
         }
         let reply = entry.line.reply_to.is_some()
             && participated.get(root).is_some_and(|first| *first < order);
-        (entry.highlight || reply).then_some((root, entry, reply))
+        (entry.highlight || reply).then_some((
+            root,
+            entry,
+            Activity {
+                reply,
+                mention: entry.highlight,
+            },
+        ))
     });
     collect_summaries(key, &original, recent, unread)
 }
@@ -298,28 +326,28 @@ fn summaries(
 fn collect_summaries<'a>(
     key: &BufferKey,
     original: &HashMap<&str, &'a Entry>,
-    activity: impl Iterator<Item = (&'a str, &'a Entry, bool)>,
+    activity: impl Iterator<Item = (&'a str, &'a Entry, Activity)>,
     unread: &HashSet<i64>,
 ) -> HashMap<String, Summary> {
     let mut rows = HashMap::new();
-    for (root, entry, reply) in activity {
+    for (root, entry, item) in activity {
         let original = original.get(root).copied().unwrap_or(entry);
         let row = rows
             .entry(root.to_owned())
             .or_insert_with(|| summary(key, root, original, entry));
-        apply_activity(row, entry, reply, unread.contains(&entry.seq));
+        apply_activity(row, entry, item, unread.contains(&entry.seq));
     }
     rows
 }
 
-fn apply_activity(row: &mut Summary, entry: &Entry, reply: bool, unread: bool) {
+fn apply_activity(row: &mut Summary, entry: &Entry, activity: Activity, unread: bool) {
     let excerpt = excerpt(entry);
     let line = &entry.line;
     record_activity(
         row,
         entry,
         (excerpt, line.from.clone().unwrap_or_default()),
-        reply,
+        activity,
         unread,
     );
 }
@@ -328,7 +356,7 @@ fn record_activity(
     row: &mut Summary,
     entry: &Entry,
     (preview, author): (String, String),
-    reply: bool,
+    activity: Activity,
     unread: bool,
 ) {
     if entry.line.time >= row.time {
@@ -337,10 +365,10 @@ fn record_activity(
         row.author = author;
         row.time = entry.line.time;
     }
-    row.mentions |= entry.highlight;
-    row.replies |= reply;
+    row.mentions |= activity.mention;
+    row.replies |= activity.reply;
     if unread {
-        row.unread.push((entry.seq, entry.highlight));
+        row.unread.push((entry.seq, activity.mention));
     }
 }
 

@@ -54,13 +54,12 @@ read** dismisses its alert across views. Escalation alerts again. Only the
 source service resolves a request. Desktop stores fingerprints of request
 and delivery receipts per reader in local preferences. They survive restart.
 
-For enabled ships, Starbase and Command, only human mentions and direct
-replies contribute message counts. A verified officer or crew update stays
-in Messages, even if it mentions the reader, crosses channels or predates
-the status. A direct reply targets the reader’s own message. A progress
-notice or a decision copy from a verified agent stays quiet. An unverified
-sender keeps ordinary mention handling. The Messages tab counts only
-messages that need attention. Transcript scroll markers still track history.
+For enabled ships, Starbase and Command, a verified officer or crew member
+raises attention through a request. Even a direct reply to a broadcast the
+reader sent stays in Messages. Other senders, including unverified nicks,
+can address the reader explicitly (`@nick`, leading `nick:` or `nick,`)
+or reply to the reader’s own message. A keyword alone adds no badge.
+Native delivery and message counts use the same rule.
 An offline or pending briefing cannot turn old progress into new alerts.
 
 Request notifications open Comms. Mention notifications open Messages.

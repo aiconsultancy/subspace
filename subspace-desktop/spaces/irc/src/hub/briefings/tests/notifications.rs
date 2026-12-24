@@ -118,60 +118,7 @@ fn shared_actions_follow_one_reader_across_every_count(cx: &mut gpui_kit::TestAp
     });
 }
 
-#[gpui_kit::test]
-fn mixed_thread_only_counts_the_human_mention_and_direct_reply(cx: &mut gpui_kit::TestAppContext) {
-    let (_board, hub, cx) = ship(cx);
-    let room = channel("#aurora-lark");
-    hub.update(cx, |h, cx| {
-        h.briefings.scope = Scope::read(h, cx);
-        let mut status = confirmed();
-        status.actions.clear();
-        h.briefings
-            .apply([("aurora".into(), Ok(vec![status]))].into());
-        cx.notify();
-    });
-    cx.run_until_parked();
-    // Simulate out-of-order server clocks. The reply predates its parent.
-    let mut own = message(&room, "subspace", "Any news?", 6);
-    own.own = true;
-    own.id = Some("own".into());
-    let mut direct = signed(message(&room, "aurora-lark", "Yes", 5));
-    direct.reply_to = own.id.clone();
-    direct.id = Some("direct".into());
-    let mut human = line(601);
-    human.from = Some("mira".into());
-    human.account = human.from.clone();
-    human.reply_to = direct.id.clone();
-    let mut routine = line(602);
-    routine.reply_to = human.id.clone();
-    routine.time = crate::fixtures::at(9);
-    inject(&hub, vec![Event::Line(own)], cx);
-    hub.read_with(cx, |h, cx| {
-        assert!(!h.silent_line(&direct, cx));
-        assert!(h.silent_line(&routine, cx));
-    });
-    inject(
-        &hub,
-        vec![
-            Event::Line(direct),
-            Event::Line(human),
-            Event::Line(routine),
-        ],
-        cx,
-    );
-    hub.update(cx, |h, cx| {
-        let rows = h.attention_rows(cx, true);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].author, "mira");
-        assert_eq!(h.channel_counts(&room, cx), Some((2, 1)));
-        assert_eq!(audit::attention_count(h, cx), 2);
-        assert_eq!(audit::comms_unread(h, cx), (2, true));
-        h.comms.read(Some(&rows[0].key));
-        assert_eq!(h.channel_counts(&room, cx), Some((0, 0)));
-        assert_eq!(audit::comms_unread(h, cx), (0, false));
-        assert!(h.state.buffer(&room).unwrap().unread >= 3);
-    });
-}
+mod directed;
 
 #[gpui_kit::test]
 fn desktop_restart_preserves_only_the_same_readers_receipts(cx: &mut gpui_kit::TestAppContext) {
@@ -219,6 +166,8 @@ fn native_delivery_excludes_routine_lines_and_replays(cx: &mut gpui_kit::TestApp
         own.from = Some("subspace".into());
         own.account = own.from.clone();
         let mut answer = line(702);
+        answer.from = Some("alex".into());
+        answer.account = answer.from.clone();
         answer.reply_to = own.id.clone();
         answer.highlight = false;
         answer.text = "Yes".into();

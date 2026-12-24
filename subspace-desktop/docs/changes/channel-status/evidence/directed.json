@@ -1,0 +1,10 @@
+{
+  "title": "Shared requests stay visible",
+  "description": "Both builds count two requests once in Channels and Comms. The reply filter preserves each channel’s badges.",
+  "layout": "side-by-side",
+  "crop": [0, 0, 595, 390],
+  "panels": [
+    { "image": "directed-before.png", "label": "Before" },
+    { "image": "directed-after.png", "label": "After" }
+  ]
+}
