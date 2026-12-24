@@ -40,6 +40,8 @@ class SharedKind(str, Enum):
 PROGRESS = (RolloutState.PLANNED, RolloutState.CANARY, RolloutState.CANARY_VERIFY, RolloutState.SHARED,
             RolloutState.COMPAT, RolloutState.ROLLING, RolloutState.DONE)
 FINAL = frozenset({RolloutState.DONE, RolloutState.SUPERSEDED, RolloutState.ABANDONED})
+# Why a fleet's submit was refused, as its status publishes it (SUB-DOC-11 §2): never stream A's own text.
+REFUSALS = frozenset({"waiting", "plan-mismatch", "release-held", "busy", "refused"})
 TARGET_FINAL = frozenset({TargetState.HEALTHY, TargetState.SKIPPED})
 FINAL_ROLLOUT = ", ".join(f"'{state.value}'" for state in RolloutState if state in FINAL)
 

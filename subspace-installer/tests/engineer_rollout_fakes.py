@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploys import DeployRefused  # noqa: E402
 from engineer_plans import PlanStore, digest  # noqa: E402
+from engineer_rollout_coordinator import SubmitRefused  # noqa: E402
 from engineer_rollout_exchange import Read  # noqa: E402
 
 SCOPE = "subspace+stargate"
@@ -25,8 +26,9 @@ class FakeDeploy:
     with its verification, the §3 result, made at that time.
 
     Shared admission follows A's derive_scope (engineer_deploys): every named component must be one this fleet owns
-    and one the plan selects; otherwise submit returns None, as the real port (engineer_rollout_deploy.DeployRecord)
-    does for DeployRefused, before authorised is asked and before anything is recorded. The plan
+    and one the plan selects; otherwise submit raises SubmitRefused, as the real port
+    (engineer_rollout_deploy.DeployRecord) does for DeployRefused, before authorised is asked and before anything is
+    recorded. refuse = (code, A's text), or a function of components giving one or None, refuses submits so. The plan
     is the journal's own (PlanStore on db) when db is given, else the explicit selected. A fleet deploy sets only its
     target's components; a shared deploy sets each of its components to the plan's selected commit. A fleet's other
     observations, such as a shared component it does not host, are only what the fixture gave it."""
@@ -39,7 +41,7 @@ class FakeDeploy:
         self.target, self.running = dict(target), dict(TARGET if running is None else running)
         self.clock, self.compatible, self.check_delay = clock, compatible, check_delay
         self.rows, self.calls, self.held, self.components = {}, [], {}, []
-        self.selected = selected
+        self.selected, self.refuse = selected, None
 
     def settled(self, row):
         outcome = self.outcomes.pop(0) if self.outcomes else "done"
@@ -59,8 +61,11 @@ class FakeDeploy:
     def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, authorised=None):
         try:
             deploys = self.admitted(db, plan, components)
-        except DeployRefused:
-            return None
+        except DeployRefused as refused:  # as the real port: a refusal, never a lost turn
+            raise SubmitRefused("refused", str(refused)) from refused
+        refusal = self.refuse(components) if callable(self.refuse) else self.refuse
+        if refusal is not None:
+            raise SubmitRefused(*refusal)
         if authorised is not None and not authorised():
             return None
         self.calls.append(("submit", retry))

@@ -10,7 +10,7 @@ listed field out of its type or bounds (an integer is at most LARGEST) raises Re
 never its value; a path names a map entry by its position ([key n]), never by its key. The coordinator (engineer_rollout_coordinator.py) reads only fields kept here.
 
     status         fleet, at, rollout, health {at, ok}, components {name: {running}},
-                   targets {target: {state, key, run}}, checkRun, checkNow (a verification)
+                   targets {target: {state, key, run, refused {code, since}}}, checkRun, checkNow (a verification)
     run            key, state, attempts, verification, decision (only whether there is one)
     verification   at, healthy, revisions {component: commit}, driftAt, checks [{name, ok}]
     rollout        key, scope, targetDigest, waves, shared [{component, kind, host}], state, wave, haltedIn,
@@ -28,7 +28,7 @@ import json
 import re
 
 from engineer_plans import NAME_LIMIT
-from engineer_rollout_model import RolloutState, SharedKind, TargetState
+from engineer_rollout_model import REFUSALS, RolloutState, SharedKind, TargetState
 from engineer_rollouts import SHARED_PREFIX
 from fleet_validate import COMMIT_SHA
 
@@ -139,7 +139,9 @@ RUN = record({"key": maybe(text), "state": maybe(text), "attempts": maybe(count)
               "decision": decided})
 STATUS = record({"fleet": text, "at": count, "rollout": text, "health": maybe(record({"at": count, "ok": maybe(flag)})),
                  "components": keyed(record({"running": maybe(commit)})),
-                 "targets": keyed(record({"state": TARGET_STATE, "key": maybe(text), "run": maybe(RUN)})),
+                 "targets": keyed(record({"state": TARGET_STATE, "key": maybe(text), "run": maybe(RUN),
+                                          "refused": record({"code": one_of(REFUSALS), "since": count},
+                                                            required=("code", "since"), strict=True)})),
                  "checkRun": maybe(identifier), "checkNow": maybe(VERIFICATION)})
 ROLLOUT = record({"key": text, "scope": text, "targetDigest": text, "waves": listed(listed(text)),
                   "shared": listed(record({"component": text, "kind": one_of({kind.value for kind in SharedKind}),

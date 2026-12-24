@@ -346,6 +346,22 @@ class DocumentTest(Exchange):
                                  "checks": [{"name": "api", "ok": False}]}}}},
             "checkRun": 3, "checkNow": {"at": 6, "healthy": True}})
 
+    def test_a_refused_submit_is_published_as_a_closed_code_and_its_start_alone(self):
+        a = self.exchange("fleet-a")
+        entry = {"state": "pending", "key": None, "run": None}
+        refused = {"fleet": "fleet-a", "at": 6, "rollout": "r" * 64,
+                   "targets": {"fleet-a": {**entry, "refused": {"code": "release-held", "since": 5}}}}
+        self.assertTrue(a.write_status("fleet-a", refused, None))
+        self.assertEqual(a.read_status("fleet-a").document["targets"]["fleet-a"]["refused"],
+                         {"code": "release-held", "since": 5})
+        for bad in ({"code": "held after repeated failures", "since": 5}, {"code": "busy"}, {"since": 5},
+                    {"code": "busy", "since": -1}, {"code": "busy", "since": 5, "detail": "A's own words"},
+                    "release-held"):
+            with self.subTest(refused=bad), self.assertRaises(Unavailable) as raised:
+                a.write_status("fleet-a", {**refused, "targets": {"fleet-a": {**entry, "refused": bad}}}, None)
+            self.assertNotIn("words", str(raised.exception))
+            self.assertNotIn("repeated", str(raised.exception))
+
     def test_failed_attempts_keep_drift_through_a_round_trip_and_are_bounded(self):
         a = self.exchange("fleet-a")
         document = {"key": "k", "state": "halted", "targets": {"fleet-a": "failed"},

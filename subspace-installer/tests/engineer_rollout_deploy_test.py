@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
-from engineer_rollout_coordinator import Rollouts, Settings  # noqa: E402
+from engineer_rollout_coordinator import Rollouts, Settings, SubmitRefused, refused_code  # noqa: E402
 import engineer_deploy_status as status  # noqa: E402
 from engineer_deploy_check import Outcome  # noqa: E402
 from engineer_deploy_recheck import Settled, Unsettled  # noqa: E402
@@ -65,8 +65,11 @@ class RealFleet:
         self.store = self.rollouts.store
 
     def snapshot(self, db):
+        """The fixture's survey, with A's own activeRun and releaseHolds from the real deploy record."""
+        real = status.snapshot(db, self.config, clock=self.case.clock)
         return {"fleet": self.name, "components": {name: {"running": commit} for name, commit in self.running.items()},
-                "health": {"at": self.case.time, "ok": True, "failing": []}}
+                "health": {"at": self.case.time, "ok": True, "failing": []},
+                "activeRun": real["activeRun"], "releaseHolds": real["releaseHolds"]}
 
     def check_now(self, db):
         number = len(self.checks) + 1
@@ -868,10 +871,11 @@ class ProofTest(Harness):
             run = (((exchange.read_status("fleet-a").document or {}).get("targets") or {}).get("fleet-a") or {})
             self.assertIsNone(run.get("run"), "the other plan's done receipt is never shown")
         second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
-        # A refuses the admission itself (engineer_deploys.PlanMismatch), before any write; the port says why.
-        reason = ticking["fleet-a"].store.journal.status(f"rollout {second.key} deploy")
-        self.assertIn(f"incompatible receipt binding: Deploy {deploys.deploy_key('fleet-a', 'fleet', DIGEST)[:12]} "
-                      f"is done for plan {a.plan.id}, not plan {second.plan}", reason)
+        # A refuses the admission itself (engineer_deploys.PlanMismatch), before any write; the member says why.
+        reason = ticking["fleet-a"].refusals(second)["fleet-a"]
+        self.assertEqual(reason["code"], "plan-mismatch")
+        self.assertIn(f"Deploy {deploys.deploy_key('fleet-a', 'fleet', DIGEST)[:12]} "
+                      f"is done for plan {a.plan.id}, not plan {second.plan}", reason["detail"])
         canary = ticking["fleet-a"].store.target(second.id, "fleet-a")
         self.assertEqual((canary.state, canary.deploy_key), (TargetState.PENDING, None), "never STARTED on it")
         self.assertEqual({name: self.all_rows(name) for name in fleet}, rows, "nothing is deployed again")
@@ -912,11 +916,13 @@ class WaitTest(Harness):
             deploys.transition(fleet.db, row, state, clock=self.clock)
         return row
 
-    def waiting(self, b):
-        """fleet-b's target waits: pending, with no deploy of its own and no turn published for it."""
+    def waiting(self, b, code="refused"):
+        """fleet-b's target waits: pending, with no deploy of its own, and published as waiting on a refused submit."""
         self.assertEqual((self.state(), b.target("fleet-b").state), (S.ROLLING.value, TargetState.PENDING))
         self.assertEqual(b.rows(), [])
-        self.assertNotIn("targets", self.exchange.read_status("fleet-b").document)
+        entry = self.exchange.read_status("fleet-b").document["targets"]["fleet-b"]
+        self.assertEqual((entry["state"], entry["key"], entry["run"], entry["refused"]["code"]),
+                         ("pending", None, None, code))
 
     def test_a_refused_submit_waits_while_another_deploy_applies_then_submits_once(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
@@ -925,7 +931,7 @@ class WaitTest(Harness):
         self.run_until(lambda: self.state() == S.ROLLING.value)
         for _ in range(3):
             self.round()
-        self.waiting(b)
+        self.waiting(b, "busy")
         with self.assertRaises(deploys.DeployRefused):
             deploys.submit(b.db, b.plan.id, DIGEST, config=b.config, clock=self.clock)
         for state in (D.MIGRATING, D.VERIFYING, D.RESUMING, D.DONE):
@@ -941,7 +947,7 @@ class WaitTest(Harness):
         self.run_until(lambda: self.state() == S.ROLLING.value)
         for _ in range(3):
             self.round()
-        self.waiting(b)
+        self.waiting(b, "waiting")
         self.assertEqual(deploys.get(b.db, id=operator, clock=self.clock)["control"].get("request"),
                          D.SUPERSEDED.value, "DeployWaiting: the supersede request was committed")
         deploys.transition(b.db, operator, D.SUPERSEDED, clock=self.clock)
@@ -969,7 +975,7 @@ class WaitTest(Harness):
         self.run_until(lambda: self.state() == S.ROLLING.value)
         for _ in range(4):
             self.round()
-        self.waiting(b)
+        self.waiting(b, "release-held")
         self.assertEqual(self.all_rows("fleet-b"), [])
         deploys.release(b.db, clock=self.clock)
         self.run_until(lambda: self.all_rows("fleet-b"))
@@ -977,6 +983,75 @@ class WaitTest(Harness):
         self.time += deploys.BACKOFF[-1]
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.all_rows("fleet-b")[0][2:], (1, "done"))
+
+
+class RefusalTest(Harness):
+    """A refused submit on the real deploy record: reported once with its code, still waiting, and never published
+    as A's text. An unsupported target (SUB-175 to-do 61) is admitted and fails instead, which halts and reports."""
+
+    def waiting_steps(self, fleet):
+        return [step for step in fleet.steps() if step.startswith("waiting: submit")]
+
+    def test_a_held_release_is_reported_once_as_held_then_finishes_once_released(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        for _ in range(deploys.HOLD_AFTER):
+            deploys.release_failure(b.db, DIGEST, clock=self.clock)
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        for _ in range(300 // 10 + 40):
+            self.round()
+        self.assertEqual(self.waiting_steps(a), ["waiting: submit release-held on fleet-b"], "one report")
+        self.assertEqual((self.state(), b.target("fleet-b").state, b.rows()),
+                         (S.ROLLING.value, TargetState.PENDING, []))
+        published = json.dumps([document for document, _ in self.exchange.files.values()])
+        self.assertNotIn("held after repeated failures", published, "A's text never leaves the fleet")
+        kept = b.rollouts.refusals(b.store.rollouts("ORDER BY id DESC LIMIT 1")[0])["fleet-b"]
+        self.assertIn("held after repeated failures", kept["detail"])
+        deploys.release(b.db, clock=self.clock)
+        self.time += deploys.BACKOFF[-1]
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.waiting_steps(a), ["waiting: submit release-held on fleet-b"], "and no more")
+        self.assertEqual(self.all_rows("fleet-b")[0][2:], (1, "done"))
+
+    def test_a_backing_off_release_is_admitted_deferred_and_never_described_as_held(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        deploys.release_failure(b.db, DIGEST, clock=self.clock)
+        self.run_until(lambda: self.all_rows("fleet-b"))
+        for _ in range(40):
+            self.round()
+            self.assertNotIn("refused", self.exchange.read_status("fleet-b").document["targets"]["fleet-b"])
+        self.assertEqual(self.waiting_steps(a), [])
+        # A plain refusal is described from A's snapshot: held only for this release at A's hold limit.
+        refusal = SubmitRefused("refused", "text")
+        document = {"targetDigest": DIGEST}
+        for holds, code in (([{"targetDigest": DIGEST, "failures": 1}], "refused"),
+                            ([{"targetDigest": "0" * 64, "failures": deploys.HOLD_AFTER}], "refused"),
+                            ([], "refused"),
+                            ([{"targetDigest": DIGEST, "failures": deploys.HOLD_AFTER}], "release-held")):
+            with self.subTest(holds=holds):
+                self.assertEqual(refused_code(refusal, document, {"releaseHolds": holds, "activeRun": None}), code)
+        self.assertEqual(refused_code(refusal, document, {"releaseHolds": [], "activeRun": {"key": "k"}}), "busy")
+        self.assertEqual(refused_code(SubmitRefused("waiting", "t"), document, {"activeRun": {"key": "k"}}), "waiting")
+
+    def test_an_unsupported_target_admitted_then_failed_halts_and_reports_the_rollout(self):
+        for start in (D.QUEUED, D.DEFERRED):
+            with self.subTest(start=start.value):
+                self.setUp()
+                fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+                a, b = fleet["fleet-a"], fleet["fleet-b"]
+                if start is D.DEFERRED:
+                    deploys.release_failure(b.db, DIGEST, clock=self.clock)
+                # As A will end it (to-do 61): admitted, then failed from where it started, nothing paused.
+                row, _, _ = deploys.submit(b.db, b.plan.id, DIGEST, config=b.config, clock=self.clock)
+                self.assertEqual(deploys.get(b.db, id=row, clock=self.clock)["state"], start.value)
+                deploys.transition(b.db, row, D.FAILED, clock=self.clock)
+                b.outcomes = []
+                self.run_until(lambda: self.state() == S.HALTED.value)
+                self.assertEqual(self.document()["haltedIn"], S.ROLLING.value)
+                self.assertIn("rolling halted on fleet-b", a.steps())
+                self.assertEqual(self.waiting_steps(a), [])
+                self.assertEqual([row[3] for row in self.all_rows("fleet-b")], ["failed"], "no other deploy")
 
 
 class AdmissionTest(Harness):
