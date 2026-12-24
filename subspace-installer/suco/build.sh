@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build outside the fleet, using local Git object stores. The fleet adapter comes from this checkout.
+# Build outside the fleet, using local Git object stores. Basic mode uses its original pinned adapter.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source_tree=${1:?Supply the path to the Suco checkout}
@@ -12,13 +12,13 @@ esac
 [[ $(bun --version) == 1.5.0 ]] || { echo "Use Bun 1.5.0" >&2; exit 1; }
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-PYTHONPATH="$here/../lib" python3 -B -c 'import sys; from suco import pins; print(pins(sys.argv[1])[2], end="")' "$mode" > "$stage/revisions"
-{ read -r suco; read -r collection; } < "$stage/revisions"
+PYTHONPATH="$here/../lib" python3 -B -c 'import sys; from suco import BUILDS; c = BUILDS[sys.argv[1]]; print(c.receipt + (c.adapter or ""))' "$mode" > "$stage/revisions"
+{ read -r suco; read -r collection; read -r legacy; } < "$stage/revisions"
 git -C "$source_tree" archive "$suco" | tar -xf - -C "$stage"
 git -C "$here/../.." archive "$collection" abilities | tar -xf - -C "$stage"
-if [[ $mode == basic ]]; then
+head -n 2 "$stage/revisions" > "$stage/receipt"
+if [[ -n $legacy ]]; then
   # The original five-tool adapter remains reproducible for existing installations.
-  legacy=d986570fb2f1ca1e1a5df93e11bdec15b5b449ff
   git -C "$here" show "$legacy:subspace-installer/suco/client.ts" > "$stage/abilities/_subspace/client.ts"
   git -C "$here" show "$legacy:subspace-installer/suco/server.ts" > "$stage/server.ts"
 else
@@ -36,12 +36,13 @@ import hashlib
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
-from suco import pins
-DIRECTORY, DIGEST, _ = pins(sys.argv[3])
+from suco import BUILDS
+selected = BUILDS[sys.argv[3]]
 digest = hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
-if digest != DIGEST:
+if digest != selected.digest:
     sys.exit(f"Review the changed Suco build and pins before staging. Built SHA-256 {digest}")
-print(f"Stage both files in {DIRECTORY}")
+print(f"Stage both files in {selected.directory}")
 PYTHON
 mkdir -p "$out"
-cp "$stage/fleet.mjs" "$stage/revisions" "$out/"
+cp "$stage/fleet.mjs" "$out/"
+cp "$stage/receipt" "$out/revisions"

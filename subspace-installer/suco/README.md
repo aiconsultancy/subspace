@@ -39,8 +39,8 @@ TMPDIR=/tmp bun suco/pilot.mjs "$out/fleet.mjs" /path/to/stargate
 ```
 
 For the seven tools, append `briefings` to both commands and use a separate
-output directory. The pilot supplies a synthetic fleet directory and channel
-statuses after verifying the signature.
+output directory. The pilot signs requests and uses an officer account in the
+SQLite fixture to check fleet access and assigned work.
 
 It uses a temporary SQLite API, Stargate's test enrolment and real signing
 proxy. It simulates the captain's Linux username and verifies each GET

@@ -3003,7 +3003,7 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     if enrolled(cfg):
         commands.append(SUBSPACE_REQUEST_GRANT)
         if suco.enabled(cfg, person):
-            commands.extend(suco.grants(cfg["sucoReads"]))
+            commands.extend(suco.grants(suco.catalogue(cfg["sucoReads"])))
     if crew_mapping.enabled(cfg, person):
         commands.extend({"action": "shell", "resource": command, "effect": "allow"}
                         for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
@@ -3377,7 +3377,7 @@ def render_engine(cfg, source, person, home, workspace, engine_port, seed, docum
         # its enrolled key. The engine holds no credential and names no agent.
         engine["mcp"] = {"servers": {SUBSPACE_MCP: {"type": "local", "command": subspace_bridge(cfg, source, agent_id)}}}
         if suco.enabled(cfg, person):
-            engine["mcp"]["servers"][suco.MCP] = suco.server(source, SUBSPACE_REQUEST, cfg["sucoReads"])
+            engine["mcp"]["servers"][suco.MCP] = suco.server(source, SUBSPACE_REQUEST, suco.catalogue(cfg["sucoReads"]))
     elif mcp_url := subspace_mcp_url(cfg):
         # The Subspace API's agent listener: the officer, and the crew sessions on this server, act as the
         # officer's own agent record, named by its IRC account. The listener needs no token.
@@ -5698,7 +5698,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     reads no repository's URL (reconcile_workspaces offline) and, unless restore_report is False, as for
     commission's render after the install's own, names each officer that cannot start for it."""
     if cfg.get("sucoReads"):
-        suco.verify(cfg["sucoReads"])
+        suco.verify(suco.catalogue(cfg["sucoReads"]))
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

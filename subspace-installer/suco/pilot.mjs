@@ -28,6 +28,26 @@ try {
   const decision = await post("decisions", {
     projectId, title: "Map type", decision: "Use paper", decidedOn: "2026-01-02", status: "proposed",
   });
+  let reader = accessToken;
+  let officer;
+  let assigned;
+  if (briefings) {
+    await post("fleets", { name: "Survey", slug: "survey", ircHost: "irc.example.com", ircPort: 6697, ircTls: true });
+    const email = "captain@example.test";
+    officer = await post("agents", {
+      name: "Survey-admiral", rank: "rearAdmiral", fleet: "survey", defaultModel: "example",
+      serviceTokenClientId: email,
+    });
+    assigned = await post("issues", {
+      projectId, title: "Survey", summary: "Check depth.", assigneeId: officer.userId,
+      relations: { blockedBy: [issue.identifier] },
+    });
+    const login = await api.call("/api/v1/auth/dev/token", undefined, "POST", { email, organisation: "test" });
+    reader = (await login.json()).accessToken;
+    const me = await (await api.call("/api/v1/me", reader)).json();
+    assert.equal(me.kind, "agent");
+    assert.equal(me.userId, officer.userId);
+  }
   let certificate;
   const signed = [];
   stub.handler = async (request) => {
@@ -40,12 +60,8 @@ try {
     assert.equal(request.method, "GET");
     await f.verifyAgentToken(f.bearer(request), certificate, stub.url);
     signed.push(request.path);
-    if (request.path === "/api/v1/fleets/survey")
-      return Response.json({ id: "fleet", name: "Survey", slug: "survey", agents: [] });
-    if (request.path === "/api/v1/fleets/fleet/channel-statuses")
-      return Response.json({ items: [] });
     // Only the stub holds the SQLite fixture credential.
-    return api.call(request.path, accessToken);
+    return api.call(request.path, reader);
   };
   gateway = await startSubspaceAgents({
     config: f.section(stub.url, [f.captain("captain", { socketPath })]),
@@ -74,7 +90,7 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
     cwd: home, env: { HOME: home, SUBSPACE_REQUEST: command, PATH: "/usr/bin:/bin", SUBSPACE_TOKEN: "invalid" },
   }));
   const cases = {
-    "find-subspace-issues": [{ project: "NAV" }, (r) => r.issues[0].identifier === issue.identifier],
+    "find-subspace-issues": [{ project: "NAV" }, (r) => r.issues.some((item) => item.identifier === issue.identifier)],
     "read-subspace-issue": [{ issue: issue.identifier }, (r) => r.issue.title === "Map"],
     "find-subspace-projects": [{ query: "Navigation" }, (r) => r.projects[0].key === "NAV"],
     "find-subspace-decisions": [{ project: "NAV" }, (r) => r.decisions[0].identifier === decision.identifier],
@@ -82,7 +98,8 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
   };
   if (briefings) {
     cases["prepare-issue-work"] = [{ issue: issue.identifier }, (r) => r.issue.title === "Map" && !r.gaps.length];
-    cases["prepare-fleet-briefing"] = [{ fleet: "survey" }, (r) => r.fleet.id === "fleet" && !r.gaps.length];
+    cases["prepare-fleet-briefing"] = [{ fleet: "survey" }, (r) =>
+      r.fleet.slug === "survey" && r.blockers.some((item) => item.identifier === assigned.identifier) && !r.gaps.length];
   }
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), Object.keys(cases).sort());
@@ -97,7 +114,13 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
     .then((r) => r.isError, (error) => error.code === -32602 || error.code === -32601);
   assert(refused);
   if (briefings) {
-    assert(signed.includes("/api/v1/fleets/fleet/channel-statuses"));
+    assert.equal(signed.length, 16);
+    assert(signed.some((path) => path.endsWith("/channel-statuses")));
+    const searches = signed.map((path) => new URL(path, stub.url).searchParams)
+      .filter((params) => params.get("assignee") === officer.userId);
+    assert.equal(searches.length, 2);
+    for (const state of ["completed", "started"])
+      assert(searches.some((params) => params.getAll("stateType").includes(state)));
     assert(signed.some((path) => path.endsWith("/review-requirements")));
   } else assert.equal(signed.length, 6);
   await gateway.close();

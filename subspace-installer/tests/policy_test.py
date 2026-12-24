@@ -1736,6 +1736,9 @@ class FleetPolicyTests(unittest.TestCase):
                 validate(config, officer_secrets())
             with self.assertRaisesRegex(Invalid, "missing bundle"):
                 runtime.render_fleet({"sucoReads": True}, {}, None, False, install=True)
+        with patch.object(suco, "verify") as verify:
+            suco.validate({"sucoReads": "briefings"}, config["api"], check_files=True)
+            verify.assert_called_once_with(suco.BRIEFINGS)
         denied = {"action": "suco_read-subspace-issue", "resource": "*", "effect": "deny"}
         config["harness"]["captain"] = {"extraPermissions": [denied]}
         home = Path("/var/lib/subspace-fleet/agents/ouzel")
@@ -1743,12 +1746,13 @@ class FleetPolicyTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         settings = Path(directory.name)
         # Initial setup, enable, reapply, then disable.
-        with self.assertRaisesRegex(Invalid, "Expected true or false"):
+        with self.assertRaisesRegex(Invalid, "Expected true, false"):
             validate({**config, "sucoReads": "all"}, officer_secrets(), check_files=False)
         for mode in (False, True, "briefings", "briefings", True, False):
             enabled = bool(mode)
-            directory_path = suco.pins(mode)[0]
-            names = suco.BRIEFINGS if mode == "briefings" else suco.READS
+            expected = suco.BRIEFINGS if mode == "briefings" else suco.BASIC
+            directory_path = expected.directory
+            names = expected.reads
             cfg = validate({**config, "sucoReads": mode}, officer_secrets(), check_files=False)
             source = stargate_features(cfg)
             _, captain = cfg["members"]
@@ -1786,34 +1790,37 @@ class FleetPolicyTests(unittest.TestCase):
             Path(root).chmod(0o755)
             bundle = directory / "fleet.mjs"
             receipt = directory / "revisions"
-            with patch.object(suco, "DIRECTORY", directory), \
-                    patch.object(suco, "DIGEST", hashlib.sha256(b"bundle").hexdigest()):
+            from dataclasses import replace
+            selected = replace(suco.BASIC, digest=hashlib.sha256(b"bundle").hexdigest())
+            with patch.object(suco.Catalogue, "directory", directory):
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
                 bundle.write_bytes(b"bundle")
-                receipt.write_text(suco.RECEIPT)
+                receipt.write_text(selected.receipt)
                 for path in (receipt, bundle):
                     path.chmod(0o644)
-                suco.verify(owner=os.getuid())
+                suco.verify(selected, owner=os.getuid())
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid() + 1)
+                    suco.verify(selected, owner=os.getuid() + 1)
+                with self.assertRaises(Invalid):
+                    suco.verify(suco.BRIEFINGS, owner=os.getuid())
                 bundle.chmod(0o666)
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
                 bundle.chmod(0o644)
                 receipt.unlink()
                 receipt.symlink_to(bundle)
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
                 receipt.unlink()
                 receipt.write_text("obsolete")
                 receipt.chmod(0o644)
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
-                receipt.write_text(suco.RECEIPT)
+                    suco.verify(selected, owner=os.getuid())
+                receipt.write_text(selected.receipt)
                 bundle.write_bytes(b"changed")
                 with self.assertRaises(Invalid):
-                    suco.verify(owner=os.getuid())
+                    suco.verify(selected, owner=os.getuid())
 
     def test_a_hosted_api_gives_every_officer_its_rest_command_and_the_operator_the_last_word(self):
         def hosted(harness=None):
