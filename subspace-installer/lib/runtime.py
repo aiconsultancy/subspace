@@ -4687,7 +4687,9 @@ def check_repository_reservations(repositories):
     return previous
 
 
-def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True, provision=None):
+def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True, provision=None, offline=None):
+    """With offline, a list, a restore's: nothing reads a repository's URL and nothing new is reserved
+    (workspaces.prepare_workspaces), and each part left missing is appended to it."""
     if not cfg["repositories"]:
         return None
     cache = STATE / "repositories"
@@ -4697,11 +4699,64 @@ def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True, provis
     references = STATE / "references" / rear
     directory(references, 0o2750, REPOS, f"ss-{rear}")
     previous = check_repository_reservations(cfg["repositories"])
+    if offline is not None:
+        # A restore clones a repository only from its mirror on disk, which an earlier run reserved, and so
+        # reserves nothing: a later run still checks a new repository's readability before it clones.
+        prepare_workspaces({name: repo for name, repo in cfg["repositories"].items() if name in previous},
+                           cfg["members"], homes, cache, REPOS, references, APP / "lib/github_app.py",
+                           refresh_only=refresh_only, offline=offline)
+        offline.extend((name, "repository", None) for name in cfg["repositories"] if name not in previous)
+        return references
     # Reserve the ID/visibility before any clones are written, including partial runs.
     write(ETC / "repository-sources.json", json_text({**previous, **cfg["repositories"]}), pending=pending)
     prepare_workspaces(cfg["repositories"], cfg["members"], homes, cache, REPOS, references,
                        APP / "lib/github_app.py", refresh_only=refresh_only)
     return references
+
+
+# What a restore reports for each part reconcile_workspaces left, with a fixed reason: never a URL, a path from the
+# checkout or Git's output, which the checkout's owner controls.
+RESTORE_MISSING = {
+    "repository": "skipped {repo}: never installed here; a restore clones nothing",
+    "mirror": "skipped {repo}: its shared mirror is not on disk",
+    "reference": "skipped {repo}: the rear admiral's reference checkout is not on disk",
+    "checkout": "skipped {repo}: {who}'s checkout is not on disk",
+    "crew": "skipped {repo}: crew member {who} has no worktree, and a new one needs a refresh",
+    "reference problem": "left {repo}: the rear admiral's reference checkout has a problem and is left as it is",
+    "checkout problem": "left {repo}: {who}'s checkout has a problem and is left as it is",
+    "crew problem": "left {repo}: crew member {who}'s worktree has a problem and is left as it is",
+    "crew blocked": "skipped {repo}: crew member {who}'s worktree, as its officer's checkout has a problem",
+}
+
+
+def restore_workspaces(cfg, homes, provision, roots, rear_directory, *, report):
+    """render_fleet's workspaces in a restore: offline, and reported unless report is False."""
+    missing = []
+    reconcile_workspaces(cfg, homes, provision=provision, offline=missing)
+    if report:
+        report_restore(cfg, roots, rear_directory, homes, missing)
+
+
+def report_restore(cfg, roots, rear_directory, homes, missing):
+    """A restore's report of what reconcile_workspaces left as it was on disk, and of each officer that cannot start
+    without it: one whose working directory is missing, or a crew member without its worktree."""
+    print("subspace-fleet: this restore refreshed no repository: what is on disk stays, and the maintenance timer "
+          "refreshes the repositories later.")
+    for repo, part, who in missing:
+        print(f"subspace-fleet: restore {RESTORE_MISSING[part].format(repo=repo, who=who)}.")
+    rear = cfg["members"][0]
+    directories = {rear["id"]: rear_directory, **{agent_id: root["path"] for agent_id, root in roots.items()}}
+    for person in cfg["members"]:
+        directory = directories[person["id"]]
+        if not directory.is_dir():
+            print(f"subspace-fleet: restore: {person['id']} cannot start: its working directory {directory} is not "
+                  "on disk.")
+        for worker in person.get("crew", ()):
+            absent = [repo for repo in cfg["repositories"]
+                      if not crew_worktree(homes[person["id"]], worker, repo).is_dir()]
+            if absent:
+                print(f"subspace-fleet: restore: {person['id']}'s crew member {worker['id']} cannot start in "
+                      f"{', '.join(absent)}: no worktree on disk.")
 
 
 def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
@@ -5575,7 +5630,8 @@ def resolve_hosts(cfg, *, accounts, strict=True, services=None, admit=None):
     return hosts, operators
 
 
-def render(cfg, extra, source=None, prune=False, *, install=True, stage=None, bundles=None, sites=None):
+def render(cfg, extra, source=None, prune=False, *, install=True, stage=None, bundles=None, sites=None,
+           restore=False, restore_report=True):
     before_engineer_render(cfg, install)
     if source is None:
         source = stargate_features(source_checkout(APP, "stargate", cfg["stargate"]["ref"]))
@@ -5586,7 +5642,8 @@ def render(cfg, extra, source=None, prune=False, *, install=True, stage=None, bu
         admit = None if stage is None else (
             lambda hosts: engineer_admission.check_retained(engineer_grant.PATH, hosts, accounts=accounts))
         resolve_hosts(cfg, accounts=accounts, admit=admit)
-    render_fleet(cfg, extra, source, prune, install=install, request_stage=stage, bundles=bundles, sites=sites)
+    render_fleet(cfg, extra, source, prune, install=install, request_stage=stage, bundles=bundles, sites=sites,
+                 restore=restore, restore_report=restore_report)
     after_engineer_render(cfg, install)
 
 
@@ -5602,8 +5659,11 @@ def service_irc_passwords(cfg, extra):
     return passwords
 
 
-def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None, bundles=None, sites=None):
-    """Install the firewall with resolved people, or render for maintenance without resolving them."""
+def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None, bundles=None, sites=None,
+                 restore=False, restore_report=True):
+    """Install the firewall with resolved people, or render for maintenance without resolving them. A restore
+    reads no repository's URL (reconcile_workspaces offline) and, unless restore_report is False, as for
+    commission's render after the install's own, names each officer that cannot start for it."""
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5731,7 +5791,10 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg, owners)
     configure_github_officer_tools(cfg, source, homes)
-    reconcile_workspaces(cfg, homes, provision=provision)
+    if restore:
+        restore_workspaces(cfg, homes, provision, roots, rear_directory, report=restore_report)
+    else:
+        reconcile_workspaces(cfg, homes, provision=provision)
     databases, engines = [], []
     registrations, environments = {}, {}
     controls = {person["id"]: fleet_control(cfg, person, pins.get(person["id"]), rear_session, gateway_home, pins)
@@ -5965,11 +6028,15 @@ def publish_list(path, names):
         write(path, fleet_sections.encode_unit_list(names), durable=True)
 
 
-def commission(prune, existing=False, *, restart_marker=None, stage=None, prepared_stage=None):
+def commission(prune, existing=False, *, restart_marker=None, stage=None, prepared_stage=None, restore=False):
     """Pin every crew-hosting captain's root session on its running engine; re-render once if any is new.
 
     With existing, only reconcile already pinned roots on engines that answer now, so a changed policy
     reaches the session before the gateway restarts with it. That pass is best effort and renders nothing.
+
+    With restore (install.sh upgrade --restore), the re-render reads no repository's URL and does not repeat the
+    install's report, and a captain whose session fails is a warning, not a failure: the gateway serves the others,
+    and the checks after the restore decide its outcome. Any other failure still stops it.
     """
     inputs = ETC if stage is None else stage
     if prepared_stage is not None:
@@ -6013,7 +6080,7 @@ def commission(prune, existing=False, *, restart_marker=None, stage=None, prepar
         except (Invalid, sessions.SessionError) as error:
             if not existing:
                 # Keep going: one captain's failure must not hold back the others' pins.
-                failed.append(f"{'Rear admiral' if rear else 'Captain'} {person['id']}: {error}")
+                failed.append((f"{'Rear admiral' if rear else 'Captain'} {person['id']}", error))
             continue
         if new:
             pinned.append(person["id"])
@@ -6023,12 +6090,19 @@ def commission(prune, existing=False, *, restart_marker=None, stage=None, prepar
         else:
             extra = read_protected_cache(inputs / "extra-secrets.json", missing_ok=False)
             bundles = effective_irc_bundles(cfg, {}, generate_missing=True)
-        render(cfg, extra, stargate, prune, install=False, bundles=bundles)
+        render(cfg, extra, stargate, prune, install=False, bundles=bundles,
+               **({"restore": True, "restore_report": False} if restore else {}))
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
-    require(not failed, " ".join(failed) + " The gateway keeps serving the rest of the fleet without "
-            "unpinned captains. Fix the cause and run the installer again.")
+    if restore:
+        # One fixed line each: the error may quote what the officer's engine or checkout said.
+        for who, _ in failed:
+            print(f"subspace-fleet: warning: the restore could not pin {who}'s root session; the gateway serves the "
+                  "rest of the fleet.", file=sys.stderr)
+        return
+    require(not failed, " ".join(f"{who}: {error}" for who, error in failed) + " The gateway keeps serving the rest "
+            "of the fleet without unpinned captains. Fix the cause and run the installer again.")
 
 
 def engine(path, attach=False):
@@ -6272,7 +6346,11 @@ def collect_install_inputs(cfg, options, saved, host, *, preparing):
         check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
     # The real run would stop before it clones anything, so the dry run stops too, saying how to go on. An offline
     # plan cannot reach them: it says which it left unverified, which is not the same as unreadable.
-    if not offline:
+    if getattr(options, "restore", False):
+        # A restore reads no repository's URL and clones none it has not got (reconcile_workspaces).
+        if repositories := unverified_repositories(cfg):
+            print(f"A restore leaves {', '.join(repositories)} unchecked: it clones no repository it has not got.")
+    elif not offline:
         unreadable = unreadable_repositories(cfg)
         require(not unreadable, unreadable_message(unreadable))
     elif repositories := unverified_repositories(cfg):
@@ -7114,6 +7192,8 @@ def install_plan(options):
 
 def install_prepare(options):
     require(not (options.read_only and options.reapply), "--reapply is only for a real upgrade.")
+    require(not options.restore or options.reapply and not options.read_only,
+            "--restore is only for a real upgrade, which keeps the Engineer requesters as a reapply does.")
     boundary = (nullcontext() if options.read_only else
                 engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError))
     with boundary:
@@ -7165,7 +7245,7 @@ def render_install(options):
             print(root["notice"])
     # The stage's own IRC bundles and site files: the installed copies are for later runs.
     render(cfg, prepared.extra(), stargate_features(prepared.generation), options.prune == "true",
-           bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS, stage=stage)
+           bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS, stage=stage, restore=options.restore)
 
 
 def print_effective_config(options):
@@ -7215,6 +7295,8 @@ def installer_actions():
     effective.add_argument("--installed", type=Path, help="the installed configuration an upgrade starts from")
     render = action("render", render_install)
     render.add_argument("--prepared-stage", type=Path, required=True)
+    # install.sh upgrade --restore: no repository refresh (render_fleet).
+    render.add_argument("--restore", action="store_true")
     render.add_argument("prune", choices=("true", "false"))
     checked = action("check-prepared", lambda options: check_prepared(PreparedInstall.parse(options.directory)))
     checked.add_argument("directory", type=Path)
@@ -7247,6 +7329,8 @@ def installer_actions():
     add_input_arguments(prepare)
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--reapply", action="store_true")
+    # install.sh upgrade --restore, which also passes --reapply: no repository's URL is read (collect_install_inputs).
+    prepare.add_argument("--restore", action="store_true")
     prepare.add_argument("--read-only", action="store_true")
     prepare.add_argument("--irc-checkout", type=Path)
     # Guided setup's capture of the installed inputs before it read them (prepare_baseline).
@@ -7386,9 +7470,13 @@ def main(args):
 
 def run_command(verb, tail):
     stage = prepared_stage = None
+    restore = False
     if verb == "commission":
         if tail[:1] == ["--prepared-stage"]:
             prepared_stage, tail = stage_arg(tail, "--prepared-stage")
+            # install.sh upgrade --restore's (commission's docstring): only with the prepared stage.
+            if tail[:1] == ["--restore"]:
+                restore, tail = True, tail[1:]
         else:
             stage, tail = stage_arg(tail)
     actions = installer_actions()
@@ -7408,7 +7496,7 @@ def run_command(verb, tail):
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,
                    restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None,
-                   stage=stage, prepared_stage=prepared_stage)
+                   stage=stage, prepared_stage=prepared_stage, **({"restore": True} if restore else {}))
     elif verb == "engine":
         engine(tail[0], attach="attach" in tail[1:])
     elif verb == "launch-record":
