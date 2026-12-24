@@ -224,7 +224,7 @@ class Outcome(NamedTuple):
     exit_code: int | None
     duration: float
     result: str | None = None  # the unit's own Result, when systemd still had it
-    client: str | None = None  # for launchFailed only: what the launching client (sudo, systemd-run) said (client_text)
+    client: str | None = None  # for launchFailed only: what the launching client (sudo, systemd-run) said (_Client.text)
 
 
 # Every unit's main process is a shell that runs the command, never exec'd, and exits with its status: a command killed
@@ -290,7 +290,7 @@ class _Reached:
             self.capture(chunk)
 
     def finish(self):
-        """Pass on what came before the stream ended too short to hold the line: the client's own diagnostics."""
+        """Pass on what came before the stream ended too short to hold the line: unit output without a start line."""
         if self.seen is None:
             self.seen = False
             if self.head and self.capture is not None:
@@ -497,7 +497,8 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
             _collect(unit, run)
             reached.finish()
     outcome = _outcome(verdict, code, reached.seen, time.monotonic() - start)
-    # Only a run that never started says why through its client; a run that did is its unit's, whatever was warned.
+    # Only a launchFailed run (one that never started, or whose verdict could not be confirmed) carries what its client
+    # said; a run that started and ended is its unit's, whatever was warned.
     return outcome._replace(client=client.text()) if outcome.status == "launchFailed" else outcome
 
 

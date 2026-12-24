@@ -363,7 +363,9 @@ class Production:
                                         check_workspace=check_workspace,
                                         spawn=supervisor, run=privileged)
         summary = [{"name": record.name, "status": record.outcome, "exitCode": record.exit_code,
-                    **({"reason": record.reason} if record.reason else {})} for record in receipts]
+                    **({"reason": record.reason} if record.reason else {}),
+                    # Why a check could not launch (sudo's or systemd-run's words), for this step's result only.
+                    **({"client": record.client} if getattr(record, "client", None) else {})} for record in receipts]
         passed = receipts and all(item.outcome == "exited" and item.exit_code == 0 for item in receipts)
         return Outcome(StepState.DONE if passed else StepState.FAILED, {"receipts": summary})
 
