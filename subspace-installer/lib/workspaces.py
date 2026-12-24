@@ -1,5 +1,6 @@
 """Prepare and refresh fleet Git workspaces with per-user access."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shlex
@@ -7,11 +8,35 @@ import subprocess
 import tempfile
 
 
+# A restore's time limit on each command an officer's checkout runs (restore_workspace): a hook that waits or a Git
+# that never answers ends as a problem of that piece. timeout(1), never with --foreground, stops the command's whole
+# process group, its hooks included, and kills it if it outlives the signal. While it is set, those commands' stderr,
+# which an officer's checkout controls, is discarded too. None outside a restore, which runs as it always has.
+RESTORE_STEP_SECONDS = 300
+_step_limit = None
+
+
+@contextmanager
+def step_limit(seconds):
+    global _step_limit
+    previous, _step_limit = _step_limit, seconds
+    try:
+        yield
+    finally:
+        _step_limit = previous
+
+
+def limited(args):
+    args = [str(arg) for arg in args]
+    return ["/usr/bin/timeout", "--kill-after=10s", f"{_step_limit}s", *args] if _step_limit else args
+
+
 def as_user(user, *args, output=False, env=None, shared=False):
     result = subprocess.run(
-        ["/usr/sbin/runuser", "-u", user, "--", *map(str, args)], umask=0o022 if shared else 0o077,
+        ["/usr/sbin/runuser", "-u", user, "--", *limited(args)], umask=0o022 if shared else 0o077,
         env={"PATH": "/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "0", **(env or {})},
         check=True, text=True, stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+        **({"stderr": subprocess.DEVNULL} if _step_limit else {}),
     )
     return result.stdout.strip() if output else None
 
@@ -20,10 +45,18 @@ def git(user, *args, output=False, env=None, shared=False):
     return as_user(user, "/usr/bin/git", *args, output=output, env=env, shared=shared)
 
 
-def clone(user, source, dest, *options, env=None):
+class Absent(Exception):
+    """A restore's clone that only a repository's URL could make (clone's local_only)."""
+
+
+def clone(user, source, dest, *options, env=None, local_only=False):
+    """Clone source into dest unless something is there. With local_only, a restore's: source must be a mirror
+    directory on disk, never a URL, or Absent is raised, whatever was checked before."""
     # Do not dereference a destination chosen by an existing checkout's owner.
     if dest.exists() or dest.is_symlink():
         return
+    if local_only and not (Path(source).is_absolute() and Path(source).is_dir()):
+        raise Absent()
     as_user(user, "/usr/bin/python3", Path(__file__), "clone", source, dest, *options, env=env)
 
 
@@ -94,9 +127,14 @@ def refresh_reference(user, dest, source, mirror, helper, member):
     current = git(user, "-C", dest, "rev-parse", "HEAD", output=True)
     if current != latest:
         git(user, "-C", dest, "reset", "--quiet", "--hard", latest, shared=True)
+    trust_reference(member, dest)
+
+
+def trust_reference(member, dest):
     # Git's trust setting is scoped to this checkout in the reader's home.
     safe = subprocess.run(
-        ["runuser", "-u", member, "--", "/usr/bin/git", "config", "--global", "--get-all", "safe.directory"],
+        ["runuser", "-u", member, "--", *limited(["/usr/bin/git", "config", "--global", "--get-all",
+                                                    "safe.directory"])],
         capture_output=True, text=True, check=False,
     )
     if str(dest) not in safe.stdout.splitlines():
@@ -108,13 +146,26 @@ def crew_worktree(home, worker, repo_id):
     return home / "worktrees" / worker["id"] / repo_id
 
 
+class Unreachable(Exception):
+    """A restore's step that would read a repository's URL."""
+
+
 def prepare_member(person, home, repo_id, source, mirror, cache_user, helper):
+    user, start_point = member_checkout(person, home, repo_id, source, mirror, cache_user, helper)
+    for worker in person.get("crew", ()):
+        prepare_crew(user, home / "workspace" / repo_id, crew_worktree(home, worker, repo_id), worker["branch"],
+                     start_point)
+
+
+def member_checkout(person, home, repo_id, source, mirror, cache_user, helper, *, offline=False):
+    """Prepare an officer's checkout and return (its user, the start point of a new crew branch). Offline, a
+    restore's: a start point that needs a fetch raises Unreachable instead."""
     user = f"ss-{person['id']}"
     dest = home / "workspace" / repo_id
     start = mirror or source
     options = ("--shared",) if mirror else ()
     auth = private_credentials(helper, source) if mirror is None else None
-    clone(user, start, dest, *options, env=auth)
+    clone(user, start, dest, *options, env=auth, **({"local_only": True} if offline else {}))
     if git(user, "-C", dest, "remote", "get-url", "origin", output=True) == str(start):
         git(user, "-C", dest, "remote", "set-url", "origin", source)
     check_origin(user, dest, source)
@@ -128,13 +179,14 @@ def prepare_member(person, home, repo_id, source, mirror, cache_user, helper):
         if not remote_head:
             if mirror:
                 remote_head.append(git(cache_user, "-C", mirror, "rev-parse", "HEAD", output=True))
+            elif offline:
+                raise Unreachable()
             else:
                 git(user, "-C", dest, "fetch", "--quiet", "origin", "HEAD", env=auth)
                 remote_head.append(git(user, "-C", dest, "rev-parse", "FETCH_HEAD", output=True))
         return remote_head[0]
 
-    for worker in person.get("crew", ()):
-        prepare_crew(user, dest, crew_worktree(home, worker, repo_id), worker["branch"], start_point)
+    return user, start_point
 
 
 def registered_worktrees(user, checkout):
@@ -186,17 +238,92 @@ def manage_hook(git_dir, source, enabled):
         target.unlink()
 
 
-def prepare_workspaces(repos, people, homes, cache, cache_user, references, helper, refresh_only=False):
+def present(path):
+    return path.exists() or path.is_symlink()
+
+
+def prepare_workspaces(repos, people, homes, cache, cache_user, references, helper, refresh_only=False,
+                       offline=None):
+    """Refresh each repository's mirror and reference and prepare its checkouts. With offline, a list, a restore's:
+    nothing reads a repository's URL (restore_workspace) and each part left missing is appended to it as (repository
+    ID, part, the officer or crew ID or None)."""
     rear = f"ss-{people[0]['id']}"
     for repo_id, repo in repos.items():
         source = repo["url"]
         mirror = None if repo["private"] else cache / f"{repo_id}.git"
+        if offline is not None:
+            with step_limit(RESTORE_STEP_SECONDS):
+                restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper,
+                                  refresh_only, offline)
+            continue
         if mirror:
             refresh_mirror(cache_user, mirror, source)
         refresh_reference(cache_user, references / repo_id, source, mirror, helper, rear)
         if not refresh_only:
             for person in people[1:]:
                 prepare_member(person, homes[person["id"]], repo_id, source, mirror, cache_user, helper)
+
+
+# What a checkout's owner can cause in a restore's local steps: a changed origin, a checkout or worktree that is not
+# one, a failed Git command. Anything else is a fault of the installer's and still raises.
+PROBLEMS = (ValueError, OSError, subprocess.CalledProcessError)
+
+
+def restore_workspace(repo_id, source, mirror, people, homes, cache_user, references, helper, refresh_only, missing):
+    """One repository in a restore: its mirror is used as it is on disk, never refreshed; a missing reference or
+    checkout is cloned from that mirror alone, and an existing one is left at its commit; a private repository, which
+    has no mirror, is used as it is on disk. The local steps still run: trust, hooks and crew worktrees, whose new
+    branches start at the mirror's HEAD. Whatever would need the URL is appended to missing instead.
+
+    Officers and crew own their checkouts, and a fault in one must not stop the restore, which may be all that can
+    bring the fleet back. So the reference, each officer's checkout and each crew worktree is a piece of its own: one
+    that fails (PROBLEMS) is left as it is on disk and appended as a problem, and the next goes on. A piece stopped
+    part-way keeps the steps it took, as in a normal run that fails there; a crew worktree whose officer's checkout
+    failed is not tried."""
+    rear = people[0]["id"]
+    remote = mirror or source  # The reference's origin, as refresh_reference makes it.
+    if mirror is not None and not present(mirror):
+        missing.append((repo_id, "mirror", None))
+        mirror = None
+    reference = references / repo_id
+    try:
+        if not present(reference) and mirror is not None:
+            clone(cache_user, mirror, reference, "--shared", local_only=True)
+        if present(reference):
+            check_origin(cache_user, reference, remote)
+            trust_reference(f"ss-{rear}", reference)
+        else:
+            missing.append((repo_id, "reference", rear))
+    except Absent:
+        missing.append((repo_id, "reference", rear))
+    except PROBLEMS:
+        missing.append((repo_id, "reference problem", rear))
+    if refresh_only:
+        return
+    for person in people[1:]:
+        home = homes[person["id"]]
+        crew = person.get("crew", ())
+        if mirror is None and not present(home / "workspace" / repo_id):
+            missing.append((repo_id, "checkout", person["id"]))
+            continue
+        try:
+            user, start_point = member_checkout(person, home, repo_id, source, mirror, cache_user, helper,
+                                                offline=True)
+        except Absent:  # Gone since the check above, and no mirror to clone it from.
+            missing.append((repo_id, "checkout", person["id"]))
+            continue
+        except PROBLEMS:
+            missing.append((repo_id, "checkout problem", person["id"]))
+            missing.extend((repo_id, "crew blocked", worker["id"]) for worker in crew)
+            continue
+        for worker in crew:
+            try:
+                prepare_crew(user, home / "workspace" / repo_id, crew_worktree(home, worker, repo_id),
+                             worker["branch"], start_point)
+            except Unreachable:
+                missing.append((repo_id, "crew", worker["id"]))
+            except PROBLEMS:
+                missing.append((repo_id, "crew problem", worker["id"]))
 
 
 def prune_worktrees(repos, people, homes, days):

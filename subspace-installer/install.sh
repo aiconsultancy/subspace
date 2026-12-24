@@ -76,6 +76,8 @@ state=/var/lib/subspace-fleet
 docker_gpg_sha256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
 action=install
 reapply=false
+# The restore unit's file (lib/install_restore.py), for install.sh upgrade --restore FILE alone.
+restore=
 config=
 secrets=
 app_secrets=
@@ -101,6 +103,7 @@ Usage: install.sh [install|upgrade|uninstall] [--config FILE] [--secrets FILE]
                   [--secrets-dir DIR] [--prune-secrets] [--dry-run] [--no-systemd]
                   [--verify-toolchains] [--no-wait] [--stargate-checkout DIR]
                   [--bootstrap-preview DIR]
+       install.sh upgrade --restore FILE [--config FILE] [--secrets FILE] ...
 Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
@@ -116,6 +119,8 @@ Fleet Audit channel as the installed rear admiral (dry run or prepare). --irc-ch
 local IRC checkout, which apply publishes; --defer-demo-overlay-user leaves the local demo's overlay
 account to setup; --installed-baseline is setup's record of the installed inputs it read.
 --bootstrap-preview checks the incoming bootstrap during a guided dry run only.
+--restore is the Chief Engineer's restore unit's: a real upgrade by this installer version that refreshes no
+repository and keeps only the Engineer requesters on both the current and the saved list, as a reapply does.
 With systemd as PID 1, --no-systemd (install, upgrade or uninstall) is refused
 while the Chief Engineer is installed or the config enables it; run without it,
 or turn the Engineer off with a normal run first.
@@ -193,6 +198,11 @@ prepare_request_grant() {
     return "$code"
 }
 
+refuse_restore() {
+    local arg
+    for arg; do [[ $arg != --restore ]] || die 'A restore is only for install.sh upgrade.'; done
+}
+
 prepare_stargate_entry() {
     (( $# >= 3 )) && [[ $2 != -* && $3 != -* ]] ||
         die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
@@ -233,8 +243,8 @@ apply_prepared_entry() {
 }
 
 case ${1:-} in
-    prepare-stargate) prepare_stargate_entry "$@"; shift "$#" ;;
-    apply-prepared) apply_prepared_entry "$@"; shift "$#" ;;
+    prepare-stargate) refuse_restore "$@"; prepare_stargate_entry "$@"; shift "$#" ;;
+    apply-prepared) refuse_restore "$@"; apply_prepared_entry "$@"; shift "$#" ;;
     *)
         while (( $# )); do
             case $1 in
@@ -248,6 +258,9 @@ case ${1:-} in
                 --verify-toolchains) verify_toolchains=true; shift ;;
                 --no-wait) wait_for_install_lock=false; shift ;;
                 --reapply) reapply=true; shift ;;
+                --restore)
+                    [[ -z $restore ]] || die 'Specify only one restore file.'
+                    restore=${2:?missing restore file}; shift 2 ;;
                 --stargate-checkout)
                     [[ -z $stargate_path ]] || die 'Specify only one Stargate checkout.'
                     stargate_path=$(realpath -- "${2:?missing Stargate path}"); shift 2 ;;
@@ -275,6 +288,15 @@ case ${1:-} in
                 -z $stargate_path$plan_result$audit_identity ]] ||
                 die 'Uninstall uses the installed fleet.'
         fi
+        # Named for its action, never the default one, and with no other mode: refused before anything is read.
+        # Nor does a restore prune keys or run the repositories' checks, which may download.
+        if [[ -n $restore ]]; then
+            [[ $action == upgrade && $dry_run == false && $reapply == false && $no_systemd == false &&
+                -z $stargate_path ]] ||
+                die 'A restore is only for a real install.sh upgrade, with no other mode.'
+            [[ $prune_secrets == false && $verify_toolchains == false ]] ||
+                die 'A restore neither prunes secrets nor verifies toolchains.'
+        fi
     ;;
 esac
 stargate_options=()
@@ -288,6 +310,7 @@ caller=$(pwd -P)
 [[ -z $config || $config == /* ]] || config=$caller/$config
 [[ -z $secrets || $secrets == /* ]] || secrets=$caller/$secrets
 [[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
+[[ -z $restore || $restore == /* ]] || restore=$caller/$restore
 [[ -z $bootstrap_preview || ( $dry_run == true && $action != uninstall ) ]] ||
     die '--bootstrap-preview needs an install or upgrade dry run.'
 [[ $reapply == false || ( $action == upgrade && $dry_run == false ) ]] || die '--reapply needs a real upgrade.'
@@ -295,6 +318,13 @@ if ! "$dry_run"; then
     (( EUID == 0 )) || die 'Run the installer as root.'
 fi
 cd /
+# The restore file is checked whole against this installer's payload before the run takes its lock or changes
+# anything; install_restore.py names what is wrong in a fixed sentence and never quotes the file.
+if [[ -n $restore ]]; then
+    command -v python3 >/dev/null || die 'A restore needs python3, which it never installs.'
+    python3 -B "$here/lib/install_restore.py" check "$restore" ||
+        die 'The restore stopped before changing anything.'
+fi
 
 # Installed defaults are resolved only after a mutating run holds the installer lock.
 resolve_inputs() {
@@ -1077,6 +1107,38 @@ prepare_services() {
     fi
 }
 
+# In a restore, the officers' engines are queued without waiting (--no-block) and the strict call for everything
+# else follows: the gateway's Wants and After make it wait for them, so one engine that cannot start (a missing
+# directory, a broken checkout) costs its start timeout once and fails no strict unit. By then a healthy engine is
+# active; any other (activating covers a failed one waiting to restart, as Restart=on-failure has it) is a warning
+# naming its officer, once per run. The rest stay strict.
+warned_engines=()
+restore_engines() {
+    local activation=$1 unit
+    local -a engines=()
+    strict_units=()
+    for unit in "${service_units[@]}"; do
+        if [[ $unit == subspace-fleet-engine-*.service ]]; then engines+=("$unit"); else strict_units+=("$unit"); fi
+    done
+    restore_engine_units=("${engines[@]}")
+    if (( ${#engines[@]} )); then systemctl --no-block "$activation" -- "${engines[@]}" || true; fi
+}
+
+warn_down_engines() {
+    local unit state names
+    local -a down=()
+    for unit in "${restore_engine_units[@]}"; do
+        contains "$unit" "${warned_engines[@]}" && continue
+        state=$(systemctl is-active -- "$unit") || true
+        case $state in active|reloading) continue ;; esac
+        down+=("${unit#subspace-fleet-engine-}")
+        warned_engines+=("$unit")
+    done
+    (( ${#down[@]} )) || return 0
+    printf -v names '%s, ' "${down[@]%.service}"
+    printf 'subspace-fleet: warning: the engine of %s is not running; the rest of the fleet runs.\n' "${names%, }" >&2
+}
+
 # The start (or restart) of the units prepare_services readied: from its submission to systemd on, a failure before
 # the commit point stops the candidate gateways (finish_install).
 submit_services() {
@@ -1085,10 +1147,16 @@ submit_services() {
     if (( ${#service_units[@]} )); then
         # A plain start leaves already-running units alone. Only a restart targets every invocation.
         if [[ $activation == restart ]]; then services_submitted=true; fi
-        if ! systemctl "$activation" -- "${service_units[@]}"; then
+        local -a units=("${service_units[@]}") strict_units=() restore_engine_units=()
+        if [[ -n ${restore:-} ]]; then
+            restore_engines "$activation"
+            units=("${strict_units[@]}")
+        fi
+        if (( ${#units[@]} )) && ! systemctl "$activation" -- "${units[@]}"; then
             systemctl start "$service_publisher" || true
             return 1
         fi
+        if [[ -n ${restore:-} ]]; then warn_down_engines; fi
     fi
     # The retired list stays until this has worked, so the next install retries the removal.
     "$collector_retirement_failed" || rm -f -- "$etc/retired-units"
@@ -1103,7 +1171,9 @@ ensure_base_packages() {
 prepare_inputs() {
     local stage=$1
     local -a options=()
-    if "$reapply"; then options+=(--reapply); fi
+    # A restore keeps only the Engineer requesters on both the current and the saved list, as a reapply does.
+    if "$reapply" || [[ -n ${restore:-} ]]; then options+=(--reapply); fi
+    if [[ -n ${restore:-} ]]; then options+=(--restore); fi
     if [[ $action == prepare-stargate ]]; then options+=(--read-only); fi
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
@@ -1236,7 +1306,10 @@ install_fleet() {
         invocations=$scratch/gateway-invocations.json
     fi
     # The published $app/lib is the sole helper tree after this boundary.
-    python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "$prune_secrets"
+    # A restore's render and commissioning read no repository's URL (runtime.py render, commission).
+    local -a render_options=()
+    if [[ -n ${restore:-} ]]; then render_options+=(--restore); fi
+    python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "${render_options[@]}" "$prune_secrets"
     start_engineer
     python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
     python3 "$app/lib/runtime.py" check
@@ -1249,7 +1322,8 @@ install_fleet() {
     fi
     if ! "$no_systemd"; then
         # Update pinned captain sessions' permissions before the gateway restarts with the new policy.
-        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "$prune_secrets" existing
+        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "${render_options[@]}" "$prune_secrets" \
+            existing
     fi
     start_services
     if "$no_systemd"; then
@@ -1257,7 +1331,8 @@ install_fleet() {
     else
         # A gateway serves a captain with crew only once its pin is rendered; it serves the rest meanwhile.
         commissioned=true
-        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "${render_options[@]}" "$prune_secrets" \
+            "$scratch/restart-after-commission" || commissioned=false
         if [[ -e $scratch/restart-after-commission ]]; then
             unit_files_reloaded=false
             python3 "$app/lib/runtime.py" check
@@ -1283,7 +1358,12 @@ install_fleet() {
     if "$prune_secrets"; then
         python3 "$app/lib/runtime.py" prune-app-keys
     fi
-    if ! "$no_systemd"; then
+    if ! "$no_systemd" && [[ -n ${restore:-} ]]; then
+        # A restore needs the fleet running, not its registration: a failure is reported, and the next install
+        # registers again.
+        "$app/lib/fleetctl.py" register ||
+            printf 'subspace-fleet: warning: fleet registration failed; the restore carries on.\n' >&2
+    elif ! "$no_systemd"; then
         "$app/lib/fleetctl.py" register
     fi
     # With certificates, the fingerprints an IRC operator binds to the officers' accounts. No key material.
@@ -1301,7 +1381,7 @@ install_fleet() {
     python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
     if ! "$no_systemd"; then
         local -a grant_options=()
-        if "$reapply"; then grant_options+=(--reapply); fi
+        if "$reapply" || [[ -n ${restore:-} ]]; then grant_options+=(--reapply); fi
         finalise_install "$inputs" "${grant_options[@]}"
     fi
     # Admission has committed; a closed output pipe must not turn a successful install into a failure.
@@ -1311,6 +1391,11 @@ install_fleet() {
 # All installer helpers run from the checked payload until it has been published.
 payload_snapshot
 runtime=${installer_lib:?}/runtime.py
+if [[ -n $restore ]]; then
+    # Again, against the snapshot this run publishes: the payload on disk may have changed since the first check.
+    python3 -B "$installer_lib/install_restore.py" check "$restore" --manifest "$manifest" ||
+        die 'The restore stopped: the restore file does not match the installer payload this run publishes.'
+fi
 if "$dry_run"; then
     dry_plan
 elif [[ $action == prepare-stargate ]]; then
