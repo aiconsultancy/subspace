@@ -13,7 +13,8 @@ import time
 from durable_file import open_regular, sync_directory, write_durable
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, release_unit, transient, unit_activity, unit_result
+from engineer_systemd import (ATTEMPT_PREFIX, UnitWaitTimeout, command, release_unit, transient, unit_activity, unit_fields,
+                              unit_result)
 from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
@@ -341,11 +342,15 @@ class IntegrationWorker:
             return None
         if launched is Launch.REFUSED:
             return IntegrationResult.STOPPED
+        timeout = 0 if launched is Launch.UNCONFIRMED else self.wait_seconds()
+        if launched is Launch.RECOVERED and attempt.area:
+            timeout = min(timeout, self.time_left(attempt))  # More than its own limit would not let it finish.
         try:
-            result = unit_result(attempt.unit, self.run, self.sleep,
-                                 timeout=0 if launched is Launch.UNCONFIRMED else self.wait_seconds())
+            result = unit_result(attempt.unit, self.run, self.sleep, timeout=timeout)
         except UnitWaitTimeout:
-            return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
+            if launched is Launch.RECOVERED and not self.started(attempt):
+                return None  # Never known to start, or started before a reboot: requeue, uncharged.
+            return IntegrationResult.STOPPED  # A timeout costs one attempt, recovered or not.
         except OSError:
             if launched is Launch.UNCONFIRMED:
                 # With no usable result after a client timeout, journal STOPPED and cancel any queued start.
@@ -360,6 +365,18 @@ class IntegrationWorker:
         if launched is Launch.RECOVERED and not self.started(attempt):
             return None  # Never known to start, or started before a reboot: requeue, uncharged.
         return IntegrationResult.STOPPED  # Started on this boot, then stopped, as a killed planner's is: charged.
+
+    def time_left(self, attempt):
+        """How long a recovered unit can still run under its own RuntimeMaxSec, with the stop and result read after
+        it; infinite when systemd does not say."""
+        fields = unit_fields(attempt.unit, self.run, ",RuntimeMaxUSec,ActiveEnterTimestampMonotonic")
+        try:
+            limit, entered = int(fields["RuntimeMaxUSec"]) / 1e6, int(fields["ActiveEnterTimestampMonotonic"]) / 1e6
+        except (KeyError, ValueError):  # Unknown, or "infinity".
+            return float("inf")
+        if not entered:
+            return float("inf")  # Not yet active: its limit has not started.
+        return max(0.0, limit - (time.monotonic() - entered)) + JOB_TIMEOUT_SECONDS + 15
 
     def started(self, attempt):
         """Whether the attempt's command marked itself started (STARTED) on this boot. A mark from another boot

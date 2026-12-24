@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -39,7 +40,7 @@ class FakeSystemd:
 
     def __init__(self, area=None):
         self.units, self.launched, self.modes, self.area, self.removed = {}, [], set(), area, []
-        self.environments, self.pending = [], {}
+        self.environments, self.pending, self.remaining = [], {}, {}
 
     def planner_stopped(self):
         self.units.clear()
@@ -56,6 +57,8 @@ class FakeSystemd:
         return subprocess.CompletedProcess(args, 0, f"Id={unit}\nLoadState=loaded\nActiveState={state}\nJob=\n"
                                            f"SubState={'exited' if result else 'running'}\nResult={result}\n"
                                            f"ExecMainCode={code}\n"
+                                           f"RuntimeMaxUSec={int(self.remaining.get(unit, 1320) * 1e6)}\n"
+                                           f"ActiveEnterTimestampMonotonic={int(time.monotonic() * 1e6)}\n"
                                            f"ExecMainStatus={status}\n")
 
     def root(self, *args, **kwargs):
@@ -83,6 +86,7 @@ class FakeSystemd:
         self.launched.append((unit, properties, argv))
         self.environments.append(environment)
         if "seal-on-stop" in self.modes:  # Still running when the wait ends; it seals while being stopped.
+            Path(environment[repair.STARTED_ENV]).write_text(BOOT)  # Its model had started.
             self.pending[unit] = argv, properties["WorkingDirectory"], {**os.environ, **environment}
             self.units[unit] = ("active", "", "", "")
         elif self.modes & {"timeout", "running"}:
@@ -302,7 +306,7 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
                     self.systemd.units[self.systemd.launched[0][0]] = ("active", "success", "1", "0")  # RemainAfterExit
                 self.assert_charged_once(candidate)
 
-    def sealing_on_stop(self, *, die=False, die_on_stop=False):
+    def sealing_on_stop(self, *, die=False, die_on_stop=False, boot=BOOT):
         """A run whose attempt outlives the wait for it and seals as the worker stops it."""
         candidate = self.conflict()
         self.systemd.modes = {"seal-on-stop", *(["die"] if die else []), *(["die-on-stop"] if die_on_stop else [])}
@@ -312,6 +316,7 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
                     self.run_fork(candidate, RESOLUTION)
                 self.systemd.modes.discard("die")
                 self.plans.recover_running(self.current.id)
+                self.boot = boot
                 return candidate, self.run_fork(candidate)
             return candidate, self.run_fork(candidate, RESOLUTION)
 
@@ -338,9 +343,45 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.setUp()
         self.current = None
         self.runner.seal = "no"
-        _, result = self.sealing_on_stop(die=True)
+        _, result = self.sealing_on_stop(die=True, boot="00000000-0000-4000-8000-000000000002")
         self.assertIn("waits for a later run", result["reason"])
         self.assertEqual((self.attempt().state, self.attempt().failures), (StepState.PENDING, 0))
+
+    def test_a_recovered_attempt_started_on_this_boot_that_outlasts_the_wait_is_charged_once(self):
+        # A timeout costs exactly one attempt (#726 review): recovered with a mark from this boot, it is charged.
+        self.runner.seal = "no"
+        candidate, result = self.sealing_on_stop(die=True)
+        self.assertIn("not confirmed", result["reason"])
+        self.assertEqual((self.attempt().state, self.attempt().attempts, self.attempt().failures, self.launches()),
+                         (StepState.FAILED, 1, 1, 1))
+        self.plans.clock = lambda: 10**9
+        self.assertIn("not confirmed", self.run_fork(candidate)["reason"])
+        self.assertEqual((self.attempt().failures, self.launches()), (1, 1), "never relaunched or charged again")
+
+    def test_a_recovered_attempt_waits_no_longer_than_its_unit_has_left_or_the_planner_can_spare(self):
+        waits = []
+
+        def waited(name, run, sleep, *, timeout, clock=None):
+            waits.append(timeout)
+            raise integration.UnitWaitTimeout("still running")
+
+        for left, spare, expected in ((100, 10_000, 100 + integration.JOB_TIMEOUT_SECONDS + 15), (5_000, 400, 400)):
+            with self.subTest(left=left, spare=spare):
+                self.doCleanups()
+                self.setUp()
+                self.current = None
+                candidate = self.conflict()
+                self.systemd.modes = {"seal-on-stop", "die"}
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_fork(candidate, RESOLUTION)
+                self.systemd.modes = set()
+                self.plans.recover_running(self.current.id)
+                self.systemd.remaining[self.systemd.launched[0][0]] = left  # What its RuntimeMaxSec leaves it.
+                self.deadline, self.now = NOW + spare, NOW
+                with patch.object(integration, "unit_result", waited), \
+                        patch.object(repair.ModelRepair, "too_late", lambda *args: False):
+                    self.run_fork(candidate)
+                self.assertAlmostEqual(waits[-1], expected, delta=2)
 
     def test_a_unit_that_succeeds_without_sealing_is_one_charge_not_a_requeue(self):
         self.runner.seal = "no"
@@ -441,6 +482,11 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
                 self.assertEqual((prepared.get("repairs"), prepared.get("repairPaths"), self.launches(),
                                   "deferrals" in prepared, len(self.model.calls())), (1, sorted(RESOLUTION), 1, False, 1))
                 self.assertTrue(prepared["testedHead"])
+
+    def test_three_runs_in_a_row_too_short_to_launch_say_so(self):
+        self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
+        self.deferred_three_times(self.conflict(), "too little time left", "3 planner runs in a row had too little time left")
+        self.assertEqual((self.attempt(), self.launches()), (None, 0))
 
     def test_the_attempt_runs_within_the_planner_run(self):
         for left, seconds in ((10_000, launcher.RUNTIME_SECONDS), (900, 900 - repair.RESERVE)):
@@ -605,6 +651,12 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
                                  ("waiting", 1, 1, False), "the resumed round, the patch replayed: no launch")
                 self.assertEqual(len(self.forge.pulls(deploy_tests.REPO)), 1)
 
+    def test_three_deployment_runs_in_a_row_too_short_to_launch_say_so(self):
+        self.failing_remote()
+        self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
+        result = self.deployment_deferred_three_times("3 planner runs in a row had too little time left")
+        self.assertEqual((self.repairs(result), self.launches(), self.forge.pulls(deploy_tests.REPO)), (0, 0, []))
+
     def killed_deployment_repair(self, *modes):
         self.failing_remote()
         self.model.script((KIT_FIX, "Listed the synced helper."))
@@ -665,6 +717,31 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
             self.assertEqual(self.repairs(result), 1, "counted once, however many runs")
             self.clock.now += 10**6
         self.assertEqual((result["state"], self.launches(), self.forge.pulls(deploy_tests.REPO)), ("failed", 1, []))
+
+
+class DeploymentAttemptNameTests(unittest.TestCase):
+    def test_a_deployment_repair_reads_its_own_attempt_not_one_for_other_inputs_at_the_plain_name(self):
+        import sqlite3
+        from engineer_integrate import StepRepair
+        from engineer_plans import digest
+        plans = PlanStore(sqlite3.connect(":memory:"))
+        plan = plans.create("example", {"upstream": "a" * 40}, {})
+        prepared = SimpleNamespace(commit="b" * 40, changed=())
+        step = repair.DeploymentRepair.step(prepared)
+
+        def failed(name, inputs):
+            plans.ensure_step(plan.id, name, inputs)
+            claim = plans.start_step(plan.id, name, inputs)
+            plans.finish_step(plan.id, name, inputs, StepState.FAILED, {"status": "failed"}, claim=claim.token,
+                              charged=True)
+
+        failed(f"{step}:repair-1", digest(["other inputs"]))  # The plain name, recorded for other inputs.
+        repairing = repair.DeploymentRepair(SimpleNamespace(too_late=lambda *args: False), plan, plans)
+        self.assertIsNotNone(repairing(prepared, []), "another input's failure is not this head's")
+        own, key = StepRepair.attempt_name(plans, plan, step, "check", 1)
+        self.assertEqual(own, f"{step}:repair-1-{key}")
+        failed(own, key)
+        self.assertIsNone(repairing(prepared, []), "this head's own failed attempt declines another round")
 
 
 class InstalledRunnerTests(unittest.TestCase):
@@ -813,7 +890,8 @@ class RecordedTreeTests(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this file's tests: the fixtures' own classes run in their own files."""
     suite = unittest.TestSuite()
-    for case in (ForkRepairTests, DeploymentRepairTests, InstalledRunnerTests, InstalledCommandTests, RecordedTreeTests):
+    for case in (ForkRepairTests, DeploymentRepairTests, DeploymentAttemptNameTests, InstalledRunnerTests,
+                 InstalledCommandTests, RecordedTreeTests):
         suite.addTests(case(name) for name in vars(case) if name.startswith("test_"))
     return suite
 
