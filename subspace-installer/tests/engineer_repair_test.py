@@ -257,8 +257,50 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
 
         with patch.object(repair.ModelRepair, "prepare", lambda _self, attempt, prompt: slow(attempt, prompt)):
             result = self.run_fork(candidate, RESOLUTION)
-        self.assertIn("conflict repair waits for a later run", result["reason"])
+        self.assertEqual(result["reason"], repair.TOO_LATE)
         self.assertEqual((self.launches(), self.attempt().state, self.attempt().failures), (0, StepState.PENDING, 0))
+
+    def deferred_three_times(self, candidate, reason, action):
+        """Three planner runs in a row that defer the repair uncharged: each waits, the third saying what to check."""
+        for run in (1, 2, 3):
+            self.plans.clock = lambda: 10**9 * run  # Each run past the step's last due time.
+            result = self.run_fork(candidate)
+            step = self.plans.step(self.current.id, STEP)
+            self.assertIn(reason, result["reason"])
+            self.assertEqual((step.state, step.failures, result["deferrals"], "action" in result),
+                             (StepState.WAITING, 0, run, run == 3))
+        self.assertIn(action, result["action"])
+        self.plans.clock = lambda: 10**10  # The next due run tries again by itself.
+
+    def test_a_model_unavailable_three_runs_in_a_row_says_so_and_repairs_once_it_returns(self):
+        candidate = self.conflict()
+        self.runner.exit = repair.RETRY_LATER
+        self.deferred_three_times(candidate, "waits for a later run", "unavailable for 3 runs: check its provider")
+        self.assertEqual((self.attempt().state, self.attempt().failures, self.launches()), (StepState.PENDING, 0, 3))
+        self.runner.exit = None
+        prepared = self.run_fork(candidate, RESOLUTION)
+        self.assertEqual((prepared.get("repairs"), self.launches(), self.attempt().attempts), (1, 4, 4))
+        self.assertNotIn("deferrals", prepared)
+        self.assertIs(self.attempt().state, StepState.DONE)
+
+    def test_three_runs_too_short_to_repair_say_so_and_a_sealed_patch_is_still_used(self):
+        candidate = self.conflict()
+        read = repair.ModelRepair.read_patch
+
+        def killed(_self, prompt, metadata):
+            read(_self, prompt, metadata)
+            raise KeyboardInterrupt  # The planner is killed once the patch is sealed and read, before its commit.
+
+        with patch.object(repair.ModelRepair, "read_patch", killed), self.assertRaises(KeyboardInterrupt):
+            self.run_fork(candidate, RESOLUTION)
+        self.systemd.planner_stopped()
+        self.plans.recover_running(self.current.id)
+        self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
+        self.deferred_three_times(candidate, "too little time left", "3 planner runs in a row had too little time")
+        self.deadline = None
+        prepared = self.run_fork(candidate)
+        self.assertEqual((prepared.get("repairs"), self.launches(), self.model.calls()[1:]), (1, 1, []))
+        self.assertTrue(prepared["testedHead"])
 
     def test_the_attempt_runs_within_the_planner_run(self):
         for left, seconds in ((10_000, launcher.RUNTIME_SECONDS), (900, 900 - repair.RESERVE)):
@@ -374,6 +416,48 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
             result = self.run_plan()
             self.assertEqual(self.repairs(result), 1, "the resumed round, counted once")
         self.assertEqual((result["state"], self.launches(), len(self.forge.pulls(deploy_tests.REPO))), ("waiting", 1, 1))
+
+    def deployment_deferred_three_times(self, action):
+        for run in (1, 2, 3):
+            result = self.run_plan()
+            step = self.deploy(result["plan"])
+            self.assertEqual((result["state"], step.state, step.failures, step.result["deferrals"],
+                              "action" in step.result), ("waiting", StepState.WAITING, 0, run, run == 3))
+            self.clock.now += 10**6  # Past the step's retry: the next due run tries again by itself.
+        self.assertIn(action, step.result["action"])
+        return result
+
+    def test_a_deployment_model_unavailable_three_runs_in_a_row_says_so_then_repairs_once(self):
+        self.failing_remote()
+        self.runner.exit = repair.RETRY_LATER
+        result = self.deployment_deferred_three_times("unavailable for 3 runs: check its provider")
+        self.assertEqual((self.repairs(result), self.launches(), self.forge.pulls(deploy_tests.REPO)), (0, 3, []))
+        self.runner.exit = None
+        self.model.script((KIT_FIX, "Listed the synced helper."))
+        result = self.run_plan()
+        self.assertEqual((result["state"], self.repairs(result), self.launches()), ("waiting", 1, 4))
+        self.assertEqual(len(self.forge.pulls(deploy_tests.REPO)), 1)
+
+    def test_a_resumed_deployment_repair_too_short_three_times_keeps_its_round_and_sealed_patch(self):
+        self.failing_remote()
+        self.model.script((KIT_FIX, "Listed the synced helper."))
+        read = repair.ModelRepair.read_patch
+
+        def killed(_self, prompt, metadata):
+            read(_self, prompt, metadata)
+            raise KeyboardInterrupt  # The planner is killed once the patch is sealed and read, before its commit.
+
+        with patch.object(repair.ModelRepair, "read_patch", killed), self.assertRaises(KeyboardInterrupt):
+            self.run_plan()
+        self.systemd.planner_stopped()
+        self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
+        result = self.deployment_deferred_three_times("3 planner runs in a row had too little time")
+        self.assertEqual((self.repairs(result), self.launches()), (1, 1))
+        self.deadline = None
+        result = self.run_plan()
+        self.assertEqual((result["state"], self.repairs(result), self.launches(), len(self.model.calls())),
+                         ("waiting", 1, 1, 1))
+        self.assertEqual(len(self.forge.pulls(deploy_tests.REPO)), 1)
 
     def killed_deployment_repair(self, *modes):
         self.failing_remote()

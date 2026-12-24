@@ -30,7 +30,7 @@ from engineer_plan_model import PlanState, StepState
 from engineer_plans import CreateReservation, digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
-from engineer_updates import (Outcome, StepContext, bound_reconciliation, error_text, forge_outcome, fork_inputs,
+from engineer_updates import (Outcome, StepContext, bound_reconciliation, deferred, error_text, forge_outcome, fork_inputs,
                               reconciliation_left, recovery_due, start_reconciliation)
 from git_source import remote_key
 
@@ -708,6 +708,8 @@ class Integrator:
                          "the check repair commit")
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
+            if isinstance(error, RepairNotConfirmed) and error.state is StepState.WAITING:
+                outcome = deferred(outcome, preparation.context.previous.result)
             return replace(outcome, result=preparation.result(outcome.state, **(outcome.result or {})).result)
 
     def _checkpoint(self, plan, fork, context):

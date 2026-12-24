@@ -42,7 +42,7 @@ from engineer_plan_model import StepState
 from engineer_plans import CreateReservation, PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_source_cache import StoreUnavailable
-from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left, recovery_due,
+from engineer_updates import (Outcome, RepairDeferred, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left, recovery_due,
                               start_reconciliation)
 from fleet_validate import COMMIT_SHA
 
@@ -51,9 +51,6 @@ REFRESH_HEAD = "refresh the surveyed deployment default HEAD"
 REPAIR_ROUNDS = 2
 
 
-class RepairDeferred(RetryableStoreError):
-    """The repair seam could not start a repair in this run (too little time, the model unreachable): the step waits
-    for a later run, and the round reserved for it is refunded."""
 DELIVERY_POLLS = 5
 REDELIVERY_POLLS = 2
 MAX_REDELIVERIES = 2

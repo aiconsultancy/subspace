@@ -35,7 +35,7 @@ from engineer_integration import BOOT_ID, JOB_TIMEOUT_SECONDS, RETRY_LATER, STAR
 from engineer_launcher import RUNTIME_SECONDS, run_job, when_idle
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_USER, ModelStatus
 from engineer_plan_model import StepState
-from engineer_update_deploy import RepairDeferred
+from engineer_updates import TOO_LATE, RepairDeferred
 from engineer_systemd import transient
 
 # Stopping the unit and reading its result (the worker's job wait), then the hand-off's one Git pass.
@@ -50,9 +50,6 @@ MESSAGE = ("Repair the update checkout named in the attached job: resolve its li
            "pull requests: the supervisor commits your changes, reruns every check and publishes the result.")
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
            "PATH": "/usr/bin:/bin"}
-
-
-TOO_LATE = "This planner run had too little time left for a repair; the next run repairs it"
 
 
 class RepairRunner(Protocol):
@@ -81,7 +78,7 @@ class ModelRepair:
         self.worker, self.runner, self.sealed, self.area = worker, runner, sealed, area
         self.objects = objects  # A store holding the checkout's objects (the fork's mirror): only changes are written.
         self.deadline, self.clock = deadline, clock
-        self.bound = None  # The last launch's (seconds, wait).
+        self.bound, self.late = None, False  # The last launch's (seconds, wait); whether it was deferred for time.
 
     def seconds(self):
         """The attempt's runtime left in this planner run: at most RUNTIME_SECONDS, leaving RESERVE; None below
@@ -96,7 +93,13 @@ class ModelRepair:
             raise RepairNotConfirmed(StepState.WAITING, TOO_LATE)
         repair = StepRepair(self.worker(self.launch, self.wait, self.area), prepare=self.prepare,
                             handoff=self.handoff, read_patch=self.read_patch)
-        return repair(plan, step, prompt)
+        self.late = False
+        try:
+            return repair(plan, step, prompt)
+        except RepairNotConfirmed as error:
+            if error.state is StepState.WAITING and self.late:
+                raise RepairNotConfirmed(StepState.WAITING, TOO_LATE) from None  # Staged, then deferred at launch.
+            raise
 
     def wait(self):
         return self.bound[1] if self.bound else None
@@ -106,7 +109,7 @@ class ModelRepair:
         unit, for the time this planner run has left once the attempt is staged."""
         seconds = self.seconds()
         if seconds is None:
-            self.bound = None
+            self.bound, self.late = None, True
             return Launch.DEFERRED
         self.bound = seconds, seconds + JOB_TIMEOUT_SECONDS + 15
         launched = transient(root, attempt.unit, argv, f"User={ENGINEER_USER}", "UMask=0077",
