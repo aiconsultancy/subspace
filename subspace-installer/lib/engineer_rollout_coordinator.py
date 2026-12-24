@@ -67,6 +67,7 @@ from engineer_plans import PlanStore, digest
 from engineer_report import rollout_line
 from engineer_rollout_exchange import INVALID, Unavailable
 from engineer_rollout_model import FINAL, REFUSALS, Role, RolloutState, SharedKind, TargetState
+from engineer_rollout_publish import publishable_refusal
 from engineer_rollouts import (SHARED_PREFIX, PlanUnavailable, Resume, RolloutStore, after, checked_shared, checked_waves,
                                fleet_local, rollout_key, running_target)
 from engineer_verify import observed
@@ -260,9 +261,8 @@ def published_refusal(status, name):
 
 
 def valid_refusal(refusal):
-    """Whether refusal is {code, since}: a known code and a non-negative integer start time."""
-    return (isinstance(refusal, dict) and isinstance(refusal.get("code"), str) and refusal["code"] in REFUSALS
-            and type(refusal.get("since")) is int and refusal["since"] >= 0)
+    """Whether refusal's {code, since} is one a status can publish (engineer_rollout_publish.REFUSAL)."""
+    return isinstance(refusal, dict) and publishable_refusal({key: refusal.get(key) for key in ("code", "since")})
 
 
 def shows_evidence(status, name):
@@ -606,12 +606,13 @@ class Rollouts:
     def refused(self, rollout, name, code, detail):
         """Record locally that target name's submit was refused: its code and A's message, bounded and redacted, and
         the time the refusal began, kept for as long as the target stays refused whatever the code says next. A
-        change of code is written once; the same one again changes nothing. REFUSED."""
-        refusals = self.refusals(rollout)
+        change of code or of that text is written once, keeping the start time; the same again changes nothing.
+        REFUSED."""
+        refusals, detail = self.refusals(rollout), observed(detail)
         kept = refusals.get(name)
         since = kept["since"] if isinstance(kept, dict) and type(kept.get("since")) is int else self.now()
-        if not isinstance(kept, dict) or kept.get("code") != code:
-            refusals[name] = {"code": code, "since": since, "detail": observed(detail)}
+        if not isinstance(kept, dict) or (kept.get("code"), kept.get("detail")) != (code, detail):
+            refusals[name] = {"code": code, "since": since, "detail": detail}
             self.keep_refusals(rollout, refusals)
         return REFUSED
 

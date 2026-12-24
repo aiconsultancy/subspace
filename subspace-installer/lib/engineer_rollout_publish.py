@@ -137,11 +137,12 @@ VERIFICATION = record({"at": count, "healthy": maybe(flag), "revisions": keyed(c
                        "checks": listed(record({"name": text, "ok": maybe(flag)}, required=("name",)))})
 RUN = record({"key": maybe(text), "state": maybe(text), "attempts": maybe(count), "verification": maybe(VERIFICATION),
               "decision": decided})
+# A refused submit as a status publishes it: a code and when the refusal began, nothing else.
+REFUSAL = record({"code": one_of(REFUSALS), "since": count}, required=("code", "since"), strict=True)
 STATUS = record({"fleet": text, "at": count, "rollout": text, "health": maybe(record({"at": count, "ok": maybe(flag)})),
                  "components": keyed(record({"running": maybe(commit)})),
                  "targets": keyed(record({"state": TARGET_STATE, "key": maybe(text), "run": maybe(RUN),
-                                          "refused": record({"code": one_of(REFUSALS), "since": count},
-                                                            required=("code", "since"), strict=True)})),
+                                          "refused": REFUSAL})),
                  "checkRun": maybe(identifier), "checkNow": maybe(VERIFICATION)})
 ROLLOUT = record({"key": text, "scope": text, "targetDigest": text, "waves": listed(listed(text)),
                   "shared": listed(record({"component": text, "kind": one_of({kind.value for kind in SharedKind}),
@@ -168,6 +169,15 @@ def field_names(check, names=None):
 
 
 FIELDS = frozenset(field_names(STATUS) | field_names(ROLLOUT) | field_names(CONTROLS))
+
+
+def publishable_refusal(refusal):
+    """Whether refusal passes REFUSAL, the rule a status's refused record is published by."""
+    try:
+        REFUSAL(refusal, "refused")
+    except Refused:
+        return False
+    return True
 
 
 def published_status(status):

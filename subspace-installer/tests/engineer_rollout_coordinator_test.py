@@ -925,6 +925,29 @@ class RefusalTest(Rollout):
         self.assertEqual(len(lines), 2)
         self.assertIn("release the hold on the active deploy", lines[1])
 
+    def test_a_new_reason_under_the_same_code_replaces_the_text_and_keeps_the_start_and_the_report(self):
+        fleet = self.waits(code="refused")
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        b.deploy.refuse = ("refused", "The fleet cannot apply this selection")
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        before = b.rollouts.refusals(b.local())["fleet-b"]
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        b.deploy.refuse = ("refused", "A deploy requires valid pinned components and settings")
+        self.round()
+        after = b.rollouts.refusals(b.local())["fleet-b"]
+        self.assertEqual((after["code"], after["since"], after["detail"]),
+                         ("refused", before["since"], "A deploy requires valid pinned components and settings"))
+        self.assertEqual(self.entry("fleet-b")["refused"], {"code": "refused", "since": before["since"]})
+        written, put = [], b.store.journal.set_status
+        b.store.journal.set_status = lambda key, value: written.append(key) or put(key, value)
+        for _ in range(10):  # the same text again writes nothing, and nothing is reported again
+            self.round()
+        b.store.journal.set_status = put
+        self.assertNotIn(f"rollout {SCOPE} refused", written)
+        self.assertEqual(len(self.waiting_lines(a)), 1, "reports stay one per code")
+
     def test_a_report_and_its_record_are_written_together_and_leave_the_rollout_row_alone(self):
         fleet = self.waits()
         a = fleet["fleet-a"]
@@ -969,6 +992,8 @@ class RefusalTest(Rollout):
                                 {"rollout": b.local().key, "targets": {"fleet-b": {"code": "busy", "since": -1,
                                                                                    "detail": ""}}},
                                 {"rollout": b.local().key, "targets": {"fleet-b": {"code": ["busy"], "since": 1,
+                                                                                   "detail": ""}}},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": "busy", "since": 2**63,
                                                                                    "detail": ""}}}):
                         b.store.journal.set_status(f"rollout {SCOPE} refused", bad)
                         self.round()
