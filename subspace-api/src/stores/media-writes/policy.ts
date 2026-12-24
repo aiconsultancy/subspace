@@ -23,7 +23,19 @@ const summaries = {
   "issue.attachmentDeleted": "Issue attachment deleted.",
 } as const;
 
-function issueMediaAudit(
+/** Called under the organisation write lock before and after storing the blob. */
+export function requireUploadIssue(ops: MediaWriteOps, member: Member, reference: string) {
+  return Effect.gen(function* () {
+    const { issue, project } = yield* writableIssue(ops, member, reference);
+    if (issue.archivedAt || project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Unarchive the issue and project before uploading files."),
+      );
+    return issue;
+  });
+}
+
+export function issueMediaAudit(
   action: keyof typeof summaries,
   row: UploadRow,
   projectId: string,
@@ -78,11 +90,7 @@ export function reserveIssueMedia(
 ) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
-    const { issue, project } = yield* writableIssue(ops, member, reference);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(
-        problem(409, "Unarchive the issue and project before uploading files."),
-      );
+    const issue = yield* requireUploadIssue(ops, member, reference);
     if (projectAttachmentId)
       yield* requireProjectFile(ops, member, issue.projectId, projectAttachmentId, file.sha256);
     const owner = { issueId: issue.id, projectId: null };
@@ -135,11 +143,7 @@ export function publishIssueMedia(
 ) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
-    const { issue, project } = yield* writableIssue(ops, member, row.issueId!);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(
-        problem(409, "Unarchive the issue and project before uploading files."),
-      );
+    const issue = yield* requireUploadIssue(ops, member, row.issueId!);
     if (projectAttachmentId)
       yield* requireProjectFile(ops, member, issue.projectId, projectAttachmentId, row.sha256);
     const ready = yield* ops.markReady(row);

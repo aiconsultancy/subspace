@@ -1493,6 +1493,14 @@ controls.
 See [Project files in Teams](docs/teams-project-files.md) to enable the
 optional group chat tab, package it and import a file into an issue.
 
+### Import a Teams message attachment
+
+For a verified Teams message attachment, the enrolled rear admiral can use
+[`subspace_import_teams_attachment`](docs/teams-project-files.md#import-a-verified-teams-message-attachment)
+with a signed proof from the project chat relay. Files and images can be up
+to 10,000,000 bytes. Only `base64` can exceed the 256,000-byte request budget.
+The whole request must fit in 14,000,000 bytes.
+
 ## Project chat permissions
 
 Run `bun run db:migrate` before starting the updated API on either store.

@@ -20,7 +20,7 @@ import {
 import { publishProjectMedia, removeProjectMedia, reserveProjectMedia } from "./project-policy";
 
 // The write transaction's BEGIN IMMEDIATE already holds the write lock, so the upload needs no row lock.
-function mediaWriteOpsSqlite(
+export function mediaWriteOpsSqlite(
   db: Pick<SqliteDatabase, "select" | "insert" | "update" | "run">,
 ): MediaWriteOps {
   return {

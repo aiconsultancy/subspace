@@ -5,11 +5,13 @@ import { linksPostgres } from "../chat-links/store";
 import { chatActionsPostgres } from "../chat-actions/postgres";
 import { questionStorePostgres } from "../chat-questions/postgres";
 import type { Admission } from "./store";
+import { mediaWriteOpsPostgres } from "../media-writes/postgres";
 import { queries } from "./query";
 
 export function operationsPostgres(tx: (typeof Database)["Service"], org: string) {
   const query = queries(table, users, org);
   return {
+    media: mediaWriteOpsPostgres(tx),
     links: linksPostgres(tx),
     actions: chatActionsPostgres(tx),
     questions: questionStorePostgres(tx),

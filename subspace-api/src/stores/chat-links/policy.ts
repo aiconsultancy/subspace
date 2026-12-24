@@ -68,9 +68,10 @@ export function chatLinks(rows: Rows, apiScope: SQL) {
       if (!credentials.length) return yield* refuse();
       return credentials.map(({ id }) => id);
     });
-  const verify = (target: LinkTarget) =>
+  const verify = (target: LinkTarget, credentialId?: string) =>
     Effect.gen(function* () {
       const credentials = yield* enrolment(target);
+      if (credentialId !== undefined && !credentials.includes(credentialId)) return yield* refuse();
       let identityId = target.userId;
       const { organisationId, userId, platform, tenantId, actorId } = target;
       if (platform === "teams") {

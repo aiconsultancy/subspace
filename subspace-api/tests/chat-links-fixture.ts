@@ -8,7 +8,10 @@ import { openSqlite } from "../src/db/sqlite";
 import { entraTenant, isolatedDatabase, startApi } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
-export async function chatLinksFixture(engine: "postgres" | "sqlite") {
+export async function chatLinksFixture(
+  engine: "postgres" | "sqlite",
+  media?: { audience: string; store: Parameters<typeof startApi>[3] },
+) {
   const postgres = engine === "postgres" ? await isolatedDatabase("chat_links") : null;
   const sqlite = engine === "sqlite" ? await isolatedSqliteDatabase() : null;
   const connection = sqlite ? new Sqlite(sqlite.path) : null;
@@ -43,7 +46,8 @@ export async function chatLinksFixture(engine: "postgres" | "sqlite") {
       officerId = randomUUID(),
       userId = randomUUID(),
       adminId = randomUUID();
-    const actorId = randomUUID(),
+    const officerSubject = randomUUID(),
+      actorId = randomUUID(),
       adminSubject = randomUUID();
     const member = await tenant.sign(actorId),
       admin = await tenant.sign(adminSubject);
@@ -69,7 +73,7 @@ export async function chatLinksFixture(engine: "postgres" | "sqlite") {
       `insert into users(id,organisation_id,subject,display_name,agent_rank,agent_fleet_id,agent_fleet,agent_model,registered_by_id${sqlite ? ",agent_name_key" : ""}) values($1,$2,$3,'admiral','rearAdmiral',$4,'test','example',$5${sqlite ? ",'admiral'" : ""})`,
       officerId,
       organisationId,
-      randomUUID(),
+      officerSubject,
       fleetId,
       adminId,
     );
@@ -142,6 +146,7 @@ export async function chatLinksFixture(engine: "postgres" | "sqlite") {
       postgres?.url,
       {
         ...env,
+        ...(media && { AGENT_TOKEN_AUDIENCE: media.audience }),
         PROJECT_CHAT_RELAY: JSON.stringify({
           secret,
           publicKey: publicKey.export({ format: "pem", type: "spki" }),
@@ -150,6 +155,7 @@ export async function chatLinksFixture(engine: "postgres" | "sqlite") {
         }),
       },
       tenant.fetchRemote,
+      media?.store,
     );
     const slack: LinkTarget = {
       organisationId,
@@ -188,6 +194,7 @@ export async function chatLinksFixture(engine: "postgres" | "sqlite") {
       close,
       challenge,
       adminSubject,
+      officerSignIn: () => tenant.sign(officerSubject),
     };
   } catch (error) {
     await close();
