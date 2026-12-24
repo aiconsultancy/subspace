@@ -11,26 +11,26 @@ import {
 import { useIssueProjectScope } from "./use-issue-project-scope.ts";
 
 import { useIssueListView } from "./use-issue-list.ts";
+import { issueReturnCrumb, useRecordIssueReturn } from "./use-issue-return.ts";
 import { useListLive } from "./use-list-live.ts";
 
-import type { IssueLayout } from "@/lib/issue-layout.ts";
-import type { IssueFilters } from "./filters.ts";
+import type { IssuesSearch } from "./issue-search.ts";
 import type { ListControls } from "./use-list-controls.ts";
 
 /** Everything the project issues page shows, for the URL's project and view. */
 export function useProjectIssues(
-  search: {
-    readonly project?: string | undefined;
-    readonly view?: string | undefined;
-  },
-  applied: IssueFilters,
+  {
+    project: projectKey,
+    view: requestedView,
+    layout = "list",
+    ...applied
+  }: IssuesSearch,
   controls: ListControls,
   trackersOnly: boolean,
-  layout: IssueLayout,
 ) {
   const identity = useIdentity();
-  const { selection, refetch } = useIssueProjectScope(search.project, false);
-  const view = readView(search.view);
+  const { selection, refetch } = useIssueProjectScope(projectKey, false);
+  const view = readView(requestedView);
   const { empty, isInitiallyFolded } = issueViews[view];
 
   const project =
@@ -46,6 +46,20 @@ export function useProjectIssues(
 
   const query =
     project || all ? projectIssuesQuery(project?.key, view, applied) : null;
+
+  useRecordIssueReturn(
+    query
+      ? issueReturnCrumb(
+          {
+            project: all ? "all" : project?.key,
+            view: requestedView,
+            layout,
+            ...applied,
+          },
+          trackersOnly,
+        )
+      : undefined,
+  );
 
   const filtered = isFiltered(applied);
 

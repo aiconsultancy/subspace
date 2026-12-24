@@ -305,6 +305,10 @@ Resting the pointer on a card or row, or focusing it from the keyboard,
 shows a preview of the issue. My issues is always a list. Details:
 [the change record](docs/changes/issue-board/README.md).
 
+After following issue links, choose **Issues** or **Trackers** in the
+breadcrumb to [return to your filtered list or board](docs/changes/issue-return-view/README.md).
+The trail lasts until you reload, sign out or your access changes.
+
 The project picker on **Issues** and **My issues** remembers the last choice in
 this browser. A project in the address takes precedence. Choose **All projects**
 to group the list by state type across workflows. The board and manually

@@ -2,6 +2,8 @@ import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
+import { useIssueReturn } from "@/pages/issues/use-issue-return.ts";
+
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
@@ -20,13 +22,14 @@ export function IssueNotices({
   viewer,
   notice,
 }: IssueNoticesProps) {
+  const origin = useIssueReturn();
   const what = issue.type === "tracker" ? "tracker" : "issue";
 
   return (
     <div className="flex flex-col gap-3">
       <Breadcrumbs
         items={[
-          {
+          origin ?? {
             label: "Issues",
             to: "/issues",
             search: { project: issue.projectKey },
