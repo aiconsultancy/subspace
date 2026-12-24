@@ -49,10 +49,17 @@ The coordinator holds the document's lease: it takes it when free (the standby o
 it with every write. Taking over from another holder, it first takes on the document's state. Each tick moves the
 rollout at most one step, on the verdict of the step it is in. A failed verdict halts it, and it returns to that step
 once the step no longer fails. The scope's controls defer and resume it. A finished rollout is never written or moved
-again, whatever its key: recovering one is an explicit operator action. A step is reported once its publication
-succeeds: a step whose write was lost is taken again from the published state and reported then, and a finished
-state is never reported before it is published. When the exchange is unavailable, or its
-rollout or controls document is INVALID, a tick stops where it is and says so. Standard library only.
+again, whatever its key: recovering one is an explicit operator action.
+
+A step is reported once, and only once it is published. Before a write the coordinator keeps the reports it owes in
+one local status row per scope (owe), with the key, state and wave it publishes and, for a first publication, its
+plan. A confirmed write writes them and clears the row in one transaction; a refused one clears it. When the answer
+never comes (Unavailable) the next tick, before anything else, compares the row with the published document: the
+same key, state and wave under this fleet's lease (any lease for a halt, which a standby may since have taken over)
+means the write landed, so the reports are written, and a first publication is taken up as coordinator; anything
+else drops them, and the step is taken again from the published state and reported when that is published. A
+finished state is reported once the published document shows it. When the exchange is unavailable, or its rollout
+or controls document is INVALID, a tick stops where it is and says so. Standard library only.
 """
 
 from dataclasses import dataclass
@@ -75,6 +82,8 @@ from engineer_verify import observed
 ENDING = frozenset({"done", "restored", "failed", "superseded"})  # SUB-DOC-10 rev 3 §2
 RUN_FIELDS = ("key", "state", "attempts", "verification", "decision")
 STATES = frozenset(state.value for state in RolloutState)
+FIRST_REPORT = {RolloutState.CANARY.value: ("canary started", "verify the canary"),
+                RolloutState.DEFERRED.value: ("deferred", "resume when the control is cleared")}
 
 
 
@@ -333,6 +342,7 @@ class Rollouts:
         try:
             if self.invalid():
                 return False
+            self.settle_owed()
             if not self.take_part():
                 return False
             if self.settings.fleet in (self.settings.coordinator, self.settings.standby):
@@ -445,6 +455,59 @@ class Rollouts:
             if found is None or not self.still_ready(found[2].id, document["targetDigest"]):
                 status = {"fleet": self.settings.fleet, "at": self.now(), "components": {}, "health": None}
         return self.exchange.write_status(self.settings.fleet, status, own.version)
+
+    def owed_key(self):
+        return f"rollout owed {self.settings.scope}"
+
+    def owe(self, document, steps, plan=None):
+        """Before a write of document: keep, locally, the reports of the steps it publishes (old, new, event, next
+        step, impact), and for a first publication its plan. They are written once the write is known to have landed
+        (deliver) and dropped once it is known not to have. A write that owes nothing keeps nothing."""
+        self.store.journal.set_status(self.owed_key(), None if not steps and plan is None else {
+            "key": document["key"], "state": document["state"], "wave": document["wave"], "plan": plan,
+            "steps": [[old.value, new.value, event, step, impact] for old, new, event, step, impact in steps]})
+
+    def deliver(self, rollout, owed):
+        """Write owed's reports for rollout and clear the row, in one transaction."""
+        if owed is None:
+            return
+        self.store.report_all(rollout, [(new, f"{old} to {new}", lambda run, event=event, step=step, impact=impact:
+                                         rollout_line(run, self.settings.scope, event, self.settings.channel, step,
+                                                      impact=impact))
+                                        for old, new, event, step, impact in owed["steps"]], self.owed_key())
+
+    def take_up(self, plan, target_digest, waves, shared, state):
+        """The local row of a rollout this fleet published first, as coordinator, moved to the state it published.
+        None when a member row for it already exists: a role is never changed."""
+        rollout = self.store.create(plan.id, self.settings.scope, target_digest, waves, shared, role=Role.COORDINATOR)
+        if rollout.role is not Role.COORDINATOR:
+            return None
+        if rollout.state is RolloutState.PLANNED and state is not RolloutState.PLANNED:
+            self.store.transition(rollout, state)
+        return self.store.get(rollout.id)
+
+    def settle_owed(self):
+        """Settle the reports a write whose answer never came owes: when the published document shows that write
+        (its key, state and wave, under this fleet's lease, or any lease for a halt, which a standby may have taken
+        over since), write them, taking up a first publication as coordinator; otherwise drop them, and the step is
+        taken again from the published state."""
+        owed = self.store.journal.status(self.owed_key())
+        if not isinstance(owed, dict):
+            return
+        document = self.exchange.read_rollout(self.settings.scope).document
+        landed = (isinstance(document, dict) and (document.get("key"), document.get("state"), document.get("wave"))
+                  == (owed["key"], owed["state"], owed["wave"])
+                  and ((document.get("lease") or {}).get("holder") == self.settings.fleet
+                       or owed["state"] == RolloutState.HALTED.value))
+        rollout = self.store.find(owed["key"]) if landed else None
+        if landed and owed["plan"] is not None:
+            found = self.trusted(document)
+            rollout = None if found is None or found[2].id != owed["plan"] else self.take_up(
+                found[2], document["targetDigest"], found[0], found[1], RolloutState(owed["state"]))
+        if rollout is None:
+            self.store.journal.set_status(self.owed_key(), None)
+        else:
+            self.deliver(rollout, owed)
 
     def bound(self, shared):
         """The items of a document's or rollout's shared list that this fleet's own designation names exactly, with the
@@ -929,10 +992,11 @@ class Rollouts:
         if unchanged and not renewing and not adopting:
             return
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
+        self.owe(updated, self.unpublished)
         if self.publish_bound(self.plans.get(rollout.plan), updated, read.version, rollout):
-            for old, new, event, next_step, impact in self.unpublished:
-                self.store.report(rollout, new.value, f"{old.value} to {new.value}", lambda run: rollout_line(
-                    run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
+            self.deliver(rollout, self.store.journal.status(self.owed_key()))
+        else:
+            self.store.journal.set_status(self.owed_key(), None)
 
     def replacement(self, document):
         """Newest eligible ready selection. Never go backwards past the published plan.
@@ -976,14 +1040,16 @@ class Rollouts:
                     initial = RolloutState.DEFERRED if deferred else RolloutState.CANARY
                     replacement.update(state=initial.value,
                                        deferredFrom=RolloutState.PLANNED.value if deferred else None)
+                steps = ([(RolloutState.PLANNED, initial, *FIRST_REPORT[initial.value], None)]
+                         if document is None else [])
+                self.owe(replacement, steps, plan.id)
                 if self.publish_bound(plan, replacement, version) and self.still_ready(plan.id, replacement["targetDigest"]):
-                    created = self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
-                                                role=Role.COORDINATOR)
-                    if document is None:
-                        event, action = (("deferred", "resume when the control is cleared") if deferred else
-                                         ("canary started", "verify the canary"))
-                        self.store.transition(created, initial, lambda run: rollout_line(
-                            run, self.settings.scope, event, self.settings.channel, action))
+                    created = self.take_up(plan, digest(plan.selected), waves, shared,
+                                           RolloutState(replacement["state"]))
+                    if created is not None:
+                        self.deliver(created, self.store.journal.status(self.owed_key()))
+                        return None
+                self.store.journal.set_status(self.owed_key(), None)
                 return None
         found = self.trusted(document) if document else None
         if found is None:

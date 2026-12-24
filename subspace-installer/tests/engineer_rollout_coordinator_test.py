@@ -10,6 +10,7 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploys import DeployRefused  # noqa: E402
@@ -17,7 +18,7 @@ from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_rollout_coordinator import (Rollouts, Settings, SubmitRefused, Verdict, accepted, gate,  # noqa: E402
                                           owned)
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
-from engineer_rollout_exchange import INVALID, Read  # noqa: E402
+from engineer_rollout_exchange import INVALID, Read, Unavailable  # noqa: E402
 from engineer_rollout_model import FINAL, REFUSALS, Role, RolloutState, TargetState  # noqa: E402
 from engineer_rollout_publish import published_status  # noqa: E402
 from engineer_rollouts import Target, rollout_key  # noqa: E402
@@ -1660,6 +1661,293 @@ class FinalTest(Rollout):
             self.round()
         self.assertIsNone(self.document(), "the same key is not started again")
         self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([], []))
+
+
+class FirstAcknowledgementTest(Rollout):
+    """The exchange applies the coordinator's first rollout document but its answer is lost (Unavailable)."""
+
+    def lose(self, count=1, when=lambda document, version: True):
+        """The next count rollout writes that when() selects are applied, then answer Unavailable."""
+        write, lost = self.exchange.write_rollout, []
+
+        def lossy(scope, document, version):
+            if len(lost) < count and when(document, version):
+                applied = write(scope, document, version)
+                lost.append(applied)
+                if applied:
+                    raise Unavailable("rollout exchange: the push outcome is unknown")
+                return False
+            return write(scope, document, version)
+        self.exchange.write_rollout = lossy
+        return lost
+
+    def steps(self, name="fleet-a"):
+        return [message.split(";")[0].split(f"{SCOPE} ", 1)[1]
+                for (message,) in self.fleet[name].db.execute("SELECT message FROM reports ORDER BY run")]
+
+    def roles(self, name="fleet-a"):
+        return [(row.role, row.state) for row in self.fleet[name].store.rollouts("ORDER BY id")]
+
+    def finish(self):
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def acknowledged(self, defer=False):
+        """What the same rollout reports when every answer arrives."""
+        self.setUp()
+        self.fleets()
+        if defer:
+            self.exchange.set_controls(SCOPE, {"defer": True})
+            self.run_until(lambda: self.state() == S.DEFERRED.value)
+            self.quiet(3)
+            self.exchange.set_controls(SCOPE, {"defer": False})
+        self.finish()
+        return self.steps(), self.roles(), [self.roles(name) for name in ("fleet-b", "fleet-c")]
+
+    def test_a_lost_first_acknowledgement_leaves_the_coordinator_as_if_it_had_arrived(self):
+        expected = self.acknowledged()
+        self.assertEqual(expected[0][0], "canary started")
+        for case in ("once", "restart", "twice"):
+            with self.subTest(case):
+                self.setUp()
+                fleet = self.fleets()
+                lost = self.lose(when=lambda document, version: version is None)
+                self.round()
+                self.assertEqual((lost[0], self.roles()), (True, []), "applied, unanswered, nothing local yet")
+                if case == "twice":  # the next tick is cut off too, after the row was taken up, before its status
+                    write = self.exchange.write_status
+
+                    def unanswered(name, status, version, write=write):
+                        self.exchange.write_status = write
+                        write(name, status, version)
+                        raise Unavailable("rollout exchange: the push outcome is unknown")
+                    self.exchange.write_status = unanswered
+                    self.round()
+                    self.assertEqual(self.roles(), [(Role.COORDINATOR, S.CANARY)])
+                if case in ("restart", "twice"):
+                    a = fleet["fleet-a"]
+                    a.rollouts = Rollouts(a.db, a.rollouts.settings, a.deploy, self.exchange, self.pins, self.clock)
+                    a.store = a.rollouts.store
+                self.finish()
+                self.assertEqual((self.steps(), self.roles(),
+                                  [self.roles(name) for name in ("fleet-b", "fleet-c")]), expected)
+                self.assertEqual(self.steps().count("canary started"), 1)
+
+    def test_a_lost_first_acknowledgement_of_a_deferred_rollout_reports_the_defer_and_the_resume_once(self):
+        expected = self.acknowledged(defer=True)
+        self.assertEqual(expected[0][:3], ["deferred", "resumed", "canary started"])
+        self.setUp()
+        self.fleets()
+        self.exchange.set_controls(SCOPE, {"defer": True})
+        self.lose(when=lambda document, version: version is None)
+        self.round()
+        self.run_until(lambda: self.roles() == [(Role.COORDINATOR, S.DEFERRED)])
+        self.quiet(3)
+        self.assertEqual(self.steps(), ["deferred"])
+        self.exchange.set_controls(SCOPE, {"defer": False})
+        self.finish()
+        self.assertEqual(self.steps(), expected[0])
+        self.assertEqual(self.roles(), expected[1])
+
+    def replaced(self, lose):
+        """fleet-a publishes a rollout, then a replacement for a new ready plan; lose() its first answer if asked."""
+        self.setUp()
+        a = self.fleets()["fleet-a"]
+        self.round()
+        old = self.document()["key"]
+        plans = PlanStore(a.db, self.clock)
+        selected = {**SELECTED, "settings": {"changed": True}}
+        plan = plans.create(SCOPE, selected, {})
+        plans.transition(plan, PlanState.READY, selected=selected)
+        if lose:
+            self.lose(when=lambda document, version: document["key"] != old)
+        for _ in range(4):
+            self.round()
+        self.assertNotEqual(self.document()["key"], old)
+        return self.steps(), self.roles(), self.state()
+
+    def test_a_lost_acknowledgement_of_a_replacement_leaves_its_coordinator_row(self):
+        expected = self.replaced(lose=False)
+        self.assertEqual(expected[1][-1][0], Role.COORDINATOR)
+        self.assertEqual(self.replaced(lose=True), expected)
+
+    def test_a_refused_first_write_changes_nothing(self):
+        expected = self.acknowledged()
+        self.setUp()
+        self.fleets()
+        write = self.exchange.write_rollout
+        refused = []
+
+        def refuse(scope, document, version):
+            if not refused:
+                refused.append(document["key"])
+                return False  # not applied: the document is still absent
+            return write(scope, document, version)
+        self.exchange.write_rollout = refuse
+        self.round()
+        self.assertEqual((self.document(), self.roles(), self.steps()), (None, [], []))
+        self.finish()
+        self.assertEqual(self.steps(), expected[0])
+        self.assertEqual(self.roles(), expected[1])
+
+    def test_a_lease_alone_never_gives_the_coordinator_role(self):
+        # The exchange answered False although it applied the write: the intent was released as for any refusal,
+        # so the document is followed like one this fleet did not publish.
+        self.fleets()
+        write, lost = self.exchange.write_rollout, []
+
+        def misreported(scope, document, version):
+            if not lost:
+                lost.append(write(scope, document, version))
+                return False
+            return write(scope, document, version)
+        self.exchange.write_rollout = misreported
+        for _ in range(4):
+            self.round()
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-a")
+        self.assertEqual([role for role, _ in self.roles()], [Role.MEMBER])
+        self.assertNotIn("canary started", self.steps())
+
+    def test_another_holders_document_is_followed_as_a_member(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        document = self.document()
+        a = fleet["fleet-a"]
+        a.db.execute("DELETE FROM rollout_targets")
+        a.db.execute("DELETE FROM rollouts")
+        a.db.commit()  # a returning coordinator that kept only its intent, under the standby's lease
+        read = self.exchange.read_rollout(SCOPE)
+        self.exchange.write_rollout(SCOPE, {**document, "lease": {"holder": "fleet-b", "expires": self.time + LEASE}},
+                                    read.version)
+        reports = len(self.steps())
+        a.rollouts.take_part()
+        self.assertEqual([role for role, _ in self.roles()], [Role.MEMBER])
+        self.assertEqual(len(self.steps()), reports)
+        for name in ("fleet-b", "fleet-c"):
+            self.assertEqual({role for role, _ in self.roles(name)}, {Role.MEMBER})
+
+
+class Crash(Exception):
+    """The process stops part-way through a tick."""
+
+
+class LostAnswerTest(FirstAcknowledgementTest):
+    """A rollout write whose answer never arrives (Unavailable), whether or not the exchange applied it, reports each
+    step exactly as when every answer arrives, also across a restart before the next tick."""
+
+    def halted(self):
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a = self.fleet["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+        self.finish()
+
+    def deferred(self):
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        self.exchange.set_controls(SCOPE, {"defer": True})
+        self.run_until(lambda: self.state() == S.DEFERRED.value)
+        for _ in range(3):
+            self.round()
+        self.exchange.set_controls(SCOPE, {"defer": False})
+        self.finish()
+
+    SCENARIOS = {  # name: (outcomes, script, (published state before, state written) of the write whose answer is lost)
+        "first publication": (None, "finish", (None, "canary")),
+        "ordinary step": (None, "finish", ("canary", "canary-verify")),
+        "halt": (["restored", "done"], "halted", ("canary", "halted")),
+        "resume after repair": (["restored", "done"], "halted", ("halted", None)),
+        "defer": (None, "deferred", ("canary-verify", "deferred")),
+        "resume": (None, "deferred", ("deferred", None)),
+        "done": (None, "finish", (None, "done")),
+    }
+
+    def run_scenario(self, name, applied=None, restart=False, crash=False):
+        outcomes, script, (before, written) = self.SCENARIOS[name]
+        self.setUp()
+        fleet = self.fleets(outcomes={"fleet-a": outcomes} if outcomes else None)
+        a, write, lost = fleet["fleet-a"], self.exchange.write_rollout, []
+
+        def lossy(scope, document, version):
+            published = (self.exchange.read_rollout(SCOPE).document or {}).get("state")
+            moved = document["state"] != published and (before is None or published == before)
+            if (applied is not None and not lost and moved
+                    and (written is None or document["state"] == written)):
+                lost.append(write(scope, document, version) if applied else False)
+                raise Unavailable("rollout exchange: the push outcome is unknown")
+            return write(scope, document, version)
+        self.exchange.write_rollout = lossy
+        if crash:
+            report_all, crashed = a.store.report_all, []
+
+            def stop(*args):
+                if not crashed and a.store.journal.status(a.rollouts.owed_key()) is not None:
+                    crashed.append(True)
+                    raise Crash()
+                return report_all(*args)
+            a.store.report_all = stop
+        round_, restarted = self.round, []
+
+        def round():
+            try:
+                round_()
+            except Crash:
+                self.time += 10
+            if (lost or (crash and crashed)) and restart and not restarted:
+                restarted.append(True)
+                a.rollouts = Rollouts(a.db, a.rollouts.settings, a.deploy, self.exchange, self.pins, self.clock)
+                a.store = a.rollouts.store
+        self.round = round
+        getattr(self, script)()
+        for _ in range(3):  # the ticks that settle a lost answer once the document shows the step
+            self.round()
+        if applied is not None:
+            self.assertEqual(lost, [applied], name)
+        if crash:
+            self.assertEqual((crashed, restarted), ([True], [True]), name)
+        return self.steps(), [role for role, _ in self.roles()]
+
+    def test_each_step_is_reported_once_when_its_answer_is_lost(self):
+        for name in self.SCENARIOS:
+            expected = self.run_scenario(name)
+            for applied in (True, False):
+                for restart in (False, True):
+                    with self.subTest(name, applied=applied, restart=restart):
+                        self.assertEqual(self.run_scenario(name, applied, restart), expected)
+
+    def test_a_crash_between_a_confirmed_write_and_its_report_reports_it_once_after_the_restart(self):
+        for name in ("first publication", "ordinary step", "halt"):
+            with self.subTest(name):
+                expected = self.run_scenario(name)
+                self.assertEqual(self.run_scenario(name, restart=True, crash=True), expected)
+
+    def test_a_halt_whose_answer_was_lost_is_reported_once_by_its_writer_after_a_takeover(self):
+        fleet, write, lost = self.fleets(outcomes={"fleet-a": ["restored", "done"]}), self.exchange.write_rollout, []
+
+        def lossy(scope, document, version):
+            if not lost and document["state"] == S.HALTED.value and self.state() != S.HALTED.value:
+                lost.append(write(scope, document, version))
+                raise Unavailable("rollout exchange: the push outcome is unknown")
+            return write(scope, document, version)
+        self.exchange.write_rollout = lossy
+        self.run_until(lambda: lost)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+        self.round()
+        self.assertEqual((self.state(), self.steps("fleet-b")), (S.HALTED.value, []), "a takeover reports nothing")
+        self.offline.clear()
+        for _ in range(3):
+            self.round()
+        self.assertEqual(self.steps(), ["canary started", "canary halted on fleet-a"])
+        self.assertEqual(self.steps("fleet-b"), [])
+
+    def test_a_refused_write_releases_its_intent_and_reports_nothing(self):
+        a = self.fleets()["fleet-a"]
+        with patch.object(self.exchange, "write_rollout", return_value=False):
+            self.round()
+        self.assertEqual((self.document(), self.roles(), self.steps()), (None, [], []))
+        self.assertEqual(a.store.journal.status(a.rollouts.owed_key()), None)
+        self.assertEqual(a.db.execute("SELECT count(*) FROM rollout_intents").fetchone()[0], 0)
 
 
 class GateTest(unittest.TestCase):

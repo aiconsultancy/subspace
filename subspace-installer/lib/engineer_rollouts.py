@@ -255,6 +255,15 @@ class RolloutStore:
             self.journal.put_status(key, value)
         return run
 
+    def report_all(self, rollout, reports, key):
+        """In one transaction: write each (observed, cause, report(run_id)) for rollout, point the rollout at the last
+        one written, and clear the journal status key. Either all are written or none."""
+        with self.write() as db:
+            for observed, cause, report in reports:
+                self.record(db, "rollouts", "id=?", (rollout.id,),
+                            self.write_report(rollout.scope, observed, cause, report))
+            self.journal.put_status(key, None)
+
     def intended(self, key):
         row = self.db.execute("SELECT plan FROM rollout_intents WHERE key=?", (key,)).fetchone()
         return row[0] if row else None
