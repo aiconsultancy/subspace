@@ -258,7 +258,12 @@ const resolveParent = (db: Db, member: Member, parent?: string) =>
 function listConditions(tx: Db, member: Member, filters: IssueFilter, parentFor?: string) {
   return Effect.gen(function* () {
     const parent = yield* resolveParent(tx, member, filters.parent);
-    const { where, project } = yield* issueConditions(tx, member, filters, parent);
+    const { where, project } = yield* issueConditions(
+      tx,
+      member,
+      parentFor ? { ...filters, includeArchived: false } : filters,
+      parent,
+    );
     if (!parentFor) return { where, project };
     const movingId = parentFor === "new" ? undefined : (yield* readIssue(tx, member, parentFor)).id;
     return {
