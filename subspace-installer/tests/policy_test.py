@@ -4096,6 +4096,7 @@ class PeerMergeAuthorsTests(unittest.TestCase):
             "enabled": True, "account": "example-engineer", "deploymentRepository": url,
             "update": {"loadForgeApp": True, "forgeRepositories": [repo], "publicationFleet": "example"},
         }
+        self.assertNotIn("mergeTarget", self.registry()["ss-ouzel"]["repos"]["site"])
         self.policy["captainMergeTargets"][repo] = "main"
         self.assertNotIn("trustedRemoteAuthors", self.registry()["ss-ouzel"]["repos"]["site"])
         author = {"app": "example-engineer", "botUserId": 45678}

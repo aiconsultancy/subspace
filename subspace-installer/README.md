@@ -2892,7 +2892,10 @@ share the captain's Linux user and GitHub App.
 
 **Chief Engineer pull requests.** If the Engineer publishes updates to a
 private deployment repository, append it to `repositories` so the captain
-has a checkout. Keep the existing first repository. In `githubPolicy`, set
+has a checkout. Keep the existing first repository. The rear admiral and
+each captain need distinct Apps with access to the private repository.
+The merging captain needs Contents write. Use a separate publication App
+for the Engineer, distinct from all officer Apps. In `githubPolicy`, set
 `captainMergeTargets` for the deployment repository to its protected branch
 and add the Engineer App to that repository's `peerMergeAuthors` list.
 The Engineer's publication settings alone do not enable a captain to merge.
@@ -2901,7 +2904,7 @@ Have the publisher send the PR number and head commit to an independent
 captain. The captain checks the proposed versions, local changes, reviews
 and CI, then uses the officer command above in the deployment checkout.
 Verify that the PR author and merger are different Apps and that each
-fleet reports the merged versions. The merge settings do not schedule
+fleet reports the merged versions after updating. Merge settings do not schedule
 reviews or install updates by themselves.
 
 ### Workflow file pushes
