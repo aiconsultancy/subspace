@@ -31,8 +31,8 @@ if __name__ == "__main__":
 from durable_file import sync_directory
 from engineer_git import GIT_TIMEOUT
 from engineer_integrate import MAX_PATCH, MAX_TAIL, IntegrationError, RepairNotConfirmed, RepairPrompt, StepRepair
-from engineer_integration import (BOOT_ID, HANDOFF, JOB_TIMEOUT_SECONDS, RECEIPT, RETRY_LATER, STARTED_ENV, AttemptRecord,
-                                  Launch, sealed_handoff)
+from engineer_integration import (BOOT_ID, HANDOFF, JOB_TIMEOUT_SECONDS, RECEIPT, RETRY_LATER, STARTED_ENV, Attempt,
+                                  AttemptRecord, Launch, sealed_handoff)
 from engineer_launcher import RUNTIME_SECONDS, run_job, when_idle
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_USER, ModelStatus
 from engineer_plan_model import StepState
@@ -91,11 +91,24 @@ class ModelRepair:
                                                                     int(self.deadline - self.clock()) - RESERVE)
         return seconds if seconds >= MINIMUM else None
 
+    def too_late(self, plan, step, kind, round_, worker=None):
+        """Whether this repair would have to stage and launch the model with too little time left (MINIMUM is a
+        launch's): an attempt already settled (a patch replayed, or a refusal) or a receipt to recover launches
+        nothing, so it never waits for a model's time."""
+        if self.seconds() is not None:
+            return False
+        worker = worker or self.worker(self.launch, self.wait, self.area)
+        name, _ = StepRepair.attempt_name(worker.plans, plan, step, kind, round_)
+        attempt = worker.plans.step(plan.id, name)
+        if attempt is not None and attempt.state not in {StepState.PENDING, StepState.RUNNING, StepState.WAITING}:
+            return False
+        return not Attempt(plan.id, name, self.area).record_path(worker.state_dir).is_file()
+
     def __call__(self, plan, step, prompt):
-        if self.seconds() is None:
+        worker = self.worker(self.launch, self.wait, self.area)
+        if self.too_late(plan, step, prompt.kind, prompt.round, worker):
             # Spends no attempt and no round: the next planner run starts its repair with time to finish it.
             raise RepairNotConfirmed(StepState.WAITING, TOO_LATE)
-        worker = self.worker(self.launch, self.wait, self.area)
         self.state_dir = worker.state_dir
         repair = StepRepair(worker, prepare=self.prepare, handoff=self.handoff, read_patch=self.read_patch)
         self.late = False
@@ -244,8 +257,6 @@ class DeploymentRepair:
         return f"deploy-repo:{prepared.commit[:12]}"
 
     def __call__(self, prepared, failures):
-        if self.repair.seconds() is None:
-            raise RepairDeferred(TOO_LATE)  # Before the change runs, so the step refunds its round.
         attempt = self.plans.step(self.plan.id, f"{self.step(prepared)}:repair-1")
         settled = attempt is not None and (attempt.state is StepState.FAILED or attempt.state is StepState.DONE
                                            and not isinstance(((attempt.result or {}).get("handoff") or {}).get("patch"), str))
@@ -253,6 +264,8 @@ class DeploymentRepair:
             # This head's repair already ended without a usable patch (failed, or refused: empty, oversized or
             # unreadable), once: decline before another round is counted for it.
             return None
+        if self.repair.too_late(self.plan, self.step(prepared), "check", 1):
+            raise RepairDeferred(TOO_LATE)  # Before the change stages anything, so the step refunds its round.
         diagnostics = tuple(f"{failure.get('name')}: {str(failure.get('tail') or '')[-MAX_TAIL:]}"
                             if isinstance(failure, dict) else str(failure) for failure in failures)
 

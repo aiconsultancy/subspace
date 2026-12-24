@@ -205,14 +205,17 @@ class StepRepair:
     def __init__(self, worker: IntegrationWorker, *, prepare, handoff, read_patch):
         self.worker, self.prepare, self.handoff, self.read_patch = worker, prepare, handoff, read_patch
 
-    def __call__(self, plan, step, prompt) -> bytes:
-        name = f"{step}:repair-{prompt.round}"
-        key = digest([plan.target, plan.base, step, prompt.kind, prompt.round])
-        plans = self.worker.plans
-
+    @staticmethod
+    def attempt_name(plans, plan, step, kind, round_):
+        """The plan step of this repair's attempt, and its input digest."""
+        name = f"{step}:repair-{round_}"
+        key = digest([plan.target, plan.base, step, kind, round_])
         previous = plans.step(plan.id, name)
-        if previous is not None and previous.input_digest != key:
-            name = f"{name}-{key}"
+        return (f"{name}-{key}" if previous is not None and previous.input_digest != key else name), key
+
+    def __call__(self, plan, step, prompt) -> bytes:
+        plans = self.worker.plans
+        name, key = self.attempt_name(plans, plan, step, prompt.kind, prompt.round)
         try:
             attempt = plans.ensure_step(plan.id, name, key)
         except ValueError:

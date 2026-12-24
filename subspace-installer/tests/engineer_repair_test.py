@@ -415,24 +415,32 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.assertNotIn("deferrals", prepared)
         self.assertIs(self.attempt().state, StepState.DONE)
 
-    def test_three_runs_too_short_to_repair_say_so_and_a_sealed_patch_is_still_used(self):
-        candidate = self.conflict()
+    def test_a_short_run_replays_a_sealed_patch_or_recovers_a_seal_without_a_launch(self):
+        # MINIMUM is a launch's budget: replaying a sealed result or settling a receipt launches nothing.
         read = repair.ModelRepair.read_patch
 
         def killed(_self, prompt, metadata):
             read(_self, prompt, metadata)
-            raise KeyboardInterrupt  # The planner is killed once the patch is sealed and read, before its commit.
+            raise KeyboardInterrupt  # The planner is killed once the patch is replayed, before its retest commit.
 
-        with patch.object(repair.ModelRepair, "read_patch", killed), self.assertRaises(KeyboardInterrupt):
-            self.run_fork(candidate, RESOLUTION)
-        self.systemd.planner_stopped()
-        self.plans.recover_running(self.current.id)
-        self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
-        self.deferred_three_times(candidate, "too little time left", "3 planner runs in a row had too little time")
-        self.deadline = None
-        prepared = self.run_fork(candidate)
-        self.assertEqual((prepared.get("repairs"), self.launches(), self.model.calls()[1:]), (1, 1, []))
-        self.assertTrue(prepared["testedHead"])
+        for kill in ("after the patch was read", "after the seal"):
+            with self.subTest(kill=kill):
+                self.doCleanups()
+                self.setUp()
+                self.current = None
+                candidate = self.conflict()
+                if kill == "after the seal":
+                    self.killed(candidate)
+                else:
+                    with patch.object(repair.ModelRepair, "read_patch", killed), self.assertRaises(KeyboardInterrupt):
+                        self.run_fork(candidate, RESOLUTION)
+                    self.systemd.planner_stopped()
+                    self.plans.recover_running(self.current.id)
+                self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
+                prepared = self.run_fork(candidate)
+                self.assertEqual((prepared.get("repairs"), prepared.get("repairPaths"), self.launches(),
+                                  "deferrals" in prepared, len(self.model.calls())), (1, sorted(RESOLUTION), 1, False, 1))
+                self.assertTrue(prepared["testedHead"])
 
     def test_the_attempt_runs_within_the_planner_run(self):
         for left, seconds in ((10_000, launcher.RUNTIME_SECONDS), (900, 900 - repair.RESERVE)):
@@ -571,26 +579,31 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
         self.assertEqual((result["state"], self.repairs(result), self.launches()), ("waiting", 1, 4))
         self.assertEqual(len(self.forge.pulls(deploy_tests.REPO)), 1)
 
-    def test_a_resumed_deployment_repair_too_short_three_times_keeps_its_round_and_sealed_patch(self):
-        self.failing_remote()
-        self.model.script((KIT_FIX, "Listed the synced helper."))
+    def test_a_short_deployment_run_replays_a_sealed_patch_or_recovers_a_seal_without_a_launch(self):
         read = repair.ModelRepair.read_patch
 
         def killed(_self, prompt, metadata):
             read(_self, prompt, metadata)
-            raise KeyboardInterrupt  # The planner is killed once the patch is sealed and read, before its commit.
+            raise KeyboardInterrupt  # The planner is killed once the patch is replayed, before its commit.
 
-        with patch.object(repair.ModelRepair, "read_patch", killed), self.assertRaises(KeyboardInterrupt):
-            self.run_plan()
-        self.systemd.planner_stopped()
-        self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
-        result = self.deployment_deferred_three_times("3 planner runs in a row had too little time")
-        self.assertEqual((self.repairs(result), self.launches()), (1, 1))
-        self.deadline = None
-        result = self.run_plan()
-        self.assertEqual((result["state"], self.repairs(result), self.launches(), len(self.model.calls())),
-                         ("waiting", 1, 1, 1))
-        self.assertEqual(len(self.forge.pulls(deploy_tests.REPO)), 1)
+        for kill in ("after the patch was read", "after the seal"):
+            with self.subTest(kill=kill):
+                self.doCleanups()
+                self.setUp()
+                if kill == "after the seal":
+                    self.killed_after_the_seal()
+                else:
+                    self.failing_remote()
+                    self.model.script((KIT_FIX, "Listed the synced helper."))
+                    with patch.object(repair.ModelRepair, "read_patch", killed), self.assertRaises(KeyboardInterrupt):
+                        self.run_plan()
+                    self.systemd.planner_stopped()
+                self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1
+                result = self.run_plan()
+                step = self.deploy(result["plan"])
+                self.assertEqual((result["state"], self.repairs(result), self.launches(), "deferrals" in step.result),
+                                 ("waiting", 1, 1, False), "the resumed round, the patch replayed: no launch")
+                self.assertEqual(len(self.forge.pulls(deploy_tests.REPO)), 1)
 
     def killed_deployment_repair(self, *modes):
         self.failing_remote()
