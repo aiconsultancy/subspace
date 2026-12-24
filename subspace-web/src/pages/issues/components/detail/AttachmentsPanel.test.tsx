@@ -10,6 +10,8 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -119,6 +121,82 @@ function tileItem(tile: HTMLElement) {
 function file(name: string, type = "") {
   return new File(["bytes"], name, { type });
 }
+
+/** Fail the request and its two automatic retries. */
+function failAttachmentList(key: string) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    failNext({
+      status: 503,
+      path: `/issues/${key}/attachments`,
+      method: "GET",
+    });
+  }
+}
+
+describe("reading issue attachments", () => {
+  it("lets a viewer retry a failed list without offering edits", async () => {
+    failAttachmentList("PLAT-31");
+    const { user, panel } = await attachmentsOf("PLAT-31", "viewer");
+    const retry = await within(panel).findByRole("button", { name: "Retry" });
+
+    expect(within(panel).getByText("Attachments did not load.")).toBeVisible();
+    expect(
+      within(panel).queryByRole("button", { name: "Add files" }),
+    ).toBeNull();
+    await expect(axe(panel)).resolves.toHaveNoViolations();
+    await user.click(retry);
+    await within(panel).findByRole("button", { name: /^budget\.xlsx/u });
+    expect(retry).not.toBeInTheDocument();
+  });
+
+  it("hides an empty viewer panel only after a successful retry", async () => {
+    failAttachmentList("PLAT-4");
+    const { user, panel, services } = await attachmentsOf("PLAT-4", "viewer");
+    await user.click(
+      await within(panel).findByRole("button", { name: "Retry" }),
+    );
+
+    await waitFor(() => {
+      expect(panel).not.toBeInTheDocument();
+    });
+    expect(
+      services.queryClient.getQueryData(issueKeys.attachments("PLAT-4")),
+    ).toStrictEqual([]);
+  });
+
+  it.each(["admin", "viewer"] as const)(
+    "keeps files and permissions through a failed refresh for %s",
+    async (persona) => {
+      const { user, panel, services } = await attachmentsOf("PLAT-31", persona);
+
+      const fileButton = await within(panel).findByRole("button", {
+        name: /^budget\.xlsx/u,
+      });
+
+      failAttachmentList("PLAT-31");
+      await act(async () => {
+        await services.queryClient.invalidateQueries({
+          queryKey: issueKeys.attachments("PLAT-31"),
+          exact: true,
+        });
+      });
+
+      const retry = await within(panel).findByRole("button", { name: "Retry" });
+      expect(fileButton).toBeVisible();
+      const add = within(panel).queryByRole("button", { name: "Add files" });
+
+      expect(add !== null).toBe(persona === "admin");
+      expect(
+        within(panel).getByText(/Showing what was last read/u),
+      ).toBeVisible();
+      await user.click(retry);
+      await waitFor(() => {
+        expect(retry).not.toBeInTheDocument();
+      });
+      expect(fileButton).toBeVisible();
+    },
+  );
+});
 
 describe("adding files to an issue", () => {
   it("offers Add files to editors, even before there are files", async () => {

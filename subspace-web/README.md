@@ -95,6 +95,12 @@ screenshots. An editor can confirm permanent removal of one screenshot
 or an entry and all of its screenshots. See the
 [issue evidence change record](docs/changes/issue-evidence/README.md).
 
+## Issue attachments
+
+If [attachments fail to load](docs/changes/attachment-retry/README.md), choose
+**Retry** in the Attachments panel. The files you last saw stay visible if
+a refresh fails. You can retry even if you have read-only access.
+
 ## Design screenshots
 
 On an issue, **Design screenshots** opens the most recently updated active
