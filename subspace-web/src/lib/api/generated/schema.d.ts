@@ -5419,6 +5419,8 @@ export interface components {
             nextStep: string;
             phase: string;
             generated: boolean;
+            detailsHref?: string | null;
+            shipDetailsHref?: string | null;
         };
         ChannelAction: {
             id: string;
