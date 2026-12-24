@@ -5,7 +5,12 @@ import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
-import { outcomes, useFleetActivity } from "./use-fleet-activity.ts";
+import { FleetSelect } from "./FleetSelect.tsx";
+import {
+  outcomes,
+  repositoryLimit,
+  useFleetActivity,
+} from "./use-fleet-activity.ts";
 
 const selectClass =
   "h-9 rounded-md border border-line bg-card px-2 text-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring";
@@ -20,15 +25,10 @@ export function FleetActivityPage() {
   const {
     fleets,
     fleetId,
-    setSelected,
+    handleSelectFleet,
     activity,
-    outcome,
-    setOutcome,
-    kind,
-    setKind,
-    subjectInput,
-    setSubjectInput,
-    setSubject,
+    filters,
+    update,
     rows,
     problem,
     refresh,
@@ -42,7 +42,7 @@ export function FleetActivityPage() {
         actions={
           <Button
             variant="outline"
-            disabled={!fleetId || activity.isFetching}
+            disabled={fleets.isFetching || activity.isFetching}
             onClick={refresh}
           >
             Refresh
@@ -54,32 +54,32 @@ export function FleetActivityPage() {
           className="mb-4 flex flex-wrap items-end gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            setSubject(subjectInput.trim().toLowerCase());
+            const value = new FormData(event.currentTarget).get("repository");
+
+            if (typeof value === "string")
+              update({ repository: value.trim().toLowerCase() || undefined });
           }}
         >
-          <label className="flex flex-col gap-1 text-sm">
+          <label
+            htmlFor="fleet-activity-fleet"
+            className="flex flex-col gap-1 text-sm"
+          >
             Fleet
-            <select
+            <FleetSelect
+              id="fleet-activity-fleet"
               className={selectClass}
-              value={fleetId}
-              onChange={(event) => {
-                setSelected(event.target.value);
-              }}
-            >
-              {fleets.data.map((fleet) => (
-                <option key={fleet.id} value={fleet.id}>
-                  {fleet.name}
-                </option>
-              ))}
-            </select>
+              onSelect={handleSelectFleet}
+              fleetId={fleetId}
+              fleets={fleets.data}
+            />
           </label>
           <label className="flex flex-col gap-1 text-sm">
             Event type
             <select
               className={selectClass}
-              value={kind}
+              value={filters.kind ?? ""}
               onChange={(event) => {
-                setKind(event.target.value);
+                update({ kind: event.target.value || undefined });
               }}
             >
               <option value="">All types</option>
@@ -90,17 +90,9 @@ export function FleetActivityPage() {
             Outcome
             <select
               className={selectClass}
-              value={outcome}
+              value={filters.outcome ?? ""}
               onChange={(event) => {
-                const value = event.target.value;
-                setOutcome(
-                  value === "ready" ||
-                    value === "waiting" ||
-                    value === "failed" ||
-                    value === "info"
-                    ? value
-                    : "",
-                );
+                update({ outcome: event.target.value || undefined });
               }}
             >
               <option value="">All outcomes</option>
@@ -119,15 +111,29 @@ export function FleetActivityPage() {
             <Input
               id="fleet-activity-repository"
               placeholder="owner/repo"
-              maxLength={160}
-              value={subjectInput}
-              onChange={(event) => {
-                setSubjectInput(event.target.value);
-              }}
+              maxLength={repositoryLimit}
+              key={filters.subject ?? ""}
+              name="repository"
+              defaultValue={filters.subject ?? ""}
             />
           </label>
           <Button type="submit" variant="outline">
             Apply
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={(event) => {
+              // A draft alone does not change the applied repository or remount the input.
+              event.currentTarget.form?.reset();
+              update({
+                kind: undefined,
+                outcome: undefined,
+                repository: undefined,
+              });
+            }}
+          >
+            Clear filters
           </Button>
         </form>
       ) : null}

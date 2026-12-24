@@ -308,4 +308,31 @@ describe("Fleet access", () => {
       screen.queryByRole("combobox", { name: "Grant recipient" }),
     ).toBeNull();
   });
+
+  it("keeps the initial fleet on reorder and hides grants on removal until another is selected", async () => {
+    const user = userEvent.setup();
+    await renderApp(pagePath);
+    await screen.findByRole("heading", { name: "Fleet grants" });
+    const fleet = screen.getByRole("combobox", { name: "Fleet" });
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    let items = [trainingFleet, exampleFleet];
+    server.use(http.get("*/api/v1/fleets", () => HttpResponse.json({ items })));
+    await user.click(refresh);
+    await waitFor(() => {
+      expect(within(fleet).getAllByRole("option")[0]).toHaveTextContent(
+        "Training fleet",
+      );
+    });
+    expect(fleet).toHaveValue(exampleFleet.id);
+    items = [trainingFleet];
+    await waitFor(() => {
+      expect(refresh).toBeEnabled();
+    });
+    await user.click(refresh);
+    await screen.findByRole("option", { name: /Fleet unavailable/u });
+    expect(fleet).toHaveValue("");
+    expect(screen.queryByRole("heading", { name: "Fleet grants" })).toBeNull();
+    await user.selectOptions(fleet, trainingFleet.id);
+    await screen.findByRole("heading", { name: "Fleet grants" });
+  });
 });
