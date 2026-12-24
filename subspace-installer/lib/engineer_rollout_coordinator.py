@@ -472,10 +472,11 @@ class Rollouts:
         nothing."""
         row = self.store.journal.status(self.owed_key())
         def step(item):
-            return (isinstance(item, list) and len(item) == 5 and item[0] in STATES and item[1] in STATES
-                    and all(isinstance(text, str) for text in item[2:4])
+            return (isinstance(item, list) and len(item) == 5 and all(isinstance(text, str) for text in item[:4])
+                    and item[0] in STATES and item[1] in STATES
                     and (item[4] is None or isinstance(item[4], str)))
-        valid = (isinstance(row, dict) and isinstance(row.get("key"), str) and row.get("state") in STATES
+        valid = (isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("state"), str)
+                 and row["state"] in STATES
                  and type(row.get("wave")) is int and (row.get("plan") is None or type(row.get("plan")) is int)
                  and isinstance(row.get("steps"), list) and all(step(item) for item in row["steps"]))
         return row if valid else None

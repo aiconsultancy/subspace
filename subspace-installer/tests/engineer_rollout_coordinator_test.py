@@ -1961,6 +1961,8 @@ class LostAnswerTest(Answers):
                 "a step of four": lambda d: {**d, "steps": [["canary", "canary-verify", "x", "y"]]},
                 "steps not a list": lambda d: {**d, "steps": "canary"},
                 "an unknown state": lambda d: {**d, "state": "later"},
+                "an object for a state": lambda d: {**d, "state": {}},
+                "a list for a step state": lambda d: {**d, "steps": [[["canary"], "canary-verify", "x", "y", None]]},
                 "an unknown step state": lambda d: {**d, "steps": [["canary", "later", "x", "y", None]]},
                 "a boolean wave": lambda d: {**d, "wave": False},
                 "a text plan": lambda d: {**d, "plan": "1"},
