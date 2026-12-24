@@ -150,8 +150,8 @@ The ability never approves, merges, posts comments or checks CI.
 
 This write ability uses GitHub CLI read access and the
 [Subspace evidence helper](../agent-skills/skills/subspace-evidence/SKILL.md).
-It uses the helper’s signed-in account. An explicit Suco token alone is
-insufficient. If the helpers are outside `~/.subspace/bin` or
+Use the current helper and an API with the guarded `evidence/for-pr` route.
+Both plugin sign-in and explicit Subspace tokens work. If the helpers are outside `~/.subspace/bin` or
 `$SUBSPACE_HOME/bin`, set `SUBSPACE_EVIDENCE_BIN` to the trusted plugin’s
 absolute `bin` directory before starting Suco.
 

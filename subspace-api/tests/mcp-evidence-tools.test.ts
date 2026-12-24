@@ -172,6 +172,49 @@ for (const engine of ["sqlite", "postgres"] as const) {
     afterEach(() => mock.restore());
     afterAll(async () => api?.close());
 
+    test("a PR preview guards creates, text edits and media-only replacements", async () => {
+      const issue = await request<Issue>("/issues", 201, "POST", {
+        projectId,
+        title: "Review",
+        summary: "Test evidence.",
+      });
+      const path = "/issues/" + issue.id + "/evidence/for-pr";
+      const fields = {
+        title: "Checks",
+        note: "Passed",
+        commitSha: "a".repeat(40),
+        pullRequestUrl: "https://github.com/example/app/pull/42",
+        removeMediaIds: [],
+        expected: null,
+      };
+      const entry = await request<Evidence>(path, 200, "POST", fields, person);
+      await request(path, 409, "POST", { ...fields, note: "Changed" }, person);
+      await request(path, 409, "POST", fields, admin);
+      const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
+      const image = await json<typeof IssueEvidenceImageUpload.Type>(
+        await uploadImage(issue.id, entry.id),
+        201,
+      );
+      await request(path, 409, "POST", { ...fields, expected }, person);
+      const changed = {
+        ...fields,
+        expected: { ...expected, mediaRevision: image.mediaRevision },
+        note: "Updated",
+      };
+      const edited = await request<Evidence>(path, 200, "POST", changed, person);
+      const remove = { ...changed, removeMediaIds: [image.id] };
+      await request(path, 409, "POST", remove, person);
+      const result = await request<Evidence>(
+        path,
+        200,
+        "POST",
+        { ...remove, expected: { ...changed.expected, version: edited.version } },
+        person,
+      );
+      expect(result.media).toEqual([]);
+      expect(result.id).toBe(entry.id);
+    });
+
     test("media keeps the officer and original crew while auditing each later action separately", async () => {
       const { id: issue } = await createIssue("Attach crew work");
       const relayedCrew = { name: "Analyst", model: "Example 1" };

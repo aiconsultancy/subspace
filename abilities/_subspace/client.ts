@@ -37,29 +37,33 @@ const disconnected = () =>
   SubspaceNotConnected.make({
     reason: "Connect with the Subspace plugin or set SUBSPACE_TOKEN and SUBSPACE_API_URL.",
   });
-const local = Effect.tryPromise({
-  try: (signal) => {
-    const home = process.env.SUBSPACE_HOME || join(homedir(), ".subspace");
-    return promisify(execFile)("node", ["--input-type=module", "--eval", signIn], {
-      signal,
-      timeout: 20_000,
-      env: { ...process.env, SUCO_SUBSPACE_HELPER: join(home, "bin", "subspace_token.mjs") },
-    });
-  },
-  catch: (error) =>
-    error instanceof Error && "killed" in error && error.killed
-      ? SubspaceNotConnected.make({ reason: "Subspace sign-in timed out." })
-      : disconnected(),
-}).pipe(
-  Effect.flatMap(({ stdout }) =>
-    Schema.decodeEffect(signedIn)(stdout).pipe(Effect.mapError(disconnected)),
-  ),
-  Effect.flatMap((result) =>
-    "reason" in result ? SubspaceNotConnected.make(result) : Effect.succeed(result),
-  ),
-);
+const local = (bin?: string) =>
+  Effect.tryPromise({
+    try: (signal) => {
+      const home = process.env.SUBSPACE_HOME || join(homedir(), ".subspace");
+      return promisify(execFile)("node", ["--input-type=module", "--eval", signIn], {
+        signal,
+        timeout: 20_000,
+        env: {
+          ...process.env,
+          SUCO_SUBSPACE_HELPER: join(bin ?? join(home, "bin"), "subspace_token.mjs"),
+        },
+      });
+    },
+    catch: (error) =>
+      error instanceof Error && "killed" in error && error.killed
+        ? SubspaceNotConnected.make({ reason: "Subspace sign-in timed out." })
+        : disconnected(),
+  }).pipe(
+    Effect.flatMap(({ stdout }) =>
+      Schema.decodeEffect(signedIn)(stdout).pipe(Effect.mapError(disconnected)),
+    ),
+    Effect.flatMap((result) =>
+      "reason" in result ? SubspaceNotConnected.make(result) : Effect.succeed(result),
+    ),
+  );
 
-export const Me = Schema.Struct({
+const Me = Schema.Struct({
   userId: Schema.String,
   kind: Schema.Literals(["human", "agent"]),
   displayName: Schema.String,
@@ -97,18 +101,13 @@ export function apiPath(path: string, query: Query = {}) {
 
 export function accountFor(
   token: Effect.Effect<Redacted.Redacted, { readonly _tag: "SecretMissing" }>,
+  bin?: string,
 ) {
-  const request = Effect.fnUntraced(function* <A, I>(
-    method: "GET" | "POST" | "PATCH",
-    path: string,
-    answer: Schema.Codec<A, I>,
-    query: Query = {},
-    data?: Schema.JsonObject,
-  ) {
+  const connect = Effect.gen(function* () {
     const connection = yield* Effect.option(token).pipe(
       Effect.flatMap(
         Option.match({
-          onNone: () => local,
+          onNone: () => local(bin),
           onSome: (value) =>
             Effect.succeed({
               origin: process.env.SUBSPACE_API_URL ?? "",
@@ -124,6 +123,17 @@ export function accountFor(
         reason: "Set SUBSPACE_API_URL to an HTTPS or loopback address.",
       });
     }
+    return { base, loopback, token: connection.token };
+  });
+  const request = Effect.fnUntraced(function* <A, I>(
+    method: "GET" | "POST" | "PATCH",
+    path: string,
+    answer: Schema.Codec<A, I>,
+    query: Query = {},
+    data?: Schema.JsonObject,
+  ) {
+    const connection = yield* connect;
+    const { base, loopback } = connection;
     const url = new URL(apiPath(path, query), base.origin);
     const { status, body } = yield* Effect.tryPromise({
       try: async (signal) => {
@@ -162,6 +172,7 @@ export function accountFor(
   const get = <A, I>(path: string, answer: Schema.Codec<A, I>, query?: Query) =>
     request("GET", path, answer, query);
   return {
+    connect,
     get,
     send: <A, I>(
       method: "POST" | "PATCH",

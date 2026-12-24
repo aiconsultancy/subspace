@@ -625,6 +625,15 @@ and their screenshots. A person with write access can change any entry.
 | `GET /issues/{reference}/evidence/{evidenceId}/images/{mediaId}`         | Serves a screenshot with the same headers and checks as an issue image. Each screenshot's `url` names this route.                                                           |
 | `POST /issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove` | Removes one screenshot and returns the entry.                                                                                                                               |
 
+For a reviewed replacement use `POST /api/v1/issues/{reference}/evidence/for-pr`.
+Send the full title, note, PR URL, commit SHA and `removeMediaIds` array.
+Set `expected` to null to create only when no live entry exists for that
+PR. For an update, supply its `id`, `version` and `mediaRevision` in
+`expected`. The API checks the entry under the issue lock and applies
+the text and removals together. On conflict, read the entry again and
+review the replacement. Upload new cards with both preconditions before
+removing old ones.
+
 Every change, screenshots included, records issue activity
 (`evidence.added`, `evidence.edited` or `evidence.removed`, holding IDs
 only), so the audit log and live issue updates follow. Evidence sends no inbox

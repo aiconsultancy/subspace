@@ -8,6 +8,7 @@ import { imageTypes, maxImageBytes, validContent } from "./file-validation";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import {
+  SavePullRequestEvidence,
   AddIssueEvidence,
   EditIssueEvidence,
   type EvidencePreconditions,
@@ -38,6 +39,7 @@ import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
 import { readableIssueSqlite } from "./stores/media-reads/sqlite";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./stores/issue-evidence/contract";
 import {
+  savePullRequestEvidence,
   addIssueEvidence,
   type EvidenceImageBatch,
   type EvidenceImageReservation,
@@ -408,6 +410,12 @@ export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
       success: pageOf(IssueEvidence),
       error: endpointErrors,
     }),
+    HttpApiEndpoint.post("savePullRequestEvidence", "/issues/:reference/evidence/for-pr", {
+      params,
+      payload: SavePullRequestEvidence,
+      success: IssueEvidence,
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.post("addIssueEvidence", "/issues/:reference/evidence", {
       params,
       payload: AddIssueEvidence,
@@ -476,6 +484,15 @@ export const issueEvidenceHandlers = (
     .handle("listIssueEvidence", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => listEvidence(member, params.reference, query)),
+      ),
+    )
+    .handle("savePullRequestEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
+      handleDb(
+        withRelay(relayedCrew, (member) =>
+          writeIssueEvidenceWith((store) =>
+            savePullRequestEvidence(store, member, params.reference, input),
+          ).pipe(Effect.catchTag("EvidenceWriteReplayed", ({ entry }) => Effect.succeed(entry))),
+        ),
       ),
     )
     .handle("addIssueEvidence", ({ params, payload: { relayedCrew, ...input } }) =>

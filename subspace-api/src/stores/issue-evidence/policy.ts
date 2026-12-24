@@ -4,6 +4,7 @@ import { cursorAfter, cursorAnchor } from "../../paging";
 import { person } from "../../projects";
 import { problem, problemTypes, staleMediaRevision, typedProblem } from "../../problems";
 import {
+  type SavePullRequestEvidence,
   type EvidencePreconditions,
   issueEvidenceImageMaximum,
   type IssueEvidenceAdd,
@@ -403,6 +404,39 @@ export function addIssueEvidence(
     const published = yield* changeImages(store, row, { publish: { reservedFor: null, mediaIds } });
     yield* recordIssueActivity(store, member, issueId, "evidence.added", { evidenceId: row.id });
     return yield* snapshotDto(store, member, published);
+  });
+}
+
+/** A stale preview cannot create a second entry or remove another edit's cards. */
+export function savePullRequestEvidence(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  input: Omit<typeof SavePullRequestEvidence.Type, "relayedCrew">,
+) {
+  return Effect.gen(function* () {
+    const issue = yield* evidenceIssue(store, member, reference);
+    const { expected, removeMediaIds, ...fields } = input;
+    const rows = yield* store.entries(
+      member.organisationId,
+      issue.id,
+      2,
+      undefined,
+      fields.pullRequestUrl,
+    );
+    if (!expected && !rows.length && !removeMediaIds.length)
+      return yield* addIssueEvidence(store, member, issue.id, fields);
+    if (!expected || rows.length !== 1 || rows[0]?.id !== expected.id)
+      return yield* Effect.fail(problem(409, "The PR evidence changed. Preview it again."));
+    return yield* updateIssueEvidence(
+      store,
+      member,
+      issue.id,
+      expected.id,
+      { ...fields, version: expected.version, expectedMediaRevision: expected.mediaRevision },
+      [],
+      [...new Set(removeMediaIds.map((id) => id.toLowerCase()))],
+    );
   });
 }
 

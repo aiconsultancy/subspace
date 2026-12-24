@@ -8,9 +8,11 @@
     },
     {
       "name": "collect-delivery-evidence",
-      "description": "Prepare fixture-only capture instructions, preview a GitHub PR's pinned cards or checks, then update one Subspace evidence entry. Only publish after explicit approval of the preview and visual inspection of all fixture cards. Use the installed Subspace evidence helper's account.",
+      "description": "Prepare fixture-only capture instructions, preview a GitHub PR's pinned cards or checks, then update one Subspace evidence entry. Only publish after explicit approval of the preview and visual inspection of all fixture cards. Requires the current Subspace evidence helper and guarded PR evidence API.",
       "effect": "writes",
-      "secrets": []
+      "secrets": [
+        "SUBSPACE_TOKEN"
+      ]
     },
     {
       "name": "comment-on-subspace-issue",

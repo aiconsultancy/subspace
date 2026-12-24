@@ -25,7 +25,7 @@ test("installed evidence previews, refuses stale approval and updates one PR ent
         headers: req.headers,
         body: req.body ? await req.arrayBuffer() : undefined,
       });
-      if (loseReply && pathname.endsWith("/evidence") && req.method === "POST") {
+      if (loseReply && pathname.endsWith("/evidence/for-pr") && req.method === "POST") {
         await reply.arrayBuffer();
         return new Response(null, { status: 504 });
       }
@@ -54,9 +54,7 @@ test("installed evidence previews, refuses stale approval and updates one PR ent
       PATH: home + ":" + process.env.PATH,
       SUBSPACE_EVIDENCE_BIN: join(source, "../agent-skills/bin"),
       SUBSPACE_API_URL: proxy.url.origin,
-      SUBSPACE_IDENTITY_PROVIDER: "dev",
-      SUBSPACE_DEV_EMAIL: identity.email,
-      SUBSPACE_DEV_ORGANISATION: identity.organisation,
+      SUBSPACE_TOKEN: accessToken,
     };
     const run = (request) =>
       cli(
@@ -77,9 +75,24 @@ test("installed evidence previews, refuses stale approval and updates one PR ent
         JSON.stringify({
           html_url: pullRequest,
           title: identifier + " Map",
-          body: visual
-            ? "![Map](https://github.com/example/navigation/blob/" + sha + "/" + card + "?raw=true)"
+          body_html: visual
+            ? '<img src="https://github.com/example/navigation/blob/' +
+              sha +
+              "/" +
+              card +
+              '?raw=true">'
             : "",
+          body: visual
+            ? "![Map][map]\n\n[map]: https://github.com/example/navigation/blob/" +
+              sha +
+              "/" +
+              card +
+              "?raw=true"
+            : "```\n![Map](https://github.com/example/navigation/blob/" +
+              sha +
+              "/" +
+              card +
+              "?raw=true)\n```",
           head: { sha },
         }),
       );

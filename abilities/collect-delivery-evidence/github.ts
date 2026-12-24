@@ -1,25 +1,22 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Schema } from "effect";
-import { type CollectDeliveryEvidence, EvidenceError } from "./contract.ts";
+import { type Input, fail } from "./contract.ts";
 const run = promisify(execFile);
 const pull = Schema.fromJsonString(
   Schema.Struct({
     html_url: Schema.String,
     title: Schema.String,
     body: Schema.NullOr(Schema.String),
+    body_html: Schema.NullOr(Schema.String),
     head: Schema.Struct({ sha: Schema.String }),
   }),
 );
-export const fail = (reason: string): never => {
-  throw EvidenceError.make({ reason });
-};
-export type Input = typeof CollectDeliveryEvidence.contract.input.Type;
 type Delivery = Exclude<Input["request"], { mode: "prepare" }>;
 
 export function github(request: Delivery, signal: AbortSignal) {
-  const [, , , owner, repo, , number] = request.pullRequest.split("/");
-  if (repo === "." || repo === "..") fail("Invalid repository.");
+  const [, owner, repo, , number] = new URL(request.pullRequest).pathname.split("/");
+  if (!number || !repo) fail("Invalid repository.");
   const api = async (path: string) =>
     (
       await run(
@@ -31,7 +28,9 @@ export function github(request: Delivery, signal: AbortSignal) {
           "--method",
           "GET",
           "-H",
-          "Accept: application/vnd.github.raw+json",
+          path.startsWith("pulls/")
+            ? "Accept: application/vnd.github.full+json"
+            : "Accept: application/vnd.github.raw+json",
           "repos/" + owner + "/" + repo + "/" + path,
         ],
         { encoding: "buffer", signal, timeout: 20000, maxBuffer: 11 * 1024 * 1024 },
@@ -50,11 +49,14 @@ export function github(request: Delivery, signal: AbortSignal) {
       fail("The PR must reference the issue.");
     const prefix = `https://github.com/${owner}/${repo}/blob/${request.head}/`;
     const urls = request.cards.map((path) => prefix + path + "?raw=true");
-    const embedded = new Set(
-      [...body.matchAll(/!\[[^\]\n]*\]\(([^)\s]+)\)/gu)]
-        .map((match) => match[1])
-        .filter((url) => url.includes("/docs/changes/") && url.includes("/evidence/")),
-    );
+    const embedded = new Set<string>();
+    const html = new HTMLRewriter().on("img", {
+      element(img) {
+        const url = img.getAttribute("data-canonical-src") ?? img.getAttribute("src");
+        if (url && /\/docs\/changes\/[^/]+\/evidence\//u.test(url)) embedded.add(url);
+      },
+    });
+    await html.transform(new Response(pr.body_html ?? "")).text();
     if (embedded.size !== urls.length || urls.some((url) => !embedded.has(url)))
       fail("Embed exactly the listed fixture cards in the PR at their pinned URLs.");
     return urls;

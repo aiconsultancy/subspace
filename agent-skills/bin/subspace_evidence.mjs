@@ -151,12 +151,16 @@ function send(url, { method, headers, body }) {
 }
 
 export function apiClient(settings) {
-  const base = `${settings.apiUrl}/api/v1`;
+  return evidenceClient(settings.apiUrl, () => accessToken(settings));
+}
+
+export function evidenceClient(origin, token) {
+  const base = `${origin}/api/v1`;
 
   async function call(method, path, what, { json, form } = {}) {
     const write = method !== "GET";
     // A paired device's token works once, so every request asks for its own.
-    const headers = { Accept: "application/json", Authorization: `Bearer ${await accessToken(settings)}` };
+    const headers = { Accept: "application/json", Authorization: `Bearer ${await token()}` };
     let body;
     if (json !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -169,8 +173,8 @@ export function apiClient(settings) {
     try {
       reply = await send(`${base}${path}`, { method, headers, body });
     } catch (error) {
-      if (!write || NOT_SENT.has(error.code)) throw new CommandError(`${what} failed: cannot reach ${settings.apiUrl}.`);
-      throw new UncertainError(`${what}: no answer from ${settings.apiUrl}, so it may or may not have happened.`);
+      if (!write || NOT_SENT.has(error.code)) throw new CommandError(`${what} failed: cannot reach ${origin}.`);
+      throw new UncertainError(`${what}: no answer from ${origin}, so it may or may not have happened.`);
     }
     if (reply.status >= 300 && reply.status < 400) {
       throw new CommandError(`${what} failed: the API answered with a redirect (HTTP ${reply.status}), which this helper never follows.`);
@@ -212,11 +216,17 @@ export function apiClient(settings) {
     create: (issue, fields) => call("POST", `${issuePath(issue)}/evidence`, "Adding the evidence entry", { json: fields }),
     edit: (issue, id, fields) => call("PATCH", entryPath(issue, id), `Editing evidence ${id}`, { json: fields }),
     remove: (issue, id, version) => call("POST", `${entryPath(issue, id)}/remove`, `Removing evidence ${id}`, { json: { version } }),
-    upload(issue, id, image, key) {
+    save(issue, fields, expected, removeMediaIds = []) {
+      return call("POST", `${issuePath(issue)}/evidence/for-pr`, "Saving PR evidence",
+        { json: { ...fields, expected, removeMediaIds } });
+    },
+    upload(issue, id, image, key, guard = {}) {
       const boundary = `subspace-evidence-${createHash("sha256").update(key).digest("hex").slice(0, 24)}`;
       const name = image.name.replace(/["\r\n\\]/g, "_");
       const body = Buffer.concat([
         Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="idempotencyKey"\r\n\r\n${key}\r\n`),
+        ...Object.entries(guard).map(([field, value]) =>
+          Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${field}"\r\n\r\n${value}\r\n`)),
         Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\n`
           + `Content-Type: ${image.contentType}\r\n\r\n`),
         image.bytes,
@@ -304,16 +314,16 @@ export function readRequest(values) {
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** Upload one screenshot, with a fresh key only when an earlier copy was removed from the entry. */
-async function uploadImage(api, issue, entry, image) {
+async function uploadImage(api, issue, entry, image, guard) {
   try {
-    return await api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256));
+    return await api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256), guard);
   } catch (error) {
     if (!(error instanceof ApiProblem && error.status === 410)) throw error;
   }
   // This picture was on the entry once and was removed, which spends its first key. A key from the
   // entry's current media revision stays the same for a retry until the new copy is published.
   const { mediaRevision } = await api.entry(issue, entry.id);
-  return api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256, mediaRevision));
+  return api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256, mediaRevision), guard);
 }
 
 /** Upload screenshots in turn, stopping at the first failure. */
@@ -366,7 +376,7 @@ async function addNew(api, { issue, images }, created) {
  * Bring an entry up to what this run describes. New screenshots go up first and the old ones stay
  * until they are in and the entry's text is saved, so a failure loses nothing the entry showed.
  */
-async function update(api, { issue, images, fields }, entry) {
+function imageChanges(images, entry) {
   const wanted = new Set(images.map(image => image.sha256));
   const kept = new Set();
   const drop = [];
@@ -380,6 +390,11 @@ async function update(api, { issue, images, fields }, entry) {
       + `${missing.length}. An entry holds at most ${MAX_IMAGES}, and the old ones stay until the new ones are in: `
       + "remove the ones that no longer apply first, or add fewer.");
   }
+  return { kept, drop, missing };
+}
+
+async function update(api, { issue, images, fields }, entry) {
+  const { kept, drop, missing } = imageChanges(images, entry);
   const { uploaded, error } = await uploadAll(api, issue, entry, missing);
   if (error) throw failed(error, uploadedNote(uploaded, entry));
   const changed = Object.fromEntries(Object.entries(fields).filter(([name, value]) => entry[name] !== value));
@@ -407,6 +422,40 @@ async function update(api, { issue, images, fields }, entry) {
   if (left.length) throw new CommandError(`Updated entry ${entry.id}, but could not remove ${left.join(", ")}; run the command again.`);
   if (!uploaded.length && !drop.length && !Object.keys(changed).length) return `unchanged evidence ${entry.id} on ${issue}`;
   return `updated evidence ${entry.id} on ${issue}: kept ${kept.size}, uploaded ${uploaded.length}, removed ${drop.length}`;
+}
+
+/** Prepare once. Keep the approved bytes and revisions until the caller publishes. */
+export async function planDelivery(api, { issue, fields, images }) {
+  const { id, identifier } = await api.issue(issue);
+  if (identifier !== issue || !fields.pullRequestUrl) throw new CommandError("Check the issue key and PR.");
+  const entries = await api.list(id);
+  const matches = entries.filter(row => row.pullRequestUrl?.toLowerCase() === fields.pullRequestUrl.toLowerCase());
+  if (matches.length > 1 || matches.some(row => row.pullRequestUrl !== fields.pullRequestUrl))
+    throw new CommandError("Resolve duplicate or noncanonical PR entries before publishing.");
+  const previous = matches[0] ?? null;
+  const { missing, drop } = imageChanges(images, previous ?? { media: [] });
+  const unchanged = previous && !missing.length && !drop.length
+    && Object.entries(fields).every(([key, value]) => previous[key] === value);
+  async function publish() {
+    if (unchanged) return "unchanged evidence " + previous.id;
+    const entry = previous ?? await api.save(id, fields, null);
+    const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
+    // Check support and both preconditions before uploading to an existing entry.
+    if (previous && missing.length) {
+      const { title, note, commitSha, pullRequestUrl } = previous;
+      await api.save(id, { title, note, commitSha, pullRequestUrl }, expected);
+    }
+    for (const image of missing) {
+      const result = await uploadImage(api, id, entry, image,
+        { version: expected.version, expectedMediaRevision: expected.mediaRevision });
+      if (result.mediaRevision !== expected.mediaRevision + 1)
+        throw new CommandError("Media changed during upload. Check the entry and preview again.");
+      expected.mediaRevision = result.mediaRevision;
+    }
+    if (previous || missing.length) await api.save(id, fields, expected, drop.map(image => image.id));
+    return (previous ? "updated" : "added") + " evidence " + entry.id;
+  }
+  return { id, previous, publish };
 }
 
 /** Add an entry, or update the live entry for the same pull request. */

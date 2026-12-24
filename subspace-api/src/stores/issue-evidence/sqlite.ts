@@ -34,11 +34,11 @@ const { evidenceWriteRetries, issueEvidence, uploads } = sqlite;
 export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueEvidenceReadStore {
   return {
     ...issueScopeReadsSqlite(tx),
-    entries: (organisationId, issueId, limit, after) =>
+    entries: (organisationId, issueId, limit, after, pullRequestUrl) =>
       tx
         .select()
         .from(issueEvidence)
-        .where(liveEvidenceFilter(issueEvidence, organisationId, issueId, after))
+        .where(liveEvidenceFilter(issueEvidence, organisationId, issueId, after, pullRequestUrl))
         .orderBy(...newestEvidenceFirst(issueEvidence))
         .limit(limit),
     images: (organisationId, evidenceIds) =>

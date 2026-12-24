@@ -1,6 +1,11 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
-import { SubspaceAgent, SubspaceText } from "../_subspace/schemas.ts";
+import {
+  WRITE_ERRORS,
+  SUBSPACE_SECRETS,
+  SubspaceAgent,
+  SubspaceText,
+} from "../_subspace/schemas.ts";
 
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const client = Schema.Literals(["web", "desktop", "ios"]);
@@ -36,6 +41,7 @@ export const Preview = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       version: Schema.Int,
+      mediaRevision: Schema.Int,
       commitSha: Schema.NullOr(Schema.String),
       media: Schema.Array(Schema.Struct({ sha256: Schema.String })),
     }),
@@ -46,7 +52,7 @@ export class EvidenceError extends Schema.TaggedError<EvidenceError>()("Evidence
 }) {}
 export class CollectDeliveryEvidence extends Ability("collect-delivery-evidence", {
   description:
-    "Prepare fixture-only capture instructions, preview a GitHub PR's pinned cards or checks, then update one Subspace evidence entry. Only publish after explicit approval of the preview and visual inspection of all fixture cards. Use the installed Subspace evidence helper's account.",
+    "Prepare fixture-only capture instructions, preview a GitHub PR's pinned cards or checks, then update one Subspace evidence entry. Only publish after explicit approval of the preview and visual inspection of all fixture cards. Requires the current Subspace evidence helper and guarded PR evidence API.",
   effect: "writes",
   input: {
     request: Schema.Union([
@@ -66,5 +72,10 @@ export class CollectDeliveryEvidence extends Ability("collect-delivery-evidence"
     preview: Schema.optionalKey(Preview),
     digest: Schema.optionalKey(digest),
   },
-  errors: [EvidenceError],
+  errors: [EvidenceError, ...WRITE_ERRORS],
+  secrets: SUBSPACE_SECRETS,
 }) {}
+export const fail = (reason: string): never => {
+  throw EvidenceError.make({ reason });
+};
+export type Input = typeof CollectDeliveryEvidence.contract.input.Type;
