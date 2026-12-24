@@ -6,10 +6,12 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { axe } from "jest-axe";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 async function rows() {
@@ -211,6 +213,100 @@ describe("the decisions log", () => {
 });
 
 describe("assignee filter", () => {
+  it("keeps names from other projects and retries just the failed directory", async () => {
+    const user = userEvent.setup();
+    const reads: (string | null)[] = [];
+
+    server.use(
+      http.get("*/api/v1/users", ({ request }) => {
+        reads.push(new URL(request.url).searchParams.get("project"));
+      }),
+    );
+    failNext({ status: 422, path: "/api/v1/users", method: "GET" });
+    await renderApp("/decisions", { persona: "contributor" });
+
+    const notice = await screen.findByText(
+      "The assignee list may be incomplete.",
+    );
+
+    await screen.findByRole("option", { name: "Rui Barros" });
+    const count = reads.length;
+    expect(count).toBeGreaterThan(1);
+
+    await user.click(screen.getByRole("button", { name: "Retry assignees" }));
+    await waitFor(() => {
+      expect(notice).not.toBeInTheDocument();
+    });
+    expect(reads).toHaveLength(count + 1);
+    expect(reads.at(-1)).toBe(reads[0]);
+    expect(screen.getByRole("combobox", { name: "Assignee" })).toHaveFocus();
+  });
+
+  it("keeps Retry focused after another failure and lets the reader try again", async () => {
+    const user = userEvent.setup();
+
+    const failure = {
+      status: 422,
+      path: "/api/v1/users",
+      method: "GET",
+    } as const;
+
+    failNext(failure);
+    await renderApp("/decisions?project=PLAT", { persona: "viewer" });
+
+    const retry = await screen.findByRole("button", {
+      name: "Retry assignees",
+    });
+
+    const { promise, resolve } = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      resolve();
+    });
+    server.use(
+      http.get("*/api/v1/users", async () => {
+        await promise;
+      }),
+    );
+    failNext(failure);
+    await user.click(retry);
+    await screen.findByText("Checking assignees…");
+    expect(retry).toHaveFocus();
+    resolve();
+    await screen.findByText("Assignees could not be loaded.");
+    expect(retry).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await screen.findByRole("option", { name: "Rui Barros" });
+    expect(screen.getByRole("combobox", { name: "Assignee" })).toHaveFocus();
+  });
+
+  it("retains the selected assignee and results until a failed lookup recovers", async () => {
+    const user = userEvent.setup();
+    failNext({ status: 422, path: "/api/v1/users", method: "GET" });
+
+    const path =
+      "/decisions?project=PLAT&assigneeId=00000000-0000-4000-8000-000000000002";
+
+    const { router } = await renderApp(path, { persona: "viewer" });
+
+    const retry = await screen.findByRole("button", {
+      name: "Retry assignees",
+    });
+
+    const assignee = screen.getByRole("combobox", { name: "Assignee" });
+    expect(assignee).toHaveAccessibleDescription(
+      "Assignees could not be loaded.",
+    );
+    expect(assignee).toHaveDisplayValue("Selected assignee");
+    await expect(rows()).resolves.toHaveLength(1);
+    await user.click(retry);
+    await screen.findByRole("option", { name: "Rui Barros" });
+    expect(assignee).toHaveDisplayValue("Rui Barros");
+
+    expect(router.state.location.href).toBe(path);
+  });
+
   it("filters both the rows and counts and keeps Assigned to me exclusive", async () => {
     const user = userEvent.setup();
     const { router } = await renderApp("/decisions?assignedToMe=true");

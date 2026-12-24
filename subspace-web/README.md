@@ -391,6 +391,9 @@ before submitting again.
 
 In **Decisions**, choose a person under **Assignee** to filter both the rows
 and the status counts. **Assigned to me** replaces the named filter.
+If an assignee list fails to load, the filter keeps your selection and the
+names already available. Choose **Retry assignees** to reload just the lists
+that failed.
 See the [decision editing change record](docs/changes/decision-editing/README.md).
 
 ## Decision discussion

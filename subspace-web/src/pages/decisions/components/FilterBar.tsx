@@ -1,3 +1,5 @@
+import { useCallback, useId, useRef } from "react";
+
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
 
@@ -25,6 +27,14 @@ export interface FilterBarProps {
   ) => void;
 }
 
+function assigneeNotice(retrying: boolean, available: number) {
+  if (retrying) return "Checking assignees…";
+
+  return available > 0
+    ? "The assignee list may be incomplete."
+    : "Assignees could not be loaded.";
+}
+
 /**
  * The log's tools: project, maker, assignee and the search box. The
  * search applies 300 ms after typing stops, or at once on Enter.
@@ -39,13 +49,26 @@ export function FilterBar({
     .filter(({ key }) => filters.project === null || filters.project === key)
     .map(({ key }) => key);
 
-  const people = useProjectPeople(keys, keys.length > 0);
+  const { users, hasError, retrying, retryFailed } = useProjectPeople(
+    keys,
+    keys.length > 0,
+  );
 
   const choices = sortByName(
-    people.map(({ id, displayName }) => ({ id, name: displayName })),
+    users.map(({ id, displayName }) => ({ id, name: displayName })),
   );
 
   const selected = filters.assigneeId;
+  const noticeId = useId();
+  const assignee = useRef<HTMLSelectElement>(null);
+
+  const retryButton = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+
+    return () => {
+      if (document.activeElement === button) assignee.current?.focus();
+    };
+  }, []);
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -98,7 +121,9 @@ export function FilterBar({
         <option value="agent">Proposed by agents</option>
       </NativeSelect>
       <NativeSelect
+        ref={assignee}
         aria-label="Assignee"
+        aria-describedby={hasError ? noticeId : undefined}
         className="w-auto max-w-[200px]"
         value={filters.assignedToMe ? "mine" : (selected ?? "")}
         onChange={(event) => {
@@ -143,6 +168,23 @@ export function FilterBar({
         className="w-70 max-w-full"
         search={search}
       />
+      {hasError ? (
+        <div className="flex w-full flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <output id={noticeId}>
+            {assigneeNotice(retrying, choices.length)}
+          </output>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            ref={retryButton}
+            aria-disabled={retrying}
+            onClick={retrying ? undefined : retryFailed}
+          >
+            Retry assignees
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
