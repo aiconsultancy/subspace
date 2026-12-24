@@ -837,7 +837,7 @@ export const mcpTools = {
     (member, args) => editIssue(member, args.issue, args.changes),
   ),
   subspace_group_issues: tool(
-    "Group a project's issues by workflow state. Filter with hasEvidence true or false for issues with or without live evidence entries.",
+    "Group issues by workflow state or state type. Set parentFor to new or a readable child key or UUID for eligible top-level trackers. Continue via subspace_list_issues with type tracker, parent none, the group state and the same parentFor. Filter with hasEvidence true or false for issues with or without live evidence entries.",
     true,
     Schema.Struct({ filters: GroupQuery }),
     (member, args) => groupIssues(member, args.filters),

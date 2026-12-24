@@ -806,23 +806,92 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
     });
 
-    test("filters issue lists and groups on REST and advertises and applies the same MCP filter", async () => {
-      const rpc = async <T>(method: string, params = {}) =>
-        json<{ result: T }>(
-          await api.call(
-            "/mcp",
-            admin.token,
-            "POST",
-            {
-              jsonrpc: "2.0",
-              id: 1,
-              method,
-              params,
+    const rpc = async <T>(method: string, params = {}) =>
+      json<{ result: T }>(
+        await api.call(
+          "/mcp",
+          admin.token,
+          "POST",
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method,
+            params,
+          },
+          { Accept: "application/json, text/event-stream" },
+        ),
+        200,
+      );
+
+    test("groups eligible root trackers and continues the same search via the list", async () => {
+      const project = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "PAR",
+        name: "Parent selector",
+        initiativeId,
+      });
+      const root = (title: string) =>
+        createIssue(title, { projectId: project.id, type: "tracker" });
+      const left = await root("Left");
+      const right = await root("Right");
+      const retired = await root("Archived");
+      await request(issuePath(retired) + "/archive", 200, "POST", {});
+      const child = await createIssue("Nested", {
+        type: "tracker",
+        projectId: project.id,
+        parentId: left.id,
+      });
+      await createIssue("Open", { projectId: project.id, parentId: right.id });
+      await createIssue("Ordinary", { projectId: project.id });
+      const path =
+        "/issues/groups?project=PAR&q=Example&groupBy=stateType&limitPerGroup=1&parentFor=";
+      type Groups = {
+        groups: { count: number; items: Issue[]; nextCursor: string | null; stateType: string }[];
+      };
+      for (const parentFor of ["new", child.identifier, left.id]) {
+        const groups = await request<Groups>(path + parentFor);
+        const mcp = await rpc("tools/call", {
+          name: "subspace_group_issues",
+          arguments: {
+            filters: {
+              project: "PAR",
+              q: "Example",
+              groupBy: "stateType",
+              parentFor,
+              limitPerGroup: 1,
             },
-            { Accept: "application/json, text/event-stream" },
-          ),
-          200,
+          },
+        });
+        expect(mcp.result).toMatchObject({ structuredContent: groups, isError: false });
+        const populated = groups.groups.filter((g) => g.count);
+        expect(populated).toHaveLength(1);
+        const group = populated[0]!;
+        if (parentFor === left.id) {
+          expect(group).toMatchObject({ count: 1, items: [{ id: right.id }], nextCursor: null });
+          continue;
+        }
+        expect(group.count).toBe(2);
+        expect(group.items).toHaveLength(1);
+        expect(group.nextCursor).toBeString();
+        const page =
+          "/issues?project=PAR&q=Example&type=tracker&parent=none&stateType=" +
+          group.stateType +
+          "&cursor=" +
+          encodeURIComponent(group.nextCursor!);
+        const rest = await request<Page<Issue>>(page + "&parentFor=" + parentFor);
+        expect(new Set([...group.items, ...rest.items].map((i) => i.id))).toEqual(
+          new Set([left.id, right.id]),
         );
+        await request(page + "&parentFor=" + left.id, 400);
+      }
+      await request(path + "new&type=issue", 400);
+      await request(path + child.id, 404, "GET", undefined, nonMember);
+      const counts = await request<Groups>(
+        "/issues/groups?project=PAR&q=Example&groupBy=state&limitPerGroup=0&parentFor=new",
+      );
+      expect(counts.groups.reduce((n, g) => n + g.count, 0)).toEqual(2);
+      expect(counts.groups.flatMap((g) => g.items)).toEqual([]);
+    });
+    test("filters issue lists and groups on REST and advertises and applies the same MCP filter", async () => {
       const tools = await rpc<{
         tools: { name: string; description: string; inputSchema: object }[];
       }>("tools/list");

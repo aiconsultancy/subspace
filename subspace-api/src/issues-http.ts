@@ -207,7 +207,10 @@ export const issueGroup = HttpApiGroup.make("issues")
       query: GroupQuery,
       success: IssueGroups,
       error: endpointErrors,
-    }),
+    }).annotate(
+      OpenApi.Description,
+      "Set `parentFor` to an issue key, UUID or `new` for eligible top-level trackers. Continue via /issues with type=tracker, parent=none, the group state and the same filters.",
+    ),
     HttpApiEndpoint.get("humanApprovalStatus", "/issues/:reference/human-approval-status", {
       params,
       success: HumanApprovalStatus,

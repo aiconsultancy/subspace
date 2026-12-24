@@ -18,6 +18,9 @@ import {
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
+import { Effect } from "effect";
+import { problem } from "../../problems";
+import type { GroupQuery } from "../../issue-contract";
 import type { IssueFilter } from "../../issue-filter";
 import { today } from "../../validation";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -253,4 +256,25 @@ export function issueWhere(
     q ? or(...bindings.searchColumns.map(bindings.search(q))) : undefined,
     dueFilter(),
   );
+}
+
+// Grouped parent selection offers active root trackers. Keep the effective
+// filters in the cursor so the list endpoint can continue the same search.
+export function groupFilters({
+  groupBy,
+  limitPerGroup: _limit,
+  parentFor,
+  ...filters
+}: typeof GroupQuery.Type) {
+  if (groupBy === "state" && !filters.project)
+    return Effect.fail(problem(400, "State groups require a project."));
+  if (parentFor) {
+    if (
+      (filters.type && filters.type !== "tracker") ||
+      (filters.parent && filters.parent !== "none")
+    )
+      return Effect.fail(problem(400, "Grouped parent candidates require top-level trackers."));
+    return Effect.succeed({ ...filters, type: "tracker" as const, parent: "none" });
+  }
+  return Effect.succeed(filters);
 }
