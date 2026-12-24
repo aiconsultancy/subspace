@@ -881,7 +881,8 @@ also tried without waiting and retried
 within the same window. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets that window
 from the first contention (integer 1–1800, default 300). On exhaustion the CLI
 reports only PID, address and start time for possible relation lock holders
-from the same pool after rollback. Let readers,
+and for the holder of the migration advisory lock, from the same pool after
+rollback. Let readers,
 backups or vacuum finish and retry; do not broaden database permissions for
 a lock timeout. If raising the window, size platform startup and rollout
 deadlines for the longer budget and the migration's execution time.
