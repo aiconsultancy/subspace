@@ -8,6 +8,36 @@ import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
+function mockActivityPages() {
+  const actorId = "00000000-0000-4000-8000-000000000042";
+
+  const entry = {
+    actorId,
+    actorName: null,
+    occurredAt: "2026-01-02T03:04:05.000Z",
+    kind: "repository.checkout",
+    outcome: "ready",
+    subject: null,
+  };
+
+  server.use(
+    http.get("*/api/v1/fleets/:fleetId/activity", ({ request }) => {
+      const older = new URL(request.url).searchParams.has("cursor");
+
+      return HttpResponse.json({
+        items: (older ? ["Older", "Oldest"] : ["Latest"]).map((summary) => ({
+          ...entry,
+          id: crypto.randomUUID(),
+          summary,
+        })),
+        nextCursor: older ? null : "more",
+      });
+    }),
+  );
+
+  return actorId;
+}
+
 describe("Fleet activity", () => {
   it("lists and filters repository checkout activity for the selected fleet", async () => {
     const user = userEvent.setup();
@@ -127,5 +157,64 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("combobox", { name: "Fleet" })).toHaveValue(
       exampleFleet.id,
     );
+  });
+
+  it("uses a subject link and keeps repository canonical when changing filters", async () => {
+    const user = userEvent.setup();
+
+    const { router } = await renderApp(
+      "/admin/fleet-activity?subject=%20EXAMPLE%2FProject%20",
+    );
+
+    await screen.findByText("GitHub denied read access.");
+    expect(screen.getByRole("textbox", { name: "Repository" })).toHaveValue(
+      "example/project",
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Outcome" }),
+      "failed",
+    );
+    await waitFor(() => {
+      expect(router.state.location.search.repository).toBe("example/project");
+      expect(router.state.location.searchStr).not.toContain("subject");
+    });
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => {
+      expect(screen.getByRole("textbox", { name: "Repository" })).toHaveValue(
+        "",
+      );
+    });
+  });
+
+  it.each([
+    ["example%2FPROJECT", "example/project"],
+    ["", ""],
+    ["bad%00name", ""],
+  ])(
+    "prefers an explicit repository %s to subject",
+    async (value, expected) => {
+      await renderApp(
+        "/admin/fleet-activity?subject=other%2Fproject&repository=" + value,
+      );
+      await screen.findByText("GitHub denied read access.");
+      expect(screen.getByRole("textbox", { name: "Repository" })).toHaveValue(
+        expected,
+      );
+    },
+  );
+
+  it("shows an actor ID without a name and focuses the first older event", async () => {
+    const user = userEvent.setup();
+    const actorId = mockActivityPages();
+
+    await renderApp("/admin/fleet-activity");
+    await screen.findByText(actorId);
+    const more = screen.getByRole("button", { name: "Load older activity" });
+    more.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByText("Older");
+    await waitFor(() => {
+      expect(screen.getByText("Older").closest("li")).toHaveFocus();
+    });
   });
 });

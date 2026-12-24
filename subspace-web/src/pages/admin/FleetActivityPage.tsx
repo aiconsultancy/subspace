@@ -5,12 +5,9 @@ import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
+import { activityRepository, repositoryLimit } from "./activity-repository.ts";
 import { FleetSelect } from "./FleetSelect.tsx";
-import {
-  outcomes,
-  repositoryLimit,
-  useFleetActivity,
-} from "./use-fleet-activity.ts";
+import { outcomes, useFleetActivity } from "./use-fleet-activity.ts";
 
 const selectClass =
   "h-9 rounded-md border border-line bg-card px-2 text-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring";
@@ -30,6 +27,8 @@ export function FleetActivityPage() {
     filters,
     update,
     rows,
+    list,
+    loadOlder,
     problem,
     refresh,
   } = useFleetActivity();
@@ -57,7 +56,7 @@ export function FleetActivityPage() {
             const value = new FormData(event.currentTarget).get("repository");
 
             if (typeof value === "string")
-              update({ repository: value.trim().toLowerCase() || undefined });
+              update({ repository: activityRepository(value) });
           }}
         >
           <label
@@ -165,13 +164,15 @@ export function FleetActivityPage() {
       ) : null}
       {rows.length > 0 ? (
         <ol
+          ref={list}
           aria-label="Fleet events"
           className="divide-y divide-line border-y border-line"
         >
           {rows.map((entry) => (
             <li
               key={entry.id}
-              className="grid gap-1 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-4"
+              tabIndex={-1}
+              className="grid gap-1 py-3 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-4"
             >
               <div className="min-w-0 space-y-0.5">
                 <p className="text-sm font-medium text-strong">
@@ -187,11 +188,11 @@ export function FleetActivityPage() {
                   </p>
                 ) : null}
               </div>
-              <div className="text-xs text-muted-foreground sm:text-right">
+              <div className="min-w-0 text-xs break-words text-muted-foreground sm:text-right">
                 <time dateTime={entry.occurredAt}>
                   {eventTime.format(new Date(entry.occurredAt))}
                 </time>
-                {entry.actorName ? <p>{entry.actorName}</p> : null}
+                <p>{entry.actorName ?? entry.actorId}</p>
               </div>
             </li>
           ))}
@@ -199,11 +200,11 @@ export function FleetActivityPage() {
       ) : null}
       {activity.hasNextPage ? (
         <Button
-          className="mt-3"
+          className="mt-3 aria-disabled:opacity-50"
           variant="outline"
-          disabled={activity.isFetchingNextPage}
-          onClick={() => {
-            void activity.fetchNextPage();
+          aria-disabled={activity.isFetching}
+          onClick={(event) => {
+            loadOlder(event.currentTarget);
           }}
         >
           Load older activity
