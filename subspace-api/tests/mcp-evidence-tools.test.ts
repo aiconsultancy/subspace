@@ -172,6 +172,76 @@ for (const engine of ["sqlite", "postgres"] as const) {
     afterEach(() => mock.restore());
     afterAll(async () => api?.close());
 
+    test("a PR preview guards creates, text edits and media-only replacements", async () => {
+      const issue = await request<Issue>("/issues", 201, "POST", {
+        projectId,
+        title: "Review",
+        summary: "Test evidence.",
+      });
+      const path = "/issues/" + issue.id + "/evidence/for-pr";
+      const { guardedActorId: expectedActorId } = await request<{ guardedActorId: string }>(
+        "/issues/" + issue.id + "/evidence",
+        200,
+        "GET",
+        undefined,
+        person,
+      );
+      const fields = {
+        expectedActorId,
+        title: "Checks",
+        note: "Passed",
+        commitSha: "a".repeat(40),
+        pullRequestUrl: "https://github.com/example/app/pull/42",
+        removeMediaIds: [],
+        expected: null,
+      };
+      const initial = { ...fields, idempotencyKey: "create-pr-42" };
+      const entry = await request<Evidence>(path, 200, "POST", initial, person);
+      await request(path, 409, "POST", { ...fields, note: "Changed" }, person);
+      await request(path, 409, "POST", fields, admin);
+      const owner = await request<{ userId: string }>("/me");
+      await request(path, 409, "POST", { ...fields, expectedActorId: owner.userId }, admin);
+      expect(
+        (await uploadImage(issue.id, entry.id, { expectedActorId: owner.userId })).status,
+      ).toBe(409);
+      const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
+      const image = await json<typeof IssueEvidenceImageUpload.Type>(
+        await uploadImage(issue.id, entry.id),
+        201,
+      );
+      await request(path, 409, "POST", { ...fields, expected }, person);
+      const changed = {
+        ...fields,
+        expected: { ...expected, mediaRevision: image.mediaRevision },
+        note: "Updated",
+      };
+      const edited = await request<Evidence>(path, 200, "POST", changed, person);
+      const remove = { ...changed, removeMediaIds: [image.id] };
+      await request(path, 409, "POST", remove, person);
+      const result = await request<Evidence>(
+        path,
+        200,
+        "POST",
+        { ...remove, expected: { ...changed.expected, version: edited.version } },
+        person,
+      );
+      expect(result.media).toEqual([]);
+      expect(result.id).toBe(entry.id);
+      await request(
+        path,
+        409,
+        "POST",
+        { ...initial, pullRequestUrl: fields.pullRequestUrl + "0" },
+        person,
+      );
+      await value("remove_issue_evidence", {
+        issue: issue.id,
+        evidenceId: entry.id,
+        version: result.version,
+      });
+      await request(path, 410, "POST", initial, person);
+    });
+
     test("media keeps the officer and original crew while auditing each later action separately", async () => {
       const { id: issue } = await createIssue("Attach crew work");
       const relayedCrew = { name: "Analyst", model: "Example 1" };
@@ -335,9 +405,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       const listing = await list(id);
       expect(listing).toEqual({ items: [entry], nextCursor: null });
-      expect(listing).toEqual(
-        await request(`/issues/${id}/evidence`, 200, "GET", undefined, person),
-      );
+      expect(await request(`/issues/${id}/evidence`, 200, "GET", undefined, person)).toEqual({
+        ...listing,
+        guardedActorId: expect.any(String),
+      });
       const updated = await value<Evidence>("update_issue_evidence", {
         ...target,
         version: entry.version,

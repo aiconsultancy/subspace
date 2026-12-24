@@ -8,6 +8,7 @@ import { imageTypes, maxImageBytes, validContent } from "./file-validation";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import {
+  SavePullRequestEvidence,
   AddIssueEvidence,
   EditIssueEvidence,
   type EvidencePreconditions,
@@ -38,6 +39,7 @@ import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
 import { readableIssueSqlite } from "./stores/media-reads/sqlite";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./stores/issue-evidence/contract";
 import {
+  savePullRequestEvidence,
   addIssueEvidence,
   type EvidenceImageBatch,
   type EvidenceImageReservation,
@@ -395,17 +397,24 @@ const DecimalField = Schema.String.check(Schema.isPattern(/^[0-9]+$/u)).pipe(
 );
 const evidenceImageFile = Schema.Struct({
   file: Multipart.SingleFileSchema,
+  expectedActorId: Schema.optionalKey(Uuid),
   idempotencyKey: Schema.optionalKey(IdempotencyKey),
   version: Schema.optionalKey(DecimalField.pipe(Schema.decodeTo(Version))),
   expectedMediaRevision: Schema.optionalKey(DecimalField.pipe(Schema.decodeTo(MediaRevision))),
-}).pipe(HttpApiSchema.asMultipart({ maxParts: 4, maxFileSize: maxImageBytes }));
+}).pipe(HttpApiSchema.asMultipart({ maxParts: 5, maxFileSize: maxImageBytes }));
 
 export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
   .add(
     HttpApiEndpoint.get("listIssueEvidence", "/issues/:reference/evidence", {
       params,
       query: PageQuery,
-      success: pageOf(IssueEvidence),
+      success: Schema.Struct({ ...pageOf(IssueEvidence).fields, guardedActorId: Uuid }),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.post("savePullRequestEvidence", "/issues/:reference/evidence/for-pr", {
+      params,
+      payload: SavePullRequestEvidence,
+      success: IssueEvidence,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("addIssueEvidence", "/issues/:reference/evidence", {
@@ -475,7 +484,21 @@ export const issueEvidenceHandlers = (
   handlers
     .handle("listIssueEvidence", ({ params, query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => listEvidence(member, params.reference, query)),
+        Effect.flatMap(CurrentMember, (member) =>
+          Effect.map(listEvidence(member, params.reference, query), (page) => ({
+            ...page,
+            guardedActorId: member.id,
+          })),
+        ),
+      ),
+    )
+    .handle("savePullRequestEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
+      handleDb(
+        withRelay(relayedCrew, (member) =>
+          writeIssueEvidenceWith((store) =>
+            savePullRequestEvidence(store, member, params.reference, input),
+          ).pipe(Effect.catchTag("EvidenceWriteReplayed", ({ entry }) => Effect.succeed(entry))),
+        ),
       ),
     )
     .handle("addIssueEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
@@ -506,17 +529,19 @@ export const issueEvidenceHandlers = (
     )
     .handle(
       "uploadIssueEvidenceImage",
-      ({ params, payload: { file, idempotencyKey, ...preconditions } }) =>
+      ({ params, payload: { file, idempotencyKey, expectedActorId, ...preconditions } }) =>
         handleDb(
           Effect.flatMap(CurrentMember, (member) =>
-            addEvidenceImage(
-              member,
-              params.reference,
-              params.evidenceId,
-              file,
-              idempotencyKey,
-              preconditions,
-            ),
+            expectedActorId && expectedActorId !== member.id
+              ? Effect.fail(problem(409, "The publishing account changed."))
+              : addEvidenceImage(
+                  member,
+                  params.reference,
+                  params.evidenceId,
+                  file,
+                  idempotencyKey,
+                  preconditions,
+                ),
           ),
         ),
     )

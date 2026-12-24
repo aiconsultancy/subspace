@@ -1,6 +1,6 @@
 # Use Subspace with Suco
 
-The optional collection exposes eight reads and six writes. Tracker abilities use
+The optional collection exposes eight reads and seven writes. Tracker abilities use
 the Subspace API directly. Review clearance uses the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
 cards, evidence and IRC.
 
@@ -17,6 +17,7 @@ cards, evidence and IRC.
 
 | Write                          | Result                                          |
 | ------------------------------ | ----------------------------------------------- |
+| `collect-delivery-evidence`    | Preview and publish PR checks or fixture cards  |
 | `create-subspace-issue`        | Create an issue or tracker with a summary       |
 | `ensure-subspace-issue`        | Reuse an open title match or create an issue    |
 | `update-subspace-issue`        | Change selected fields at a known version       |
@@ -144,6 +145,56 @@ on a replaced receipt only after verifying the
 replacement and any resolutions. Set `complete` to true only after checking
 the entire review history. A `covered` result concerns review evidence alone.
 The ability never approves, merges, posts comments or checks CI.
+
+## Collect delivery evidence
+
+This write ability uses GitHub CLI read access and the
+[Subspace evidence helper](../agent-skills/skills/subspace-evidence/SKILL.md).
+Use the current helper and an API with the guarded `evidence/for-pr` route.
+Both plugin sign-in and explicit Subspace tokens work. If the helpers are outside `~/.subspace/bin` or
+`$SUBSPACE_HOME/bin`, set `SUBSPACE_EVIDENCE_BIN` to the trusted plugin’s
+absolute `bin` directory before starting Suco.
+
+1. Run the preflight with the clients you need. It reports missing tools
+   and fixture instructions without installing software or capturing a live app.
+
+   ```sh
+   suco run aiconsultancy/collect-delivery-evidence --input '{"request":{"mode":"prepare","clients":["web"]}}'
+   ```
+
+2. Follow the capture guide, inspect every fixture and Capn card, then commit
+   them. Reference the issue key in the PR title or body. Embed each card
+   with Markdown image syntax and a full GitHub blob URL pinned to the head,
+   ending in `?raw=true`. Link source images separately.
+3. Preview the exact replacement. Supply repository paths under
+   `docs/changes/<slug>/evidence/`. Use `cards: []`
+   for checks alone. Replace the example details, including your exact model.
+
+   ```json
+   {
+     "request": {
+       "mode": "preview",
+       "issue": "NAV-12",
+       "pullRequest": "https://github.com/example/navigation/pull/42",
+       "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "title": "Route map",
+       "checks": "The fixture route renders. Web checks passed.",
+       "agent": "Example 1",
+       "cards": ["docs/changes/map/evidence/review.png"]
+     }
+   }
+   ```
+
+4. Review the note, head, pinned card links and previous entry. Omitted
+   cards are removed. Only after explicit approval, repeat the request
+   with `mode` set to `publish`, `approvedPreview` set to the returned
+   `digest` and `fixturesVerified` set to true. The digest checks for
+   changes. The caller must verify approval and fixture content.
+
+The helper reuses one live entry per issue and PR, with version checks and
+retry keys. After a changed head, lost reply or partial upload, inspect the
+entry and preview again before approving any further write. Never fall back
+to attachments or comments. GitHub and Subspace cannot be updated atomically.
 
 ## Migrate callers
 

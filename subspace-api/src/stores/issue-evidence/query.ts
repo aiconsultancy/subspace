@@ -78,9 +78,13 @@ export const liveEvidenceFilter = (
   organisationId: string,
   issueId: string,
   after?: string,
+  pullRequestUrl?: string,
 ) =>
   and(
     liveEvidenceScope(evidence, organisationId, issueId),
+    pullRequestUrl === undefined
+      ? undefined
+      : sql`lower(${evidence.pullRequestUrl}) = lower(${pullRequestUrl})`,
     after === undefined
       ? undefined
       : sql`(${evidence.createdAt}, ${evidence.id}) < (

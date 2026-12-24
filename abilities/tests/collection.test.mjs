@@ -6,64 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixture.ts";
 
-const source = join(import.meta.dir, "..");
-const suco = join(source, "node_modules/suco/src/main.ts");
-const reads = [
-  "prepare-fleet-briefing",
-  "check-review-clearance",
-  "prepare-issue-work",
-  "read-subspace-issue",
-  "find-subspace-issues",
-  "find-subspace-projects",
-  "find-subspace-decisions",
-  "read-subspace-decision",
-];
-const writes = [
-  "comment-on-subspace-issue",
-  "create-subspace-issue",
-  "ensure-subspace-issue",
-  "post-subspace-project-update",
-  "propose-subspace-decision",
-  "update-subspace-issue",
-];
-const names = [...reads, ...writes];
-// Exercise an owner-qualified, pinned install outside either checkout.
-function collection(home) {
-  const repo = join(home, "hub/example/collection.git");
-  for (const folder of [...names, "_subspace"])
-    cpSync(join(source, folder), join(repo, "abilities", folder), { recursive: true });
-  const env = { PATH: process.env.PATH, HOME: home, SUCO_DATA: "memory" };
-  const git = (...args) => {
-    const p = Bun.spawnSync(["git", ...args], { cwd: repo, env });
-    if (p.exitCode) throw new Error(p.stderr.toString());
-    return p.stdout.toString().trim();
-  };
-  git("init", "-q");
-  git("add", "abilities");
-  git("-c", "user.name=Example", "-c", "user.email=user@example.test", "commit", "-qm", "fixture");
-  writeFileSync(
-    join(home, ".gitconfig"),
-    '[url "' + home + '/hub/"]\n  insteadOf = https://github.com/\n',
-  );
-  const revision = "example/collection#" + git("rev-parse", "HEAD");
-  async function cli(settings, ...args) {
-    const p = Bun.spawn([process.execPath, "--no-install", "--no-env-file", suco, ...args], {
-      cwd: home,
-      env: { ...env, ...settings },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(p.stdout).text(),
-      new Response(p.stderr).text(),
-      p.exited,
-    ]);
-    if (code !== 0 && !stderr.trim().startsWith("{")) throw new Error(stderr);
-    return JSON.parse(code === 0 ? stdout : stderr);
-  }
-  return { env, cli, revision };
-}
-
+import { source, suco, reads, names, collection } from "./collection.mjs";
 test("installed collection exercises the SQLite API through CLI and MCP", async () => {
   const api = await mcpEvidenceFixture("sqlite");
   const home = mkdtempSync(join(tmpdir(), "suco-reads-"));
@@ -262,8 +205,13 @@ test("the installed pairing helper signs each page request separately", async ()
         cursors.push(cursor);
         return Response.json({ items: [], nextCursor: cursor ? null : "more + data" });
       }
+      if (url.pathname === "/api/v1/me")
+        return Response.json({ kind: "human", displayName: "Pilot", userId: "pilot" });
+      if (url.pathname === "/api/v1/issues/map/evidence")
+        return Response.json({ items: [], nextCursor: null, guardedActorId: "pilot" });
       if (url.pathname === "/api/v1/issues/NAV-1")
         return Response.json({
+          id: "map",
           identifier: "NAV-1",
           projectKey: "NAV",
           type: "issue",
@@ -306,7 +254,7 @@ test("the installed pairing helper signs each page request separately", async ()
     await cli({}, "add", revision);
     const bin = join(home, "bin");
     mkdirSync(bin);
-    for (const name of ["subspace_token.mjs", "subspace_workos.mjs"])
+    for (const name of ["subspace_token.mjs", "subspace_workos.mjs", "subspace_evidence.mjs"])
       cpSync(join(source, "../agent-skills/bin", name), join(bin, name));
     const missing = await cli(
       { SUBSPACE_HOME: home },
@@ -366,6 +314,42 @@ test("the installed pairing helper signs each page request separately", async ()
     ).toBeNull();
     expect(cursors).toEqual([null, "more + data"]);
     expect(tokens.size).toBe(4);
+    const head = "a".repeat(40);
+    const pullRequest = "https://github.com/example/navigation/pull/42";
+    const pr = JSON.stringify({
+      html_url: pullRequest,
+      title: "NAV-1 Map",
+      body: null,
+      body_html: null,
+      head: { sha: head },
+    });
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+echo '${pr}'
+`,
+      { mode: 0o700 },
+    );
+    const result = await cli(
+      { SUBSPACE_HOME: home, PATH: bin + ":" + process.env.PATH },
+      "run",
+      "example/collect-delivery-evidence",
+      "--input",
+      JSON.stringify({
+        request: {
+          mode: "preview",
+          issue: "NAV-1",
+          pullRequest,
+          head,
+          title: "Map",
+          checks: "Passed",
+          agent: "Example 1",
+          cards: [],
+        },
+      }),
+    );
+    expect(result.status).toBe("preview");
+    expect(tokens.size).toBeGreaterThan(4);
     const brief = await run("prepare-issue-work", { issue: "NAV-1" });
     expect(brief.gaps).toContainEqual({
       path: "/api/v1/issues/NAV-1/comments?cursor=more+%2B+data",

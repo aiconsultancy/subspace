@@ -107,6 +107,21 @@ export const AddIssueEvidence = Schema.Struct({
   idempotencyKey: Schema.optionalKey(IdempotencyKey),
 });
 
+/** Compare the approved PR entry with the live entry under the issue lock. */
+export const SavePullRequestEvidence = Schema.Struct({
+  expectedActorId: Uuid,
+  idempotencyKey: Schema.optionalKey(IdempotencyKey),
+  title: Title,
+  note: Note,
+  pullRequestUrl: Schema.String.check(Schema.isMaxLength(2048), Schema.makeFilter(httpsUrl)),
+  commitSha: CommitSha,
+  expected: Schema.NullOr(
+    Schema.Struct({ id: Uuid, version: Version, mediaRevision: MediaRevision }),
+  ),
+  removeMediaIds: Schema.Array(Uuid).check(Schema.isMaxLength(issueEvidenceImageMaximum)),
+  relayedCrew: OptionalRelay,
+});
+
 export const EditIssueEvidence = Schema.Struct({
   version: Version,
   expectedMediaRevision: Schema.optionalKey(MediaRevision),
