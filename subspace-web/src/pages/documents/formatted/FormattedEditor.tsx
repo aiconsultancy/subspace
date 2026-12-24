@@ -1,54 +1,17 @@
-import {
-  baseKeymap,
-  setBlockType,
-  toggleMark,
-  wrapIn,
-} from "prosemirror-commands";
-import { history, redo, undo } from "prosemirror-history";
-import { keymap } from "prosemirror-keymap";
-import { EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 
-import { documentSchema, parseDocument, printDocument } from "./markdown.ts";
+import { actions, createState } from "./commands.ts";
+import { LinkDialog } from "./LinkDialog.tsx";
+import { linkTarget } from "./links.ts";
+import { printDocument } from "./markdown.ts";
 import "prosemirror-view/style/prosemirror.css";
 import "@/components/content/content.css";
 import "./formatted.css";
 
-import type { Command } from "prosemirror-state";
-
-const bold = toggleMark(documentSchema.marks.strong);
-const italic = toggleMark(documentSchema.marks.em);
-
-const actions: [string, Command][] = [
-  ["Bold", bold],
-  ["Italic", italic],
-  ["Code", toggleMark(documentSchema.marks.code)],
-  ["Heading", setBlockType(documentSchema.nodes.heading, { level: 2 })],
-  ["Paragraph", setBlockType(documentSchema.nodes.paragraph)],
-  ["Quote", wrapIn(documentSchema.nodes.blockquote)],
-  ["Undo", undo],
-  ["Redo", redo],
-];
-
-function createState(value: string) {
-  return EditorState.create({
-    doc: parseDocument(value),
-    plugins: [
-      history(),
-      keymap({
-        "Mod-b": bold,
-        "Mod-i": italic,
-        "Mod-z": undo,
-        "Mod-Shift-z": redo,
-        "Mod-y": redo,
-      }),
-      keymap(baseKeymap),
-    ],
-  });
-}
+import type { LinkTarget } from "./links.ts";
 
 interface Props {
   readonly value: string;
@@ -57,10 +20,13 @@ interface Props {
 }
 
 export function FormattedEditor({ value, onChange, disabled = false }: Props) {
+  const [link, setLink] = useState<LinkTarget | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const source = useRef(value);
   const notify = useRef(onChange);
+
+  if (disabled && link !== null) setLink(null);
 
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -73,6 +39,19 @@ export function FormattedEditor({ value, onChange, disabled = false }: Props) {
         "aria-multiline": "true",
         class:
           "markdown formatted-document overflow-auto rounded-md border p-4 focus-visible:ring-2 focus-visible:ring-ring",
+      },
+      handleKeyDown(target, event) {
+        if (
+          !target.editable ||
+          event.shiftKey ||
+          event.altKey ||
+          !(event.metaKey || event.ctrlKey) ||
+          event.key.toLowerCase() !== "k"
+        )
+          return false;
+        setLink(linkTarget(target));
+
+        return true;
       },
       handleDOMEvents: {
         paste(target, event) {
@@ -114,6 +93,7 @@ export function FormattedEditor({ value, onChange, disabled = false }: Props) {
     notify.current = onChange;
 
     if (source.current !== value) {
+      setLink(null);
       source.current = value;
       editor.current?.updateState(createState(value));
     }
@@ -147,7 +127,31 @@ export function FormattedEditor({ value, onChange, disabled = false }: Props) {
             {label}
           </Button>
         ))}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
+          onClick={() => {
+            const view = editor.current;
+
+            if (view?.editable) setLink(linkTarget(view));
+          }}
+        >
+          Link
+        </Button>
       </fieldset>
+      {link && !disabled ? (
+        <LinkDialog
+          target={link}
+          close={() => {
+            setLink(null);
+          }}
+        />
+      ) : null}
       <div ref={host} />
     </div>
   );
