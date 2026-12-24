@@ -879,7 +879,7 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
     const read = () => channelStatus(owner, fleet, {});
     const refresh = () =>
       reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
-    const publish = (officer: Member, headline: string) =>
+    const publish = (officer: Member, headline: string, nextStep = "") =>
       Effect.gen(function* () {
         const view = yield* channelStatus(signed(officer), fleet, { shipId: officer.agentShipId! });
         yield* reconcileChannelStatus(signed(officer), fleet, {
@@ -887,16 +887,17 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
             ...fence(view),
             headline,
             body: "",
-            nextStep: "",
+            nextStep,
             confirmed: true,
             issueReferences: [],
           },
         });
       });
     const first = "First ".repeat(60).trim();
-    const second = "Second ".repeat(60).trim();
+    // Leave room for the second ship’s instruction within its 60-word limit.
+    const second = "Second ".repeat(55).trim();
     yield* publish(captain, first);
-    yield* publish(other, second);
+    yield* publish(other, second, "Check the build.");
     const original = yield* refresh();
     const full = yield* read();
     expect(full).toMatchObject({
@@ -927,6 +928,7 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
         phase: "condensed",
         detailsHref: ships,
         headline: second,
+        nextStep: "",
       },
       actions: [{ ...full.actions[0]!, shipId: null }],
     });
@@ -935,16 +937,45 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
     expect(
       (yield* channelStatuses(owner, fleet)).items.find((item) => item.shipId === null)?.current,
     ).toEqual(partial.current);
-    yield* publish(other, "Newer update.");
+    yield* publish(other, "Newer update.", "Check the build.");
     expect((yield* read()).current).toBeNull();
     const updated = yield* refresh();
     expect(updated.revision).toBe(original.revision! + 1);
     expect(yield* refresh()).toEqual({ ...updated, changed: false });
     expect(yield* read()).toMatchObject({
-      current: { headline: "Newer update." },
+      current: { headline: "Newer update.", nextStep: "Check the build." },
       history: [],
       actions: [{ ...full.actions[0]!, shipId: null }],
     });
+    // A replacement may leave the original headline visible until refresh.
+    // Neither the superseded step nor its replacement is actionable yet.
+    yield* publish(other, "Build ready.", "Check the release.");
+    const pending = yield* read();
+    expect(pending).toMatchObject({
+      freshness: "pending",
+      confirmed: false,
+      current: { revision: updated.revision, headline: "Newer update.", nextStep: "" },
+    });
+    expect(yield* read()).toEqual(pending);
+    const latest = yield* refresh();
+    expect(latest.revision).toBe(updated.revision! + 1);
+    expect(yield* read()).toMatchObject({
+      freshness: "current",
+      current: { headline: "Build ready.", nextStep: "Check the release." },
+    });
+    expect(yield* refresh()).toEqual({ ...latest, changed: false });
+
+    // Replacing a different ship does not retire the published lead's plan.
+    yield* publish(captain, "Build staged.", "Check the staging slot.");
+    yield* refresh();
+    const both = yield* read();
+    const lead = captain.agentShipId!.localeCompare(other.agentShipId!) < 0 ? captain : other;
+    expect(both.current?.headline).toBe(lead === other ? "Build ready." : "Build staged.");
+    expect(both.current?.nextStep).toBe(
+      lead === other ? "Check the release." : "Check the staging slot.",
+    );
+    yield* publish(lead === other ? captain : other, "Second update.", "Check the second build.");
+    expect(yield* read()).toMatchObject({ freshness: "pending", current: both.current });
     yield* alter(sql`update issues set assignee_id=${captain.id} returning id`);
     yield* alter(sql`delete from channel_requests returning channel_key`);
     yield* alter(sql`delete from channel_statuses returning revision`);

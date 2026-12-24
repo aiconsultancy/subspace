@@ -232,6 +232,23 @@ function withShips<T extends { fingerprint: string }>(
 
 type Tracker = Parameters<typeof starbaseRollup>[0] & Facts;
 
+// A generated batch takes its instruction from the first ship at the cut-off.
+// A later publication can supersede that instruction while the outcome stays valid.
+function publishedStarbase(
+  current: Stored,
+  facts: Facts,
+  ships: ReturnType<typeof aggregate>,
+  state: Maintenance | null,
+) {
+  if (!current.nextStep || current.fingerprint === facts.fingerprint) return current;
+  if (state?.authored || state?.batch?.tracker) return current;
+  // Older batches without a lead stamp cannot confirm a plan after a change.
+  const lead = state?.batch?.revisions?.[0];
+  return lead && ships.some((ship) => shipStamp(ship) === lead)
+    ? current
+    : { ...current, nextStep: "" };
+}
+
 // A withdrawal must not expose an update published after the cut-off.
 // Only recombine surviving revisions from this batch, without writing a cursor.
 function recover(current: Stored, facts: Tracker, ships: ReturnType<typeof aggregate>) {
@@ -252,7 +269,8 @@ function recover(current: Stored, facts: Tracker, ships: ReturnType<typeof aggre
     ...current,
     headline: summary.headline,
     body: summary.body,
-    nextStep: summary.nextStep,
+    // A surviving headline does not promote its ship’s plan to a fleet instruction.
+    nextStep: "",
     phase: "condensed",
     maintenance: JSON.stringify({ ...state, batch: { ...state.batch, tracker: false } }),
   };
@@ -308,12 +326,13 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
       const facts =
         shipId === null ? withShips(source.forShip(null), rollup) : source.forShip(shipId);
       const visible = current && current.authorId === officer && valid(current, facts);
-      const recovered =
-        !visible && shipId === null && current && current.authorId === officer
-          ? recover(current, facts, rollup)
-          : undefined;
-      const display = visible ? current : recovered;
       const info = visible ? meta(current) : null;
+      let display: Stored | undefined = visible ? current : undefined;
+      if (shipId === null && current && current.authorId === officer) {
+        display = visible
+          ? publishedStarbase(current, facts, rollup, info)
+          : recover(current, facts, rollup);
+      }
       const state = writeState(current, !!visible, saved.get(keyOf(shipId)));
       const coverage = !current
         ? "empty"
