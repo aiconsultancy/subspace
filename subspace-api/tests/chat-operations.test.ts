@@ -169,6 +169,76 @@ async function exercise(fixture: Fixture) {
 
 for (const engine of ["sqlite", "postgres"] as const) {
   test.skipIf(engine === "postgres" && !testDatabase)(
+    `chat follows the nearest active fleet assignments at setup and use on ${engine}`,
+    async () => {
+      const f = await chatLinksFixture(engine);
+      try {
+        const { admin, adminId, call, execute, fleetId, initiativeId, organisationId } = f;
+        const { id: parent } = await call(201, admin, "/initiatives", "POST", {
+          name: "Operations",
+          ownerId: adminId,
+        });
+        const other = randomUUID();
+        await execute(
+          "insert into fleets(id,organisation_id,slug,name) values ($1,$2,'other','Other')",
+          other,
+          organisationId,
+        );
+        await execute("update initiatives set fleet_id=$1 where id=$2", fleetId, parent);
+        await execute(
+          "update initiatives set parent_id=$1, fleet_id=null where id=$2",
+          parent,
+          initiativeId,
+        );
+        await f.enrol();
+        const { id, generation, ...input } = f.routes[0];
+        const url = "/project-chat/routes/" + id;
+        const change = { previousGeneration: generation, route: input };
+        const rotated = await call(200, admin, url, "PUT", change);
+        const slack = relay(f, rotated);
+        await slack(200, "pair", event("pair", { code: await f.challenge() }));
+        await slack(200, "authorise", event("enquiry"));
+
+        // An additional fleet on the parent is eligible even when its primary changes.
+        await execute("update initiatives set fleet_id=$1 where id=$2", other, parent);
+        await slack(403, "authorise", event("enquiry"));
+        await execute(
+          "insert into initiative_fleets(organisation_id,initiative_id,fleet_id) values ($1,$2,$3)",
+          organisationId,
+          parent,
+          fleetId,
+        );
+        const status = event("status");
+        const admission = await slack(200, "admit", status);
+
+        // A child assignment takes precedence even for an already admitted command.
+        await execute("update initiatives set fleet_id=$1 where id=$2", other, initiativeId);
+        await slack(403, "apply", status, admission.admissionId);
+        await call(403, admin, url, "PUT", {
+          previousGeneration: rotated.generation,
+          route: input,
+        });
+        await execute("update initiatives set fleet_id=null where id=$1", initiativeId);
+        await slack(200, "authorise", event("enquiry"));
+
+        await execute("delete from initiative_fleets where initiative_id=$1", parent);
+        await execute("update initiatives set fleet_id=null where id=$1", parent);
+        await slack(403, "authorise", event("enquiry"));
+
+        // A direct match cannot bypass an archived branch.
+        await execute("update initiatives set fleet_id=$1 where id=$2", fleetId, initiativeId);
+        await execute("update initiatives set archived=true where id=$1", parent);
+        await expect(f.run((links) => links.verify(f.slack))).rejects.toMatchObject({
+          status: 403,
+        });
+      } finally {
+        await f.close();
+      }
+    },
+    30000,
+  );
+
+  test.skipIf(engine === "postgres" && !testDatabase)(
     `route management is live, generation checked and audited on ${engine}`,
     async () => {
       const f = await chatLinksFixture(engine);

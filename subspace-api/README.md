@@ -1636,8 +1636,11 @@ Apply the database migration before enabling operations. Existing routes
 remain read-only. Add an `operations` object to each participating route,
 with `platform` (`slack` for an `im`, `teams` for a `personal` or `groupChat`),
 `officerId` and `fleetId` (lowercase UUIDs). Use the active rear admiral
-with a current API credential and a fleet assigned directly to the project's
-initiative. Rotate the route and update the gateway generation. Enable
+with a current API credential. Use any fleet assigned to the project's
+initiative or, if it has none, to the nearest ancestor with assignments.
+A child assignment replaces the entire inherited set. Route setup and
+each operation check the current assignment and require an active branch.
+Rotate the route and update the gateway generation. Enable
 permissions on the corresponding gateway route. The relay is trusted to
 verify provider events. Keep group membership appropriate for everything
 the gateway posts, including issue references, status and questions.
