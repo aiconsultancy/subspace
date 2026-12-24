@@ -71,6 +71,10 @@ a note or screenshots. You can include a linked pull request or paste an
 HTTPS URL and enter a commit. Choose, drop or paste PNG, JPEG, GIF or WebP
 screenshots. Each entry holds up to 12 screenshots of up to 10 MiB each.
 
+If you leave an issue with unsent notes or staged screenshots, choose
+**Keep editing** to stay or **Leave** to [resume the draft](docs/changes/evidence-drafts/README.md)
+when you return in this tab. Reloading the tab clears unsent drafts.
+
 If saving or uploading times out, returns a server error or loses its reply,
 choose **Retry**. The browser sends the same attempt, and the API returns the
 existing result if it already saved the entry or screenshot.

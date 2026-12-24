@@ -6,13 +6,14 @@ import {
   issueEvidenceFieldRules,
 } from "@/integrations/issues/evidence-fields.ts";
 import { useSaveIssueEvidence } from "@/integrations/issues/mutations.ts";
-import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
+import { heldDraft, useRememberDraft } from "./evidence-drafts.ts";
 import {
   afterFailedWrite,
   busyProblem,
   claimAdd,
   draftOf,
+  evidenceWriteProblem,
   heldScreenshots,
   initialWrite,
   settleSavedAdd,
@@ -37,10 +38,6 @@ import type {
 import type { RefObject } from "react";
 import type { EditorWrite, EvidenceDraft } from "./evidence-editor-write.ts";
 
-const fieldMap = Object.fromEntries(
-  issueEvidenceFieldNames.map((field) => [field, field] as const),
-);
-
 type FieldMessages = Partial<Record<IssueEvidenceField, string | undefined>>;
 
 export interface IssueEvidenceDraftProps {
@@ -63,6 +60,7 @@ export function useIssueEvidenceEditor(
   form: RefObject<HTMLFormElement | null>,
 ) {
   const services = useServices();
+  const held = heldDraft(services, issue, entry);
   const { sessionResets } = services;
 
   const [write, setWrite] = useState<EditorWrite>(() =>
@@ -73,7 +71,7 @@ export function useIssueEvidenceEditor(
   const inFlight = useRef(false);
   const fieldsLocked = write.kind === "submit" || write.kind === "retry";
 
-  const [base, setBase] = useState(entry);
+  const [base, setBase] = useState(held?.entry ?? entry);
   const [createdThenRemoved, setCreatedThenRemoved] = useState(false);
 
   const removed =
@@ -84,7 +82,7 @@ export function useIssueEvidenceEditor(
   const current =
     removed || write.kind === "retry" ? undefined : (entry ?? base);
 
-  const [draft, setDraft] = useState<EvidenceDraft>({});
+  const [draft, setDraft] = useState<EvidenceDraft>(held?.fields ?? {});
   const [errors, setErrors] = useState<FieldMessages>({});
   const [problem, setProblem] = useState<string | null>(null);
   const save = useSaveIssueEvidence(issue);
@@ -97,8 +95,16 @@ export function useIssueEvidenceEditor(
       current,
       form,
       !fieldsLocked,
-      heldScreenshots(services, issue.id, entry),
+      held?.staged ?? heldScreenshots(services, issue.id, entry),
     );
+
+  const { showDraft, forgetSaved } = useRememberDraft({
+    issue,
+    entry: base,
+    fields: draft,
+    staged: files.staged,
+    writing: write.kind,
+  });
 
   function valueOf(field: IssueEvidenceField) {
     const attempt = shownAttempt(write);
@@ -227,6 +233,7 @@ export function useIssueEvidenceEditor(
       return;
     }
 
+    forgetSaved();
     uploads.send(
       { kind: "evidence", key: issue.id, evidenceId: entrySaved.id },
       files.accepted,
@@ -264,18 +271,9 @@ export function useIssueEvidenceEditor(
       return;
     }
 
-    const { fields: invalidFields, others } = splitFieldErrors(
-      failure,
-      fieldMap,
-    );
-
-    setErrors(invalidFields);
-    setProblem(
-      others.join(" ") ||
-        (Object.keys(invalidFields).length === 0
-          ? writeProblem(failure, "evidence")
-          : null),
-    );
+    const details = evidenceWriteProblem(failure);
+    setErrors(details.fields);
+    setProblem(details.message);
   }
 
   async function submit() {
@@ -315,6 +313,7 @@ export function useIssueEvidenceEditor(
   }
 
   return {
+    dirty: showDraft,
     errors,
     valueOf,
     change,

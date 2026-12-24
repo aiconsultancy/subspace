@@ -1,14 +1,13 @@
 import { useState } from "react";
 
-import { DiscardDialog } from "@/components/patterns/DiscardDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { useIssuePage } from "@/pages/issues/use-issue-page.ts";
 
 import { EditIssueAction } from "./EditIssueAction.tsx";
+import { IssueDraftGuard } from "./IssueDraftGuard.tsx";
 import { IssueDetailView } from "./IssueDetailView.tsx";
 
 /** The issue page for one key: header, then the issue, its loading or its problem. */
@@ -27,16 +26,17 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
   // The issue went away (404 or 403): nothing is left to edit.
   if (!issue && editing) setEditing(false);
 
-  // A property's unsaved draft: leaving the page asks first.
-  const guard = useDiscardGuard({ dirty: propertyDirty });
-
   const actions =
     issue && page.canEdit ? (
       <EditIssueAction issue={issue} open={editing} onOpenChange={setEditing} />
     ) : null;
 
   return (
-    <>
+    <IssueDraftGuard
+      issueKey={issueKey}
+      failure={page.failure}
+      propertyDirty={propertyDirty}
+    >
       {issue ? (
         <PageHeader
           title={issueKey}
@@ -71,7 +71,6 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
       {!issue && !page.failure ? (
         <Skeleton variant="block" height={320} label="Loading the issue" />
       ) : null}
-      <DiscardDialog guard={guard} question="Leave this page?" />
-    </>
+    </IssueDraftGuard>
   );
 }
