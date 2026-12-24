@@ -67,7 +67,7 @@ print(json.dumps({name: found.get(check) for name, check in
 """
 RUN_SECONDS = 2700
 CASES = ("control", "missing-directory", "missing-checkout", "offline", "changed-origin", "damaged-git", "killed",
-         "git-host-down", "older-stargate")
+         "git-host-down", "older-stargate", "older-stargate-offline")
 FIRST = CASES[:4]
 OPEN_ITEMS = {"mise": "mise with a version prefix", "compose": "the local IRC image build",
               "docker": "the local IRC image build", "fleetctl": "fleetctl register with a remote API"}
@@ -775,13 +775,19 @@ class Guest:
             record["result"], record["error"] = "failed", "the checkout was not cloned again"
         return record, journal
 
+    def older_stargate_offline(self):
+        """older_stargate with all outbound traffic dropped for the restore only (the upgrade to B fetches S_new).
+        mise's lists are not aged: that fault has its own case (offline)."""
+        return self.older_stargate("drop")
+
     def offline(self):
         """All outbound traffic dropped, after mise's cached version lists are made older than it trusts offline."""
         return self.restore_case("drop", lambda: age_mise_lists(mise_caches(self.cfg)))
 
-    def older_stargate(self):
+    def older_stargate(self, mode="count"):
         """A on the guest's own Stargate (S_old), a normal upgrade to B on S_new (a private copy of fleet.json),
-        then A restored with S_old's saved build: the running gateways must then use that build."""
+        then A restored with S_old's saved build, with the network in mode (network()): the running gateways must
+        then use that build."""
         new = self.stargate_new
         old_ref = (self.cfg.get("stargate") or {}).get("ref")
         if not new or not old_ref or new == old_ref:
@@ -804,7 +810,7 @@ class Guest:
         if to_b["run"]["exit"] != 0 or any(f"stargate-{new}-" not in str(gateway.get("build")) for gateway in on_b.values()):
             raise RuntimeError("the upgrade to B did not leave every gateway running S_new")
         before, started = generations(), time.time()
-        record, journal = self.restore_case("count", at_b=False, build=old)
+        record, journal = self.restore_case(mode, at_b=False, build=old)
         after = running_builds()
         record["stargate"] = {"old": old_ref, "new": new, "oldBuild": old["directory"], "oldBuildKeptOnB": kept,
                               "onA": on_a, "onB": on_b, "afterRestore": after,
@@ -906,7 +912,7 @@ def main(argv=None):
     parser.add_argument("--cases", default=",".join(FIRST))
     parser.add_argument("--evidence", type=Path, default=Path("/root/restore-guest"))
     parser.add_argument("--keep", action="store_true", help="keep the packed versions and work directory")
-    parser.add_argument("--stargate-new", help="older-stargate only: the full SHA of the Stargate commit B moves to")
+    parser.add_argument("--stargate-new", help="older-stargate cases only: the full SHA of the Stargate commit B moves to")
     options = parser.parse_args(argv)
     here = Path(__file__).absolute().parent
     sys.path[:0] = [str(here.parent / "lib"), str(here)]
@@ -915,9 +921,9 @@ def main(argv=None):
         sys.exit("restore-guest: refusing to run without --yes on a marked disposable VM")
     if unknown := set(cases) - set(CASES):
         sys.exit(f"restore-guest: unknown cases {sorted(unknown)}")
-    if ("older-stargate" in cases) != bool(options.stargate_new) or (
+    if any(case.startswith("older-stargate") for case in cases) != bool(options.stargate_new) or (
             options.stargate_new and not re.fullmatch(r"[0-9a-f]{40}", options.stargate_new)):
-        sys.exit("restore-guest: --stargate-new FULL_SHA goes with --cases older-stargate, and only with it")
+        sys.exit("restore-guest: --stargate-new FULL_SHA goes with an older-stargate case, and only with it")
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     work = None

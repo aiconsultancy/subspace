@@ -276,7 +276,7 @@ class OlderStargateTest(unittest.TestCase):
         self.assertEqual((gateway["pid"], gateway["build"]), (child.pid, f"stargate-{self.OLD}-{'3' * 64}-abc"))
         self.assertLess(abs(gateway["started"] - before), 2)
 
-    def case(self, after, kept=True, restarted=True):
+    def case(self, after, kept=True, restarted=True, form="older_stargate"):
         """older_stargate with the upgrades faked: after is the build each gateway runs once A is restored."""
         root = Path(tempfile.mkdtemp())
         old = {"repository": "https://github.com/example/stargate.git", "commit": self.OLD,
@@ -295,17 +295,19 @@ class OlderStargateTest(unittest.TestCase):
             return {"run": {"exit": 0, "started": 0}}, ""
 
         def restore_case(mode, at_b, build):
-            written["build"] = build
+            written["build"], written["restoreMode"] = build, mode
             return {"result": "passed"}, "restored"
 
         with patch.object(restore_guest, "installed", return_value={"version": "A"}), \
                 patch.object(restore_guest, "current_build", return_value=old), \
                 patch.object(restore_guest, "running_builds", lambda: next(builds)), \
                 patch.object(restore_guest, "generations", return_value={old["directory"]}), \
-                patch.object(restore_guest, "network"), patch.object(restore_guest, "restore_network"), \
+                patch.object(restore_guest, "network", lambda mode, *_: written.setdefault("networks", []).append(mode)), \
+                patch.object(restore_guest, "restore_network"), \
+                patch.object(restore_guest, "age_mise_lists", side_effect=AssertionError("mise lists aged")), \
                 patch.object(restore_guest, "APP", root), patch.object(guest, "run_version", run_version), \
                 patch.object(guest, "restore_case", restore_case):
-            record, _ = guest.older_stargate()
+            record, _ = getattr(guest, form)()
         return record, written, old
 
     def test_it_passes_only_on_s_olds_build_restarted_after_the_restore(self):
@@ -317,12 +319,19 @@ class OlderStargateTest(unittest.TestCase):
         self.assertEqual(self.case(after=f"stargate-{self.NEW}-y")[0]["result"], "failed")
         self.assertIn("started after the restore", self.case(after=f"stargate-{self.OLD}-x", restarted=False)[0]["error"])
 
+    def test_the_offline_form_drops_traffic_for_the_restore_only_and_leaves_mises_lists_alone(self):
+        record, written, old = self.case(after=f"stargate-{self.OLD}-x", form="older_stargate_offline")
+        self.assertEqual(record["result"], "passed")
+        self.assertEqual((written["networks"], written["restoreMode"]), (["count"], "drop"),
+                         "the upgrade to B counts and allows; the restore drops")
+        self.assertEqual(self.case(after=f"stargate-{self.OLD}-x")[1]["restoreMode"], "count")
+
     def test_an_upgrade_that_removed_s_olds_build_is_reported_as_such(self):
         record, _, _ = self.case(after=f"stargate-{self.OLD}-x", kept=False)
         self.assertEqual((record["result"], record["error"]), ("failed", "the upgrade to B removed S_old's saved build"))
 
     def test_stargate_new_goes_with_the_case_and_is_a_full_sha(self):
-        for argv in (["--cases", "older-stargate"], ["--stargate-new", self.NEW],
+        for argv in (["--cases", "older-stargate"], ["--cases", "older-stargate-offline"], ["--stargate-new", self.NEW],
                      ["--cases", "older-stargate", "--stargate-new", "abc"]):
             with self.assertRaises(SystemExit) as raised:
                 restore_guest.main(["--yes", "--installer", "/x", "--installer-sha", self.OLD, *argv])
