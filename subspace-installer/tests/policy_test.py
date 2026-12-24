@@ -38,6 +38,7 @@ from payload import parse, read_payload
 import roles
 from roles import default_permissions
 import runtime
+import suco
 import setup_stubs
 from fleet_validate import Invalid
 from runtime import repository_config, toolchain_config, validate
@@ -1722,6 +1723,91 @@ class FleetPolicyTests(unittest.TestCase):
                 self.assertNotIn(runtime.SUBSPACE_MCP_GRANT, granted)
         # The agent listener has no REST command of its own; a hosted API's is granted to every officer.
         self.assertNotIn(runtime.SUBSPACE_REQUEST_GRANT, runtime.harness_permissions(cfg, stargate_features(cfg), person))
+
+    def test_suco_only_adds_the_five_reads_to_opted_in_enrolled_opencode(self):
+        config = example_config()
+        config["sucoReads"] = True
+        with self.assertRaisesRegex(Invalid, "api.enrolment"):
+            validate(config, officer_secrets(), check_files=False)
+        config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
+        config["stargate"] = {"ref": runtime.SUBSPACE_AGENTS_COMMIT}
+        with patch.object(suco, "verify", side_effect=Invalid("missing bundle")):
+            with self.assertRaisesRegex(Invalid, "missing bundle"):
+                validate(config, officer_secrets())
+            with self.assertRaisesRegex(Invalid, "missing bundle"):
+                runtime.render_fleet({"sucoReads": True}, {}, None, False, install=True)
+        denied = {"action": "suco_read-subspace-issue", "resource": "*", "effect": "deny"}
+        config["harness"]["captain"] = {"extraPermissions": [denied]}
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        settings = Path(directory.name)
+        # Initial setup, enable, reapply, then disable.
+        for enabled in (False, True, True, False):
+            cfg = validate({**config, "sucoReads": enabled}, officer_secrets(), check_files=False)
+            source = stargate_features(cfg)
+            _, captain = cfg["members"]
+            self.assertFalse(suco.enabled(cfg, {"harness": {"type": "claude"}}))
+            documents = roles.role_documents(cfg, captain, None, home)
+            with patch.object(runtime, "directory"), patch.object(runtime, "ETC", settings), \
+                    patch.object(runtime, "write", side_effect=lambda path, body, *_: path.write_text(body)), \
+                    patch.object(runtime, "serve_unit"):
+                runtime.render_engine(cfg, source, captain, home, home / "workspace", 4097, b"seed", documents,
+                                      "ses_fixture", fleet_tools=True, ownership=ENGINE_OWNERSHIP)
+            engine = json.loads((settings / "opencode-ouzel.json").read_text())
+            servers = engine["mcp"]["servers"]
+            self.assertIn(runtime.SUBSPACE_MCP, servers)
+            self.assertEqual("suco" in servers, enabled)
+            granted = {rule["action"] for rule in engine["permissions"]
+                       if rule["action"].startswith("suco_") and rule["effect"] == "allow"}
+            self.assertEqual(granted, {"suco_" + name for name in suco.READS} if enabled else set())
+            if enabled:
+                command = servers["suco"]["command"]
+                self.assertEqual(command[:4], ["/usr/bin/env", "-i", "-C", str(suco.DIRECTORY)])
+                self.assertIn(f"SUBSPACE_REQUEST={runtime.SUBSPACE_REQUEST}", command)
+                self.assertIn("--no-install", command)
+                self.assertEqual(command[-1], str(suco.DIRECTORY / "fleet.mjs"))
+                self.assertEqual(servers["suco"]["timeout"], 35_000)
+                for rules in (engine["permissions"], runtime.captain_permissions(cfg, source, captain)):
+                    self.assertEqual(fixture.opencode_decision(rules, denied["action"], ["*"]), "deny")
+                    self.assertEqual(fixture.opencode_decision(rules, "suco_find-subspace-issues", ["*"]), "allow")
+
+    def test_suco_offline_staging_needs_the_pinned_revisions_and_bundle(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "pilot"
+            directory.mkdir()
+            directory.chmod(0o755)
+            Path(root).chmod(0o755)
+            bundle = directory / "fleet.mjs"
+            receipt = directory / "revisions"
+            with patch.object(suco, "DIRECTORY", directory), \
+                    patch.object(suco, "DIGEST", hashlib.sha256(b"bundle").hexdigest()):
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
+                bundle.write_bytes(b"bundle")
+                receipt.write_text(suco.RECEIPT)
+                for path in (receipt, bundle):
+                    path.chmod(0o644)
+                suco.verify(owner=os.getuid())
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid() + 1)
+                bundle.chmod(0o666)
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
+                bundle.chmod(0o644)
+                receipt.unlink()
+                receipt.symlink_to(bundle)
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
+                receipt.unlink()
+                receipt.write_text("obsolete")
+                receipt.chmod(0o644)
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
+                receipt.write_text(suco.RECEIPT)
+                bundle.write_bytes(b"changed")
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
 
     def test_a_hosted_api_gives_every_officer_its_rest_command_and_the_operator_the_last_word(self):
         def hosted(harness=None):

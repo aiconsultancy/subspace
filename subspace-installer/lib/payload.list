@@ -101,6 +101,7 @@ lib/engineer_trust.py lib/engineer_trust.py 0644
 lib/toolchains.py lib/toolchains.py 0755
 lib/build_health.py lib/build_health.py 0755
 lib/screenshots.py lib/screenshots.py 0755
+lib/suco.py lib/suco.py 0644
 lib/memory.py lib/memory.py 0755
 lib/systemd_show.py lib/systemd_show.py 0644
 lib/mockups.py lib/mockups.py 0755

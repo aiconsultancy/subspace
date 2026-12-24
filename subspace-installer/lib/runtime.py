@@ -64,6 +64,7 @@ from roles import API_SKILL_MISSING, add_request_guidance, default_permissions
 from roles import github_officer_operations, provision_role, role_documents
 from roles import provision_workspace, workspace_documents
 import screenshots
+import suco
 import sessions
 import standard_channels
 import stargate_source as stargate_source_tools
@@ -1962,6 +1963,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             "Crew have no IRC accounts. Local mode also accepts passwords for allowlisted humans.")
     for password in passwords.values():
         irc_password(password, irc, "IRC password")
+    suco_reads = suco.validate(cfg, api, check_files=check_files)
     token, dispatch_token = validate_api_credentials(api, dispatch_options, private)
     if api and api.get("enrolment"):
         require(any(person["harness"]["type"] == "opencode" for person in agents),
@@ -2033,6 +2035,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "systemPackages": toolchains.package_config(cfg.get("systemPackages", [])),
         # The base screenshot tools (lib/screenshots.py): on unless fleet.json says "screenshots": false.
         "screenshots": boolean(cfg.get("screenshots", True)),
+        "sucoReads": suco_reads,
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
@@ -2999,6 +3002,8 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
         commands.append({"action": f"{agentsview.MCP}_*", "resource": "*", "effect": "allow"})
     if enrolled(cfg):
         commands.append(SUBSPACE_REQUEST_GRANT)
+        if suco.enabled(cfg, person):
+            commands.extend(suco.grants())
     if crew_mapping.enabled(cfg, person):
         commands.extend({"action": "shell", "resource": command, "effect": "allow"}
                         for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
@@ -3371,6 +3376,8 @@ def render_engine(cfg, source, person, home, workspace, engine_port, seed, docum
         # A hosted API: Stargate's stdio bridge to the officer's signing proxy, which signs as the officer with
         # its enrolled key. The engine holds no credential and names no agent.
         engine["mcp"] = {"servers": {SUBSPACE_MCP: {"type": "local", "command": subspace_bridge(cfg, source, agent_id)}}}
+        if suco.enabled(cfg, person):
+            engine["mcp"]["servers"][suco.MCP] = suco.server(source, SUBSPACE_REQUEST)
     elif mcp_url := subspace_mcp_url(cfg):
         # The Subspace API's agent listener: the officer, and the crew sessions on this server, act as the
         # officer's own agent record, named by its IRC account. The listener needs no token.
@@ -5690,6 +5697,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     """Install the firewall with resolved people, or render for maintenance without resolving them. A restore
     reads no repository's URL (reconcile_workspaces offline) and, unless restore_report is False, as for
     commission's render after the install's own, names each officer that cannot start for it."""
+    if cfg.get("sucoReads"):
+        suco.verify()
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
