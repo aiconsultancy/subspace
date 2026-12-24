@@ -86,6 +86,28 @@ describe("Fleet access", () => {
     expect(screen.getByText(/also receives Observer access/u)).toBeVisible();
   });
 
+  it("grants OfficerCode independently and clears the choice on downgrade", async () => {
+    await renderApp(pagePath);
+    const user = await selectRecipient(people.noor.id);
+    const role = screen.getByRole("combobox", { name: "Role" });
+    await user.selectOptions(role, "admiral");
+    const option = { name: "Allow OfficerCode" };
+    const code = screen.getByRole("checkbox", option);
+    expect(code).not.toBeChecked();
+    await user.click(code);
+    await user.click(screen.getByRole("button", { name: "Save grant" }));
+    await expect(screen.findByText("Grant saved.")).resolves.toBeVisible();
+    const grants = screen.getByRole("list", { name: "Current fleet grants" });
+    expect(grants).toHaveTextContent("Noor HaddadAdmiral · OfficerCode");
+    expect(
+      screen.getByRole("checkbox", { name: "Allow pairing" }),
+    ).not.toBeChecked();
+    await user.selectOptions(role, "observer");
+
+    await user.selectOptions(role, "admiral");
+    expect(screen.getByRole("checkbox", option)).not.toBeChecked();
+  });
+
   it("keeps a conflicting draft and lets the administrator apply it to the refreshed roster", async () => {
     await renderApp(pagePath);
     const user = await selectRecipient(people.noor.id);
@@ -118,6 +140,20 @@ describe("Fleet access", () => {
     ).toBeChecked();
     await user.click(save);
     await expect(screen.findByText("Grant saved.")).resolves.toBeVisible();
+  });
+
+  it("lets a fleet administrator drop OfficerCode without a way to restore it themselves", async () => {
+    await renderApp(pagePath, { persona: "contributor" });
+    const user = await selectRecipient(people.rui.id);
+    const option = { name: "Allow OfficerCode" };
+    await user.click(screen.getByRole("checkbox", option));
+    await user.click(screen.getByRole("button", { name: "Save grant" }));
+    await expect(screen.findByText("Grant saved.")).resolves.toBeVisible();
+    expect(screen.getByRole("checkbox", option)).toBeDisabled();
+    expect(screen.getByText("OfficerCode · No grant")).toBeVisible();
+    expect(
+      screen.getByRole("checkbox", { name: "Allow pairing" }),
+    ).toBeChecked();
   });
 
   it("keeps a fleet administrator's controls scoped to their fleet", async () => {

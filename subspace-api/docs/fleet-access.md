@@ -7,12 +7,21 @@ observer access for all current and future active humans in its organisation.
 | Fleet role          | Access                                                                      |
 | ------------------- | --------------------------------------------------------------------------- |
 | Observer            | Read registered Stargate and AgentsView services through the fleet gateway. |
-| Admiral             | Observer access and OfficerCode from an active paired workstation.          |
+| Admiral             | Observer access and eligibility for individual service permissions.         |
 | Fleet administrator | Admiral access and management of other people's grants.                     |
 
-Admirals and fleet administrators can receive separate opt-ins for native
-OpenCode desktop pairing and provider management. Both require an active paired
-workstation. Organisation administrators can inspect and recover fleet access.
+Admirals and fleet administrators can receive separate opt-ins for OfficerCode,
+native OpenCode desktop pairing and provider management. Each requires an active
+paired workstation. Enabling OfficerCode in the service catalogue makes it
+available to the fleet. Only people with the `officerCode` grant can use its
+session endpoint.
+
+Apply the database migration before starting the updated API. It sets
+`officerCode` to true for existing admirals and fleet administrators to preserve
+their access. New grants default to false. Review migrated grants in Fleet
+access and turn off OfficerCode for anyone who does not need it.
+
+Organisation administrators can inspect and recover fleet access.
 Their organisation role gives them no access to the fleet services. A manager
 cannot grant themselves a higher role or additional opt-ins, including granting
 all-members observer access when they would gain observer access themselves.
@@ -102,8 +111,8 @@ The existing first-time `auth:provision-fleet` JSON specification also accepts
 an optional `fleetAccess` object. Its `services` field has the catalogue
 shape above. Its optional `bootstrapOwner`, `allMembersObserver`, and
 `grants` fields explicitly initialise human access when the fleet record is
-first created. The owner and personal grants use `role`, `pairing` and
-`providers`. Personal grants also require a `subject` with the internal user
+first created. The owner and personal grants use `role`, `pairing`,
+`officerCode` and `providers`. Personal grants also require a `subject` with the internal user
 UUID. Omitted opt-ins default to false. A provisioning rerun can update an
 explicit catalogue and preserves the current human grants.
 
@@ -125,6 +134,7 @@ For a single owner, use that person's internal ID from `GET /api/v1/me`.
       "subject": "11111111-1111-4111-8111-111111111111",
       "role": "fleetAdmin",
       "pairing": true,
+      "officerCode": true,
       "providers": false
     }
   ]
@@ -212,8 +222,11 @@ the receipt. Review the saved grants against the current member list.
   the fleet service catalogue's availability and the current version. Managers
   also receive the managed grants and a list of eligible people.
 - `PUT /api/v1/fleets/{fleetId}/access/{subject}` requires the current version,
-  a role or null to remove it, and both opt-ins. The subject is a person ID
-  or `all`. A stale version returns `409` with `currentVersion`.
+  a role or null to remove it, `pairing` and `providers`. Send `officerCode` to
+  set or revoke that permission. Omitting it preserves an existing opt-in while
+  the person remains an admiral or fleet administrator. Demotion to observer or
+  removal clears it. The subject is a person ID or `all`. A stale version
+  returns `409` with `currentVersion`.
 - `POST /api/v1/fleets/{fleetId}/service-read-session` accepts
   `{"service":"stargate"}` or `{"service":"agentsview"}`. The fleet gateway
   checks the returned session at `GET .../service-read-session/check/{service}`

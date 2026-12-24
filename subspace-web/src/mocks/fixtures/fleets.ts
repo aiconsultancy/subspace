@@ -13,10 +13,17 @@ export const exampleFleet = {
     providers: false,
   } satisfies FleetAccess["services"],
   grants: [
-    { subject: "all", role: "observer", pairing: false, providers: false },
+    {
+      subject: "all",
+      role: "observer",
+      officerCode: false,
+      pairing: false,
+      providers: false,
+    },
     {
       subject: people.rui.id,
       role: "fleetAdmin",
+      officerCode: true,
       pairing: true,
       providers: false,
     },

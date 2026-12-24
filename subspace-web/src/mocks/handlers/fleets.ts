@@ -25,6 +25,21 @@ const stores = new Map<
   { version: number; grants: readonly FleetGrant[] }
 >();
 
+function increasesAccess(
+  current: FleetGrant | undefined,
+  next: FleetAccessUpdate,
+) {
+  const order = { observer: 1, admiral: 2, fleetAdmin: 3 };
+
+  return (
+    (next.role !== null &&
+      order[next.role] > (current === undefined ? 0 : order[current.role])) ||
+    (next.officerCode === true && !current?.officerCode) ||
+    (next.pairing && !current?.pairing) ||
+    (next.providers && !current?.providers)
+  );
+}
+
 function reset() {
   for (const fleet of fleets)
     stores.set(fleet.id, {
@@ -51,6 +66,7 @@ function accessFor(
   return {
     version: state.version,
     role,
+    officerCode: grant?.officerCode ?? false,
     pairing: grant?.pairing ?? false,
     providers: grant?.providers ?? false,
     canManage,
@@ -78,6 +94,8 @@ function validUpdate(value: unknown): value is FleetAccessUpdate {
       value["role"] === "observer" ||
       value["role"] === "admiral" ||
       value["role"] === "fleetAdmin") &&
+    (value["officerCode"] === undefined ||
+      typeof value["officerCode"] === "boolean") &&
     typeof value["pairing"] === "boolean" &&
     typeof value["providers"] === "boolean"
   );
@@ -142,11 +160,18 @@ export const handlers = [
         return problem(409, "Fleet access changed.", {
           currentVersion: state.version,
         });
+      const previous = state.grants.find((grant) => grant.subject === subject);
       const { role, pairing, providers } = body;
+
+      const officerCode =
+        body.officerCode ??
+        ((role === "admiral" || role === "fleetAdmin") &&
+          previous?.officerCode === true);
 
       if (
         (subject === "all" && role !== null && role !== "observer") ||
-        ((role === null || role === "observer") && (pairing || providers))
+        ((role === null || role === "observer") &&
+          (officerCode || pairing || providers))
       )
         return problem(
           400,
@@ -155,15 +180,11 @@ export const handlers = [
 
       const self = signedInPerson();
       const current = state.grants.find((grant) => grant.subject === self.id);
-      const order = { observer: 1, admiral: 2, fleetAdmin: 3 };
 
       if (
         (subject === "all" && role !== null && access.role === null) ||
         (subject === self.id &&
-          ((role !== null &&
-            order[role] > (current === undefined ? 0 : order[current.role])) ||
-            (pairing && !current?.pairing) ||
-            (providers && !current?.providers)))
+          increasesAccess(current, { ...body, officerCode }))
       )
         return problem(403, "You cannot increase your own fleet access.");
 
@@ -177,10 +198,9 @@ export const handlers = [
           "An active person in this organisation was not found.",
         );
 
-      const previous = state.grants.find((grant) => grant.subject === subject);
-
       if (
         (previous?.role ?? null) === role &&
+        (previous?.officerCode ?? false) === officerCode &&
         (previous?.pairing ?? false) === pairing &&
         (previous?.providers ?? false) === providers
       )
@@ -188,7 +208,8 @@ export const handlers = [
 
       const grants = state.grants.filter((grant) => grant.subject !== subject);
 
-      if (role !== null) grants.push({ subject, role, pairing, providers });
+      if (role !== null)
+        grants.push({ subject, role, officerCode, pairing, providers });
       const updated = { version: state.version + 1, grants };
       stores.set(fleet.id, updated);
       emitLive({ event: "accessChanged", data: {} });
