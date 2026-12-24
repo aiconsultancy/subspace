@@ -66,7 +66,7 @@ describe("Inbox triage", () => {
     });
 
     const user = userEvent.setup();
-    await screen.findByRole("button", { name: mention });
+    await screen.findByRole("link", { name: mention });
     await user.click(checkbox(mention));
     await user.click(checkbox(reply));
     await user.click(button("Mark selected read"));
@@ -103,17 +103,17 @@ describe("Inbox triage", () => {
     );
     expect(checkbox(mention)).toBeChecked();
     await user.click(button("Select all matching"));
-    await screen.findByRole("button", { name: reply });
+    await screen.findByRole("link", { name: reply });
     expect(checkbox(reply)).toBeChecked();
     expect(checkbox(mention)).toBeChecked();
     act(() => {
       services.accessResets.run();
     });
-    await screen.findByRole("button", { name: reply });
+    await screen.findByRole("link", { name: reply });
     expect(checkbox(reply)).not.toBeChecked();
     await user.click(checkbox(reply));
     await user.click(button(/^People/u));
-    await screen.findByRole("button", { name: reply });
+    await screen.findByRole("link", { name: reply });
     expect(checkbox(reply)).not.toBeChecked();
   });
 
@@ -138,7 +138,7 @@ describe("Inbox triage", () => {
     );
     await screen.findByRole("button", { name: /^Agents\s*2$/u });
     await user.click(button(/^Agents\s*2$/u));
-    await screen.findByRole("button", { name: "Progress on PLAT-31" });
+    await screen.findByRole("link", { name: "Progress on PLAT-31" });
     expect(router.state.location.search).toMatchObject({ important: false });
     await act(async () => router.navigate({ to: "/inbox", search }));
     await screen.findByRole("button", {

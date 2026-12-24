@@ -1,4 +1,3 @@
-import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -6,26 +5,15 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { InboxFilters } from "./InboxFilters.tsx";
 import { InboxHeader } from "./InboxHeader.tsx";
-import { InboxRow } from "./InboxRow.tsx";
-import { InboxSelection } from "./InboxSelection.tsx";
+import { InboxResults } from "./InboxResults.tsx";
 import { useInboxPage } from "./use-inbox-page.ts";
 
 export function InboxPage() {
   const page = useInboxPage();
   const { selection } = page;
 
-  const {
-    busy,
-    count,
-    data,
-    denied,
-    error,
-    filtered,
-    list,
-    rows,
-    search,
-    unread,
-  } = page;
+  const { busy, count, data, denied, error, filtered, list, search, unread } =
+    page;
 
   return (
     <>
@@ -44,6 +32,13 @@ export function InboxPage() {
         <InboxFilters
           busy={busy}
           groups={page.groups}
+          filtered={filtered}
+          onClear={() => {
+            page.changeFilters(
+              { ...(!unread && { view: "all" }), important: false },
+              true,
+            );
+          }}
           count={count}
           importantCount={page.importantCount}
           search={search}
@@ -69,49 +64,7 @@ export function InboxPage() {
         {data === undefined && !error ? (
           <Skeleton variant="block" height={260} label="Loading the inbox" />
         ) : null}
-        {data !== undefined && rows.length === 0 ? (
-          <EmptyState
-            framed
-            icon="inbox"
-            heading={unread ? "No unread notifications" : "No notifications"}
-          />
-        ) : null}
-        {rows.length > 0 ? (
-          <InboxSelection
-            selection={selection}
-            busy={busy || list.isFetching}
-            more={list.hasNextPage}
-          />
-        ) : null}
-        {rows.length > 0 ? (
-          <ul
-            aria-label="Notifications"
-            className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-card"
-          >
-            {rows.map((item) => (
-              <InboxRow
-                key={item.id}
-                item={item}
-                selected={selection.selected.has(item.id)}
-                actor={
-                  item.actorUserId
-                    ? page.people.get(item.actorUserId)
-                    : undefined
-                }
-                onSelect={() => {
-                  selection.toggle(item.id);
-                }}
-                busy={busy}
-                onRead={() => {
-                  page.changeReadState(item);
-                }}
-                onOpen={() => {
-                  page.openTarget(item);
-                }}
-              />
-            ))}
-          </ul>
-        ) : null}
+        {data === undefined ? null : <InboxResults page={page} />}
         {data !== undefined && list.hasNextPage ? (
           <Button
             className="self-center"

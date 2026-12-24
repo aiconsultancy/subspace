@@ -17,7 +17,9 @@ import { useOpenNotification } from "./use-open-notification.ts";
 
 /** Bind the URL, reads and actions without keeping a second copy of the inbox. */
 export function useInboxPage() {
-  const { search, people, navigate, changeFilters, scope } = useInboxContext();
+  const { search, people, navigate, changeFilters, scope, session } =
+    useInboxContext();
+
   useWatchInboxProjects();
 
   const { view, ...filters } = search;
@@ -85,11 +87,11 @@ export function useInboxPage() {
       onlyImportant === true,
     error: failure && toApiError(failure),
     actionError: writeError ?? openError,
-    changeFilters: (next: typeof search) => {
+    changeFilters: (next: typeof search, clear = false) => {
       write.reset();
       open.reset();
 
-      changeFilters(next);
+      changeFilters(next, clear);
     },
     retry: () => {
       void list.refetch();
@@ -105,12 +107,15 @@ export function useInboxPage() {
       open.reset();
       write.mutate({ id: item.id, read: !item.isRead });
     },
-    openTarget: (item: (typeof rows)[number]) => {
+    openTarget: (item: (typeof rows)[number], newTab: boolean) => {
       write.reset();
       open.mutate(item, {
         onSuccess: (target) => {
+          if (!session.current) return;
+
           if (!item.isRead) void markOpened(item.id);
-          void navigate(target);
+
+          if (!newTab) void navigate(target);
         },
       });
     },

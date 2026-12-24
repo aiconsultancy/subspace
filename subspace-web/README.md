@@ -36,6 +36,8 @@ See the [document catalogue change record](docs/changes/document-catalogue/READM
 default view. Switch to **All** to see read notifications as well. Filter by
 people, agents, important notifications or one or more notification types.
 The address keeps these filters so you can return to the same view.
+[Clear filters](docs/changes/inbox-navigation/README.md) keeps the current
+tab and leaves your saved **Important** preference unchanged.
 
 Opening a notification marks it read and takes you to the linked record.
 The page focuses the linked comment when available. Use **Mark read** or

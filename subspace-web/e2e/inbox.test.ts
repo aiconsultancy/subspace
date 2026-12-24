@@ -23,7 +23,7 @@ test("the inbox fits a phone and opens a notification by keyboard", async ({
     page.getByRole("heading", { name: "Inbox", level: 1 }),
   ).toBeVisible();
 
-  const notification = page.getByRole("button", {
+  const notification = page.getByRole("link", {
     name: "Progress on PLAT-31",
     exact: true,
   });
