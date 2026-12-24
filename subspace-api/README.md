@@ -3449,6 +3449,13 @@ on an unarchived branch. Each entry needs at least one contact handle.
 Project cycle settings define the length, start day, number of upcoming cycles
 and carry-over behaviour. Call `POST /api/v1/projects/{reference}/cycles/reconcile`
 to advance an enabled schedule, for example from an operator's scheduler.
+This request needs no body. A captain or rear admiral can send
+`{"relayedCrew":{"name":"Planner","model":"Example 1"}}` or pass the
+same optional `relayedCrew` argument to `subspace_reconcile_cycles`.
+Audit entries keep the authenticated officer and credit the crew member.
+Reconciliation still requires project write access. Only the human lead
+or a human administrator can change the schedule settings.
+
 Closed cycles retain their issue outcomes. Review requirements evaluate approved
 reviews for an exact document revision or external subject and revision.
 Decision and document revisions are available through the versioned REST routes.

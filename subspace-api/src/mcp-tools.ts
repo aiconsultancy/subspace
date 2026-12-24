@@ -156,6 +156,7 @@ import { changeView, EditView, getView, listViews, NewView } from "./views";
 import {
   addCycleIssues,
   AddCycleIssues,
+  advanceCycles,
   cycleDetail,
   listCycleResults,
   listCycleTrackers,
@@ -337,8 +338,8 @@ export const mcpTools = {
   subspace_reconcile_cycles: tool(
     "Advance a project's cycle schedule.",
     false,
-    Schema.Struct(project),
-    (member, { project }) => reconcileCycles(member, project),
+    Schema.Struct({ ...project, relayedCrew: OptionalRelay }),
+    (member, { project, relayedCrew }) => advanceCycles(member, project, relayedCrew),
   ),
   subspace_add_issues_to_cycle: tool(
     "Assign issues to a current or upcoming cycle.",
@@ -691,14 +692,14 @@ export const mcpTools = {
   subspace_mark_notification_read: tool(
     "Mark a notification read.",
     false,
-    Schema.Struct({ notificationId: Uuid }),
-    (member, args) => markNotification(member, args.notificationId, true),
+    Schema.Struct({ notificationId: Uuid, relayedCrew: OptionalRelay }),
+    (member, args) => markNotification(member, args.notificationId, true, args.relayedCrew),
   ),
   subspace_mark_notification_unread: tool(
     "Mark a notification unread.",
     false,
-    Schema.Struct({ notificationId: Uuid }),
-    (member, args) => markNotification(member, args.notificationId, false),
+    Schema.Struct({ notificationId: Uuid, relayedCrew: OptionalRelay }),
+    (member, args) => markNotification(member, args.notificationId, false, args.relayedCrew),
   ),
   subspace_mark_all_notifications_read: tool(
     "Mark matching inbox notifications read, or mark the entire inbox read without filters.",

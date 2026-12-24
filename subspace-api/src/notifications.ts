@@ -1,6 +1,6 @@
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { OptionalRelay, withCrew } from "./crew";
+import { OptionalRelay, optionalRequestBody, relayPayload, withCrew } from "./crew";
 import { CurrentMember, type Member } from "./identity";
 import { IssueSubscriptionState } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
@@ -287,8 +287,15 @@ export function listSubscribersWith(
 export const listNotifications = (member: AuditActor, query: typeof NotificationQuery.Type) =>
   Effect.flatMap(Notifications, (store) => listNotificationsWith(store, member, query));
 
-export const markNotification = (member: AuditActor, id: string, read: boolean) =>
-  Effect.flatMap(Notifications, (store) => markNotificationWith(store, member, id, read));
+export const markNotification = (
+  member: Member,
+  id: string,
+  read: boolean,
+  relayedCrew?: Member["relayedCrew"],
+) =>
+  Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+    Effect.flatMap(Notifications, (store) => markNotificationWith(store, actor, id, read)),
+  );
 
 export const markAllNotifications = (
   member: Member,
@@ -358,20 +365,19 @@ export const notificationsGroup = HttpApiGroup.make("notifications")
       error: endpointErrors,
     })
       .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-      .annotate(OpenApi.Transform, (operation) => ({
-        ...operation,
-        requestBody: { ...operation.requestBody, required: false },
-      })),
+      .annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.post("read", "/notifications/:notificationId/read", {
       params: notificationParams,
+      payload: relayPayload,
       success: Notification,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.post("unread", "/notifications/:notificationId/unread", {
       params: notificationParams,
+      payload: relayPayload,
       success: Notification,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.get("subscribers", "/issues/:reference/subscribers", {
       params: issueParams,
       query: PageQuery,
@@ -404,17 +410,17 @@ export const notificationHandlers = (
         Effect.flatMap(CurrentMember, (member) => markAllNotifications(member, payload ?? {})),
       ),
     )
-    .handle("read", ({ params }) =>
+    .handle("read", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          markNotification(member, params.notificationId, true),
+          markNotification(member, params.notificationId, true, payload?.relayedCrew),
         ),
       ),
     )
-    .handle("unread", ({ params }) =>
+    .handle("unread", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          markNotification(member, params.notificationId, false),
+          markNotification(member, params.notificationId, false, payload?.relayedCrew),
         ),
       ),
     )
