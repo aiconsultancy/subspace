@@ -37,11 +37,13 @@ default view. Switch to **All** to see read notifications as well. Filter by
 people, agents, important notifications or one or more notification types.
 The address keeps these filters so you can return to the same view.
 
-Open a notification to go to its issue or decision. If the linked comment is
-available in the discussion, the page moves focus to it. Use **Mark read** or
+Opening a notification marks it read and takes you to the linked record.
+The page focuses the linked comment when available. Use **Mark read** or
 **Mark unread** on a row to change its state. **Mark matching as read** applies
 the filters to every matching unread notification, including further pages.
-Use **Show more** to load the next page.
+Use **Show more** to load the next page. Select several notifications to
+mark them read or unread together. See [Inbox triage](docs/changes/inbox-triage/README.md)
+for selecting across pages, retrying failed updates and saving the Important filter.
 
 ## Issue properties
 

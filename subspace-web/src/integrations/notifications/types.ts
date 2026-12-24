@@ -14,3 +14,6 @@ export type NotificationFilters = NonNullable<
 >["content"]["application/json"];
 
 export type NotificationQuery = NonNullable<List["parameters"]["query"]>;
+
+export type UnreadGroups =
+  operations["notifications.unreadCounts"]["responses"][200]["content"]["application/json"]["groups"];

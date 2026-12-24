@@ -3,6 +3,7 @@ import { readBoolean } from "@/lib/search-params.ts";
 import type {
   NotificationFilters,
   NotificationType,
+  UnreadGroups,
 } from "@/integrations/notifications/types.ts";
 
 export const typeLabels = {
@@ -24,15 +25,61 @@ export const notificationTypes = Object.keys(typeLabels).filter((type) =>
 
 export type InboxSearch = NotificationFilters & { readonly view?: "all" };
 
-export function readInboxSearch(search: Record<string, unknown>): InboxSearch {
+function importantKey(userId: string) {
+  return `subspace.inbox.important.${userId}`;
+}
+
+export function rememberImportant(userId: string, value: boolean) {
+  try {
+    globalThis.localStorage.setItem(importantKey(userId), String(value));
+  } catch {
+    // The URL still works when storage is disabled.
+  }
+}
+
+function remembered(userId: string) {
+  try {
+    return readBoolean(globalThis.localStorage.getItem(importantKey(userId)));
+  } catch {
+    return false;
+  }
+}
+
+export function readInboxSearch(
+  search: Record<string, unknown>,
+  userId: string,
+): InboxSearch {
   const { from, types, view, important } = search;
+  const override = readBoolean(important);
   const rawTypes = typeof types === "string" ? types.split(",") : [];
   const selected = notificationTypes.filter((type) => rawTypes.includes(type));
 
   return {
     ...(view === "all" && { view }),
     ...((from === "people" || from === "agents") && { from }),
-    ...(readBoolean(important) === true && { important: true }),
+    ...(override === undefined
+      ? remembered(userId) && { important: true }
+      : { important: override }),
     ...(selected.length > 0 && { types: selected }),
   };
+}
+
+// The API has already applied the Important choice to these groups.
+export function unreadCount(
+  groups: UnreadGroups | undefined,
+  filters: Pick<NotificationFilters, "from" | "types">,
+) {
+  if (!groups) return null;
+
+  let total = 0;
+
+  for (const { from, type, count } of groups) {
+    if (filters.from && filters.from !== from) continue;
+
+    if (filters.types?.length && !filters.types.includes(type)) continue;
+
+    total += count;
+  }
+
+  return total;
 }

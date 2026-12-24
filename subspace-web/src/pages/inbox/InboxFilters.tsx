@@ -1,10 +1,13 @@
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-import { notificationTypes, typeLabels } from "./filters.ts";
+import { notificationTypes, typeLabels, unreadCount } from "./filters.ts";
 
 import type { InboxSearch } from "./filters.ts";
-import type { NotificationType } from "@/integrations/notifications/types.ts";
+import type {
+  NotificationType,
+  UnreadGroups,
+} from "@/integrations/notifications/types.ts";
 
 const views = [
   { id: "unread", label: "Unread" },
@@ -19,12 +22,22 @@ const sources = [
 
 export function InboxFilters({
   search,
+  groups,
+  count,
+  importantCount,
+  busy,
   onChange,
 }: {
+  readonly count: number | null;
+  readonly importantCount: number | null;
+  readonly busy: boolean;
+  readonly groups: UnreadGroups | undefined;
   readonly search: InboxSearch;
   readonly onChange: (search: InboxSearch) => void;
 }) {
   const selected = search.types ?? [];
+
+  const { from: _source, ...other } = search;
 
   function toggle(type: NotificationType) {
     const types = notificationTypes.filter(
@@ -35,12 +48,18 @@ export function InboxFilters({
   }
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-line bg-card p-3">
+    <fieldset
+      aria-label="Inbox filters"
+      disabled={busy}
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-card p-3"
+    >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <ToggleTabs
           label="Read status"
           current={search.view ?? "unread"}
-          items={views}
+          items={views.map((item) =>
+            item.id === "all" ? item : { ...item, count },
+          )}
           onSelect={(view) => {
             const { view: _view, ...rest } = search;
             onChange(view === "all" ? { ...rest, view } : rest);
@@ -49,7 +68,13 @@ export function InboxFilters({
         <ToggleTabs
           label="From"
           current={search.from ?? "all"}
-          items={sources}
+          items={sources.map((item) => ({
+            ...item,
+            count: unreadCount(
+              groups,
+              item.id === "all" ? other : { ...other, from: item.id },
+            ),
+          }))}
           onSelect={(from) => {
             const { from: _from, ...rest } = search;
             onChange(from === "all" ? rest : { ...rest, from });
@@ -61,11 +86,10 @@ export function InboxFilters({
           variant={search.important ? "secondary" : "outline"}
           aria-pressed={search.important === true}
           onClick={() => {
-            const { important: _important, ...rest } = search;
-            onChange(search.important ? rest : { ...rest, important: true });
+            onChange({ ...search, important: !search.important });
           }}
         >
-          Important
+          Important {importantCount}
         </Button>
       </div>
       <fieldset
@@ -83,10 +107,11 @@ export function InboxFilters({
               toggle(type);
             }}
           >
-            {typeLabels[type]}
+            {typeLabels[type]}{" "}
+            {unreadCount(groups, { ...search, types: [type] })}
           </Button>
         ))}
       </fieldset>
-    </div>
+    </fieldset>
   );
 }

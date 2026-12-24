@@ -7,10 +7,12 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { InboxFilters } from "./InboxFilters.tsx";
 import { InboxRow } from "./InboxRow.tsx";
+import { InboxSelection } from "./InboxSelection.tsx";
 import { useInboxPage } from "./use-inbox-page.ts";
 
 export function InboxPage() {
   const page = useInboxPage();
+  const { selection } = page;
 
   const {
     busy,
@@ -35,7 +37,12 @@ export function InboxPage() {
             <Button
               type="button"
               variant="outline"
-              disabled={busy || count === 0}
+              disabled={
+                busy ||
+                count === null ||
+                count === 0 ||
+                selection.selected.size > 0
+              }
               onClick={() => {
                 page.markMatchingRead();
               }}
@@ -47,6 +54,10 @@ export function InboxPage() {
       />
       <div className="flex flex-col gap-3">
         <InboxFilters
+          busy={busy}
+          groups={page.groups}
+          count={count}
+          importantCount={page.importantCount}
           search={search}
           onChange={(next) => {
             page.changeFilters(next);
@@ -78,6 +89,13 @@ export function InboxPage() {
           />
         ) : null}
         {rows.length > 0 ? (
+          <InboxSelection
+            selection={selection}
+            busy={busy || list.isFetching}
+            more={list.hasNextPage}
+          />
+        ) : null}
+        {rows.length > 0 ? (
           <ul
             aria-label="Notifications"
             className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-card"
@@ -86,6 +104,15 @@ export function InboxPage() {
               <InboxRow
                 key={item.id}
                 item={item}
+                selected={selection.selected.has(item.id)}
+                actor={
+                  item.actorUserId
+                    ? page.people.get(item.actorUserId)
+                    : undefined
+                }
+                onSelect={() => {
+                  selection.toggle(item.id);
+                }}
                 busy={busy}
                 onRead={() => {
                   page.changeReadState(item);
@@ -102,7 +129,7 @@ export function InboxPage() {
             className="self-center"
             type="button"
             variant="outline"
-            disabled={list.isFetching}
+            disabled={list.isFetching || busy}
             onClick={() => {
               void list.fetchNextPage({ cancelRefetch: false });
             }}
