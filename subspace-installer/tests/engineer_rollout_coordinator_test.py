@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploys import DeployRefused  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
-from engineer_rollout_coordinator import Rollouts, Settings, Verdict, accepted, gate  # noqa: E402
+from engineer_rollout_coordinator import Rollouts, Settings, Verdict, accepted, gate, owned  # noqa: E402
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
 from engineer_rollout_exchange import INVALID, Read  # noqa: E402
 from engineer_rollout_model import Role, RolloutState, TargetState  # noqa: E402
@@ -339,6 +339,54 @@ class LeaseTest(Rollout):
         self.assertEqual(self.state(), S.HALTED.value)
 
         a.deploy.running = dict(TARGET)
+        # A healthy survey within the old receipt's freshness never heals the drifted canary on its own.
+        for _ in range(5):
+            self.round()
+        self.assertEqual((self.state(), self.pins.opened, self.submits("fleet-b")), (S.HALTED.value, 0, []))
+        # Only the done receipt proved again after the drift, as the port shows a winning check, releases it.
+        receipt = a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
+        self.run_until(lambda: self.pins.opened)
+
+    def drifted_canary(self):
+        """fleet-a's done canary drifted and is running its plan's pins again: (fleet, its done receipt)."""
+        a = self.fleets()["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.deploy.running = dict(TARGET)
+        return a, a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+
+    def assert_still_drifted(self, a):
+        for _ in range(5):
+            self.round()
+        self.assertEqual((self.state(), self.pins.opened, self.submits("fleet-b")), (S.HALTED.value, 0, []))
+        self.assertIs(a.store.target(a.local().id, "fleet-a").state, TargetState.FAILED, "the drift is kept")
+
+    def test_a_drifted_canary_does_not_heal_on_a_proved_receipt_with_other_pins(self):
+        a, receipt = self.drifted_canary()
+        revisions = receipt["verification"]["revisions"]
+        wrong = {**revisions, next(iter(revisions)): "c" * 40}
+        receipt["verification"] = {**receipt["verification"], "at": self.time, "revisions": wrong}
+        self.assert_still_drifted(a)
+        receipt["verification"] = {**receipt["verification"], "at": self.time, "revisions": revisions}
+        self.run_until(lambda: self.pins.opened)
+
+    def test_a_drifted_canary_does_not_heal_when_its_published_key_is_another(self):
+        a, receipt = self.drifted_canary()
+        write = self.exchange.write_status
+
+        def other_key(fleet, status, version):
+            if fleet == "fleet-a" and "fleet-a" in (status.get("targets") or {}):
+                status = copy.deepcopy(status)
+                status["targets"]["fleet-a"]["key"] = "f" * 64
+            return write(fleet, status, version)
+
+        self.exchange.write_status = other_key
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
+        self.assert_still_drifted(a)
+        self.exchange.write_status = write
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
         self.run_until(lambda: self.pins.opened)
 
     def test_withdrawal_during_pins_lookup_preserves_rollout_and_canary_receipt(self):
@@ -534,6 +582,10 @@ class LeaseTest(Rollout):
             self.round()
         self.assertEqual(self.submits("fleet-b"), [])
         fleet["fleet-a"].deploy.running = dict(TARGET)
+        # Model the fresh verification supplied by the canary after restoring the selected revisions.
+        a = fleet["fleet-a"]
+        receipt = a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
         self.run_until(lambda: self.state() == S.DONE.value)
 
     def test_rejected_wave_publication_repeats_compatibility_after_rollback(self):
@@ -556,6 +608,25 @@ class LeaseTest(Rollout):
         fleet["fleet-a"].deploy.running = dict(TARGET)
         self.run_until(lambda: self.state() == S.DONE.value)
 
+    def test_pending_peer_waits_for_the_canary_when_the_active_member_recovers(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
+        self.offline.add("fleet-c")
+        self.run_until(lambda: self.document() and self.document()["targets"]["fleet-b"] == "healthy")
+        fleet["fleet-b"].deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.clear()
+        fleet["fleet-a"].deploy.running = dict(PREVIOUS)
+        fleet["fleet-b"].deploy.running = dict(TARGET)
+        for _ in range(4):
+            self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+        self.assertEqual(self.submits("fleet-c"), [])
+        a = fleet["fleet-a"]
+        a.deploy.running = dict(TARGET)
+        receipt = a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")
@@ -567,6 +638,68 @@ class LeaseTest(Rollout):
         self.assertEqual(self.submits("fleet-c"), [])
         fleet["fleet-b"].deploy.running = dict(TARGET)
         self.run_until(lambda: self.state() == S.DONE.value)
+
+    def assert_a_persistent_drift_changes_nothing(self, drifted):
+        """drifted's done deploy runs other pins before its turn: its target fails on that drift, and every later
+        fresh survey of the same drift leaves the rollout and each fleet's record of it as they were."""
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
+        self.offline.add("fleet-c")
+        own = fleet[drifted]
+        own.deploy.submit(own.db, own.plan.id, DIGEST)
+        own.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+
+        def recorded():
+            """The rollout document without its lease, and each fleet's own record of the drifted target but the
+            canary's private latest observation of the drift, which only moves forward and is never relayed."""
+            document = {key: value for key, value in self.document().items() if key != "lease"}
+            return document, [{k: v for k, v in (f.store.target(f.local().id, drifted).verification or {}).items()
+                               if k != "unhealthyAt"} for name, f in fleet.items() if name != "fleet-c"]
+
+        def latest():
+            return (own.store.target(own.local().id, drifted).verification or {}).get("unhealthyAt")
+
+        self.round()
+        before, seen = recorded(), latest()
+        self.assertIn("driftAt", before[0]["failedAttempts"][drifted])
+        for _ in range(5):  # a fresh survey of the same drift each tick
+            self.round()
+            self.assertEqual(recorded(), before)
+            if drifted == "fleet-a":
+                self.assertGreater(latest(), seen or 0)
+                seen = latest()
+            else:
+                self.assertIsNone(latest(), "only a canary keeps it")
+
+    def test_a_peer_failure_without_a_usable_verification_is_kept_and_never_raises(self):
+        self.fleets(outcomes={"fleet-a": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        write = self.exchange.write_status
+        for shape in ("omitted", None, "text", ["list"]):
+            with self.subTest(verification=shape):
+                def reshaped(fleet, status, version, shape=shape):
+                    status = copy.deepcopy(status)
+                    run = ((status.get("targets") or {}).get("fleet-a") or {}).get("run")
+                    if isinstance(run, dict):
+                        if shape == "omitted":
+                            run.pop("verification", None)
+                        else:
+                            run["verification"] = shape
+                    return write(fleet, status, version)
+
+                self.exchange.write_status = reshaped
+                before = self.document()["failedAttempts"]
+                for _ in range(3):  # the same failed attempt, again and again
+                    self.round()
+                self.assertEqual((self.state(), self.document()["failedAttempts"]), (S.HALTED.value, before))
+                self.assertEqual(self.submits("fleet-b"), [])
+        self.exchange.write_status = write
+
+    def test_a_persistent_drift_of_a_later_wave_keeps_the_rollout_unchanged(self):
+        self.assert_a_persistent_drift_changes_nothing("fleet-b")
+
+    def test_a_persistent_drift_of_the_canary_keeps_the_rollout_unchanged(self):
+        self.assert_a_persistent_drift_changes_nothing("fleet-a")
 
     def test_local_repair_releases_a_pending_peer_in_the_same_wave(self):
         fleet = self.fleets(waves=(("fleet-b",), ("fleet-a", "fleet-c")), shared=(),
@@ -862,6 +995,9 @@ class FinalTest(Rollout):
 
         self.exchange.write_rollout = lose_done
         self.run_until(lambda: self.document() and self.document()["lease"]["holder"] == "fleet-b")
+        # Simulate the legacy terminal holder. Current writers wait for the shared result.
+        self.assertEqual(a.local().state, S.ROLLING)
+        self.assertTrue(a.store.transition(a.local(), S.DONE))
         first = a.local()
         self.assertEqual(first.state, S.DONE)
         self.time += LEASE
@@ -920,6 +1056,32 @@ class FinalTest(Rollout):
 class GateTest(unittest.TestCase):
     def target(self, state, attempt=None, key="k"):
         return Target("fleet-a", state, key, None if attempt is None else {"attempt": attempt}, None, 0)
+
+    def test_a_keyed_target_is_owned_only_by_its_members_healthy_receipt_for_one_key_and_attempt(self):
+        healthy = {"key": "k", "state": "done", "attempts": 1, "verification": {"healthy": True, "at": 1}}
+        recorded = Target("fleet-a", TargetState.HEALTHY, "k", {"attempt": 1}, None, 0)
+        legacy = Target("fleet-a", TargetState.HEALTHY, None, None, None, 0)
+        self.assertTrue(owned(recorded, {"key": "k"}, healthy))
+        self.assertTrue(owned(legacy, {"key": "k"}, healthy), "a key only the member names binds to its receipt")
+        self.assertFalse(owned(legacy, {"key": "k"}, None), "a withheld run is no receipt")
+        self.assertFalse(owned(recorded, {"key": "other"}, {**healthy, "key": "other"}), "two keys that differ")
+        self.assertFalse(owned(recorded, {"key": "k"}, {**healthy, "attempts": 2}), "another attempt")
+        self.assertFalse(owned(recorded, {"key": "k"}, {**healthy, "verification": {"healthy": False}}))
+        self.assertFalse(owned(legacy, {}, healthy), "nothing names a key: not this check's to pass")
+
+    def test_only_healthy_evidence_between_the_drift_and_an_observation_reports_a_new_drift(self):
+        failed = Target("fleet-a", TargetState.FAILED, "k", {"attempt": 1, "driftAt": 100, "recovered": 150}, None, 0)
+        drift_at = Rollouts.drift_at
+        self.assertEqual(drift_at(failed, True, 200), 200, "drift, recovery, drift again")
+        self.assertEqual(drift_at(failed, True, 140), 100, "an observation older than the recovery is no new drift")
+        self.assertEqual(drift_at(failed, True, 150), 100)
+        self.assertEqual(drift_at(failed, True, 200, verified=250), 200, "the recovery alone still counts")
+        quiet = replace(failed, verification={"attempt": 1, "driftAt": 100})
+        self.assertEqual(drift_at(quiet, True, 200), 100, "no healthy evidence: the same drift")
+        self.assertEqual(drift_at(quiet, True, 200, verified=180), 200, "a proof after the drift")
+        self.assertEqual(drift_at(quiet, True, 170, verified=180), 100, "a proof after this observation")
+        self.assertEqual(drift_at(quiet, True, 200, verified=90), 100, "a receipt before the drift")
+        self.assertEqual(drift_at(quiet, False, 200), 200, "a later wave keeps its observed time")
 
     def test_the_gate(self):
         self.assertIs(gate({"state": "done", "verification": {"healthy": True}}), TargetState.HEALTHY)

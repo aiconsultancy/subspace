@@ -91,6 +91,11 @@ class DeployRefused(ValueError):
     """The request breaks a rule of the deploy record; nothing was written."""
 
 
+class PlanMismatch(DeployRefused):
+    """A rollout's submit found this key's deploy, in any state, made for another plan (the key omits the plan): it
+    is never claimed, reopened or reused for this plan. Nothing was written."""
+
+
 class DeployWaiting(DeployRefused):
     """The submit waits for the active deploy, whose supersede was recorded as a request (and committed)."""
 
@@ -508,6 +513,12 @@ def admit_locked(journal, plan, target_digest, components, rollout, retry, now, 
     scope = derive_scope(components, fleet, shared, selected)
     excluded = shared.keys() & pins.keys()
     key = deploy_key(fleet, scope, target_digest, excluded=excluded)
+    if rollout is not None:
+        bound = db.execute("SELECT plan, state FROM deploys WHERE key=?", (key,)).fetchone()
+        if bound is not None and bound[0] != plan:
+            raise PlanMismatch(f"Deploy {key[:12]} is {bound[1]} for plan {bound[0]}, not plan {plan}: it is never "
+                               "claimed, reopened or reused for another plan; this rollout needs a new target or "
+                               "operator action")
     if authorised is not None and not authorised():  # Once, before any write; an exception rolls back too.
         raise Revoked
     expire(journal)

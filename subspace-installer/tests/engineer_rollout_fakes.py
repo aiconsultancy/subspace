@@ -102,7 +102,7 @@ class FakeDeploy:
             if row["state"] in ("deferred", "running"):
                 self.settled(row)
 
-    def get(self, db, key=None, id=None):
+    def get(self, db, key=None, id=None, consumer=None):
         row = next((row for row in self.rows.values() if (row["id"] == id if id is not None else row["key"] == key)),
                    None)
         if row is not None and row["kind"] == "check" and row["state"] == "queued":
@@ -113,6 +113,19 @@ class FakeDeploy:
                     "at": self.clock(), "healthy": self.compatible, "revisions": dict(self.running),
                     "checks": [{"name": "api", "ok": self.compatible}]})
         return copy.deepcopy(row)
+
+    def proof_request(self, db, key, consumer, attempt):
+        """No proof is ever handed to the fake: as engineer_rollout_deploy.DeployRecord.proof_request without one."""
+        return None
+
+    def receipt_identity(self, db, key):
+        """Who the deploy for key is, as engineer_rollout_deploy.DeployRecord.receipt_identity gives it."""
+        row = self.rows.get(key)
+        if row is None or row["kind"] != "deploy":
+            return None
+        verification = row.get("verification")
+        return {**{field: row.get(field) for field in ("key", "state", "attempts", "plan", "scope")},
+                "at": verification.get("at") if isinstance(verification, dict) else None}
 
     def runs_for_rollout(self, db, rollout):
         return [row for row in self.deploys() if row["rollout"] == rollout]

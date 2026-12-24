@@ -584,6 +584,52 @@ class AuthorisedTest(Store):
         self.assertEqual(self.tables(), before, "the reopen rolled back")
 
 
+class PlanMismatchTest(Store):
+    """A rollout submit that would reuse another plan's done deploy for the same key is refused, writing nothing."""
+
+    tables = AuthorisedTest.tables
+
+    def other_plan(self):
+        """A second READY plan, of another scope, with the identical selection: the same deploy key."""
+        plan = self.plans.create("scope-other", self.plan.selected, {})
+        self.assertTrue(self.plans.transition(self.plans.get(plan.id), PlanState.READY, selected=self.plan.selected))
+        return self.plans.get(plan.id)
+
+    def test_another_plans_done_deploy_is_never_admitted_for_a_rollout(self):
+        for claimed in ("rollout-p1", None):
+            with self.subTest(claimed=claimed):
+                self.setUp()
+                first, key, _ = self.submit(rollout=claimed)
+                self.move(first, *TO_APPLYING, S.MIGRATING, S.VERIFYING, S.RESUMING, S.DONE)
+                other = self.other_plan()
+                before, calls = self.tables(), []
+                with self.assertRaisesRegex(deploys.PlanMismatch, f"done for plan {self.plan.id}, not plan {other.id}"):
+                    self.submit(other, rollout="rollout-p2", authorised=lambda: calls.append(1) or True)
+                self.assertEqual((calls, self.tables()), ([], before), "refused before authorising or any write")
+                self.assertEqual(self.get(key=key)["rollout"], claimed, "an unclaimed done row stays unclaimed")
+                self.assertEqual(self.submit(rollout="rollout-p1")[:2], (first, key), "its own plan still reads it")
+
+    def test_another_plans_deploy_in_any_state_is_never_claimed_or_reopened_for_a_rollout(self):
+        for case, states, retry in (("queued", (), False), ("running", (S.QUIESCING,), False),
+                                    ("failed, retried", (S.QUIESCING, S.FAILED), True),
+                                    ("restored, resubmitted", (*TO_APPLYING, S.RECOVERING, S.RESTORED), False)):
+            with self.subTest(case):
+                self.setUp()
+                first, key, _ = self.submit()  # unclaimed: outside any rollout
+                self.move(first, *states)
+                other = self.other_plan()
+                before, calls = self.tables(), []
+                with self.assertRaisesRegex(deploys.PlanMismatch, f"for plan {self.plan.id}, not plan {other.id}"):
+                    self.submit(other, rollout="rollout-p2", retry=retry, authorised=lambda: calls.append(1) or True)
+                self.assertEqual((calls, self.tables()), ([], before), "refused before authorising or any write")
+                self.assertIsNone(self.get(key=key)["rollout"])
+
+    def test_a_submit_outside_a_rollout_is_unchanged(self):
+        first, key, _ = self.submit()
+        self.move(first, *TO_APPLYING, S.MIGRATING, S.VERIFYING, S.RESUMING, S.DONE)
+        self.assertEqual(self.submit(self.other_plan()), (first, key, True))
+
+
 class ReopenTest(Store):
     def test_a_reopen_resets_every_step_but_migrations_and_clears_the_attempt(self):
         deploy_id, _, _ = self.submit()

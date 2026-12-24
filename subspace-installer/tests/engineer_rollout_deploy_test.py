@@ -19,7 +19,11 @@ import engineer_deploys as deploys  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_rollout_coordinator import Rollouts, Settings  # noqa: E402
-from engineer_rollout_deploy import DeployRecord  # noqa: E402
+import engineer_deploy_status as status  # noqa: E402
+from engineer_deploy_check import Outcome  # noqa: E402
+from engineer_deploy_recheck import Settled, Unsettled  # noqa: E402
+from engineer_deploy_scope_verify import Held, Proof, Reason, Request  # noqa: E402
+from engineer_rollout_deploy import DeployRecord, Handoff, ProofContext  # noqa: E402
 from engineer_rollout_fakes import SCOPE, FakePins, MemoryExchange  # noqa: E402
 from engineer_rollout_model import RolloutState, TargetState  # noqa: E402
 
@@ -261,6 +265,641 @@ class AcceptanceTest(Harness):
         self.quiet()
 
 
+class ProofTest(Harness):
+    """The winning proof reader: what stream A hands over after one lock-held recheck, on the real deploy record."""
+
+    def drifted(self):
+        """A done canary that drifted: its target failed at driftAt, with the old done receipt unchanged."""
+        fleet = self.fleets(shared=())
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        a.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.running.update({name: pin["commit"] for name, pin in SELECTED["components"].items()})
+        return a, a.target("fleet-a")
+
+    def request(self, a, target, commit=True):
+        """A check requested after the drift and, with commit, settled as A's winning recheck commits it: the result
+        A hands over and what that recheck was made for."""
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.time += 1
+        run, check = status.check_now(a.db, clock=self.clock)
+        requested = status.check_result(a.db, check)["requested"]
+        self.time += 1
+        pins = {name: pin["commit"] for name, pin in SELECTED["components"].items()}
+        if commit:
+            verification = {"at": self.time, "healthy": True, "revisions": pins, "checks": []}
+            a.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?",
+                         (self.time, json.dumps(verification), check))
+            a.db.commit()
+        proof = Proof(deploy=record["id"], key=record["key"], plan=a.plan.id, digest=DIGEST, check=check, run=run,
+                      requested=requested, at=self.time, pins=tuple(sorted(pins.items())))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        context = ProofContext(rollout.id, rollout.key, record["id"], record["key"], record["attempts"],
+                               target.verification["driftAt"], Held(a.plan.id, DIGEST), Request(check, run, requested))
+        return Settled(proof), context
+
+    def row(self, a, key):
+        cursor = a.db.execute("SELECT * FROM deploys WHERE key=?", (key,))
+        return cursor.fetchone()
+
+    def test_a_healthy_survey_never_heals_a_drifted_canary_and_only_the_winning_proof_resumes_it(self):
+        a, target = self.drifted()
+        done = self.row(a, target.deploy_key)
+        for _ in range(5):  # the old receipt is still fresh: a later healthy survey alone heals nothing
+            self.round()
+        self.assertEqual((self.state(), self.all_rows("fleet-b")), (S.HALTED.value, []))
+        settled, context = self.request(a, target)
+        refused = [("already", Unsettled(Outcome.ALREADY), context),
+                   ("unhealthy", Settled(Reason.UNHEALTHY), context),
+                   ("not after its request", Settled(replace(settled.verdict, at=context.request.requested)), context),
+                   ("another attempt", settled, context._replace(attempt=context.attempt + 1)),
+                   ("another drift", settled, context._replace(drift=context.drift - 1)),
+                   ("another plan", settled, context._replace(held=Held(a.plan.id + 1, DIGEST))),
+                   ("another check", settled, context._replace(request=context.request._replace(run=0))),
+                   ("another rollout key", settled, context._replace(rollout_key="0" * 64)),
+                   ("another rollout", settled, context._replace(rollout=context.rollout + 1))]
+        for name, result, bound in refused:
+            with self.subTest(refused=name):
+                self.assertFalse(a.record.accept_proof(a.db, result, bound))
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.row(a, target.deploy_key), done, "the done row is never rewritten")
+        self.assertEqual(len(self.all_rows("fleet-a")), 1, "the canary is never deployed again")
+
+    def test_an_uncommitted_check_or_a_withdrawn_plan_is_refused(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target, commit=False)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+        settled, context = self.request(a, target)
+        self.assertTrue(a.rollouts.plans.withdraw_ready(a.plan, "deployment reverted"))
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+
+    def test_a_malformed_check_record_fails_closed_on_acceptance_and_on_use(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        good = a.db.execute("SELECT verification FROM deploy_checks WHERE id=?", (context.request.check,)).fetchone()[0]
+
+        def corrupt(text):
+            a.db.execute("UPDATE deploy_checks SET verification=? WHERE id=?", (text, context.request.check))
+            a.db.commit()
+
+        malformed = ["[]", "true", '"healthy"', "1", "null", "{not json", "[" * 100000 + "]" * 100000,
+                     json.dumps({**json.loads(good), "revisions": []})]
+        for text in malformed:
+            with self.subTest(check=text[:20]):
+                corrupt(text)
+                self.assertFalse(a.record.accept_proof(a.db, settled, context))
+                corrupt(good)
+                self.assertTrue(a.record.accept_proof(a.db, settled, context))
+                corrupt(text)
+                self.assertIsNone(self.shown(a, target.deploy_key))
+                corrupt(good)
+
+    def test_a_non_fleet_done_row_is_refused(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        a.db.execute("UPDATE deploys SET scope='shared:subspace' WHERE id=?", (context.receipt,))
+        a.db.commit()
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+
+    def test_a_canary_healed_by_a_proof_needs_one_again_and_a_survey_heal_takes_none(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        # As the coordinator heals a canary: the proof's time, keeping the attempt and the drift it answered.
+        healed = {"healthy": True, "at": settled.verdict.at, "attempt": context.attempt, "driftAt": context.drift}
+        self.assertTrue(a.store.set_target(rollout.id, "fleet-a", TargetState.HEALTHY, TargetState.FAILED,
+                                           verification=healed))
+        self.assertEqual(self.shown(a, target.deploy_key), settled.verdict.at)
+        restarted = DeployRecord(a.config, clock=self.clock)
+        self.assertIsNone(self.shown(a, target.deploy_key, restarted), "the old receipt never stands in again")
+        self.assertTrue(restarted.accept_proof(a.db, settled, context), "the same attempt and drift take a proof")
+        older = settled.verdict.at
+        settled, context = self.request(a, target)
+        self.assertTrue(restarted.accept_proof(a.db, settled, context))
+        a.store.set_target(rollout.id, "fleet-a", TargetState.HEALTHY, TargetState.HEALTHY,
+                           verification={**healed, "at": settled.verdict.at})
+        stale = DeployRecord(a.config, clock=self.clock)
+        self.assertFalse(stale.accept_proof(a.db, Settled(replace(settled.verdict, at=older)), context))
+        surveyed = {"healthy": True, "at": settled.verdict.at, "attempt": context.attempt}
+        a.db.execute("UPDATE rollout_targets SET verification=? WHERE rollout=? AND target='fleet-a'",
+                     (json.dumps(surveyed), rollout.id))
+        a.db.commit()
+        self.assertFalse(DeployRecord(a.config, clock=self.clock).accept_proof(a.db, settled, context),
+                         "a target healed without a drift takes no proof")
+
+    def shown(self, a, key, record=None, consumer=True):
+        """The verification time the port publishes for key to the consumer (by default the latest rollout), or None
+        when it publishes no run."""
+        if consumer is True:
+            rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+            consumer = (rollout.id, rollout.key)
+        run = (record or a.record).get(a.db, key=key, consumer=consumer)
+        return None if run is None else run["verification"]["at"]
+
+    def test_a_proof_lapses_on_expiry_or_restart_and_a_new_check_is_needed(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertIsNone(self.shown(a, target.deploy_key), "a drift-marked canary publishes no old receipt")
+        for lapse in ("expiry", "restart"):
+            with self.subTest(lapse=lapse):
+                self.assertIs(a.record.accept_proof(a.db, settled, context), Handoff.TAKEN)
+                self.assertEqual(self.shown(a, target.deploy_key), settled.verdict.at)
+                if lapse == "expiry":
+                    before = self.time
+                    self.time = context.request.requested + a.record.proofs.max_age + 1
+                    self.assertIsNone(self.shown(a, target.deploy_key))
+                    self.assertFalse(a.record.accept_proof(a.db, settled, context))
+                    self.time = before
+                else:
+                    restarted = DeployRecord(a.config, clock=self.clock)
+                    self.assertIsNone(self.shown(a, target.deploy_key, restarted), "a restart keeps no proof")
+        self.time = settled.verdict.at - 1
+        self.assertFalse(a.record.accept_proof(a.db, settled, context), "never a proof from the future")
+
+    def test_a_later_drift_seen_by_the_ticks_ends_the_proof_of_the_earlier_one(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        running = dict(a.running)
+        a.running = dict(PREVIOUS)  # drift again, after the proof, on the same key and attempt
+        self.time += 1
+        self.round()
+        later = a.target("fleet-a")
+        self.assertEqual((later.state, later.verification["attempt"]), (TargetState.FAILED, context.attempt))
+        # Seen after the proof's check was requested: kept as the cutoff before the proof is shown again.
+        self.assertGreater(later.verification["unhealthyAt"], context.request.requested)
+        a.running = running  # a healthy survey again: the earlier proof never comes back
+        for _ in range(5):
+            self.round()
+        self.assertEqual((self.state(), self.all_rows("fleet-b")), (S.HALTED.value, []))
+        self.assertIsNone(self.shown(a, target.deploy_key))
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+        self.assertFalse(a.record.accept_proof(a.db, settled, context._replace(drift=later.verification["driftAt"])),
+                         "a check requested before the later observation does not answer it")
+
+    def test_the_receipt_identity_names_the_done_deploy_and_shows_none_of_its_success(self):
+        a, target = self.drifted()
+        self.assertIsNone(self.shown(a, target.deploy_key), "the receipt itself is withheld")
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.assertEqual(a.record.receipt_identity(a.db, target.deploy_key), {
+            "key": record["key"], "state": "done", "attempts": record["attempts"], "plan": a.plan.id,
+            "scope": "fleet", "at": record["verification"]["at"]})
+        self.assertIsNone(a.record.receipt_identity(a.db, "0" * 64))
+
+    def test_another_active_rollout_sharing_the_deploy_key_never_sees_the_proof(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        old = deploys.get(a.db, key=target.deploy_key)["verification"]["at"]
+        # A second scope's active rollout of the same plan reuses this fleet's done deploy (the same key).
+        other = a.store.create(a.plan.id, "fleet-other", DIGEST, (("fleet-a",), ("fleet-b",)))
+        self.assertTrue(a.store.set_target(other.id, "fleet-a", TargetState.STARTED, TargetState.PENDING,
+                                           deploy_key=target.deploy_key))
+        own = (context.rollout, context.rollout_key)
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=own), settled.verdict.at,
+                         "its own consumer sees the proof")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(other.id, other.key)), old,
+                         "the other consumer sees only the done receipt")
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=None), "no consumer: no proof, no old receipt")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(other.id, context.rollout_key)), old)
+        drift = {**target.verification}
+        self.assertTrue(a.store.set_target(other.id, "fleet-a", TargetState.FAILED, TargetState.STARTED,
+                                           verification=drift))
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=(other.id, other.key)),
+                          "its own drift withholds the receipt from it")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=own), settled.verdict.at,
+                         "the proof stays with its consumer")
+        self.assertFalse(a.record.accept_proof(a.db, settled, context._replace(rollout=other.id)))
+        # Handed over for the other rollout itself, it is that rollout's own, and the first keeps its own.
+        self.assertTrue(a.record.accept_proof(a.db, settled, context._replace(rollout=other.id, rollout_key=other.key)))
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(other.id, other.key)), settled.verdict.at)
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=own), settled.verdict.at)
+
+    def test_another_scope_ticking_on_the_same_deploy_record_never_relays_or_releases_on_the_proof(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        receipt = deploys.get(a.db, key=target.deploy_key)["verification"]["at"]
+        # The old receipt is too old to pass a canary gate; only the proof (still within its age) is fresh.
+        self.time = receipt + 301
+        self.assertLess(self.time - context.request.requested, a.record.proofs.max_age)
+        # A second scope, active beside the first, with its own ready plan of the same selection on every fleet:
+        # normal ticks over the same journals and the same DeployRecord ports, and its own exchange and pins.
+        other, exchange, pins = "subspace+other", MemoryExchange(), FakePins()
+        ticking = {}
+        for name, member in self.fleet.items():
+            plans = PlanStore(member.db, self.clock)
+            plan = plans.create(other, SELECTED, {"subspace": {"commit": "0" * 40}})
+            plans.transition(plan, PlanState.READY, selected=SELECTED)
+            settings = Settings(name, other, WAVES, (), "fleet-a", "fleet-b", "#fixture-engineer", 600, 300)
+            ticking[name] = Rollouts(member.db, settings, member.record, exchange, pins, self.clock)
+        for _ in range(12):
+            for name, rollouts in ticking.items():
+                rollouts.tick()
+                self.fleet[name].execute()
+            self.time += 10
+            status = exchange.read_status("fleet-a").document or {}
+            run = ((status.get("targets") or {}).get("fleet-a") or {}).get("run") or {}
+            self.assertNotEqual((run.get("verification") or {}).get("at"), settled.verdict.at,
+                                "the other scope never relays the proof")
+            self.assertNotIn((exchange.read_rollout(other).document or {}).get("state"),
+                             (S.ROLLING.value, S.SHARED.value, S.COMPAT.value, S.DONE.value))
+        second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
+        # Its plan is another (a plan has one scope), so the shared deploy is refused before it starts at all; the
+        # same-plan consumer binding is covered by the test above.
+        self.assertIsNone(ticking["fleet-a"].store.target(second.id, "fleet-a").deploy_key, "never STARTED on it")
+        self.assertEqual([len(self.all_rows(name)) for name in ("fleet-b", "fleet-c")], [0, 0], "nobody released")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)),
+                         settled.verdict.at, "the proof stays with the rollout it was taken for")
+
+    def restart(self, a):
+        a.db.close()
+        a.db = sqlite3.connect(Path(self.folder.name) / "fleet-a.sqlite3")
+        self.addCleanup(a.db.close)
+        a.record = DeployRecord(a.config, snapshot=a.snapshot, clock=self.clock)
+        a.rollouts = Rollouts(a.db, a.rollouts.settings, a.record, self.exchange, self.pins, self.clock)
+        a.store = a.rollouts.store
+
+    def interrupt_completion(self, accepted=False):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        write = self.exchange.write_rollout
+        lost = []
+
+        def interrupt(scope, document, version):
+            if document["state"] == S.DONE.value:
+                lost.append(document)
+                if accepted:
+                    self.assertTrue(write(scope, document, version))
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = interrupt
+        self.run_until(lambda: lost)
+        self.exchange.write_rollout = write
+        self.assertEqual(a.store.get(context.rollout).state, S.ROLLING)
+        return a, target, context
+
+    def test_cached_member_status_never_extends_a_proof_or_covers_a_later_shared_change(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        self.round()
+        rollout = a.store.get(context.rollout)
+        status = a.rollouts.fresh("fleet-a", rollout)
+        self.assertEqual(status["at"], context.request.requested)
+        self.assertGreater(status["health"]["at"], settled.verdict.at)
+        # Simulate the holder reading that status before the member sees the shared publication.
+        later = replace(rollout, shared_at=settled.verdict.at)
+        self.assertEqual(a.rollouts.fleet_verdict(later, "fleet-a", after_shared=True).name, "WAITING")
+        self.time = context.request.requested + a.rollouts.settings.stale_seconds + 1
+        self.assertTrue(a.rollouts.recent(settled.verdict.at))
+        self.assertIsNone(a.rollouts.fresh("fleet-a", rollout))
+
+    def test_member_observes_shared_publication_without_importing_the_lease(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        document = {**self.document(), "sharedAt": settled.verdict.at}
+        self.assertIsNone(a.store.get(context.rollout).shared_at)
+        member = a.rollouts.member_step(document, WAVES, (), a.plan, a.snapshot(a.db), {})
+        self.assertIsNone(member["targets"]["fleet-a"]["run"])
+        self.assertEqual(a.store.get(context.rollout).shared_at, document["sharedAt"])
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)))
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        member = a.rollouts.member_step(document, WAVES, (), a.plan, a.snapshot(a.db), {})
+        self.assertEqual(member["targets"]["fleet-a"]["run"]["verification"]["at"], newer.verdict.at)
+
+    def test_partial_survey_still_invalidates_a_winning_check_on_known_failure(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        name = next(iter(PREVIOUS))
+        for components in ({name: {"running": PREVIOUS[name]}}, {}):
+            at = self.time
+            a.record._snapshot = lambda db: {"fleet": "fleet-a", "components": components,
+                                             "health": {"at": at, "ok": bool(components), "failing": []}}
+            self.round()
+            self.assertEqual(a.target("fleet-a").verification["unhealthyAt"], at)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+
+    def test_lost_status_after_restart_cannot_publish_stale_success(self):
+        a, _, _ = self.interrupt_completion()
+        self.restart(a)
+        with patch.object(self.exchange, "write_status", return_value=False):
+            self.round()
+        self.assertEqual(self.state(), S.ROLLING.value)
+
+    def test_first_canary_drift_during_rolling_survives_restart(self):
+        a = self.fleets(shared=())["fleet-a"]
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        current, a.running = a.running, dict(PREVIOUS)
+        drift = self.time
+        self.round()
+        self.assertEqual(a.target("fleet-a").verification.get("driftAt"), drift)
+        self.restart(a)
+        a.running = current
+        for _ in range(6):
+            self.round()
+        self.assertEqual(self.all_rows("fleet-c"), [])
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def test_lost_rolling_ack_reconciles_the_published_result(self):
+        a, _, context = self.interrupt_completion(accepted=True)
+        self.assertEqual(self.state(), S.DONE.value)
+        self.restart(a)
+        self.round()
+        self.assertEqual(a.store.get(context.rollout).state, S.DONE)
+        self.assertEqual(a.steps().count("done"), 1)
+
+    def test_older_local_completion_cannot_republish_the_original_receipt(self):
+        a, target, context = self.interrupt_completion()
+        self.assertTrue(a.store.transition(a.store.get(context.rollout), S.DONE))
+        self.restart(a)
+        for _ in range(3):
+            self.round()
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)))
+        self.assertEqual(self.state(), S.ROLLING.value)
+
+    def test_lost_rolling_completion_needs_a_new_proof_after_restart(self):
+        a, _, _ = self.interrupt_completion()
+        self.restart(a)
+        for _ in range(3):
+            self.round()
+        self.assertNotEqual(self.state(), S.DONE.value)
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def late_failure(self, restart):
+        a, target = self.drifted()
+        done = self.row(a, target.deploy_key)
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        if restart:
+            self.restart(a)
+        else:
+            a.record.discard_proofs()
+        at = settled.verdict.at - 1
+        a.record._snapshot = lambda db: {
+            "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in PREVIOUS.items()},
+            "health": {"at": at, "ok": True, "failing": []}}
+        self.round()
+        self.assertEqual(a.target("fleet-a").verification.get("unhealthyAt"), at)
+        run = self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"]
+        self.assertFalse(run["verification"]["healthy"])
+        a.record._snapshot = a.snapshot
+        for _ in range(8):
+            self.round()
+        self.assertEqual(self.all_rows("fleet-c"), [])
+        self.assertNotEqual(self.state(), S.DONE.value)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.row(a, target.deploy_key), done)
+
+    def test_late_failure_after_restart(self):
+        self.late_failure(True)
+
+    def test_late_failure_after_discard(self):
+        self.late_failure(False)
+
+    def test_a_delayed_survey_older_than_the_healing_proof_reopens_nothing(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        healed = {"healthy": True, "at": settled.verdict.at, "attempt": context.attempt, "driftAt": context.drift}
+        self.assertTrue(a.store.set_target(rollout.id, "fleet-a", TargetState.HEALTHY, TargetState.FAILED,
+                                           verification=healed))
+        a.record.discard_proofs()  # the proof is lost after healing
+
+        def surveyed(at):
+            a.record._snapshot = lambda db: {
+                "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in PREVIOUS.items()},
+                "health": {"at": at, "ok": True, "failing": []}}
+
+        surveyed(settled.verdict.at - 1)  # other pins, but seen before the proof's own samples
+        self.time += 10
+        self.round()
+        self.assertEqual((a.target("fleet-a").state, a.target("fleet-a").verification),
+                         (TargetState.HEALTHY, healed), "a survey older than the proof reopens no drift")
+        self.assertIsNone(self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"],
+                          "nor is it relayed as one")
+        surveyed(self.time)  # a genuinely newer observation of other pins is still a drift, with no proof held
+        self.round()
+        later = a.target("fleet-a").verification
+        self.assertEqual(later, {**healed, "unhealthyAt": self.time - 10}, "kept as the cutoff for any proof")
+        run = self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"]
+        self.assertEqual((run["verification"]["healthy"], run["verification"]["at"]), (False, self.time - 10))
+        self.assertNotEqual(self.state(), S.ROLLING.value)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context), "a check requested before it answers nothing")
+
+    def test_delayed_surveys_never_lower_the_negative_cutoff_and_an_earlier_request_never_passes(self):
+        a, target = self.drifted()
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.time += 20
+        run, check = status.check_now(a.db, clock=self.clock)  # requested now, settled only at the end
+        requested = status.check_result(a.db, check)["requested"]
+        pins = {name: pin["commit"] for name, pin in SELECTED["components"].items()}
+
+        def surveyed(running, at):
+            a.record._snapshot = lambda db: {
+                "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in running.items()},
+                "health": {"at": at, "ok": True, "failing": []}}
+            self.round()
+
+        self.time += 10
+        surveyed(PREVIOUS, self.time)  # other pins, after the request: the cutoff
+        cutoff = a.target("fleet-a").verification["unhealthyAt"]
+        self.assertGreater(cutoff, requested)
+        surveyed(pins, requested - 5)  # a delayed healthy survey, then a delayed negative, both older than the cutoff
+        surveyed(PREVIOUS, requested - 3)
+        kept = a.target("fleet-a").verification
+        self.assertEqual((kept["driftAt"], kept["unhealthyAt"]), (target.verification["driftAt"], cutoff))
+        self.assertNotIn("recovered", kept)
+        self.time += 1
+        verification = {"at": self.time, "healthy": True, "revisions": pins, "checks": []}
+        a.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?", (self.time, json.dumps(verification),
+                                                                                  check))
+        a.db.commit()
+        proof = Proof(deploy=record["id"], key=record["key"], plan=a.plan.id, digest=DIGEST, check=check, run=run,
+                      requested=requested, at=self.time, pins=tuple(sorted(pins.items())))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        context = ProofContext(rollout.id, rollout.key, record["id"], record["key"], record["attempts"],
+                               kept["driftAt"], Held(a.plan.id, DIGEST), Request(check, run, requested))
+        self.assertFalse(a.record.accept_proof(a.db, Settled(proof), context), "requested before the cutoff")
+
+    def test_a_negative_seen_in_the_same_second_as_the_request_ends_the_proof(self):
+        a, target = self.drifted()
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.time += 20
+        run, check = status.check_now(a.db, clock=self.clock)
+        requested = status.check_result(a.db, check)["requested"]
+        pins = {name: pin["commit"] for name, pin in SELECTED["components"].items()}
+        self.time += 5
+        verification = {"at": self.time, "healthy": True, "revisions": pins, "checks": []}
+        a.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?", (self.time, json.dumps(verification),
+                                                                                  check))
+        a.db.commit()
+        proof = Proof(deploy=record["id"], key=record["key"], plan=a.plan.id, digest=DIGEST, check=check, run=run,
+                      requested=requested, at=self.time, pins=tuple(sorted(pins.items())))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        context = ProofContext(rollout.id, rollout.key, record["id"], record["key"], record["attempts"],
+                               target.verification["driftAt"], Held(a.plan.id, DIGEST), Request(check, run, requested))
+        self.assertTrue(a.record.accept_proof(a.db, Settled(proof), context))
+        for at, running in ((requested - 1, PREVIOUS), (requested, PREVIOUS)):  # older, then the same second
+            a.record._snapshot = lambda db, at=at, running=running: {
+                "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in running.items()},
+                "health": {"at": at, "ok": True, "failing": []}}
+            self.round()
+            if at < requested:
+                self.assertNotIn("unhealthyAt", a.target("fleet-a").verification, "an older survey fences nothing")
+        self.assertEqual(a.target("fleet-a").verification["unhealthyAt"], requested)
+        a.record._snapshot = lambda db: a.snapshot(db)
+        for _ in range(4):
+            self.round()
+        self.assertNotIn(self.state(), (S.ROLLING.value, S.DONE.value))
+        self.assertEqual(self.all_rows("fleet-b"), [], "no peer is released")
+        self.assertFalse(a.record.accept_proof(a.db, Settled(proof), context), "that request is fenced")
+
+    def keyed_upgrade(self, shared, step):
+        """fleet-b has a done fleet deploy of another plan with this plan's selection (the same key). This rollout
+        reaches step; then both fleet-b's and the coordinator's records of fleet-b are as an older journal left
+        them: HEALTHY with that deploy key. (the fleets, fleet-b's done row)"""
+        fleet = self.fleets(shared=shared)
+        b = fleet["fleet-b"]
+        plans = PlanStore(b.db, self.clock)
+        old = plans.create("subspace+old", SELECTED, {"subspace": {"commit": "0" * 40}})
+        plans.transition(old, PlanState.READY, selected=SELECTED)
+        key = deploys.submit(b.db, old.id, DIGEST, config=b.config, clock=self.clock)[1]
+        b.execute()
+        done = self.row(b, key)
+        self.assertEqual(deploys.get(b.db, key=key)["state"], "done")
+        self.run_until(step)
+        for member in (fleet["fleet-a"], b):
+            rollout = member.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+            member.db.execute("UPDATE rollout_targets SET state='healthy', deploy_key=?, verification=? "
+                              "WHERE rollout=? AND target='fleet-b'",
+                              (key, json.dumps({"healthy": True, "at": self.time, "attempt": 1}), rollout.id))
+            member.db.commit()
+        return fleet, done, key
+
+    def test_a_standby_importing_a_keyless_healthy_label_never_passes_a_member_keyed_target_without_its_receipt(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-c",), ("fleet-b",)), shared=())
+        c = fleet["fleet-c"]
+        plans = PlanStore(c.db, self.clock)
+        old = plans.create("subspace+old", SELECTED, {"subspace": {"commit": "0" * 40}})
+        plans.transition(old, PlanState.READY, selected=SELECTED)
+        key = deploys.submit(c.db, old.id, DIGEST, config=c.config, clock=self.clock)[1]
+        c.execute()
+        done = self.row(c, key)
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        # Older journals: fleet-c's member HEALTHY with that key (its receipt withheld, another plan's); the standby's
+        # record HEALTHY with no key at all, as a takeover can import it.
+        for member, deploy_key in ((c, key), (fleet["fleet-b"], None)):
+            rollout = member.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+            member.db.execute("UPDATE rollout_targets SET state='healthy', deploy_key=?, verification=? "
+                              "WHERE rollout=? AND target='fleet-c'",
+                              (deploy_key, json.dumps({"healthy": True, "at": self.time, "attempt": 1}), rollout.id))
+            member.db.commit()
+        self.offline.add("fleet-a")
+        self.time += 600
+        self.run_until(lambda: (self.document().get("lease") or {}).get("holder") == "fleet-b")
+        for _ in range(8):  # fleet-c's surveys are healthy; its entry names the key and carries no run
+            self.round()
+            self.assertEqual((self.state(), self.document()["wave"]), (S.ROLLING.value, 1))
+            entry = self.exchange.read_status("fleet-c").document["targets"]["fleet-c"]
+            self.assertEqual((entry["key"], entry["run"]), (key, None))
+        self.assertEqual(self.all_rows("fleet-b"), [], "the next wave never starts")
+        self.assertEqual(self.row(c, key), done, "the receipt is never rewritten")
+
+    def test_an_upgraded_keyed_healthy_target_on_another_plans_receipt_never_passes_rolling(self):
+        fleet, done, key = self.keyed_upgrade((), lambda: self.state() == S.ROLLING.value)
+        for _ in range(8):  # healthy surveys of the selected pins on fleet-b
+            self.round()
+            self.assertEqual((self.state(), self.document()["wave"]), (S.ROLLING.value, 1))
+        self.assertEqual(self.all_rows("fleet-c"), [], "the next wave never starts")
+        self.assertEqual(self.row(fleet["fleet-b"], key), done, "the receipt is never rewritten")
+
+    def test_an_upgraded_keyed_healthy_target_on_another_plans_receipt_never_passes_compatibility(self):
+        fleet, done, key = self.keyed_upgrade(API, lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        for _ in range(8):
+            self.round()
+            self.assertEqual(self.state(), S.COMPAT.value)
+        self.assertEqual((self.all_rows("fleet-c"), self.row(fleet["fleet-b"], key)), ([], done))
+
+    def test_a_reused_done_deploy_of_another_ready_plan_releases_nothing_and_says_why(self):
+        fleet = self.fleets(shared=())
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.DONE.value)
+        rows = {name: self.all_rows(name) for name in fleet}
+        done = self.row(a, deploys.deploy_key("fleet-a", "fleet", DIGEST))
+        # A second scope's READY plan of the identical selection: the same fleet deploy keys, other plan ids.
+        other, exchange, pins = "subspace+other", MemoryExchange(), FakePins()
+        ticking = {}
+        for name, member in fleet.items():
+            plans = PlanStore(member.db, self.clock)
+            plan = plans.create(other, SELECTED, {"subspace": {"commit": "0" * 40}})
+            plans.transition(plan, PlanState.READY, selected=SELECTED)
+            settings = Settings(name, other, WAVES, (), "fleet-a", "fleet-b", "#fixture-engineer", 600, 300)
+            ticking[name] = Rollouts(member.db, settings, member.record, exchange, pins, self.clock)
+        for _ in range(10):
+            for name, rollouts in ticking.items():
+                rollouts.tick()
+                fleet[name].execute()
+            self.time += 10
+            self.assertNotIn((exchange.read_rollout(other).document or {}).get("state"),
+                             (S.ROLLING.value, S.SHARED.value, S.COMPAT.value, S.DONE.value))
+            run = (((exchange.read_status("fleet-a").document or {}).get("targets") or {}).get("fleet-a") or {})
+            self.assertIsNone(run.get("run"), "the other plan's done receipt is never shown")
+        second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
+        # A refuses the admission itself (engineer_deploys.PlanMismatch), before any write; the port says why.
+        reason = ticking["fleet-a"].store.journal.status(f"rollout {second.key} deploy")
+        self.assertIn(f"incompatible receipt binding: Deploy {deploys.deploy_key('fleet-a', 'fleet', DIGEST)[:12]} "
+                      f"is done for plan {a.plan.id}, not plan {second.plan}", reason)
+        canary = ticking["fleet-a"].store.target(second.id, "fleet-a")
+        self.assertEqual((canary.state, canary.deploy_key), (TargetState.PENDING, None), "never STARTED on it")
+        self.assertEqual({name: self.all_rows(name) for name in fleet}, rows, "nothing is deployed again")
+        self.assertEqual(self.row(a, deploys.deploy_key("fleet-a", "fleet", DIGEST)), done, "the receipt is kept")
+
+    def test_an_open_caller_transaction_is_never_read_and_never_ended(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target, commit=False)
+        a.db.execute("BEGIN")
+        verification = {"at": settled.verdict.at, "healthy": True, "checks": [],
+                        "revisions": dict(settled.verdict.pins)}
+        a.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?",
+                     (settled.verdict.at, json.dumps(verification), context.request.check))
+        self.assertIs(a.record.accept_proof(a.db, settled, context), Handoff.UNREADABLE)
+        self.assertTrue(a.db.in_transaction, "the caller's transaction is left open")
+        a.db.rollback()  # the uncommitted settlement never happened
+        self.assertIs(a.record.accept_proof(a.db, settled, context), Handoff.REFUSED)
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        a.db.execute("BEGIN")
+        self.assertIsNone(self.shown(a, target.deploy_key), "nothing is shown from inside an open transaction")
+        self.assertTrue(a.db.in_transaction)
+        a.db.rollback()
+        self.assertEqual(self.shown(a, target.deploy_key), settled.verdict.at, "the proof was kept")
+        a.record.discard_proofs()
+        self.assertIsNone(self.shown(a, target.deploy_key), "ownership lost: no proof")
+
+
 class WaitTest(Harness):
     def busy(self, fleet, until=D.APPLYING):
         """Another deploy on fleet's VM, of another ready plan, that has got as far as until."""
@@ -425,7 +1064,7 @@ class ReportTest(Harness):
         self.assertEqual((b.steps(), fleet["fleet-c"].steps()), ([], []), "members report no steps")
         self.quiet()
 
-    def test_a_lost_final_publication_meeting_drift_without_a_standby_reports_nothing_until_it_is_published(self):
+    def test_a_lost_final_publication_reports_drift_before_completion(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(), standby=None)
         a, b = fleet["fleet-a"], fleet["fleet-b"]
         view = self.losing(a, "rollout", lambda document: document["state"] == S.DONE.value)
@@ -440,15 +1079,16 @@ class ReportTest(Harness):
 
         view.write = drifting
         self.run_until(lambda: view.lost)
-        self.assertEqual(a.store.rollouts("ORDER BY id DESC LIMIT 1")[0].state, S.DONE, "done locally")
+        self.assertEqual(a.store.rollouts("ORDER BY id DESC LIMIT 1")[0].state, S.ROLLING, "completion waits for publication")
         self.assertEqual(a.steps(), ["canary started", "canary-verify", "rolling"], "done is not reported unpublished")
         for _ in range(6):
             self.round()
-        self.assertEqual((self.state(), a.steps()), (S.ROLLING.value, ["canary started", "canary-verify", "rolling"]),
+        halted = ["canary started", "canary-verify", "rolling", "rolling halted on a check"]
+        self.assertEqual((self.state(), a.steps()), (S.HALTED.value, halted),
                          "no stale or repeated report")
         b.running = {name: entry["commit"] for name, entry in SELECTED["components"].items()}
         self.run_until(lambda: self.state() == S.DONE.value)
-        self.assertEqual(a.steps(), ["canary started", "canary-verify", "rolling", "done"])
+        self.assertEqual(a.steps(), [*halted, "resumed after repair", "done"])
         self.quiet()
 
 

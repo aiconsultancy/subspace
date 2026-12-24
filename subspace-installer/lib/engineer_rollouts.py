@@ -340,15 +340,24 @@ class RolloutStore:
                 if (target is not None and target.state not in TARGET_FINAL
                         and target.deploy_key in (None, result["key"])
                         and result["attempt"] >= (target.verification or {}).get("attempt", 0)):
+                    imported = {k: result[k] for k in ("attempt", "driftAt") if k in result}
+                    seen = target.verification or {}
+                    if target.deploy_key == result["key"] and seen.get("attempt") == result["attempt"]:
+                        # The same attempt: its local fences stay, never lowered by an older or absent copy.
+                        drifts = [at for at in (seen.get("driftAt"), imported.get("driftAt")) if type(at) is int]
+                        if drifts:
+                            imported["driftAt"] = max(drifts)
+                        if type(seen.get("unhealthyAt")) is int:
+                            imported["unhealthyAt"] = seen["unhealthyAt"]
                     db.execute("UPDATE rollout_targets SET state=?, deploy_key=?, verification=?, updated=? "
                                "WHERE rollout=? AND target=?",
-                               (TargetState.FAILED.value, result["key"], encoded({k: result[k] for k in ("attempt", "driftAt") if k in result}),
+                               (TargetState.FAILED.value, result["key"], encoded(imported),
                                 self.now(), rollout.id, name))
         return True
 
-    def confirm_shared(self, rollout, at):
-        """Record when the rollout's shared components were confirmed deployed, once, while it is in its shared step."""
-        if rollout.state is not RolloutState.SHARED or not isinstance(at, int):
+    def confirm_shared(self, rollout, at, *, published=False):
+        """Record when the rollout's shared components were confirmed deployed, once locally or from the shared document."""
+        if rollout.state in FINAL or type(at) is not int or (not published and rollout.state is not RolloutState.SHARED):
             return False
         with self.write() as db:
             return db.execute("UPDATE rollouts SET shared_at=?, updated=?, version=version+1 "
@@ -374,6 +383,19 @@ class RolloutStore:
                               "AND state=? AND deploy_key=? AND verification IS ? AND rollout IN "
                               f"(SELECT id FROM rollouts WHERE state NOT IN {states})",
                               (encoded(verification), self.now(), rollout_id, target.name, TargetState.FAILED.value,
+                               target.deploy_key, encoded(target.verification), *values)).rowcount > 0
+
+    def note_verification(self, target, rollout_id, verification):
+        """Replace a failed or healthy target's local verification as read, without changing its state or reporting
+        anything: a canary's private record of what it has observed of its own drift."""
+        if target.state not in (TargetState.FAILED, TargetState.HEALTHY):
+            return False
+        states, values = in_clause(FINAL)
+        with self.write() as db:
+            return db.execute("UPDATE rollout_targets SET verification=?, updated=? WHERE rollout=? AND target=? "
+                              "AND state=? AND deploy_key=? AND verification IS ? AND rollout IN "
+                              f"(SELECT id FROM rollouts WHERE state NOT IN {states})",
+                              (encoded(verification), self.now(), rollout_id, target.name, target.state.value,
                                target.deploy_key, encoded(target.verification), *values)).rowcount > 0
 
     def set_target(self, rollout_id, target, state, expected, deploy_key=None, verification=None, report=None):

@@ -138,8 +138,8 @@ class PhaseGateTest(Rollout):
                 else:
                     get = a.deploy.get
 
-                    def changed(db, key=None, id=None, get=get, change=change):
-                        row = get(db, key=key, id=id)
+                    def changed(db, key=None, id=None, consumer=None, get=get, change=change):
+                        row = get(db, key=key, id=id, consumer=consumer)
                         if row is not None and row.get("kind") == "deploy" and row.get("verification"):
                             change(row, self.time)
                         return row

@@ -284,6 +284,39 @@ class FollowTest(Store):
                          "a final rollout is not reopened")
 
 
+class FollowCutoffTest(Store):
+    def test_a_takeover_keeps_the_same_attempts_negative_cutoff_and_drops_another_attempts(self):
+        for attempt, kept in ((1, {"unhealthyAt": 200}), (2, {})):
+            with self.subTest(attempt=attempt):
+                self.setUp()
+                rollout = self.create()
+                self.store.set_target(rollout.id, "fleet-a", TargetState.STARTED, TargetState.PENDING, deploy_key="k")
+                self.store.set_target(rollout.id, "fleet-a", TargetState.FAILED, TargetState.STARTED,
+                                      verification={"attempt": 1, "driftAt": 150, "unhealthyAt": 200})
+                self.assertTrue(self.store.follow(self.store.get(rollout.id), S.HALTED, 0, S.CANARY_VERIFY, None, None,
+                                                  {}, {"fleet-a": {"key": "k", "attempt": attempt, "driftAt": 160}}))
+                self.assertEqual(self.store.target(rollout.id, "fleet-a").verification,
+                                 {"attempt": attempt, "driftAt": 160, **kept})
+
+
+class FollowDriftTest(Store):
+    def test_a_takeover_never_lowers_the_same_attempts_drift_and_a_new_attempt_takes_the_copys(self):
+        cases = {"older": ({"driftAt": 160}, 1, 180), "absent": ({}, 1, 180), "newer": ({"driftAt": 190}, 1, 190),
+                 "new attempt": ({"driftAt": 160}, 2, 160)}
+        for name, (copied, attempt, drift) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                rollout = self.create()
+                self.store.set_target(rollout.id, "fleet-a", TargetState.STARTED, TargetState.PENDING, deploy_key="k")
+                self.store.set_target(rollout.id, "fleet-a", TargetState.FAILED, TargetState.STARTED,
+                                      verification={"attempt": 1, "driftAt": 180, "unhealthyAt": 200})
+                self.assertTrue(self.store.follow(self.store.get(rollout.id), S.HALTED, 0, S.CANARY_VERIFY, None, None,
+                                                  {}, {"fleet-a": {"key": "k", "attempt": attempt, **copied}}))
+                kept = {"unhealthyAt": 200} if attempt == 1 else {}
+                self.assertEqual(self.store.target(rollout.id, "fleet-a").verification,
+                                 {"attempt": attempt, "driftAt": drift, **kept})
+
+
 class TransitionTest(Store):
     ALWAYS = {S.SUPERSEDED, S.ABANDONED}
     # (state, wave, halted_in, deferred_from) -> the states it may move to, for waves of three and one shared component.
