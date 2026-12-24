@@ -400,6 +400,13 @@ def build_layout(archive, app, src):
     shutil.copytree(archive / "deployment-repo", src / "deployment-repo", symlinks=False)
 
 
+def settled(state, live, mounted):
+    """Whether the planner unit has ended with no job queued (systemd prints Job= or Job=0 for none, as for a unit
+    it no longer knows), no repair unit runs and the scratch is unmounted."""
+    from systemd_show import queued_job
+    return state.get("ActiveState") in {"inactive", "failed"} and queued_job(state) is None and not live and not mounted
+
+
 def unit_state():
     return shown(UNIT, "LoadState", "ActiveState", "SubState", "Result", "ExecMainStatus", "Job", "InvocationID")
 
@@ -629,11 +636,10 @@ class Fixture:
         its ExecStopPost and the mount's StopWhenUnneeded leave them; then the next run may be rendered and start."""
         ended, live, state = time.monotonic(), [], {}
         while time.monotonic() < ended + limit:
-            state = shown(UNIT, "ActiveState", "SubState", "Job")
+            state = shown(UNIT, "LoadState", "ActiveState", "SubState", "Job")
             live = [unit for unit in repair_units()
                     if shown(unit, "ActiveState").get("ActiveState") in {"active", "activating", "deactivating"}]
-            if (state.get("ActiveState") in {"inactive", "failed"} and not state.get("Job") and not live
-                    and not os.path.ismount(self.scratch)):
+            if settled(state, live, os.path.ismount(self.scratch)):
                 break
             time.sleep(0.5)
         else:
@@ -650,7 +656,9 @@ class Fixture:
             self.seen.setdefault(unit, {}).update({key: value for key, value in state.items() if value})
 
     def case(self, name):
-        self.quiesce(name)  # Nothing of an earlier case may still run once its link and unit change.
+        # Nothing of an earlier case's may be filed under this one, or still run once its link and unit change.
+        self.last = {"results": [], "commands": [], "units": {}, "journal": ""}
+        self.quiesce(name)
         work = self.engineer_directory(self.root / f"work-{name}")
         self.point_model(work / "model")
         self.seen, started = {}, time.monotonic()
@@ -658,7 +666,11 @@ class Fixture:
             for number, (pause, how) in enumerate(SCHEDULES[name], 1):
                 self.planner_run(name, work, number, pause, how)
         except BaseException:
-            self.quiesce(name)
+            try:
+                self.quiesce(name)
+            except Exception as error:  # noqa: BLE001 - the error that ended the case is the one to report.
+                self.notes.append({"case": name, "quiesceFailed": str(error)[:500]})
+                print(f"{name}: stopping what was left also failed: {error}", file=sys.stderr)
             raise
         finally:
             log, units = work / "results.jsonl", work / "units.jsonl"

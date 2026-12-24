@@ -174,6 +174,61 @@ class GuestPassTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"run 2: no result of its own"):
                 self.planner_run(work, code=1, stderr="Job canceled")
 
+    def test_a_planner_with_no_job_is_settled_however_systemd_prints_it(self):
+        for job in ("", "0", None):
+            with self.subTest(job=job):
+                state = {"LoadState": "loaded", "ActiveState": "inactive", **({} if job is None else {"Job": job})}
+                self.assertTrue(guest.settled(state, [], False))
+        gone = {"LoadState": "not-found", "ActiveState": "inactive", "Job": "0"}  # A unit systemd no longer knows.
+        self.assertTrue(guest.settled(gone, [], False))
+        self.assertFalse(guest.settled({"ActiveState": "inactive", "Job": "42"}, [], False), "a queued job")
+        self.assertFalse(guest.settled({"ActiveState": "deactivating", "Job": ""}, [], False))
+        self.assertFalse(guest.settled({"ActiveState": "inactive", "Job": ""}, ["x.service"], False))
+        self.assertFalse(guest.settled({"ActiveState": "inactive", "Job": ""}, [], True), "scratch still mounted")
+
+    def bare_fixture(self, root):
+        fixture = guest.Fixture.__new__(guest.Fixture)
+        fixture.root, fixture.notes, fixture.seen = root, [], {}
+        fixture.last = {"results": [{"run": 1}], "commands": [], "units": {}, "journal": "the previous case's"}
+        return fixture
+
+    def test_a_case_ending_in_error_reports_that_error_though_stopping_it_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = self.bare_fixture(Path(folder))
+            calls = []
+
+            def quiesce(self, case):
+                calls.append(case)
+                if len(calls) > 1:
+                    raise RuntimeError("quiesce failed too")
+
+            def failing(self, *args):
+                raise RuntimeError("the run failed")
+
+            with patch.object(guest.Fixture, "quiesce", quiesce), \
+                    patch.object(guest.Fixture, "engineer_directory", lambda self, path: path.mkdir() or path), \
+                    patch.object(guest.Fixture, "point_model", lambda self, directory: None), \
+                    patch.object(guest.Fixture, "planner_run", failing), \
+                    patch.object(guest, "journal", lambda *args, **kwargs: ""), \
+                    patch.object(sys, "stderr", new=open(os.devnull, "w")):
+                with self.assertRaisesRegex(RuntimeError, "the run failed"):
+                    fixture.case("conflict")
+            self.assertEqual(calls, ["conflict", "conflict"])
+            self.assertEqual(fixture.notes, [{"case": "conflict", "quiesceFailed": "quiesce failed too"}])
+
+    def test_a_case_whose_first_quiesce_fails_files_nothing_of_the_previous_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = self.bare_fixture(Path(folder))
+
+            def quiesce(self, case):
+                raise RuntimeError("an earlier run would not stop")
+
+            with patch.object(guest.Fixture, "quiesce", quiesce):
+                with self.assertRaisesRegex(RuntimeError, "would not stop"):
+                    fixture.case("check")
+            self.assertEqual(fixture.last["results"], [])
+            self.assertIsNotNone(guest.case_failure("check", fixture.last))
+
     def test_a_missing_or_extra_record_fails_the_case(self):
         results = self.passes("check")
         for spoiled in ([results[1]], [results[0], results[1], results[1]], [{**results[0], "run": None}, results[1]]):
