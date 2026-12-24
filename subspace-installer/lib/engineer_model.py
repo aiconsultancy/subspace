@@ -930,6 +930,39 @@ def check_state(value):
     return value is None or type(value) is bool
 
 
+PASS_TIME_LIMIT = 2**63 - 1  # the largest time a pass records (SQLite's largest integer)
+
+
+def pass_time(value):
+    """value if it is a time a pass can record (an int, never a bool, from 0 to PASS_TIME_LIMIT), else None."""
+    return value if type(value) is int and 0 <= value <= PASS_TIME_LIMIT else None
+
+
+class PassRead(namedtuple("PassRead", "at checks decoded")):
+    """A lenient read of a stored last pass (read_pass), for display: what each part says on its own.
+
+    at is the pass's time if pass_time accepts it, else None. checks is its raw {name: verdict} mapping, None when
+    it has none that is a mapping. decoded is LastPass.from_status's strict decode, None for no pass or a malformed
+    one. A check whose verdict is False is a failure whatever else is wrong with the record (failed), even its time.
+    A fault the decoder accepted (a list of strings) is a recorded failure of a completed pass; faults that are not
+    such a list make the whole pass malformed, so decoded is None and they say nothing either way: unknown."""
+
+    @property
+    def failed(self):
+        return self.checks is not None and any(value is False for value in self.checks.values())
+
+
+def read_pass(status):
+    """The PassRead of a stored last pass, whatever it holds: it never raises."""
+    raw = status if isinstance(status, dict) else {}
+    checks = raw.get("checks")
+    try:
+        decoded = LastPass.from_status(status)
+    except ValueError:  # The decoder's one failure for a malformed record (LastPass.from_status).
+        decoded = None
+    return PassRead(pass_time(raw.get("at")), checks if isinstance(checks, dict) else None, decoded)
+
+
 class LastPass:
     """Decode the journal's pass records, keeping held observations distinct from recovery evidence."""
 
@@ -943,6 +976,8 @@ class LastPass:
 
     @classmethod
     def from_status(cls, status):
+        """The pass a stored record holds: None for no record, a HeldPass or CompletedPass, and ValueError, never
+        another exception, for any other value or a malformed one (read_pass relies on that)."""
         if status is None:
             return None
         if not isinstance(status, dict) or type(status.get("at")) is not int:
