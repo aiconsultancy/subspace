@@ -6,6 +6,7 @@ journal another way.
     advance(db, deploy_id, ports, *, config, clock) -> Outcome
     revalidate(db, deploy_id, ports, *, config, clock) -> bool   the boolean pre-effect check
     verified_capture(db, deploy, ports, *, admit, config, clock) -> Captured | Refusal   the guard's live proof
+    recovered_capture(db, deploy, ports, *, clock) -> Captured | Refusal   the same proof at recovering
     write_set(deploy, config, target_digest) -> WriteSet | None   the admission rules without the plan row (pure)
 
 Admission. A deploy starts only from a plan that is still ready with the same selection, a target that the planner's
@@ -25,10 +26,18 @@ The ports are the injected local effects (Ports), each keyed by the quiesce entr
   interruption nor a reboot; the driver refuses one an earlier entry of the deploy recorded.
 - capture.apply(entry, generation, write_set) takes a recovery point only while that exact generation still holds the
   pause, checked atomically with taking it; capture.observe(entry) gives that Recovery, Absent.NONE, or anything else
-  for unknown. A Recovery attests the exact write set it covers (its footprint, settings included) and the
-  generation, carries recovery-store IDs (never paths or locators) for its handle, artefacts and data point, the
+  for unknown. Its two negative answers are confirmations: Absent.NONE that the store has confirmed it holds no point
+  for that entry, and a Recovery with verified False that it has confirmed the point is damaged. Anything the port
+  cannot confirm now is unknown: it raises, or gives an answer that is not a Recovery. A Recovery attests the exact
+  write set it covers (its footprint, settings included) and the generation, carries recovery-store IDs (never paths or locators) for its handle, artefacts and data point, the
   previous revision of each written component (and of the deployment repository when written) as a commit or
-  Prior.ABSENT (confirmed not installed; unknown is no proof), and the configuration digest, verified by the port.
+  Prior.ABSENT (confirmed not installed; unknown is no proof), the deployment's remote (origin) when the checkout
+  existed, and the configuration digest. revisions, deployment and origin are what the point stored when it was
+  taken: observed at a later time, at recovering included, they are still those stored values, never a fresh look at
+  what is installed or checked out now. Its verified says only
+  that the port found the point intact, durable and restorable: never that it matches what is installed now, which
+  the apply driver observes itself (apply.observe) and the apply effect checks atomically (intent.baseline), and
+  which a partial apply has moved by the time a restore needs the point.
   Revision 6 has no stateless exception, so a data point is always required. Every value must be a plain str, bool,
   tuple, list or mapping of them, as stated; anything else is no proof.
 
@@ -112,6 +121,9 @@ class Absent(Enum):
 
 
 class Refusal(Enum):
+    # Never a handoff. LOST: the recovery point or its journal is really missing, contradictory or corrupt; for a
+    # restore driver it may end recovery. REVOKED (apply only): the plan, target or settings no longer admit the
+    # write set. (Unknown, raised, is neither: at recovering the deploy stays where it is and the driver reads again.)
     LOST = "lost"
     REVOKED = "revoked"
 
@@ -130,8 +142,8 @@ class Recovery:
     artefacts: tuple
     config_digest: str
     data_point: str
-    verified: bool  # the port verified it durable and restorable against the observed baseline
-    origin: str | None = None  # independently observed deployment remote, None for absent or unselected
+    verified: bool  # the port found it intact, durable and restorable (never a comparison with what is installed)
+    origin: str | None = None  # the deployment remote the point recorded at capture, None for absent or unselected
 
 
 @dataclass(frozen=True)
@@ -162,7 +174,9 @@ class Ports:
 
 
 class Unknown(Exception):
-    """The step cannot be shown safe: unwind, then fail. Its argument is a fixed reason code."""
+    """The state cannot be shown safe now. Before apply (advance) the step unwinds, then fails; at recovering
+    (recovered_capture) the deploy stays where it is and the driver reads again. Its argument is a fixed reason
+    code."""
 
 
 class CorruptStep(Unknown):
@@ -296,6 +310,31 @@ def prior(value):
     if plain(value, COMMIT_SHA):
         return value
     raise Unknown("capture-unproved")
+
+
+RECORD = ("plan", "key", "scope", "target", "previous", "recovery", "state", "attempts", "phase_inputs")
+
+
+def unchanged(fresh, deploy):
+    """Whether a fresh read of the deploy has the record the check began with."""
+    return all(fresh[key] == deploy[key] for key in RECORD)
+
+
+def origin_recorded(deploy, writes):
+    """Whether a capture that writes the deployment recorded its original origin. A legacy proof for an existing
+    checkout lacks it, and neither the current config nor a live read can establish it retrospectively."""
+    if not writes.deployment:
+        return True
+    recovery = deploy["recovery"]
+    return (isinstance(recovery, dict) and "deployment" in recovery
+            and (recovery["deployment"] is None or plain(recovery.get("deploymentOrigin"), DIGEST)))
+
+
+def captured(seen, entry, generation, writes):
+    """The Captured a matched capture record gives."""
+    previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}
+    deployment = (seen["deployment"] or Prior.ABSENT) if writes.deployment else None
+    return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"], deployment)
 
 
 def handover(record):
@@ -599,37 +638,43 @@ class Driver:
             self.unwind(entry, str(error), FAILED)
         return None
 
+    def point(self, deploy, capture, entry, generation, writes):
+        """The live recovery point capture projected into its record (entry, generation, frozen write set, component
+        revisions, deployment and origin, handle, data point, artefacts in order, config digest). Refusal.LOST when
+        it is missing or contradicts what the entry froze; Unknown for an answer that is not a Recovery or cannot be
+        read."""
+        if capture is Absent.NONE:
+            return Refusal.LOST
+        if type(capture) is not Recovery:
+            raise Unknown("capture-unknown")
+        try:
+            return proof(capture, entry, generation, writes, deploy["target"])
+        except Contradiction:
+            return Refusal.LOST
+
+    def journalled(self, seen, fresh, entry, generation):
+        """Whether the projected record seen is the done capture step's and gives fresh's previous and recovery."""
+        return handover(seen) == (fresh["previous"], fresh["recovery"]) and self.recorded_capture(entry, generation,
+                                                                                                  seen)
+
     def verified_capture(self, deploy, *, admit):
         """Under the caller's lease. Only new effects need live admission. A receipt needs its original proof."""
         entry, writes = frozen(deploy["phase_inputs"])
         if deploy["state"] != S.APPLYING.value or entry is None or writes is None:
             return Refusal.LOST
         generation = self.generation(entry)
-        if generation is None:
+        if generation is None or not origin_recorded(deploy, writes):
             return Refusal.LOST
-        # A legacy proof for an existing checkout lacks its original origin.
-        # Neither the current config nor a live read can establish that retrospectively.
-        if writes.deployment:
-            recovery = deploy["recovery"]
-            if (not isinstance(recovery, dict) or "deployment" not in recovery
-                    or recovery["deployment"] is not None and not plain(recovery.get("deploymentOrigin"), DIGEST)):
-                return Refusal.LOST
         capture = observe(self.ports.capture, entry)
         pause = observe(self.ports.quiesce, entry)
         if (pause is Pause.NONE or pause is Pause.PARTIAL or owned(pause) and pause.generation != generation
                 or capture is Absent.NONE):
             return Refusal.LOST
-        if type(capture) is not Recovery:
-            raise Unknown("capture-unknown")
-        try:
-            seen = proof(capture, entry, generation, writes, deploy["target"])
-        except Contradiction:
-            return Refusal.LOST
+        seen = self.point(deploy, capture, entry, generation, writes)
+        if isinstance(seen, Refusal):
+            return seen
         fresh = self.read()
-        if (any(fresh[key] != deploy[key] for key in ("plan", "key", "scope", "target", "previous", "recovery",
-                                                     "state", "attempts", "phase_inputs"))
-                or handover(seen) != (fresh["previous"], fresh["recovery"])
-                or not self.recorded_capture(entry, generation, seen)):
+        if not unchanged(fresh, deploy) or not self.journalled(seen, fresh, entry, generation):
             return Refusal.LOST
         if not owned(pause):
             raise Unknown("pause-unknown")
@@ -641,9 +686,56 @@ class Driver:
                     return Refusal.REVOKED
             elif not same_deployment(fresh["target"], config):
                 return Refusal.LOST
-        previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}
-        deployment = (seen["deployment"] or Prior.ABSENT) if writes.deployment else None
-        return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"], deployment)
+        return captured(seen, entry, generation, writes)
+
+    def recovered_capture(self, deploy):
+        """verified_capture's proof for a deploy at recovering, under the caller's lease, after a restart included.
+
+        It never observes the quiesce port and needs no live pause: the generation is the one the entry's done
+        quiesce step recorded, which the recovery point must also carry. It reads no settings: a broken or changed
+        configuration never blocks its own repair. The origin is proved by the point, the journal and the frozen
+        target alone: a present checkout's captured origin must be the target's repository, and its digest the
+        recovery record's deploymentOrigin; an absent one has no origin to prove. No admission: a withdrawn or
+        superseded plan never stops a restore. The answer is worked out first (steps, point, comparison); the deploy
+        record is read once more as the very last step. Its answers, for the future restore driver:
+        - Unknown, raised (the deploy stays where it is; read again and retry): the deploy given is not at
+          recovering ("restore-state"); the last read of the record differs from it, state included
+          ("record-changed"), whatever the answer would have been, so a changed record is never LOST; the capture
+          port raised or did not answer a Recovery ("capture-unknown"), or answered one that cannot be read
+          ("capture-unproved").
+        - Refusal.LOST (it may end recovery): with the record unchanged, the entry or frozen write set is missing or
+          malformed, the done quiesce step or the done capture step is missing or corrupt, a deployment capture
+          lacks its recorded origin, the store confirmed no point (Absent.NONE) or a damaged one (not verified),
+          the point contradicts the entry (its own entry, generation, write set, or an origin that is not the
+          target's repository), or it is not the journal's in full (the capture step, previous and recovery).
+          Nothing compares it with what is installed now.
+        - Otherwise its Captured."""
+        if deploy["state"] != S.RECOVERING.value:
+            raise Unknown("restore-state")
+        try:
+            answer = self.recovered(deploy)
+        except CorruptStep:
+            answer = Refusal.LOST
+        except Unknown as error:
+            answer = error
+        if not unchanged(self.read(), deploy):
+            raise Unknown("record-changed")  # Last, after every read: never a lost point for a moved record.
+        if isinstance(answer, Unknown):
+            raise answer
+        return answer
+
+    def recovered(self, deploy):
+        """recovered_capture's answer before its final record check: LOST, Captured, or Unknown raised."""
+        entry, writes = frozen(deploy["phase_inputs"])
+        generation = self.generation(entry) if entry is not None else None
+        if entry is None or writes is None or generation is None or not origin_recorded(deploy, writes):
+            return Refusal.LOST
+        seen = self.point(deploy, observe(self.ports.capture, entry), entry, generation, writes)
+        if isinstance(seen, Refusal):
+            return seen
+        if not self.journalled(seen, deploy, entry, generation):
+            return Refusal.LOST
+        return captured(seen, entry, generation, writes)
 
     def revalidate(self):
         """Boolean check for callers that do not need the captured write set."""
@@ -659,6 +751,12 @@ def verified_capture(db, deploy, ports, *, admit, config=None, clock=time.time):
         return Driver(db, deploy["id"], ports, config, clock).verified_capture(deploy, admit=admit)
     except CorruptStep:
         return Refusal.LOST
+
+
+def recovered_capture(db, deploy, ports, *, clock=time.time):
+    """The restore guard's read-only check of a recovering deploy, with the caller holding the driver lease
+    (Driver.recovered_capture). It reads no settings."""
+    return Driver(db, deploy["id"], ports, None, clock).recovered_capture(deploy)
 
 
 def advance(db, deploy_id, ports, *, config=None, clock=time.time):
