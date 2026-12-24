@@ -4,8 +4,8 @@ import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { NativeSelect } from "@/components/ui/input.tsx";
 import { FleetAccessSummary } from "./FleetAccessSummary.tsx";
+import { FleetSelect } from "./FleetSelect.tsx";
 import { FleetGrants } from "./FleetGrants.tsx";
 import { useFleetAccess } from "./use-fleet-access.ts";
 
@@ -33,19 +33,12 @@ export function FleetAccessPage() {
       <div className="flex flex-col gap-3">
         {access.fleets?.length ? (
           <FormField id="fleet-access-fleet" label="Fleet" className="max-w-sm">
-            <NativeSelect
+            <FleetSelect
               id="fleet-access-fleet"
-              value={access.fleetId}
-              onChange={(event) => {
-                access.setSelected(event.target.value);
-              }}
-            >
-              {access.fleets.map((fleet) => (
-                <option key={fleet.id} value={fleet.id}>
-                  {fleet.name}
-                </option>
-              ))}
-            </NativeSelect>
+              onSelect={access.handleSelectFleet}
+              fleetId={access.fleetId}
+              fleets={access.fleets}
+            />
           </FormField>
         ) : null}
         <RefreshNotice failed={access.failedRefresh} />

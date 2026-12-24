@@ -1,28 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
-import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import {
-  fleetAccessQuery,
-  fleetDirectoryQuery,
-} from "@/integrations/fleets/queries.ts";
+import { fleetAccessQuery } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
 import { isApiError, toApiError } from "@/lib/api/errors.ts";
 
+import { useFleetSelection } from "./use-fleet-selection.ts";
+
 /** Reads the fleet directory and access for the current selection. */
 export function useFleetAccess() {
   const { api } = useServices();
-  const { subject } = useSearch({ from: "/_shell/admin_/fleet-access" });
+  const { subject, fleet } = useSearch({ from: "/_shell/admin_/fleet-access" });
   const { me } = useIdentity();
-  const [selected, setSelected] = useState("");
-  const fleets = useQuery(fleetDirectoryQuery(api));
 
-  const fleetId =
-    fleets.data?.find((fleet) => fleet.id === selected)?.id ??
-    fleets.data?.[0]?.id ??
-    "";
+  const { fleets, fleetId, handleSelectFleet } = useFleetSelection(
+    "/admin/fleet-access",
+    fleet,
+  );
 
   const access = useQuery(fleetAccessQuery(api, fleetId));
 
@@ -49,7 +45,7 @@ export function useFleetAccess() {
   return {
     fleetId,
     fleets: fleets.data,
-    setSelected,
+    handleSelectFleet,
     data,
     selfId: me.userId,
     subject,
