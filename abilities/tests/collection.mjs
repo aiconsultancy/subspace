@@ -3,6 +3,7 @@ import { join } from "node:path";
 const source = join(import.meta.dir, "..");
 const suco = join(source, "node_modules/suco/src/main.ts");
 const reads = [
+  "check-delivery-readiness",
   "prepare-fleet-briefing",
   "check-review-clearance",
   "prepare-issue-work",
