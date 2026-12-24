@@ -1,11 +1,11 @@
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { Button } from "@/components/ui/button.tsx";
 
 import { InboxFilters } from "./InboxFilters.tsx";
 import { InboxHeader } from "./InboxHeader.tsx";
 import { InboxResults } from "./InboxResults.tsx";
+import { inboxSummary } from "./filters.ts";
 import { useInboxPage } from "./use-inbox-page.ts";
 
 export function InboxPage() {
@@ -46,6 +46,9 @@ export function InboxPage() {
             page.changeFilters(next);
           }}
         />
+        <output aria-label="Inbox results" className="sr-only">
+          {data === undefined ? null : inboxSummary(search, page.rows.length)}
+        </output>
         <RefreshNotice failed={data !== undefined && list.isRefetchError} />
         {page.actionError ? (
           <p role="alert" className="text-sm text-danger">
@@ -65,19 +68,6 @@ export function InboxPage() {
           <Skeleton variant="block" height={260} label="Loading the inbox" />
         ) : null}
         {data === undefined ? null : <InboxResults page={page} />}
-        {data !== undefined && list.hasNextPage ? (
-          <Button
-            className="self-center"
-            type="button"
-            variant="outline"
-            disabled={list.isFetching || busy}
-            onClick={() => {
-              void list.fetchNextPage({ cancelRefetch: false });
-            }}
-          >
-            {list.isFetchNextPageError ? "Retry loading more" : "Show more"}
-          </Button>
-        ) : null}
       </div>
     </>
   );

@@ -124,7 +124,12 @@ export function InboxRow({
             {item.title}
           </Link>
         ) : (
-          <span>{item.title}</span>
+          <span
+            tabIndex={-1}
+            className="focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+          >
+            {item.title}
+          </span>
         )}
         <p className="text-sm wrap-anywhere text-muted-foreground">
           {item.body}

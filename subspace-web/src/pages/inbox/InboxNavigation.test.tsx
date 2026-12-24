@@ -54,7 +54,7 @@ describe("Inbox navigation", () => {
     );
 
     const heading = await screen.findByRole("heading", {
-      name: "No unread notifications",
+      name: "No notifications match these filters",
     });
 
     expect(document.activeElement).toContainElement(heading);

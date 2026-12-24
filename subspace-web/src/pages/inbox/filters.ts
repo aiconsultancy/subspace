@@ -6,6 +6,14 @@ import type {
   UnreadGroups,
 } from "@/integrations/notifications/types.ts";
 
+export const filterLabels = {
+  all: "All",
+  unread: "Unread",
+  agents: "Agents",
+  people: "People",
+  important: "Important",
+};
+
 export const typeLabels = {
   mentioned: "Mentions",
   issueAssigned: "Assignments",
@@ -82,4 +90,18 @@ export function unreadCount(
   }
 
   return total;
+}
+
+export function inboxSummary(search: InboxSearch, count: number) {
+  const filters = [filterLabels[search.view ?? "unread"]];
+
+  if (search.from) filters.push(filterLabels[search.from]);
+
+  if (search.important) filters.push(filterLabels.important);
+
+  for (const type of search.types ?? []) filters.push(typeLabels[type]);
+
+  const result = count === 1 ? "1 notification" : `${count} notifications`;
+
+  return `${filters.join(", ")}. ${result} shown.`;
 }
