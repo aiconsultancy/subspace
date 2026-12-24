@@ -63,8 +63,9 @@ cannot be read, the call fails. Other unavailable sections are null and listed i
 The briefing reads the first page of each section and follows up to five
 threads. Each gap gives a relative API path. Use a signed GET on that path
 to continue a page (`more`) or open an omitted thread (`threadLimit`).
-For errors, check the tag and any HTTP status. A failed decision detail
-leaves its summary in the list. Check the gap before relying on that status.
+For errors, check the tag and any HTTP status. Each decision has a `kind` and a
+`value`. A `summary` means the `detail` read failed. Check the gap before
+relying on that status.
 
 ## Migrate callers
 

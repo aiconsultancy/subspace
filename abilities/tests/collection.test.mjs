@@ -133,9 +133,8 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
       decisions: {
         items: [
           {
-            identifier: decision.identifier,
-            status: "proposed",
-            decision: "Use paper",
+            kind: "detail",
+            value: { identifier: decision.identifier, status: "proposed", decision: "Use paper" },
           },
         ],
       },
@@ -195,7 +194,7 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
     const prepared = await call("prepare-issue-work", issue);
     expect(prepared).toEqual(briefing);
     expect(prepared.discussion.items[0].body).toBe(manual.comments[0].body);
-    expect(prepared.decisions.items[0]).toEqual(choice);
+    expect(prepared.decisions.items[0].value).toEqual(choice);
     await checkWrites(run, settings, client);
   } finally {
     await client.close();
@@ -328,18 +327,21 @@ test("the installed pairing helper signs each page request separately", async ()
     expect(tokens.size).toBe(4);
     const brief = await run("prepare-issue-work", { issue: "NAV-1" });
     expect(brief.gaps).toContainEqual({
-      path: "/api/v1/issues/NAV-1/comments?cursor=more%20%2B%20data",
+      path: "/api/v1/issues/NAV-1/comments?cursor=more+%2B+data",
       reason: "more",
     });
     expect(brief.gaps).toContainEqual({
-      path: "/api/v1/issues/NAV-1/relations?cursor=related%20%2B",
+      path: "/api/v1/issues/NAV-1/relations?cursor=related+%2B",
       reason: "more",
     });
     expect(brief.gaps).toContainEqual({
       path: "/api/v1/decisions/D-00001-NAV",
       reason: "SubspaceUnavailable",
     });
-    expect(brief.decisions.items[0].identifier).toBe("D-00001-NAV");
+    expect(brief.decisions.items[0]).toMatchObject({
+      kind: "summary",
+      value: { identifier: "D-00001-NAV" },
+    });
     expect(brief.sources).toContain("/api/v1/decisions?issue=NAV-1&limit=5");
     expect(brief.sources).not.toContain("/api/v1/decisions/D-00001-NAV");
     expect((await run("find-subspace-decisions", {})).error).toMatchObject({

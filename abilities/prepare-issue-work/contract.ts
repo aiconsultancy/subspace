@@ -38,7 +38,15 @@ export class PrepareIssueWork extends Ability("prepare-issue-work", {
     relations: Schema.NullOr(Relations),
     replies: Schema.Array(Schema.Struct({ root: Schema.String, page: Discussion })),
     decisions: Schema.NullOr(
-      pageOf(Schema.Union([ReadSubspaceDecision.contract.output, SubspaceDecision])),
+      pageOf(
+        Schema.Union([
+          Schema.Struct({
+            kind: Schema.Literal("detail"),
+            value: ReadSubspaceDecision.contract.output,
+          }),
+          Schema.Struct({ kind: Schema.Literal("summary"), value: SubspaceDecision }),
+        ]),
+      ),
     ),
     projectRules: Schema.NullOr(ProjectRules),
     reviewRules: Schema.NullOr(ReviewRules),
