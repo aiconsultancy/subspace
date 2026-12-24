@@ -12,6 +12,8 @@ subspace-installer/lib/runtime.py
 subspace-installer/pack-payload.sh
 subspace-installer/tests/engineer_acceptance.py
 subspace-installer/tests/engineer_prepare_update.py
+subspace-installer/tests/engineer_rehearse_handoff.py
+subspace-installer/tests/engineer_rehearse_update.py
 subspace-installer/tests/smoke.sh
 subspace-installer/vm/fleet_setup.py
 subspace-installer/vm/headscale-router.sh
