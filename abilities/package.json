@@ -1,0 +1,16 @@
+{
+  "name": "subspace-abilities",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit && bun test"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@types/bun": "1.5.0",
+    "effect": "4.2.2",
+    "suco": "github:aiconsultancy/suco#577b280c747d3f9f83bb8fed5eaee3f068ab489d",
+    "typescript": "7.1.2"
+  },
+  "packageManager": "bun@1.5.0"
+}
