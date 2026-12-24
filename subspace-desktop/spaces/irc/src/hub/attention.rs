@@ -2,7 +2,7 @@
 //! human mentions and direct replies even on a quiet channel.
 use gpui_kit::{App, Context};
 use subspace_api_client::channel_status::Action;
-use subspace_client_irc::{BufferKey, DECISION_QUESTION_TAG, Line, PROGRESS_TAG};
+use subspace_client_irc::{BufferKey, Line};
 
 use crate::markup::{PrRef, Ref};
 use crate::{Irc, comms::Summary, hub::Hub};
@@ -78,12 +78,13 @@ impl Request {
                 crate::view::reveal(board, &buffer, cx);
                 if channel_reply(&self.action) {
                     self.reply(board, buffer, cx);
+                    return;
                 }
-                return;
             }
         }
         hub.update(cx, |hub, cx| {
             hub.briefings.read(&self.fleet, &self.action);
+            hub.briefings.save_receipts(cx);
             cx.notify();
         });
     }
@@ -115,67 +116,90 @@ impl Hub {
             .count()
     }
 
-    pub(crate) fn channel_attention(&self, key: &BufferKey, cx: &App) -> Option<(usize, bool)> {
+    pub(crate) fn channel_counts(&self, key: &BufferKey, cx: &App) -> Option<(usize, usize)> {
         if !self.quiet(key, cx) {
             return None;
         }
-        let (count, mentions) = self
-            .comms
-            .rows()
-            .filter(|r| &r.key.buffer == key && !self.represented(r, cx))
-            .fold((0, false), |(n, at), r| {
-                (n + r.unread(), at || r.unread_mention())
-            });
-        Some((count, mentions))
+        let requests = self.briefing(key, cx).map_or(0, |(route, status)| {
+            self.requests(cx)
+                .into_iter()
+                .filter(|(fleet, action)| {
+                    *fleet == route.fleet
+                        && self.briefings.unread(fleet, action)
+                        && status.actions.iter().any(|local| local.id == action.id)
+                })
+                .count()
+        });
+        let (messages, mentions) = self.message_counts(key, cx);
+        Some((requests + messages, mentions))
     }
 
-    pub(crate) fn represented(&self, row: &Summary, cx: &App) -> bool {
-        if !self.quiet(&row.key.buffer, cx) {
-            return false;
+    pub(crate) fn message_counts(&self, key: &BufferKey, cx: &App) -> (usize, usize) {
+        let messages = self
+            .state
+            .buffer(key)
+            .map(|buffer| {
+                self.comms
+                    .projected(key, buffer, Some(self.roster(&key.network, cx)))
+            })
+            .unwrap_or_default();
+        messages.iter().fold((0, 0), |(n, at), row| {
+            (n + row.unread(), at + row.mentions_count())
+        })
+    }
+
+    pub(crate) fn channel_attention(&self, key: &BufferKey, cx: &App) -> Option<(usize, bool)> {
+        self.channel_counts(key, cx).map(|(n, at)| (n, at > 0))
+    }
+
+    pub(crate) fn attention_rows(&self, cx: &App, managed_only: bool) -> Vec<std::rc::Rc<Summary>> {
+        let mut rows = Vec::new();
+        for (key, buffer) in self.state.buffers() {
+            if super::audit::is_fleet_audit(self, key, cx) {
+                continue;
+            }
+            let managed = self.quiet(key, cx);
+            if managed || !managed_only {
+                rows.extend(self.comms.projected(
+                    key,
+                    buffer,
+                    managed.then(|| self.roster(&key.network, cx)),
+                ));
+            }
         }
-        let Some(buffer) = self.state.buffer(&row.key.buffer) else {
-            return false;
-        };
-        let shown = |seq| {
-            buffer
-                .entries
-                .iter()
-                .find(|e| e.seq == seq)
-                .is_some_and(|e| self.silent_line(&e.line, cx))
-        };
-        shown(row.preview_seq) && row.unread_lines().all(shown)
+        rows
     }
 
+    #[cfg(test)]
     pub(crate) fn silent_line(&self, line: &Line, cx: &App) -> bool {
-        if line.reply_to.is_some()
-            || line
-                .client_tags
-                .contains_key(subspace_client_irc::RESULT_TAG)
-        {
-            return false;
-        }
-        let roster = self.roster(&line.buffer.network, cx);
-        let Some(nick) = line.from.as_deref() else {
-            return false;
-        };
-        if roster.verified(nick, line.account.as_deref()).is_none() || !self.quiet(&line.buffer, cx)
-        {
-            return false;
-        }
-        let subspace_client_irc::Target::Channel(name) = &line.buffer.target else {
-            return false;
-        };
-        let Some(fleet) = roster.fleets().iter().find(|f| f.holds(name)) else {
-            return false;
-        };
-        if !self.briefings.covers(&roster, nick, &fleet.id) {
-            return false;
-        }
-        // A mention inside a verified progress or decision copy is still a copy.
-        if let Some(id) = line.client_tags.get(DECISION_QUESTION_TAG) {
-            return self.briefings.represents_decision(&fleet.id, id);
-        }
-        line.client_tags.contains_key(PROGRESS_TAG)
-            || self.briefings.supersedes(&roster, nick, name, line.time)
+        self.delivery_for(line, cx) == Delivery::Silent
     }
+
+    pub(super) fn delivery_for(&self, line: &Line, cx: &App) -> Delivery {
+        if !self.quiet(&line.buffer, cx) {
+            return Delivery::Standard;
+        }
+        let direct = line.reply_to.as_ref().is_some_and(|id| {
+            self.state.buffer(&line.buffer).is_some_and(|buffer| {
+                buffer
+                    .entries
+                    .iter()
+                    .any(|e| e.line.own && e.line.id.as_ref() == Some(id))
+            })
+        });
+        if crate::comms::routine(&self.roster(&line.buffer.network, cx), line, direct) {
+            Delivery::Silent
+        } else if direct {
+            Delivery::Reply
+        } else {
+            Delivery::Standard
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Delivery {
+    Standard,
+    Reply,
+    Silent,
 }

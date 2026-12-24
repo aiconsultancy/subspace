@@ -572,7 +572,11 @@ impl Irc {
     /// A row's unread and mention counts, borrowed from the hub for list hooks.
     fn buffer_counts(&self, key: &str, cx: &App) -> Option<(usize, usize)> {
         let buffer = self.buffers.get(key)?;
-        let buffer = self.hub.as_ref()?.read(cx).state.buffer(buffer)?;
+        let hub = self.hub.as_ref()?.read(cx);
+        if let Some(counts) = hub.channel_counts(buffer, cx) {
+            return Some(counts);
+        }
+        let buffer = hub.state.buffer(buffer)?;
         Some((buffer.unread, buffer.highlights))
     }
 

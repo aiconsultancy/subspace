@@ -462,16 +462,13 @@ impl Hub {
         self.recall.answered(&events);
         let attention: Vec<Attention> = events
             .into_iter()
-            .filter_map(|event| {
-                let represented = matches!(&event, Event::Line(line) if self.silent_line(line, cx));
-                self.apply_event(event, now, cx).filter(|_| !represented)
-            })
+            .filter_map(|event| self.apply_event(event, now, cx))
             .collect();
         let typing_expired = self.state.expire_typing(now);
         self.recall.keep(&self.state, stored);
         self.recall.keep_endings(&mut self.state);
         self.comms.refresh(&self.state);
-        let read = self.read_visible();
+        let read = self.read_visible(cx);
         self.save_removed(cx);
         save_directories(self, cx);
         for item in attention {
@@ -508,6 +505,16 @@ impl Hub {
                 self.briefings.resync(&fleet.id);
             }
         }
+        if let Event::Line(line) = event {
+            return match self.delivery_for(&line, cx) {
+                attention::Delivery::Silent => {
+                    self.state.apply(Event::Line(line), now);
+                    None
+                }
+                attention::Delivery::Reply => self.state.apply_reply(line, now),
+                attention::Delivery::Standard => self.state.apply(Event::Line(line), now),
+            };
+        }
         self.state.apply(event, now)
     }
 
@@ -541,13 +548,16 @@ impl Hub {
             .switch_unread(self.visible.as_ref(), buffer.as_ref());
         self.visible = buffer;
         self.delivery.shown = shown;
-        self.read_visible();
+        self.read_visible(cx);
         cx.notify();
     }
 
     /// Marks everything in `buffer` read, here and on the server.
     pub fn mark_buffer_read(&mut self, buffer: &BufferKey, cx: &mut Context<Self>) {
         if let Some(time) = self.state.mark_read(buffer) {
+            if self.quiet(buffer, cx) {
+                self.comms.read_buffer(buffer);
+            }
             self.send(Command::MarkRead {
                 buffer: buffer.clone(),
                 time,
@@ -556,9 +566,12 @@ impl Hub {
         }
     }
 
-    fn read_visible(&mut self) -> Option<BufferKey> {
+    fn read_visible(&mut self, cx: &App) -> Option<BufferKey> {
         let key = self.visible.clone()?;
         let time = self.state.mark_read(&key)?;
+        if self.quiet(&key, cx) {
+            self.comms.read_buffer(&key);
+        }
         self.send(Command::MarkRead {
             buffer: key.clone(),
             time,

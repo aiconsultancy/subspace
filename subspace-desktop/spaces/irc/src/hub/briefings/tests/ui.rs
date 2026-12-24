@@ -3,7 +3,7 @@ use super::{FleetUniverse, fixture};
 use crate::hub::briefings::Scope;
 
 #[gpui_kit::test]
-fn verified_copies_follow_coverage_and_keep_direct_replies(cx: &mut gpui_kit::TestAppContext) {
+fn managed_copies_stay_quiet_during_incomplete_coverage(cx: &mut gpui_kit::TestAppContext) {
     use crate::{
         fixtures::{channel, message},
         tests::initiatives::fleet::{ship, signed},
@@ -24,7 +24,7 @@ fn verified_copies_follow_coverage_and_keep_direct_replies(cx: &mut gpui_kit::Te
         let mut line = signed(message(&room, "aurora-lark", "A decision", 7));
         line.client_tags
             .insert(DECISION_QUESTION_TAG.into(), "D-00002-DEMO".into());
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         line.client_tags
             .insert(DECISION_QUESTION_TAG.into(), "D-00001-DEMO".into());
         assert!(hub.silent_line(&line, cx));
@@ -33,21 +33,17 @@ fn verified_copies_follow_coverage_and_keep_direct_replies(cx: &mut gpui_kit::Te
         let mut unknown = snapshot.clone();
         unknown.freshness = "unknown".into();
         hub.briefings.apply(update(unknown));
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         let mut unavailable = snapshot.clone();
         unavailable.current.as_mut().unwrap().phase = "unavailable".into();
         hub.briefings.apply(update(unavailable));
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         hub.briefings.apply(update(snapshot.clone()));
         hub.briefings
             .apply([("aurora".into(), Err(subspace_api_client::Error::Network))].into());
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         hub.briefings.apply(update(snapshot));
         assert!(hub.silent_line(&line, cx));
-        line.text = "Review the rocket launch".into();
-        assert!(!line.highlight);
-        assert!(hub.silent_line(&line, cx));
-        line.text = "A decision".into();
         line.highlight = true;
         assert!(hub.silent_line(&line, cx));
         line.client_tags.clear();
@@ -56,8 +52,10 @@ fn verified_copies_follow_coverage_and_keep_direct_replies(cx: &mut gpui_kit::Te
         assert!(hub.silent_line(&line, cx));
         line.highlight = false;
         line.reply_to = Some("message".into());
+        assert!(hub.silent_line(&line, cx));
+        hub.briefings
+            .apply([("aurora".into(), Ok(Vec::new()))].into());
         assert!(!hub.silent_line(&line, cx));
-        hub.briefings.apply(Default::default());
         cx.notify();
     });
     cx.run_until_parked();
@@ -65,7 +63,7 @@ fn verified_copies_follow_coverage_and_keep_direct_replies(cx: &mut gpui_kit::Te
 }
 
 #[gpui_kit::test]
-fn command_progress_needs_coverage_for_the_author(cx: &mut gpui_kit::TestAppContext) {
+fn command_progress_follows_fleet_activation(cx: &mut gpui_kit::TestAppContext) {
     use crate::{
         fixtures::{channel, message},
         tests::initiatives::fleet::{ship, signed},
@@ -88,18 +86,18 @@ fn command_progress_needs_coverage_for_the_author(cx: &mut gpui_kit::TestAppCont
         let update = |items| [("aurora".into(), Ok(items))].into();
         hub.briefings.apply(update(vec![base.clone()]));
         assert!(hub.silent_line(&admiral, cx));
-        assert!(!hub.silent_line(&captain, cx));
+        assert!(hub.silent_line(&captain, cx));
 
         lark.freshness = "unverified".into();
         hub.briefings
             .apply(update(vec![base.clone(), lark.clone()]));
-        assert!(!hub.silent_line(&captain, cx));
+        assert!(hub.silent_line(&captain, cx));
 
         lark.freshness = "current".into();
         base.enabled = false;
         hub.briefings.apply(update(vec![base, lark]));
         assert!(hub.silent_line(&captain, cx));
-        assert!(!hub.silent_line(&admiral, cx));
+        assert!(hub.silent_line(&admiral, cx));
     });
 }
 

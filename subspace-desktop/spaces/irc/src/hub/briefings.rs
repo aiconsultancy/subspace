@@ -11,6 +11,7 @@ use subspace_api_client::{
 };
 use subspace_client_irc::{BufferKey, Target};
 mod polling;
+mod receipts;
 pub(crate) use polling::tick;
 
 use crate::fleet::{ChannelKind, Roster};
@@ -89,16 +90,7 @@ pub(crate) enum Coverage {
     Unverified,
 }
 
-impl Coverage {
-    fn verified(self) -> bool {
-        matches!(
-            self,
-            Self::Current | Self::Unconfirmed | Self::Pending | Self::Stale
-        )
-    }
-}
-
-/// Unknown states must never silence the only available copy of a message.
+/// Freshness governs the all-clear, never the number of messages.
 fn coverage(online: bool, status: &ChannelStatus) -> Coverage {
     if !online
         || !status.enabled
@@ -131,24 +123,18 @@ fn coverage(online: bool, status: &ChannelStatus) -> Coverage {
 }
 
 type Items = BTreeMap<String, Vec<ChannelStatus>>;
-type Alert = (String, String, bool);
-
-fn alert(fleet: &str, item: &Action) -> Alert {
-    (fleet.to_owned(), item.id.clone(), item.urgent)
-}
+use receipts::Receipt;
 
 #[derive(Default)]
 pub(crate) struct Feed {
     scope: Option<Scope>,
     items: Items,
     failed_reads: HashSet<String>,
+    // Retain only activation while an offline snapshot expires.
+    enabled: BTreeMap<String, HashSet<Option<String>>>,
     reconnected: HashSet<String>,
     refresh_requested: bool,
-    // Keep only identifiers so resolving an action cannot resurrect its
-    // earlier IRC copies. Drop on a reader change or deactivation.
-    decisions: BTreeMap<String, HashSet<String>>,
-    seen: HashSet<Alert>,
-    announced: HashSet<Alert>,
+    receipts: BTreeMap<String, Receipt>,
     checked: Option<Instant>,
     confirmed: BTreeMap<String, Instant>,
     fetch: Option<Task<()>>,
@@ -236,7 +222,7 @@ impl Feed {
             return false;
         }
         self.confirmed.remove(fleet);
-        self.decisions.remove(fleet);
+        self.enabled.remove(fleet);
         self.items.remove(fleet).is_some()
     }
 
@@ -251,6 +237,22 @@ impl Feed {
             .collect();
         let changed = self.failed_reads != failed;
         self.failed_reads = failed;
+        for (fleet, read) in &reads {
+            match read {
+                Ok(list) => {
+                    let routes = list
+                        .iter()
+                        .filter(|s| s.enabled)
+                        .map(|s| s.ship_id.clone())
+                        .collect();
+                    self.enabled.insert(fleet.clone(), routes);
+                }
+                Err(error) if !transient(error) => {
+                    self.enabled.remove(fleet);
+                }
+                _ => {}
+            }
+        }
         self.record_success(&reads);
         let mut result = refresh(&self.items, reads);
         for fleet in &self.reconnected {
@@ -281,84 +283,10 @@ impl Feed {
     fn install(&mut self, result: Items) -> bool {
         let first = self.checked.replace(Instant::now()).is_none();
         if first || self.items != result {
-            self.remember_decisions(&result);
             self.items = result;
             return true;
         }
         false
-    }
-
-    fn remember_decisions(&mut self, items: &Items) {
-        self.decisions.retain(|fleet, _| {
-            items
-                .get(fleet)
-                .is_some_and(|list| list.iter().any(|s| s.enabled))
-        });
-        for (fleet, list) in items {
-            let ids = list
-                .iter()
-                .filter(|s| s.enabled)
-                .flat_map(|s| &s.actions)
-                .filter(|action| action.kind == "decision")
-                .map(|action| action.reference.clone());
-            self.decisions.entry(fleet.clone()).or_default().extend(ids);
-        }
-    }
-
-    fn covered(&self, fleet: &str, status: &ChannelStatus) -> bool {
-        coverage(!self.failed_reads.contains(fleet), status).verified()
-    }
-
-    /// A shared room can relay progress for ships at different rollout
-    /// stages. Only silence an author whose own status is available.
-    pub(super) fn covers(&self, roster: &Roster, nick: &str, fleet: &str) -> bool {
-        let Some(agent) = roster.agent(nick) else {
-            return false;
-        };
-        let Some(key) = agent
-            .channel
-            .as_deref()
-            .and_then(|name| route(roster, name))
-        else {
-            return false;
-        };
-        key.fleet == fleet
-            && key.ship == agent.ship_id
-            && self.item(&key).is_some_and(|s| self.covered(fleet, s))
-    }
-
-    /// Legacy officer roots predate typed progress. Only a newer confirmed
-    /// briefing from that same channel can replace their attention signal.
-    pub(super) fn supersedes(
-        &self,
-        roster: &Roster,
-        nick: &str,
-        channel: &str,
-        sent: chrono::DateTime<chrono::Utc>,
-    ) -> bool {
-        let Some(agent) = roster.agent(nick) else {
-            return false;
-        };
-        if agent.rank == crate::fleet::Rank::Crew {
-            return false;
-        }
-        let Some(key) = route(roster, channel) else {
-            return false;
-        };
-        if key.ship != agent.ship_id {
-            return false;
-        }
-        self.item(&key)
-            .filter(|s| coverage(!self.failed_reads.contains(&key.fleet), s) == Coverage::Current)
-            .and_then(|s| s.current.as_ref())
-            .and_then(|b| b.updated_at.parse::<chrono::DateTime<chrono::Utc>>().ok())
-            .is_some_and(|updated| sent < updated)
-    }
-
-    pub(super) fn represents_decision(&self, fleet: &str, reference: &str) -> bool {
-        self.decisions
-            .get(fleet)
-            .is_some_and(|known| known.contains(reference))
     }
 
     fn expire(&mut self, now: Instant) -> bool {
@@ -371,8 +299,6 @@ impl Feed {
         self.confirmed
             .retain(|_, at| now.saturating_duration_since(*at) < MAX_OFFLINE);
         self.items
-            .retain(|fleet, _| self.confirmed.contains_key(fleet));
-        self.decisions
             .retain(|fleet, _| self.confirmed.contains_key(fleet));
     }
 
@@ -393,7 +319,7 @@ impl Feed {
             self.items.clear();
             self.failed_reads.clear();
             self.confirmed.clear();
-            self.decisions.clear();
+            self.enabled.clear();
         }
         self.reconnected.clear();
         self.scope = new;
@@ -441,22 +367,6 @@ impl Feed {
         result.sort_by(|(_, a), (_, b)| order(a, b));
         result.retain(|(f, a)| found.insert((*f, a.id.as_str())));
         result
-    }
-
-    pub(crate) fn unread(&self, fleet: &str, a: &Action) -> bool {
-        !self.seen.contains(&alert(fleet, a))
-    }
-
-    pub(crate) fn read(&mut self, fleet: &str, a: &Action) {
-        self.seen.insert(alert(fleet, a));
-    }
-
-    pub(crate) fn read_all(&mut self) {
-        self.seen = self
-            .actions()
-            .into_iter()
-            .map(|(f, a)| alert(f, a))
-            .collect();
     }
 }
 
@@ -511,26 +421,21 @@ impl Hub {
     }
 
     pub(crate) fn quiet(&self, buffer: &BufferKey, cx: &App) -> bool {
-        if !self.channel_connected(buffer) {
-            return false;
-        }
         let Target::Channel(name) = &buffer.target else {
             return false;
         };
-        let roster = self.roster(&buffer.network, cx);
-        if matches!(roster.channel(name), Some(ChannelKind::Command)) {
-            return self.briefings.valid(self, cx)
-                && roster.fleets().iter().any(|f| {
-                    f.holds(name)
-                        && self
-                            .briefings
-                            .items
-                            .get(&f.id)
-                            .is_some_and(|v| v.iter().any(|s| self.briefings.covered(&f.id, s)))
-                });
+        if !self.briefings.valid(self, cx) {
+            return false;
         }
-        self.briefing(buffer, cx)
-            .is_some_and(|(key, s)| self.channel_coverage(buffer, &key, s).verified())
+        let roster = self.roster(&buffer.network, cx);
+        let Some(fleet) = roster.fleets().iter().find(|f| f.holds(name)) else {
+            return false;
+        };
+        let enabled = self.briefings.enabled.get(&fleet.id);
+        if matches!(roster.channel(name), Some(ChannelKind::Command)) {
+            return enabled.is_some_and(|v| !v.is_empty());
+        }
+        route(&roster, name).is_some_and(|key| enabled.is_some_and(|v| v.contains(&key.ship)))
     }
 
     pub(crate) fn requests(&self, cx: &App) -> Vec<(&str, &Action)> {

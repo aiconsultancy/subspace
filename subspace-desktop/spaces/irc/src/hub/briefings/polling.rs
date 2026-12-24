@@ -1,10 +1,7 @@
 //! Refresh once per selected fleet and notify only on newly actionable changes.
-use super::{COMMS_TARGET, Hub, Scope, alert};
+use super::{COMMS_TARGET, Hub, Scope};
 use gpui_kit::{AppContext as _, AsyncApp, Context, WeakEntity};
-use std::{
-    collections::{BTreeMap, HashSet},
-    time::Instant,
-};
+use std::{collections::BTreeMap, time::Instant};
 use subspace_api_client::{Client, Error, channel_status::ChannelStatus};
 use subspace_framework::dashboard::notifications::{self, Notice};
 
@@ -18,6 +15,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     let scope = Scope::read(hub, cx);
     if hub.briefings.scope != scope {
         hub.briefings.rebind(scope.clone());
+        hub.briefings.restore_receipts(cx);
         cx.notify();
     }
     let Some(scope) = scope else { return };
@@ -78,13 +76,8 @@ async fn poll_fleets(
 }
 
 fn announce(hub: &mut Hub, cx: &mut Context<Hub>) {
-    let active: HashSet<_> = hub
-        .requests(cx)
-        .into_iter()
-        .map(|(f, a)| alert(f, a))
-        .collect();
-    let changed = !active.is_subset(&hub.briefings.announced);
-    hub.briefings.announced = active;
+    let changed = hub.briefings.record_delivery();
+    hub.briefings.save_receipts(cx);
     if changed {
         notify_comms(cx);
     }
