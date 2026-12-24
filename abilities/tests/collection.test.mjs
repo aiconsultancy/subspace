@@ -591,19 +591,23 @@ case "$6" in
     echo '{"merge_base_commit":{"sha":"${"c".repeat(40)}"}}';;
   repos/example/navigation/contents/AGENTS.md?ref=${"b".repeat(40)})
     if test "$MODE" = unavailable; then exit 1; fi
+    if test "$MODE" = known; then
+      echo '{"type":"file","encoding":"base64","content":"${readFileSync(join(source, "../AGENTS.md")).toString("base64")}"}'
+      exit 0
+    fi
     echo '{"type":"file","encoding":"base64","content":"bmV3IHBvbGljeQ=="}';;
   *) exit 2;;
 esac
 `,
       { mode: 0o700 },
     );
-    const run = (mode) =>
+    const run = (mode, evidence = {}) =>
       cli(
         { PATH: home + ":/bin:/usr/bin", MODE: mode },
         "run",
         "example/check-review-clearance",
         "--input",
-        JSON.stringify({ repository: "example/navigation", pullRequest: 42 }),
+        JSON.stringify({ repository: "example/navigation", pullRequest: 42, ...evidence }),
       );
     const report = await run("normal");
     expect(report).toMatchObject({
@@ -615,6 +619,27 @@ esac
         mergeBase: "c".repeat(40),
       },
     });
+    expect(
+      (
+        await run("known", {
+          complete: true,
+          receipts: [
+            {
+              requirement: "thermo",
+              session: "fixture",
+              source: "https://github.com/example/navigation/pull/42",
+              independent: true,
+              verdict: "clear",
+              openFindings: [],
+              decisionsRecorded: true,
+              head: report.revision.head,
+              target: report.revision.target,
+              mergeBase: report.revision.mergeBase,
+            },
+          ],
+        })
+      ).status,
+    ).toBe("covered");
     expect(report.reason).toContain("Unrecognised");
     expect((await run("move")).reason).toContain("moved");
     expect((await run("unavailable")).status).toBe("unknown");

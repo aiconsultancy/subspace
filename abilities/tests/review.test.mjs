@@ -28,6 +28,9 @@ test("only recognised target policies can be evaluated", () => {
   expect(requirements("unrecognised")).toBeNull();
   expect(requirements(quality)).toEqual(["thermo"]);
   expect(requirements(quality, true)).toEqual(["thermo", ...pair]);
+});
+
+test("both independent reviews must be complete", () => {
   expect(check([sol, opus]).status).toBe("covered");
   expect(check([sol, opus, { requirement: sol.requirement }]).status).toBe("unknown");
   expect(check([sol, opus], false).status).toBe("unknown");
@@ -53,6 +56,7 @@ test("withdrawn and incomplete reviews cannot clear the pair", () => {
   expect(check([sol, opus, { ...opus, superseded: true }]).reviews[1].status).toBe("superseded");
   for (const change of [
     { source: source + "1" },
+    { session: " " + sol.session },
     { session: sol.session },
     { session: " " },
     { independent: false },
@@ -68,6 +72,8 @@ test("withdrawn and incomplete reviews cannot clear the pair", () => {
 
 test("current blockers win even with missing evidence", () => {
   const hold = { ...sol, verdict: "blocked" };
+  expect(check([{ ...hold, source: undefined }, sol, opus]).status).toBe("blocked");
+  expect(check([{ ...hold, requirement: "thermo" }, sol, opus]).status).toBe("blocked");
   expect(check([hold, sol, opus]).status).toBe("blocked");
   const prior = { ...hold, source: source + "#issuecomment-1" };
   expect(check([prior, { ...sol, target: "other" }, opus]).reviews[0]).toMatchObject({

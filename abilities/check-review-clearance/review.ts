@@ -2,7 +2,8 @@ import { Schema } from "effect";
 export const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
 export const text = Schema.NonEmptyString;
 export const Scope = Schema.Struct({ target: text, head: Sha, mergeBase: Sha });
-const requirement = Schema.Literals(["thermo", "gpt-6.2-sol", "claude-opus-5-5"]);
+const pair = ["gpt-6.2-sol", "claude-opus-5-5"] as const;
+const requirement = Schema.Literals(["thermo", ...pair]);
 
 // Absent evidence is a normal result. Do not infer independence from a GitHub login.
 export const Receipt = Schema.Struct({
@@ -31,7 +32,6 @@ export const Coverage = Schema.Struct({
 type Review = typeof Receipt.Type;
 type Row = typeof Coverage.Type;
 type Requirement = Review["requirement"];
-const pair = ["gpt-6.2-sol", "claude-opus-5-5"] as const;
 // Pin complete policy files rather than guessing requirements from arbitrary prose.
 export const qualityDigest = "19fd48dabb54f2ccb0ee0c3da99894510c9be3b2b401da1a39725fb63afa68b3";
 export const pairedDigest = "c318230f46fe5c3ac083f4e8b7c122a4e83c0436830981e25b923ef06d589dd3";
@@ -65,30 +65,42 @@ const rules = {
   "claude-opus-5-5": modelRule,
 };
 
+function blocks(entry: Review) {
+  return (
+    !entry.superseded &&
+    (entry.verdict === "blocked" ||
+      entry.openFindings?.some((level) => level === "P0" || level === "P1"))
+  );
+}
+
 function evaluate(
   requirement: Requirement,
   history: readonly Review[],
   scope: typeof Scope.Type,
   pull: string,
 ): Row {
-  const onPull = (entry: Review) => entry.source === pull || entry.source?.startsWith(pull + "#");
-  // A new revision cannot dispose of an unresolved finding on the same PR.
-  const blocker = history.findLast(
-    (entry) =>
-      !entry.superseded &&
-      onPull(entry) &&
-      (entry.verdict === "blocked" ||
-        entry.openFindings?.some((level) => level === "P0" || level === "P1")),
-  );
-  const current = (entry: Review) =>
-    entry.head === scope.head &&
-    entry.target === scope.target &&
-    entry.mergeBase === scope.mergeBase;
-  // Only ignore a delayed receipt if its range is demonstrably stale.
-  const relevant = history.findLast(
-    (entry) => !Schema.is(Scope)(entry) || !onPull(entry) || current(entry),
-  );
-  const latest = blocker ?? relevant ?? history.at(-1);
+  // The caller supplies one PR's history. Missing provenance cannot dismiss a blocker.
+  const locate = (entry: Review): "current" | "unknown" | "blocked" | "stale" | "superseded" => {
+    if (blocks(entry)) return "blocked";
+    if (
+      !Schema.is(Scope)(entry) ||
+      entry.source?.split("#", 1)[0]?.toLowerCase() !== pull.toLowerCase()
+    )
+      return "unknown";
+    if (
+      entry.head !== scope.head ||
+      entry.target !== scope.target ||
+      entry.mergeBase !== scope.mergeBase
+    )
+      return "stale";
+    return entry.superseded ? "superseded" : "current";
+  };
+  const entries = history.map((entry) => ({ entry, state: locate(entry) }));
+  const selected =
+    entries.findLast((x) => x.state === "blocked") ??
+    entries.findLast((x) => x.state !== "stale") ??
+    entries.at(-1);
+  const latest = selected?.entry;
   const row = (status: Row["status"], reason: string): Row => ({
     requirement,
     status,
@@ -96,15 +108,25 @@ function evaluate(
     source: latest?.source ?? null,
     session: latest?.session?.trim() || null,
   });
-  if (blocker) return row("blocked", "Blocking verdict or unresolved critical or high finding.");
-  if (!latest) return row("missing", "No review supplied.");
-  if (latest.superseded) return row("superseded", "A replacement review is needed.");
-  if (!Schema.is(Scope)(latest) || !onPull(latest))
-    return row("unknown", "Incomplete reviewed range or PR reference.");
-  if (!current(latest)) return row("stale", "The reviewed head, target or merge base differs.");
-  return rules[requirement].accepts(latest)
-    ? row("covered", "Current independent review recorded.")
-    : row("unknown", "Missing or insufficient reviewer, verdict, effort or resolution evidence.");
+  switch (selected?.state) {
+    case undefined:
+      return row("missing", "No review supplied.");
+    case "blocked":
+      return row("blocked", "Blocking verdict or unresolved critical or high finding.");
+    case "superseded":
+      return row("superseded", "A replacement review is needed.");
+    case "unknown":
+      return row("unknown", "Incomplete reviewed range or PR reference.");
+    case "stale":
+      return row("stale", "The reviewed head, target or merge base differs.");
+    case "current":
+      return rules[requirement].accepts(latest)
+        ? row("covered", "Current independent review recorded.")
+        : row(
+            "unknown",
+            "Missing or insufficient reviewer, verdict, effort or resolution evidence.",
+          );
+  }
 }
 
 export function coverage(
@@ -114,7 +136,11 @@ export function coverage(
   receipts: readonly Review[],
   complete: boolean,
 ) {
-  const rows = required.map((key) =>
+  const applicable = new Set([
+    ...required,
+    ...receipts.filter(blocks).map((entry) => entry.requirement),
+  ]);
+  const rows = [...applicable].map((key) =>
     evaluate(
       key,
       receipts.filter((item) => item.requirement === key),

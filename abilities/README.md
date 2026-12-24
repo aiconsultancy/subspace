@@ -92,7 +92,8 @@ missing data and moving revisions give `unknown`. Check exemptions manually.
 Verify the review records and session metadata separately. The ability
 checks the evidence you supply. It cannot authenticate reviewer identities
 or establish independence from the PR text. Pass a `receipts` array, oldest
-first, with one entry per requirement and review. For example, a verified
+first, for this PR only. Every unresolved blocker counts, even with missing
+provenance or outside the required set. For example, a verified
 entry for the model pair could look like this.
 
 ```json
