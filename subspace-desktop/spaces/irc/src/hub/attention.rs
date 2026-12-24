@@ -200,7 +200,7 @@ impl Hub {
         ) {
             None => Delivery::Silent,
             Some(activity) if activity.reply => Delivery::Reply,
-            Some(_) => Delivery::Standard,
+            Some(_) => Delivery::Mention,
         }
     }
 }
@@ -208,6 +208,7 @@ impl Hub {
 #[derive(PartialEq, Eq)]
 pub(super) enum Delivery {
     Standard,
+    Mention,
     Reply,
     Silent,
 }

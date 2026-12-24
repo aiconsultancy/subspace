@@ -1,7 +1,6 @@
 //! Notification summaries for mentions and thread replies.
 
 use crate::fleet::Roster;
-use crate::markup::{Mentions, Ref, refs};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -253,7 +252,7 @@ pub(crate) fn directed(
     highlight: bool,
     reply: bool,
 ) -> Option<Activity> {
-    if !highlight && !reply {
+    if line.own || !is_message(line.kind) {
         return None;
     }
     if line
@@ -264,13 +263,9 @@ pub(crate) fn directed(
         return None;
     }
     // A keyword highlight alone does not address the reader.
-    let mention = highlight
-        && nick.is_none_or(|nick| {
-            let text = subspace_client_irc::format::strip(&line.text);
-            refs(&text, &Mentions::new([nick]))
-                .iter()
-                .any(|(_, target)| matches!(target, Ref::Nick(_)))
-        });
+    let mention = nick.map_or(highlight, |nick| {
+        subspace_irc_core::nick::addresses(&line.text, nick)
+    });
     (mention || reply).then_some(Activity { reply, mention })
 }
 

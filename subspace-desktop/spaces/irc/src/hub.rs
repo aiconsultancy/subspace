@@ -512,6 +512,11 @@ impl Hub {
                     None
                 }
                 attention::Delivery::Reply => self.state.apply_reply(line, now),
+                attention::Delivery::Mention => {
+                    let mut line = line;
+                    line.highlight = true;
+                    self.state.apply(Event::Line(line), now)
+                }
                 attention::Delivery::Standard => self.state.apply(Event::Line(line), now),
             };
         }

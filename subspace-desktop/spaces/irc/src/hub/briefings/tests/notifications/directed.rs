@@ -106,3 +106,25 @@ fn operator_broadcast_replies_and_keywords_stay_in_messages(cx: &mut gpui_kit::T
         assert_eq!(audit::attention_count(h, cx), 3);
     });
 }
+
+#[gpui_kit::test]
+fn formatted_personal_addresses_alert_and_count_without_raw_highlights(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (_board, hub, cx) = ship(cx);
+    let room = channel("#aurora-lark");
+    hub.update(cx, |h, cx| {
+        h.briefings.scope = Scope::read(h, cx);
+        h.briefings
+            .apply([("aurora".into(), Ok(vec![confirmed()]))].into());
+        let mut human = line(801);
+        human.account = None;
+        human.highlight = false;
+        human.text = "Please check @\x0304subspace".into();
+        let now = crate::fixtures::at(12);
+        assert!(h.apply_event(Event::Line(human), now, cx).is_some());
+        h.comms.refresh(&h.state);
+        assert_eq!(h.channel_counts(&room, cx), Some((2, 1)));
+        assert_eq!(audit::comms_unread(h, cx), (2, true));
+    });
+}
