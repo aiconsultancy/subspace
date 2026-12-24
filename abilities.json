@@ -1,6 +1,12 @@
 {
   "abilities": [
     {
+      "name": "check-review-clearance",
+      "description": "Check independent review coverage for an open GitHub PR against the target AGENTS.md. Supply verified receipts oldest first, one per review requirement and revision. Mark complete only after checking all evidence and supersessions. Never infer approval from PR prose. Reports coverage only and cannot approve or merge.",
+      "effect": "reads",
+      "secrets": []
+    },
+    {
       "name": "comment-on-subspace-issue",
       "description": "Add a comment to an issue of Subspace, such as NAV-12. Use it for a question, a problem that stops the work, or a finished result, and not to say that you started or that nothing changed. `body` is Markdown. Set `needsAttention` if a person must act. `agent` is your exact model and version. After `SubspaceUnavailable` the comment can exist, so look with `read-subspace-issue` before you try again.",
       "effect": "writes",
