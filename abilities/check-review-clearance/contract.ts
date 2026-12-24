@@ -1,9 +1,7 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 
-import { Receipt, Coverage, Sha } from "../_subspace/review.ts";
-const text = Schema.NonEmptyString;
-const scope = { target: text, head: Sha, mergeBase: Sha };
+import { Receipt, Coverage, Sha, Scope, text } from "./review.ts";
 export class CheckReviewClearance extends Ability("check-review-clearance", {
   description:
     "Check independent review coverage for an open GitHub PR against the target AGENTS.md. Supply verified receipts oldest first, one per review requirement and revision. Mark complete only after checking all evidence and supersessions. Never infer approval from PR prose. Reports coverage only and cannot approve or merge.",
@@ -22,7 +20,7 @@ export class CheckReviewClearance extends Ability("check-review-clearance", {
     reason: text,
     pullRequest: text,
     policy: Schema.NullOr(text),
-    revision: Schema.NullOr(Schema.Struct({ ...scope, targetCommit: Sha })),
+    revision: Schema.NullOr(Schema.Struct({ ...Scope.fields, targetCommit: Sha })),
     reviews: Schema.Array(Coverage),
   },
   errors: [],

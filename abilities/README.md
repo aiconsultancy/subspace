@@ -80,7 +80,9 @@ suco run aiconsultancy/check-review-clearance --input '{"repository":"example/na
 The ability makes GET requests to GitHub.com for the open PR, actual target
 ref, merge base and target commit's root `AGENTS.md`. It rechecks the head
 and target before returning. It recognises two exact Subspace policy snapshots
-listed in [review.ts](_subspace/review.ts). One requires an independent
+listed in [review.ts](check-review-clearance/review.ts). Exact file hashes
+avoid silently accepting a new rule. Even a prose edit requires a fresh
+policy check. One requires an independent
 `thermo` quality review. The other requires `gpt-6.2-sol` and
 `claude-opus-5-5` in distinct read-only sessions at high effort or higher.
 Set `requirePair` to true to apply the model pair alongside a quality review
@@ -113,7 +115,8 @@ entry for the model pair could look like this.
 Use the reviewed range from the evidence. A `source` points to the PR
 description or a fragment on that PR. Record unresolved severity labels
 (P0 to P3) in `openFindings`. A `blocked` verdict or remaining P0/P1 blocks
-coverage. Mark a replaced receipt `superseded` only after verifying the
+coverage. A new revision does not retire a blocker. Set `superseded` to true
+on a replaced receipt only after verifying the
 replacement and any resolutions. Set `complete` to true only after checking
 the entire review history. A `covered` result concerns review evidence alone.
 The ability never approves, merges, posts comments or checks CI.
