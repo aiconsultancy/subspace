@@ -824,6 +824,7 @@ class CompatRequestTest(Rollout):
 
     def member(self, check_delay=0):
         b = self.fleets(check_delay=check_delay)["fleet-b"]
+        self.shared_at = self.time - 5  # one shared deploy for the whole test
         return b
 
     def old_check(self, b, join=True):
@@ -853,7 +854,7 @@ class CompatRequestTest(Rollout):
         return b.deploy.calls.count(("check-now", False))
 
     def compat(self, key="k"):
-        return {"state": S.COMPAT.value, "key": key, "sharedAt": self.time - 5}
+        return {"state": S.COMPAT.value, "key": key, "sharedAt": self.shared_at}
 
     def deferred(self, key="k"):
         return {**self.compat(key), "state": S.DEFERRED.value, "deferredFrom": S.COMPAT.value}
@@ -901,6 +902,58 @@ class CompatRequestTest(Rollout):
                     self.assertTrue(all(check is None for check in published[:ended[0]]), "nothing before")
                     run = b.deploy.get(b.db, id=previous["checkRun"])
                     self.assertEqual((run["state"], published[-1]), ("done", run["verification"]))
+
+    def kept(self, b, verification, state="done"):
+        """A proven check run whose record A now says ended in state with verification: its run."""
+        previous = self.step(b, self.compat(), {})
+        row = next(row for row in b.deploy.rows.values() if row["id"] == previous["checkRun"])
+        row.update(state=state, verification=verification)
+        return previous["checkRun"]
+
+    def test_a_published_result_is_always_taken_from_the_record(self):
+        healthy = {"at": None, "healthy": True}
+        later = {"at": None, "healthy": True, "revisions": {"subspace": "a" * 40}, "checks": []}
+        for record, expected in (("failed", "failure"), ("done too early", "failure"), ("other content", "record")):
+            with self.subTest(record=record):
+                self.setUp()
+                b = self.member()
+                if record == "failed":
+                    run = self.kept(b, {**healthy, "at": self.time}, state="failed")
+                elif record == "done too early":
+                    run = self.kept(b, {**healthy, "at": self.shared_at})  # no later than the shared deploy
+                else:
+                    run = self.kept(b, {**later, "at": self.time})
+                published = {"fleet": "fleet-b", "rollout": "k", "checkRun": run,
+                             "checkNow": {**healthy, "at": self.time, "revisions": {"subspace": "f" * 40}}}
+                status = self.step(b, self.compat(), published)
+                self.assertEqual(status["checkRun"], run)
+                if expected == "failure":
+                    self.assertIs(status["checkNow"]["healthy"], False, "a healthy copy never survives the record")
+                else:
+                    self.assertEqual(status["checkNow"]["revisions"], {"subspace": "a" * 40}, "the record's content")
+
+    def test_a_published_failure_keeps_its_time_and_is_retried_after_the_freshness_interval(self):
+        for ended in ("done unhealthy", "failed"):  # A's record: a done, unhealthy result, or a failed run
+            with self.subTest(ended=ended):
+                self.setUp()
+                b = self.member()
+                if ended == "failed":
+                    run = self.kept(b, {"checks": []}, state="failed")
+                    first = self.step(b, self.compat(), {"fleet": "fleet-b", "rollout": "k", "checkRun": run})
+                else:
+                    b.deploy.compatible = False
+                    first = self.step(b, self.compat(), {})
+                failed_at, previous = first["checkNow"]["at"], first
+                self.assertIs(first["checkNow"]["healthy"], False)
+                for _ in range(5):
+                    previous = self.step(b, self.compat(), previous)
+                    self.assertEqual((previous["checkRun"], previous["checkNow"]["healthy"],
+                                      previous["checkNow"]["at"]), (first["checkRun"], False, failed_at))
+                b.deploy.compatible = True
+                self.time = failed_at + STALE + 1
+                retried = self.step(b, self.compat(), previous)
+                self.assertNotEqual(retried["checkRun"], first["checkRun"], "retried after the freshness interval")
+                self.assertTrue(retried["checkNow"]["healthy"])
 
     def test_the_step_is_noted_inside_the_writer_transaction(self):
         b = self.member()
