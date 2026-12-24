@@ -8,6 +8,9 @@ the fleet's IRC channels. Install them as a plugin in Claude Code or Codex
 which also covers OpenCode and can connect Claude Desktop to the same MCP
 server, without the skills ([Install with the skills installer](#install-with-the-skills-installer)).
 
+For optional Suco access, see [Use Subspace with Suco](../abilities/README.md)
+for installation, sign-in and migration of CLI, MCP and TypeScript callers.
+
 | Path | What it is |
 | --- | --- |
 | [`skills/subspace-tracker/`](skills/subspace-tracker/SKILL.md) | The tracker through MCP, for the plugin in any client. |

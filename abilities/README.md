@@ -1,8 +1,8 @@
-# Read Subspace with Suco
+# Use Subspace with Suco
 
-The optional collection exposes five read-only abilities. It uses the Subspace
+The optional collection exposes five reads and six writes. It uses the Subspace
 API directly. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
-cards, edits, evidence and IRC.
+cards, evidence and IRC.
 
 | Ability                   | Result                                                |
 | ------------------------- | ----------------------------------------------------- |
@@ -11,6 +11,15 @@ cards, edits, evidence and IRC.
 | `read-subspace-issue`     | Issue details, children and a page of comments        |
 | `find-subspace-decisions` | Decisions filtered by project, issue, text or status  |
 | `read-subspace-decision`  | Context, alternatives, choices and any answer         |
+
+| Write | Result |
+| --- | --- |
+| `create-subspace-issue` | Create an issue or tracker with a summary |
+| `ensure-subspace-issue` | Reuse an open title match or create an issue |
+| `update-subspace-issue` | Change selected fields at a known version |
+| `comment-on-subspace-issue` | Add a comment |
+| `post-subspace-project-update` | Report progress and health |
+| `propose-subspace-decision` | Ask for a decision and link the relevant issues |
 
 ## Install
 
@@ -34,6 +43,40 @@ sign each request separately. For automation, supply `SUBSPACE_TOKEN` through
 the secret store and set `SUBSPACE_API_URL` to the API origin. Use HTTPS
 outside loopback. An explicit token requires an explicit API origin, even for local development.
 
+## Migrate callers
+
+Run `suco add aiconsultancy/subspace` again to update all consumers of the
+shared helper together. Pin a revision with `aiconsultancy/subspace#<full-sha>`.
+For a selective install, `suco add aiconsultancy/subspace ensure-subspace-issue`
+also installs the find and create abilities it uses.
+
+- Prefix CLI names with `aiconsultancy/` and MCP names and permission rules
+  with `aiconsultancy_`. Check permissions before enabling writes.
+- In a top-level user ability, replace imports from
+  `suco/abilities/read-subspace-issue` with
+  `../aiconsultancy/read-subspace-issue/contract.ts`. Keep the class name.
+- To remove an ability, delete its folder under `~/.agents/abilities/aiconsultancy/`
+  after checking local edits and dependencies. Keep `_subspace` until the last
+  consumer is gone. Restart Suco after changes.
+
+## Write safely
+
+Follow the [tracker rules](../agent-skills/skills/subspace-tracker/SKILL.md).
+Supply the exact model and version in `agent` for text written on a person's
+account. The client adds the attribution. Fleet agents keep their own identity.
+
+Before filing, search with `find-subspace-issues`, a relevant `query` and
+`includeArchived: true`. Leave `openOnly` unset and use `type: "tracker"` for
+trackers. Check every page and extend existing work where possible.
+`ensure-subspace-issue` only compares open titles in one project and type,
+ignoring case. Concurrent callers can create duplicates. Keep automatic
+fleet filing disabled.
+
+Issue creation retries an unavailable response twice with the same key.
+After an uncertain result, check the tracker before running a write again.
+On a 409, read the current version and reconcile the change. A proposed
+decision still needs a human answer.
+
 ## Check a change
 
 Install the API's dependencies with `mise exec -- bun install --frozen-lockfile`
@@ -46,7 +89,11 @@ bun run check
 ```
 
 The tests install a pinned fixture from a temporary Git repository, start an
-isolated SQLite API and exercise CLI and MCP reads. A separate loopback fixture
+isolated SQLite API and exercise CLI and MCP reads and writes. A separate loopback fixture
 checks paired sign-in, comment pagination and failure responses.
+
+From the repository root, regenerate the discovery index after contract changes
+with `bun abilities/node_modules/suco/src/main.ts share`. Commit `abilities.json`
+alongside the contracts.
 
 The contracts and schemas are adapted from [Suco's Apache-2.0 collection](https://github.com/aiconsultancy/suco/tree/577b280c747d3f9f83bb8fed5eaee3f068ab489d/packages/abilities).
