@@ -729,8 +729,9 @@ class Driver:
         superseded plan never stops a restore. The answer is worked out first (steps, point, comparison); the deploy
         record is read once more as the very last step. Its answers, for the future restore driver:
         - Unknown, raised (the deploy stays where it is; read again and retry): the deploy given is not at
-          recovering ("restore-state"); the last read of the record differs from it, state included
-          ("record-changed"), whatever the answer would have been, so a changed record is never LOST; the capture
+          recovering ("restore-state"); the last read of the record differs from it, state included, or its version
+          moved, so any write to the record during the check counts even if it was undone ("record-changed"),
+          whatever the answer would have been, so a changed record is never LOST; the capture
           port raised or did not answer a Recovery ("capture-unknown"), or answered one that cannot be read
           ("capture-unproved").
         - Refusal.LOST (it may end recovery): with the record unchanged, the entry or frozen write set is missing or
@@ -748,7 +749,8 @@ class Driver:
             answer = Refusal.LOST
         except Unknown as error:
             answer = error
-        if not unchanged(self.read(), deploy):
+        fresh = self.read()
+        if not unchanged(fresh, deploy) or fresh["version"] != deploy["version"]:
             raise Unknown("record-changed")  # Last, after every read: never a lost point for a moved record.
         if isinstance(answer, Unknown):
             raise answer

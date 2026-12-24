@@ -532,6 +532,44 @@ class RecoveryCapture(RestoreFixture):
                         self.db, deploy, Ports(self.quiet, self.capture), clock=self.clock), "record-changed",
                         writes=[(change, (deploy_id,))])
 
+    def undo(self, deploy_id, seen):
+        """A change undone at once: recovering, verifying and recovering again, by the store's own transitions."""
+        deploys.transition(self.db, deploy_id, S.VERIFYING, expected=S.RECOVERING.value, clock=self.clock)
+        deploys.transition(self.db, deploy_id, S.RECOVERING, expected=S.VERIFYING.value, clock=self.clock,
+                           failure="apply")
+        seen.append(self.snapshot())
+
+    def test_a_change_undone_during_the_check_is_unknown(self):
+        for where in ("while the port answers", "as the steps are read"):
+            with self.subTest(where=where):
+                self.setUp()
+                deploy_id, _, entry = self.at_recovering()
+                deploy, seen = self.get(deploy_id), []
+                if where == "while the port answers":
+                    real = self.capture.observe
+                    hook = patch.object(self.capture, "observe", lambda entry: (self.undo(deploy_id, seen),
+                                                                                 real(entry))[1])
+                else:
+                    recorded = executor.Driver.recorded_capture
+                    hook = patch.object(executor.Driver, "recorded_capture", lambda driver, *args: (
+                        self.undo(deploy_id, seen), recorded(driver, *args))[1])
+                with hook, self.assertRaises(executor.Unknown) as raised:
+                    apply.recovery_handoff(self.db, deploy, Ports(self.quiet, self.capture), clock=self.clock)
+                after = self.get(deploy_id)
+                self.assertEqual(str(raised.exception), "record-changed")
+                self.assertTrue(executor.unchanged(after, deploy), "every compared field is as it was")
+                self.assertEqual((after["version"], self.snapshot()), (deploy["version"] + 2, seen[0]),
+                                 "only the version moved, and the check wrote nothing")
+                self.assertEqual(apply.recovery_handoff(self.db, after, Ports(self.quiet, self.capture),
+                                                        clock=self.clock), self.handoff(deploy_id), "read again: ok")
+
+    def test_at_applying_a_version_alone_does_not_change_the_answer(self):
+        deploy_id, captured = self.captured(artefacts=ARTEFACTS)
+        deploy = self.get(deploy_id)
+        self.changing(deploy_id, "UPDATE deploys SET version=version+1 WHERE id=?")  # Synthetic: only the version.
+        self.assertEqual(apply.captured_handoff(self.db, deploy, self.ports, config=self.config, clock=self.clock),
+                         captured, "apply compares the record's fields, as before")
+
     def test_at_applying_a_record_that_changes_while_the_port_answers_is_still_lost(self):
         for name, change in self.CHANGES:
             with self.subTest(change=name):
