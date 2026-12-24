@@ -81,6 +81,7 @@ HOLD_AFTER = 3
 FLEET_HOLD = "deployHold"
 EVIDENCE_LIMIT = 4096  # bytes of a step's evidence JSON
 REPORT_LIMIT = 400  # bytes of a report line
+REASON_CODE = re.compile(r"[a-z][a-z-]{1,31}")  # a transition's reason in its report: a fixed code, never free text
 REASON_LIMIT, RECEIPT_LIMIT = 200, 1024  # bytes of a hold's or failure's reason, and of a step's receipt path
 JSON_COLUMNS = ("target", "previous", "observed", "phase", "phase_inputs", "recovery", "verification", "decision")
 FIELDS = frozenset({"previous", "observed", "recovery", "verification", "failure", "phase_inputs", "due"})
@@ -335,14 +336,15 @@ def move(journal, deploy, state, via, cause="", control=None, phase=None, **colu
     return run
 
 
-def transition(db, id, state, expected=None, *, clock=time.time, **fields):
+def transition(db, id, state, expected=None, *, clock=time.time, reason=None, **fields):
     """The executor's move of deploy id to state (a STEP or HONOUR edge), only from expected if given;
-    DeployRefused otherwise. fields (FIELDS) are written with it."""
+    DeployRefused otherwise. fields (FIELDS) are written with it, and reason, a short fixed code (REASON_CODE, never
+    a setting, URL, port output or exception text), is given in its report."""
     with writing(db, clock) as journal:
-        return transition_locked(journal, id, state, expected, **fields)
+        return transition_locked(journal, id, state, expected, reason=reason, **fields)
 
 
-def transition_locked(journal, id, state, expected, **fields):
+def transition_locked(journal, id, state, expected, *, reason=None, **fields):
     db = journal.db
     state = S(state)
     if set(fields) - FIELDS:
@@ -357,7 +359,9 @@ def transition_locked(journal, id, state, expected, **fields):
         raise LookupError(f"No deploy {id}")
     if expected is not None and S(expected).value != deploy["state"]:
         raise DeployRefused(f"Deploy {id} is {deploy['state']}, not {S(expected).value}")
-    return move(journal, deploy, state, STEP, **columns)
+    if reason is not None and not (type(reason) is str and REASON_CODE.fullmatch(reason)):
+        raise ValueError("A transition's reason is a short fixed code")
+    return move(journal, deploy, state, STEP, f" ({reason})" if reason else "", **columns)
 
 
 def decision_pointer(journal, deploy_id, value):
