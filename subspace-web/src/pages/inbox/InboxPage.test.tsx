@@ -34,7 +34,7 @@ describe("Inbox", () => {
     await user.click(main().getByRole("button", { name: /^Mentions/u }));
 
     const mark = await screen.findByRole("button", {
-      name: "Mark matching as read",
+      name: "Mark matching as read (1)",
     });
 
     expect(router.state.location.search).toMatchObject({

@@ -41,6 +41,8 @@ Opening a notification marks it read and takes you to the linked record.
 The page focuses the linked comment when available. Use **Mark read** or
 **Mark unread** on a row to change its state. **Mark matching as read** applies
 the filters to every matching unread notification, including further pages.
+The action shows the count and [asks for confirmation](docs/changes/inbox-read-confirmation/README.md)
+when more than 50 notifications match.
 Use **Show more** to load the next page. Select several notifications to
 mark them read or unread together. See [Inbox triage](docs/changes/inbox-triage/README.md)
 for selecting across pages, retrying failed updates and saving the Important filter.
@@ -418,8 +420,10 @@ pnpm build
 ```
 
 The output is `dist/`: `index.html`, hashed files under `dist/assets/`, and
-the files from `public/`. The build needs no environment variables; runtime
-settings come from the API's `/config.json`.
+the files from `public/`. Lazy chunks use just their content hash as the
+filename to keep the entry’s preload list within its size budget. The
+separate Teams tab retains its own build settings. Runtime settings come
+from the API's `/config.json`. The build needs no environment variables.
 
 After an API change, regenerate the API types from
 `../subspace-api/openapi.json`:

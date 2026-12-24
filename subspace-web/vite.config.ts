@@ -116,12 +116,12 @@ export default defineConfig(({ mode }) => ({
     },
   },
   build: {
-    ...(mode === "teams-files" && {
-      rolldownOptions: {
-        input: fileURLToPath(new URL("teams-files.html", import.meta.url)),
-      },
-      copyPublicDir: false,
-    }),
+    // Keep the main entry’s preload list compact as more routes share UI chunks.
+    rolldownOptions:
+      mode === "teams-files"
+        ? { input: fileURLToPath(new URL("teams-files.html", import.meta.url)) }
+        : { output: { chunkFileNames: "assets/[hash].js" } },
+    copyPublicDir: mode !== "teams-files",
     outDir: "dist",
     emptyOutDir: mode !== "teams-files",
     // The API's Content Security Policy allows fonts from the app's own

@@ -1,0 +1,5 @@
+{
+  "title": "Confirm before marking more than 50 notifications as read",
+  "crop": [210, 33, 1358, 251],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

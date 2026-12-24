@@ -1,11 +1,11 @@
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
 import { InboxFilters } from "./InboxFilters.tsx";
+import { InboxHeader } from "./InboxHeader.tsx";
 import { InboxRow } from "./InboxRow.tsx";
 import { InboxSelection } from "./InboxSelection.tsx";
 import { useInboxPage } from "./use-inbox-page.ts";
@@ -29,28 +29,16 @@ export function InboxPage() {
 
   return (
     <>
-      <PageHeader
-        title="Inbox"
-        width="wide"
-        actions={
-          denied ? null : (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={
-                busy ||
-                count === null ||
-                count === 0 ||
-                selection.selected.size > 0
-              }
-              onClick={() => {
-                page.markMatchingRead();
-              }}
-            >
-              {filtered ? "Mark matching as read" : "Mark all as read"}
-            </Button>
-          )
-        }
+      <InboxHeader
+        scope={page.scope}
+        uncertain={page.countUncertain}
+        count={count}
+        filtered={filtered}
+        denied={denied}
+        disabled={busy || selection.selected.size > 0}
+        onMark={() => {
+          page.markMatchingRead();
+        }}
       />
       <div className="flex flex-col gap-3">
         <InboxFilters
