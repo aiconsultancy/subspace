@@ -3676,8 +3676,11 @@ API links with the reader’s usual credentials.
 
 Condensation does not indicate an outage or confirm an officer’s review.
 When a source is withdrawn, a pending view can still show surviving ship
-revisions from that batch. Reading it never advances the schedule or
-publishes newer updates.
+headlines from that batch. It leaves the next step blank. If the lead ship
+replaces its briefing, the previous outcome can remain visible, but its
+instruction disappears until Starbase refreshes. An update from another
+ship leaves the current lead’s instruction in place. Reading the briefing
+never advances the schedule or publishes newer updates.
 
 Requests bypass the schedule. The recipient retains access
 to unresolved requests during a vacancy. A replacement officer does not
