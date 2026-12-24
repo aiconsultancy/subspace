@@ -21,6 +21,7 @@ from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, Depl
                                   Missing, Move, Pin, Present, Text, Unchanged, Unusable, Write, deployed,
                                   pins_url_variable, template_action, trust_file)
 from engineer_deploy_repo import GIVE_BACK, IGNORED, reclaim_as_root  # noqa: E402
+import engineer_deploy_repo  # noqa: E402
 from engineer_git import object_id, run  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, run_check_locally, tag)
@@ -450,6 +451,30 @@ class DeploymentUpdateTest(Fixture):
                 with self.assertRaisesRegex(DeployRepoError, rf"{message} is \d+ bytes, over the 1048576-byte limit "
                                                              r"for a file a script writes"):
                     deployment.prepare(base, self.move, self.workdir())
+
+    def test_a_copy_back_os_error_reports_the_reclaim_failure_beside_it(self):
+        # [131b] in the SUB-179 recheck: an OSError taking a script's result back kept the reclaim failure only as an
+        # exception note, which the step's result never shows.
+        deployment, base = self.store(self.remote)
+        work = self.workdir()
+        copy = deployment.export(base, work, "copy-back-fixture")
+        script = work / "noop.py"
+        script.write_text("")
+        real = engineer_deploy_repo.copy_regular_tree
+        calls = []
+
+        def failing(source, target, *args, **kwargs):
+            calls.append(target)
+            if len(calls) == 2:  # Taking the projection back.
+                raise PermissionError(13, "Permission denied")
+            return real(source, target, *args, **kwargs)
+
+        with patch("engineer_deploy_repo.copy_regular_tree", failing), \
+                patch.object(DeploymentStore, "reclaim", side_effect=DeployRepoError("could not reclaim deployment")), \
+                self.assertRaisesRegex(DeployRepoError, "the script's result could not be taken back") as raised:
+            deployment.script(copy, "noop", str(script))
+        self.assertEqual(raised.exception.cleanup[:1], ["could not reclaim deployment"])
+        self.assertIsInstance(raised.exception.__cause__, PermissionError)
 
     def test_empty_release_tags_move_by_commit(self):
         deployment, base = self.store(self.remote)

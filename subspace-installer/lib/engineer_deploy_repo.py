@@ -541,10 +541,12 @@ class DeploymentStore:
             raise DeployRepoError(f"could not reclaim {path.name} from the scratch area")
 
     @contextmanager
-    def reclaiming(self, *paths):
+    def reclaiming(self, *paths, failed="the deployment update failed"):
         """Reclaim paths only when no deployment writer can remain. An error from the block, and its
-        receipt, is what the caller sees, with any reclaim failure in its cleanup (a note, on another exception);
-        otherwise the first reclaim failure is raised, with the others in its cleanup."""
+        receipt, is what the caller sees, with any reclaim failure in its cleanup. An OSError from the block becomes
+        a DeployRepoError saying failed, caused by it, so the step's result reports the reclaim failures beside it;
+        on any other exception they are notes. Otherwise the first reclaim failure is raised, with the others in its
+        cleanup."""
         try:
             yield
         except WriterUnconfirmed:
@@ -555,6 +557,11 @@ class DeploymentStore:
             failures = [str(failure) for failure in self._reclaim_all(paths)]
             if isinstance(error, DeployRepoError):
                 error.cleanup.extend(failures)
+            elif isinstance(error, OSError):
+                # A filesystem error from the block (such as taking a script's result back) is the update's own
+                # failure: reported as one, failed, with the reclaim failures beside it, where the step's result
+                # shows them.
+                raise DeployRepoError(f"{failed}: {type(error).__name__}", cleanup=failures) from error
             else:
                 for failure in failures:
                     error.add_note(failure)
@@ -595,7 +602,7 @@ class DeploymentStore:
     def scratch(self, root):
         """A fresh scratch area for prepare() in root, shared with the check group (share), removed afterwards."""
         workdir = Path(tempfile.mkdtemp(prefix="deployment-", dir=root))
-        with self.reclaiming(workdir):
+        with self.reclaiming(workdir, failed="the update's scratch area failed"):
             self.share(workdir)
             yield workdir
 
@@ -657,7 +664,8 @@ class DeploymentStore:
         copy_regular_tree(copy.tree, projection)
         self.share(projection, writable=True)
         made = inode(projection)
-        with self.reclaiming(projection, copy.tree.with_name("incoming")):
+        with self.reclaiming(projection, copy.tree.with_name("incoming"),
+                             failed="the script's result could not be taken back"):
             run = ("/bin/sh", "-c", GIVE_BACK, str(self.check_group), "/usr/bin/env", *env, "python3", "-B", path,
                    *args)
             try:
