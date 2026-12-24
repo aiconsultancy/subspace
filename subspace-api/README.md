@@ -1524,13 +1524,56 @@ The main listener supports two independent controls.
 
 The relay is off by default. Supply `PROJECT_CHAT_RELAY` as server-side JSON
 with a random `secret` (32–512 characters), a P-256 SPKI PEM `publicKey`,
-`organisationId` and a non-empty `routes` array. Each route binds UUIDs
+`organisationId` and a `routes` array (use `[]` to start without any routes).
+Each route binds UUIDs
 `id`, `generation` and `projectId` to an `appId`, `tenantId` (Slack workspace
 or Teams tenant), `conversationId`, `conversationKind` (`im`, `personal` or
 `groupChat`) and `people`, a map from verified provider actor IDs to human
 member UUIDs. Set `adviceTopic` to enable advice. Verify these identities
-before enrolment. Change generation when updating bindings and restart all
-instances. Keep the bearer secret and signing key out of agents' reach.
+before enrolment. Keep the bearer secret and signing key out of agents' reach.
+
+### Manage project chat routes
+
+Apply the database migration and upgrade all API instances with the same
+relay configuration before managing routes. Leave `PROJECT_CHAT_RELAY` unset
+to disable the integration, including administration. The relay secret,
+public key and organisation stay in server configuration.
+
+Sign in as a human administrator of that organisation. Use the normal API
+bearer token for these requests. A relay credential cannot manage routes.
+
+- `GET /api/v1/project-chat/routes` lists the active bindings and generations.
+  Treat the result as private because it contains provider and member IDs.
+- `POST /api/v1/project-chat/routes` takes one complete route without `id`
+  or `generation`. The API assigns both and returns the route. Each app,
+  tenant and conversation combination must be unique. Map 1–256 active
+  people with current project read access. For operations, set up the
+  officer and fleet first. Account links are still checked at use.
+- `PUT /api/v1/project-chat/routes/{id}` takes `previousGeneration` from the
+  current route and `route` with the same fields as POST. Even an unchanged
+  binding receives a new generation. Set `route` to `null` to disable it.
+  Reload on 409. Each change records a `ProjectChatRoute` audit event.
+
+The first successful change saves the entire route list in the database.
+After that, edit routes through the API. Changes to the environment's
+`routes` array no longer apply, even when every route is disabled. Until
+that first change, operators can still update the array with fresh
+generations and restart every API instance.
+
+Changes apply immediately to all API instances sharing the database,
+including pending operations, questions and Teams attachment proofs. Update
+the gateway with the returned ID, generation and binding before resuming
+traffic. Old proofs fail. Before rolling back to a configuration-only
+release, disable the relay or replace the bootstrap list with the current
+bindings to avoid restoring retired routes.
+
+If stored bindings fail validation, the API refuses relay requests. An
+administrator listing or editing routes receives HTTP 500. Stop the API
+instances and back up the database. Have the database operator repair
+the affected organisation's `project_chat_routes.routes` array or set it
+to `[]` to disable all routes. Keep the row in place. Deleting it would
+reactivate the bootstrap list. Restart the API, verify the list as an
+administrator and rotate any restored routes before reconnecting the relay.
 
 Point the gateway at `/api/v1/integrations/project-chat` over HTTPS. Send the
 secret as a bearer token. The request has a base64 `payload` and a base64
@@ -1553,8 +1596,8 @@ and run its own permission checks at the point of use.
 ### Read project status in a shared Teams chat
 
 To let an enrolled Teams group chat read a project snapshot, set
-`"sharedReads": true` on that API route, change the route generation and
-restart the API. Only a `groupChat` route can enable this option. Existing
+`"sharedReads": true` on that API route, rotate its generation and
+update the gateway. Only a `groupChat` route can enable this option. Existing
 routes continue to support permission checks without sharing project data.
 On the gateway, use the same generation and conversation, set
 `conversationKind` to `groupChat`, and enable `permissions: {}` and
@@ -1587,7 +1630,7 @@ remain read-only. Add an `operations` object to each participating route,
 with `platform` (`slack` for an `im`, `teams` for a `personal` or `groupChat`),
 `officerId` and `fleetId` (lowercase UUIDs). Use the active rear admiral
 with a current API credential and a fleet assigned directly to the project's
-initiative. Rotate the route generation and restart all instances. Enable
+initiative. Rotate the route and update the gateway generation. Enable
 permissions on the corresponding gateway route. The relay is trusted to
 verify provider events. Keep group membership appropriate for everything
 the gateway posts, including issue references, status and questions.

@@ -169,6 +169,77 @@ async function exercise(fixture: Fixture) {
 
 for (const engine of ["sqlite", "postgres"] as const) {
   test.skipIf(engine === "postgres" && !testDatabase)(
+    `route management is live, generation checked and audited on ${engine}`,
+    async () => {
+      const f = await chatLinksFixture(engine);
+      try {
+        const { call, admin, member, legacy, secret } = f;
+        const path = "/project-chat/routes";
+        const { id, generation, ...input } = legacy;
+        const url = path + "/" + id;
+        await call(403, member, path, "GET");
+        await call(403, member, path, "POST", input);
+        const list = await call(200, admin, path, "GET");
+        expect(list).toHaveLength(4);
+        expect(JSON.stringify(list)).not.toContain(secret);
+        await call(400, admin, path, "POST", input);
+        const route = { ...input, conversationId: randomUUID() };
+        await call(400, admin, path, "POST", { ...route, generation });
+        await call(400, admin, path, "POST", { ...route, sharedReads: true });
+        await call(403, admin, path, "POST", { ...route, people: { U1: f.officerId } });
+        await call(403, admin, path, "POST", { ...route, projectId: randomUUID() });
+        const created = await call(200, admin, path, "POST", route);
+        await relay(f, created)(200, "authorise", event("enquiry"));
+        const change = { previousGeneration: generation, route: input };
+        await call(403, member, url, "PUT", change);
+        await call(409, admin, url, "PUT", { ...change, previousGeneration: randomUUID() });
+        const rotated = await call(200, admin, url, "PUT", change);
+        expect(rotated.id).toBe(id);
+        expect(rotated.generation).not.toBe(generation);
+        await relay(f, legacy)(403, "authorise", event("enquiry"));
+        await relay(f, rotated)(200, "authorise", event("enquiry"));
+        await call(409, admin, url, "PUT", change);
+        await call(200, admin, url, "PUT", { previousGeneration: rotated.generation, route: null });
+        await relay(f, rotated)(403, "authorise", event("enquiry"));
+        await call(409, admin, url, "PUT", change);
+        const audit = (await call(200, admin, "/audit?entityType=ProjectChatRoute", "GET")).items;
+        expect(audit.map((item: { action: string }) => item.action).sort()).toEqual([
+          "projectChat.routeCreated",
+          "projectChat.routeDisabled",
+          "projectChat.routeRotated",
+        ]);
+        expect(JSON.stringify(audit)).not.toContain(route.conversationId);
+        for (const current of await call(200, admin, path, "GET"))
+          await call(200, admin, path + "/" + current.id, "PUT", {
+            previousGeneration: current.generation,
+            route: null,
+          });
+        await f.restart();
+        expect(await call(200, admin, path, "GET")).toEqual([]);
+        await call(404, member, "/project-chat/slack/T1/challenge");
+        await relay(f, legacy)(403, "authorise", event("enquiry"));
+        await f.execute(
+          "update project_chat_routes set routes=$1 where organisation_id=$2",
+          "[{}]",
+          f.organisationId,
+        );
+        await call(500, admin, path, "GET");
+        await call(403, member, path, "GET");
+        await relay(f, legacy)(403, "authorise", event("enquiry"));
+        await f.execute(
+          "update project_chat_routes set routes=$1 where organisation_id=$2",
+          "[]",
+          f.organisationId,
+        );
+        expect(await call(200, admin, path, "GET")).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+    30000,
+  );
+
+  test.skipIf(engine === "postgres" && !testDatabase)(
     `signed project chat retries and live access on ${engine}`,
     async () => {
       const fixture = await chatLinksFixture(engine);

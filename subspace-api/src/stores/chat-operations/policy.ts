@@ -2,14 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { signedInAs } from "../../identity";
 import { problem } from "../../problems";
-import { chatDenied, type signedEvent } from "../../project-chat-relay";
+import { chatDenied, type VerifiedEvent } from "../../project-chat-relay";
 import { ChatAction, ChatReceipt } from "../chat-actions/contract";
 import { AnswerCommand, QuestionCommand } from "../chat-questions/contract";
 import { questionBinding, questionAnswer, questionStep } from "../chat-questions/policy";
 import { currentAccess } from "../project-members/chat";
-import { type Admission, transaction, type Store } from "./store";
+import { type Admission, type Store } from "./store";
 
-type Event = Effect.Success<ReturnType<typeof signedEvent>>;
 const deny = () => Effect.fail(chatDenied());
 const conflict = () => Effect.fail(problem(409, "Project chat admission is unavailable."));
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -23,10 +22,7 @@ const receipt = Schema.decodeUnknownSync(Schema.fromJsonString(ChatReceipt), str
 const decode = <A>(parse: (value: unknown) => A, input: unknown) =>
   Effect.try({ try: () => parse(input), catch: chatDenied });
 
-export const operate = (event: Event) =>
-  transaction(event.target.organisationId, (store) => run(store, event));
-
-function run(store: Store, { target, source, route, claim }: Event) {
+export function operate(store: Store, { target, source, route, claim }: VerifiedEvent) {
   return Effect.gen(function* () {
     const { purpose, action, input, admissionId, actorId, requestId } = claim;
     if (!route.operations) return yield* deny();
@@ -146,8 +142,8 @@ function admit(
 }
 function execute(
   store: Store,
-  target: Event["target"],
-  source: Event["source"],
+  target: VerifiedEvent["target"],
+  source: VerifiedEvent["source"],
   officerId: string,
   cmd: ChatAction,
   row: Admission,

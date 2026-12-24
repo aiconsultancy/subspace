@@ -1,22 +1,14 @@
 import { Effect, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiBuilder } from "effect/http-api";
-import { linksPostgres, linksSqlite } from "./stores/chat-links/store";
-import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { lockInitiativeWrites } from "./organisation-lock";
 import { endpointErrors, problem } from "./problems";
-import { type ChatRelay, Topic } from "./project-chat-relay";
-import {
-  QuestionText,
-  type QuestionStore,
-  type QuestionRow,
-} from "./stores/chat-questions/contract";
+import { liveRoutes, type ChatRelay, Topic } from "./project-chat-relay";
+import { QuestionText, type QuestionRow } from "./stores/chat-questions/contract";
 import { questionBinding } from "./stores/chat-questions/policy";
-import { questionStorePostgres } from "./stores/chat-questions/postgres";
-import { questionStoreSqlite } from "./stores/chat-questions/sqlite";
 import { requireInitiativeAdministrator } from "./stores/initiative-members/policy";
 import { currentAccess } from "./stores/project-members/chat";
+import { transaction } from "./stores/chat-operations/store";
 import { Uuid } from "./validation";
 
 const path = "/integrations/project-chat/routes/:id/questions/:questionId";
@@ -82,13 +74,13 @@ function manage(
   input?: typeof payload.Type,
 ) {
   const organisationId = member.organisationId;
-  const work = (store: QuestionStore, links: Pick<ReturnType<typeof linksPostgres>, "verify">) =>
+  return transaction(organisationId, ({ questions: store, links, rows }) =>
     Effect.gen(function* () {
       if (member.service) return yield* denied();
       yield* requireInitiativeAdministrator(store.roster, member);
-      const route = relay?.bindings.get(routeId);
-      if (!relay || relay.organisationId !== organisationId || !route?.operations)
-        return yield* denied();
+      if (!relay || relay.organisationId !== organisationId) return yield* denied();
+      const route = (yield* liveRoutes(rows, relay)).get(routeId);
+      if (!route?.operations) return yield* denied();
       const existing = yield* store.find(organisationId, id);
       const projectId = route.projectId.toLowerCase();
       const generation = route.generation.toLowerCase();
@@ -174,17 +166,8 @@ function manage(
         changes: { routeId, recipientId },
       });
       return view(row);
-    });
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.andThen(
-          lockInitiativeWrites(tx, organisationId),
-          work(questionStorePostgres(tx), linksPostgres(tx)),
-        ),
-      ),
-    sqlite: ({ db }) => db.transaction((tx) => work(questionStoreSqlite(tx), linksSqlite(tx))),
-  });
+    }),
+  );
 }
 
 export const chatQuestionsHandlers =

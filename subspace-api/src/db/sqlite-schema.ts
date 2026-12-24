@@ -1061,6 +1061,18 @@ export const projectChatQuestions = sqliteTable(
   ],
 );
 
+export const projectChatRoutes = sqliteTable(
+  "project_chat_routes",
+  {
+    organisationId: organisationId().primaryKey(),
+    routes: json<unknown[]>("routes").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_routes", t.organisationId),
+    jsonCheck("project_chat_routes", t.routes, "array"),
+  ],
+);
+
 export const projectChatAdmissions = sqliteTable(
   "project_chat_admissions",
   {

@@ -1,4 +1,3 @@
-import { transaction } from "./stores/chat-operations/store";
 import { Effect, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiBuilder } from "effect/http-api";
 import { onBackend } from "./db/selected";
@@ -6,13 +5,14 @@ import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, Unauthorised } from "./problems";
 import { type ChatRelay, Envelope, Topic, verifiedChat } from "./project-chat-relay";
+import { snapshot } from "./stores/chat-operations/store";
 import {
   getChatTopics,
   setChatTopics,
   projectChatAccess,
   projectConversation,
 } from "./stores/project-members/chat";
-import type { ProjectRosterEdits, ProjectRosterStore } from "./stores/project-members/contract";
+import type { ProjectRosterStore } from "./stores/project-members/contract";
 import { projectRosterStorePostgres } from "./stores/project-members/postgres";
 import { projectRosterStoreSqlite } from "./stores/project-members/sqlite";
 import { Uuid } from "./validation";
@@ -22,22 +22,6 @@ const withRoster = <A, E, R>(use: (store: ProjectRosterStore) => Effect.Effect<A
     postgres: (db) => use(projectRosterStorePostgres(db)),
     sqlite: (activity) => use(projectRosterStoreSqlite(activity)),
   });
-
-function linkedRoster<A, E>(
-  claim: Effect.Success<ReturnType<typeof verifiedChat>>,
-  use: (edits: ProjectRosterEdits) => Effect.Effect<A, E>,
-) {
-  const { route, target, actorId } = claim;
-  const operations = route.operations;
-  if (!operations)
-    return withRoster((store) => store.transaction(use, target.organisationId, "read"));
-  return transaction(target.organisationId, (store) =>
-    Effect.andThen(
-      store.links.verify({ ...target, ...operations, tenantId: route.tenantId, actorId }),
-      () => use(store.questions.roster),
-    ),
-  );
-}
 
 const path = "/projects/:projectId/chat-topics/:userId";
 const params = { projectId: Uuid, userId: Uuid };
@@ -123,27 +107,48 @@ export const projectChatHandlers =
       .handle("authoriseProjectChat", ({ request, params, payload }) =>
         handleDb(
           Effect.flatMap(
-            verifiedChat(relay, request.headers.authorization, params.id, payload, "authorise"),
-            (claim) => linkedRoster(claim, (store) => projectChatAccess(store, claim)),
+            verifiedChat(
+              relay,
+              request.headers.authorization,
+              params.id,
+              payload,
+              "authorise",
+              (store, claim) => projectChatAccess(store.roster, claim),
+            ),
+            snapshot,
           ),
         ),
       )
       .handle("checkProjectChat", ({ request, params, payload }) =>
         handleDb(
           Effect.flatMap(
-            verifiedChat(relay, request.headers.authorization, params.id, payload, "check"),
-            (claim) =>
-              linkedRoster(claim, (store) =>
-                Effect.as(projectChatAccess(store, claim), { outcome: "available" as const }),
-              ),
+            verifiedChat(
+              relay,
+              request.headers.authorization,
+              params.id,
+              payload,
+              "check",
+              (store, claim) =>
+                Effect.as(projectChatAccess(store.roster, claim), {
+                  outcome: "available" as const,
+                }),
+            ),
+            snapshot,
           ),
         ),
       )
       .handle("readProjectConversation", ({ request, params, payload }) =>
         handleDb(
           Effect.flatMap(
-            verifiedChat(relay, request.headers.authorization, params.id, payload, "conversation"),
-            (claim) => linkedRoster(claim, (store) => projectConversation(store, claim)),
+            verifiedChat(
+              relay,
+              request.headers.authorization,
+              params.id,
+              payload,
+              "conversation",
+              (store, claim) => projectConversation(store.roster, claim),
+            ),
+            snapshot,
           ),
         ),
       );
