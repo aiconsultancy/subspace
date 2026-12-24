@@ -1,11 +1,16 @@
+import { bindingLimit as limit, reportOutcomes, type OutcomeItem } from "./briefing-outcomes";
 import { digest } from "../channel-status-sources";
-import { fits, type Bindings } from "./channel-maintenance";
+import { fits, type Bindings, type SeenOutcomes } from "./channel-maintenance";
 
 type Text = { headline: string; body: string; nextStep: string };
-type Tracker = Text & { phase: string; trackerDependencies: readonly string[] };
+type Tracker = Text & {
+  phase: string;
+  trackerDependencies: readonly string[];
+  outcomeItems?: readonly OutcomeItem[];
+  previousOutcomes?: SeenOutcomes;
+};
 type Ship = Text & Bindings & { key: string; revision: number };
 
-const limit = 128;
 const notice = "More updates in ship channels.";
 const neutral = {
   headline: "Updates available.",
@@ -17,6 +22,10 @@ const neutral = {
 export const shipStamp = (ship: Ship) => digest(ship);
 
 export function starbaseRollup(facts: Tracker, ships: readonly Ship[]) {
+  return reportOutcomes(compose(facts, ships), facts.outcomeItems ?? [], facts.previousOutcomes);
+}
+
+function compose(facts: Tracker, ships: readonly Ship[]) {
   const { headline, body, nextStep, phase } = facts;
   const tracker = { headline, body, nextStep };
   const bindings: Bindings = { dependencies: facts.trackerDependencies };

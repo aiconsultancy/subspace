@@ -44,6 +44,7 @@ export type Bindings = {
   dependencies: readonly string[];
   citations?: readonly [string, string][];
 };
+export type SeenOutcomes = Record<string, { closed?: string; reopened?: string }>;
 export type Maintenance = Bindings & {
   request: string;
   authored: boolean;
@@ -55,6 +56,7 @@ export type Maintenance = Bindings & {
   trackerReplacement?: boolean;
   retry?: { tick: number; ships: readonly string[] };
   batch?: {
+    outcomes?: SeenOutcomes;
     through: number;
     summary: string;
     bindings?: Bindings;
