@@ -51,18 +51,18 @@ class Unneeded:
 class RestoreFixture(DeployFixture):
     """Helpers only: a deploy captured through the real path, moved to recovering, and changed by hand."""
 
-    def captured(self, selects=True, **shape):
+    def captured(self, selects=True, settings=False, **shape):
         """A deploy at applying whose recovery point the real capture path took, and the guard's handoff for it."""
         self.capture.shape = shape
-        deploy_id, _ = self.submit(self.ready({**selected(deployment=selects, settings=False), "upgrade": True}))
+        deploy_id, _ = self.submit(self.ready({**selected(deployment=selects, settings=settings), "upgrade": True}))
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         handoff = apply.captured_handoff(self.db, self.get(deploy_id), self.ports, config=self.config,
                                          clock=self.clock)
         self.assertIs(type(handoff), apply.Handoff)
         return deploy_id, handoff
 
-    def recovering(self, selects=True, **shape):
-        deploy_id, handoff = self.captured(selects, **shape)
+    def recovering(self, selects=True, settings=False, **shape):
+        deploy_id, handoff = self.captured(selects, settings, **shape)
         deploys.transition(self.db, deploy_id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
                            failure="apply")
         return deploy_id, handoff
@@ -558,6 +558,85 @@ class RecoveryCapture(RestoreFixture):
                     self.assertUnknown(lambda: executor.recovered_capture(
                         self.db, {**deploy, "state": state.value}, Ports(self.quiet, self.capture),
                         clock=self.clock), "restore-state")
+
+
+class Contents(RestoreFixture):
+    """The recovery point's contents beside its handle, settings, and the write set, in the restore intent."""
+
+    def recovered(self, **shape):
+        """A deploy at recovering with two artefacts, its handoff from recovery_handoff, and the intent from that."""
+        deploy_id, _ = self.recovering(artefacts=ARTEFACTS, **shape)
+        handoff = apply.recovery_handoff(self.db, self.get(deploy_id), self.ports, clock=self.clock)
+        self.assertIs(type(handoff), apply.Handoff)
+        intent = self.intent(deploy_id, handoff)
+        self.assertIsNotNone(intent)
+        return deploy_id, handoff, intent
+
+    def test_the_recovery_contents_are_bound_in_the_id_and_the_record(self):
+        deploy_id, handoff, original = self.recovered()
+        recovery = self.get(deploy_id)["recovery"]
+        bound = {key: original.record()[key] for key in ("recovery", "dataPoint", "artefacts", "configDigest")}
+        self.assertEqual(bound, {"recovery": recovery["handle"], "dataPoint": recovery["dataPoint"],
+                                 "artefacts": list(ARTEFACTS), "configDigest": recovery["configDigest"]})
+        for field, value in (("handle", "rp-elsewhere-0001"), ("dataPoint", "dp-elsewhere-0001"),
+                             ("artefacts", ["rs:artefact-0003"]), ("artefacts", list(ARTEFACTS[::-1])),
+                             ("configDigest", "e" * 64)):
+            with self.subTest(field=field, value=value):  # Synthetic: the journal (and handoff) agree on another.
+                self.edit(deploy_id, "recovery", field, value)
+                agreeing = replace(handoff, recovery=value) if field == "handle" else handoff
+                changed = self.intent(deploy_id, agreeing)
+                self.assertNotEqual(changed.id, original.id)
+                key = "recovery" if field == "handle" else field
+                self.assertEqual(changed.record()[key], value)
+                self.edit(deploy_id, "recovery", field, recovery[field])
+                self.assertEqual(self.intent(deploy_id, handoff).id, original.id, "and back again")
+
+    def test_missing_or_malformed_recovery_contents_are_refused(self):
+        deploy_id, handoff, _ = self.recovered()
+        for field, value in (("dataPoint", None), ("dataPoint", "dp"), ("dataPoint", "/var/lib/point"),
+                             ("dataPoint", 7), ("configDigest", None), ("configDigest", "short"),
+                             ("configDigest", "E" * 64), ("artefacts", None), ("artefacts", []),
+                             ("artefacts", "rs:artefact-0001"), ("artefacts", ["rs:artefact-0001", "bad id"]),
+                             ("artefacts", [f"rs:artefact-{n:04d}" for n in range(executor.ARTEFACTS + 1)])):
+            with self.subTest(field=field, value=value):
+                original = self.get(deploy_id)["recovery"][field]
+                self.edit(deploy_id, "recovery", field, value)  # None removes it.
+                self.assertIsNone(self.intent(deploy_id, handoff))
+                self.edit(deploy_id, "recovery", field, original)
+
+    def test_settings_are_refused(self):
+        deploy_id, handoff = self.recovering(settings=True, artefacts=ARTEFACTS)
+        given = apply.recovery_handoff(self.db, self.get(deploy_id), self.ports, clock=self.clock)
+        self.assertEqual(given, handoff, "the point and the write set hold settings, and the capture check holds")
+        self.assertIsNone(self.intent(deploy_id, given), "but the intent refuses them")
+        self.setUp()
+        deploy_id, handoff, _ = self.recovered()
+        self.edit(deploy_id, "phase_inputs", "writes.settings", ["engineer.example"])  # Synthetic: write set alone.
+        self.assertIsNone(self.intent(deploy_id, handoff))
+
+    def test_an_absent_checkout_naming_another_repository_or_other_components_is_refused(self):
+        deploy_id, handoff, _ = self.recovered(deployment=Prior.ABSENT, origin=None)
+        elsewhere = apply.DeploymentRevision(remote_key("https://github.com/example-oss/elsewhere"), Prior.ABSENT)
+        self.assertIsNone(self.intent(deploy_id, replace(handoff, deployment=elsewhere)))
+        self.setUp()
+        deploy_id, handoff, _ = self.recovered()
+        self.edit(deploy_id, "phase_inputs", "writes.components", list(WRITTEN[:-1]))  # Synthetic.
+        self.assertIsNone(self.intent(deploy_id, handoff))
+
+    def test_the_intent_from_recovering_equals_the_one_from_applying(self):
+        deploy_id, captured = self.recovering(artefacts=ARTEFACTS)
+        self.reopen()
+        recovered = apply.recovery_handoff(self.db, self.get(deploy_id), self.ports, clock=self.clock)
+        self.assertEqual(self.intent(deploy_id, recovered), self.intent(deploy_id, captured))
+        intent = self.intent(deploy_id, recovered)
+        port = Unneeded()
+        self.assertIs(retirement.retire_once(self.db, deploy_id, port, intent.handoff, intent.id, intent.pins,
+                                             "lease-0001", self.clock, check=lambda: retirement.Result.READY,
+                                             restore=True), retirement.Result.READY)
+        evidence = json.loads(self.db.execute("SELECT evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                                              (deploy_id, f"service-identities-off:restore:{intent.entry}"))
+                              .fetchone()[0])
+        self.assertEqual((evidence["intent"], evidence["revisions"]), (intent.id, intent.selected))
 
 
 if __name__ == "__main__":
