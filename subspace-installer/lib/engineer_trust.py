@@ -65,7 +65,8 @@ def refusal(path, info, trusted, ancestor, link=False):
 def walk(path, trusted, kind=FILE, *, require_parent=False):
     """(descriptor, None) for a trusted path whose last component is a regular file (kind FILE, opened to read) or
     a directory (kind DIRECTORY, an O_PATH descriptor); (None, None) if it is absent; or (None, why) if it is
-    refused. With require_parent, a missing or writable (even sticky) immediate parent is refused.
+    refused. With require_parent, a missing or writable (even sticky) immediate parent is refused, the root
+    directory included when it is that parent; without it, a sticky ancestor such as /tmp is accepted.
     The caller closes the descriptor."""
     path = Path(path)
     if not plain_absolute(path):
@@ -74,7 +75,8 @@ def walk(path, trusted, kind=FILE, *, require_parent=False):
     directory = os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
     try:
         held.append(os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC))
-        why = refusal(target, os.fstat(held[-1]), trusted, True)
+        # The root directory is an ancestor like any other, unless it is itself the immediate parent.
+        why = refusal(target, os.fstat(held[-1]), trusted, not (require_parent and path.parent == target))
         for part in path.parts[1:-1]:
             if why:
                 return None, why
