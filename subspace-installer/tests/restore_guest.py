@@ -454,6 +454,33 @@ def pause_mirrors(paused, wait=900):
         time.sleep(2)
 
 
+def mise_caches(cfg):
+    """The cache folders the installer's mise really uses: root's for the shared tools (runtime.install_toolchains with
+    toolchains.root_environment: HOME=/root and no cache setting, so ~/.cache/mise), and each officer's own for its
+    per-user tools (toolchains.clean_environment: HOME is the officer's home under /var/lib/subspace-fleet/agents).
+    Which tools are per-user also depends on their defaults, so every officer's is listed; a missing one is skipped."""
+    officers = [cfg["rearAdmiral"], *cfg.get("captains", [])]
+    return [Path("/root/.cache/mise"), *(STATE / "agents" / person["id"] / ".cache/mise" for person in officers)]
+
+
+def age_mise_lists(caches, days=2, now=None):
+    """Make every file in caches days old (times only, never the contents), so that mise, offline, must treat its
+    lists of versions as stale. What was aged, and how old the newest file was before."""
+    stamp, aged, newest = (now or time.time()) - days * 86400, {}, None
+    for cache in caches:
+        files = [Path(folder) / name for folder, _, names in os.walk(cache) for name in names]
+        for file in files:
+            modified = file.lstat().st_mtime
+            newest = modified if newest is None else max(newest, modified)
+            os.utime(file, (stamp, stamp), follow_symlinks=False)
+        if files:
+            aged[str(cache)] = len(files)
+    if not aged:
+        return {"miseLists": "no mise cache: nothing to age"}
+    return {"miseLists": {"aged": aged, "files": sum(aged.values()), "ageDays": days,
+                          "newestAgeSecondsBefore": round((now or time.time()) - newest)}}
+
+
 def put_back(path, aside):
     """Put the original, moved to aside, back at path. If the run made path again, that one is kept beside it under a
     name of its own first. What was done."""
@@ -749,7 +776,8 @@ class Guest:
         return record, journal
 
     def offline(self):
-        return self.restore_case("drop")
+        """All outbound traffic dropped, after mise's cached version lists are made older than it trusts offline."""
+        return self.restore_case("drop", lambda: age_mise_lists(mise_caches(self.cfg)))
 
     def older_stargate(self):
         """A on the guest's own Stargate (S_old), a normal upgrade to B on S_new (a private copy of fleet.json),

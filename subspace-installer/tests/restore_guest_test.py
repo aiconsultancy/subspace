@@ -329,6 +329,53 @@ class OlderStargateTest(unittest.TestCase):
             self.assertIn("--stargate-new FULL_SHA", str(raised.exception))
 
 
+class MiseListsTest(unittest.TestCase):
+    def test_every_cached_file_is_made_two_days_old_with_its_contents_kept(self):
+        with tempfile.TemporaryDirectory() as root:
+            root, now = Path(root), 1_800_000_000
+            lists = root / "root-cache/node"
+            lists.mkdir(parents=True)
+            (lists / "remote_versions.msgpack.z").write_bytes(b"versions")
+            (root / "root-cache/other").write_text("x")
+            os.utime(lists / "remote_versions.msgpack.z", (now - 3060, now - 3060))
+            os.utime(root / "root-cache/other", (now - 7200, now - 7200))
+            found = restore_guest.age_mise_lists([root / "root-cache", root / "absent"], now=now)
+            self.assertEqual(found, {"miseLists": {"aged": {str(root / "root-cache"): 2}, "files": 2, "ageDays": 2,
+                                                   "newestAgeSecondsBefore": 3060}})
+            for file in (lists / "remote_versions.msgpack.z", root / "root-cache/other"):
+                self.assertEqual(file.stat().st_mtime, now - 2 * 86400)
+            self.assertEqual((lists / "remote_versions.msgpack.z").read_bytes(), b"versions")
+            self.assertEqual(restore_guest.age_mise_lists([root / "absent"]), {"miseLists": "no mise cache: nothing to age"})
+
+    def test_the_caches_are_roots_and_each_officers_own(self):
+        cfg = json.loads((Path(__file__).resolve().parents[1] / "fleet.example.json").read_text())
+        found = restore_guest.mise_caches(cfg)
+        self.assertEqual(found[0], Path("/root/.cache/mise"))
+        self.assertEqual(found[1:], [restore_guest.STATE / "agents" / person["id"] / ".cache/mise"
+                                     for person in [cfg["rearAdmiral"], *cfg["captains"]]])
+
+    def test_a_restore_stopped_at_mise_offline_ends_as_that_open_item(self):
+        guest = object.__new__(restore_guest.Guest)
+        guest.cfg, guest.versions = {"rearAdmiral": {"id": "vega"}}, {"A": ("# manifest\n", None)}
+        guest.evidence = restore_guest.Evidence(Path(tempfile.mkdtemp()), set())
+        journal = "subspace-fleet: installing toolchains\nmise ERROR failed to fetch remote versions for node: timed out"
+        modes = []
+
+        def healthy(record, besides=()):
+            return True
+
+        with patch.object(guest, "at_b"), patch.object(guest, "healthy", healthy), \
+                patch.object(guest, "run_version", return_value=({"run": {"exit": 1, "started": 0}, "after": {}}, journal)), \
+                patch.object(restore_guest, "network", lambda mode, addresses=(): modes.append(mode)), \
+                patch.object(restore_guest, "restore_network"), patch.object(restore_guest, "outbound", return_value={}), \
+                patch.object(restore_guest, "restore_arguments", return_value=()), \
+                patch.object(restore_guest, "mise_caches", return_value=[]):
+            record, _ = guest.offline()
+        self.assertEqual((record["result"], record["openItem"]), ("open item", "mise with a version prefix"))
+        self.assertEqual(record["damage"], {"miseLists": "no mise cache: nothing to age"})
+        self.assertEqual(modes, ["drop"])
+
+
 class SettleTest(unittest.TestCase):
     def poll(self, states, probes, expected=None):
         now, slept = [0.0], []
