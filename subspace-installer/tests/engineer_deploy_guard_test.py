@@ -657,6 +657,101 @@ class Guarded(GuardFixture):
                                      (("done", self.installation.applied[0]), 1))
                 self.assertEqual((self.contend(0), self.contend(1)), (True, True))
 
+    def test_a_pause_hold_whose_exit_would_suppress_never_hides_the_works_error(self):
+        seen = []
+
+        class Hold:  # An injected pause whose exit answers suppress (True) or not (False).
+            def __init__(self, suppress):
+                self.suppress = suppress
+
+            def __enter__(self):
+                return True
+
+            def __exit__(self, kind, error, trace):
+                seen.append(kind)
+                return self.suppress
+
+        def failing():
+            raise RuntimeError("the apply failed")
+        for suppress in (False, True):
+            with self.subTest(suppress=suppress), self.held() as guard:
+                seen.clear()
+                with patch.object(self.pause, "hold", lambda generation: Hold(suppress)), \
+                        self.assertRaisesRegex(RuntimeError, "the apply failed"):
+                    guard.guarded(guard.lease(), GENERATION, failing)
+                self.assertEqual(seen, [RuntimeError], "the hold still sees the work's error")
+                self.assertEqual(guard.cleanups, [])
+                self.assertIs(guard.guarded(guard.lease(), GENERATION, lambda: True), True, "the section is free")
+
+    def test_a_malformed_pause_hold_is_refused_before_any_work(self):
+        entered, ran = [], []
+
+        class EnterOnly:
+            def __enter__(self):
+                entered.append(True)
+                return True
+
+        class ExitOnly:
+            def __exit__(self, kind, error, trace):
+                entered.append(False)
+                return False
+        for hold in (EnterOnly, ExitOnly, object):
+            with self.subTest(hold=hold.__name__), self.held() as guard:
+                entered.clear(), ran.clear()
+                with patch.object(self.pause, "hold", lambda generation: hold()):
+                    self.assertIs(guard.guarded(guard.lease(), GENERATION, lambda: ran.append(1) or True), False)
+                self.assertEqual((entered, ran), ([], []), "the hold is not entered and work does not run")
+                self.assertIs(guard.guarded(guard.lease(), GENERATION, lambda: True), True, "the next call works")
+
+    def test_an_interrupt_just_after_a_pin_is_added_never_leaves_it_behind(self):
+        """An asynchronous exception (a KeyboardInterrupt, or a signal handler that raises) arriving as Lease.pinned
+        leaves the block that added its pin: modelled by the lifecycle condition raising once, just after it is
+        released with the pin in place. The pin goes, so an exit from another thread returns."""
+        with reapplier.Lease(self.spawn) as lease:
+            real, raised = lease._lifecycle, []
+
+            class Interrupting:
+                def __getattr__(self, name):
+                    return getattr(real, name)
+
+                def __enter__(self):
+                    return real.__enter__()
+
+                def __exit__(self, *exc):
+                    real.__exit__(*exc)
+                    if lease._pins and not raised:
+                        raised.append(True)
+                        raise KeyboardInterrupt
+            lease._lifecycle = Interrupting()
+            with self.assertRaises(KeyboardInterrupt):
+                with lease.pinned(lease.acquisition):
+                    self.fail("the block is never entered")
+            lease._lifecycle = real
+            self.assertEqual((raised, lease._pins), ([True], []), "interrupted with the pin added, and it is gone")
+            exits = []
+            exiting = threading.Thread(target=lambda: exits.append(lease.__exit__()))
+            exiting.start()
+            exiting.join(10)
+            self.assertEqual((exiting.is_alive(), exits, list(lease.descriptors)), (False, [None], []),
+                             "an exit from another thread completes and releases the locks")
+        self.assertEqual((self.contend(0), self.contend(1)), (True, True))
+
+    def test_an_interrupt_before_a_pin_is_added_is_the_interrupt_alone(self):
+        """The same, arriving just before the append: nothing to remove, and the interrupt is not replaced."""
+        with reapplier.Lease(self.spawn) as lease:
+            class Interrupted(list):
+                def append(self, item):
+                    raise KeyboardInterrupt
+            real, lease._pins = lease._pins, Interrupted()
+            with self.assertRaises(KeyboardInterrupt):
+                with lease.pinned(lease.acquisition):
+                    self.fail("the block is never entered")
+            lease._pins = real
+            self.assertEqual(lease._pins, [])
+            with lease.pinned(lease.acquisition) as pinned:  # The lease is as it was: the next pin works.
+                self.assertEqual((pinned, len(lease._pins)), (True, 1))
+            self.assertEqual(lease._pins, [])
+
     def test_a_cleanup_failure_never_promotes_unfinished_work(self):
         with self.held() as guard:
             token = guard.lease()
