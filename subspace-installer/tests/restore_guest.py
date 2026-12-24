@@ -67,7 +67,7 @@ print(json.dumps({name: found.get(check) for name, check in
 """
 RUN_SECONDS = 2700
 CASES = ("control", "missing-directory", "missing-checkout", "offline", "changed-origin", "damaged-git", "killed",
-         "git-host-down")
+         "git-host-down", "older-stargate")
 FIRST = CASES[:4]
 OPEN_ITEMS = {"mise": "mise with a version prefix", "compose": "the local IRC image build",
               "docker": "the local IRC image build", "fleetctl": "fleetctl register with a remote API"}
@@ -250,17 +250,22 @@ def installed(versions):
 
 # The one place that knows --restore and its file's format (Io's part 1). A second Stargate build goes here too.
 
-def restore_arguments(manifest):
-    """--restore FILE (lib/install_restore.py's format): the running installer's manifest digest, and the Stargate
-    build the gateway runs now, named as the installer names it (gateway.json's entrypoint, two levels up)."""
+def current_build():
+    """The Stargate build the gateway is set to run, as the restore file names it, named as the installer names it
+    (gateway.json's entrypoint, two levels up)."""
     directory = Path(json.loads((ETC / "gateway.json").read_text())["entrypoint"]).parent.parent
     if directory.parent != APP / "src" or not directory.name.startswith("stargate-"):
         raise RuntimeError("the gateway's Stargate build is not under the installed sources")
     repository, commit = (directory / ".git/subspace-source").read_text().split("\n")[:2]
     receipt = hashlib.sha256((directory / ".git/subspace-build.json").read_bytes()).hexdigest()
+    return {"repository": repository, "commit": commit, "directory": directory.name, "receipt": receipt}
+
+
+def restore_arguments(manifest, build=None):
+    """--restore FILE (lib/install_restore.py's format): the running installer's manifest digest, and build, a
+    captured current_build(), or the one the gateway is set to run now."""
     record = {"version": 1, "manifest": hashlib.sha256(manifest.encode()).hexdigest(),
-              "stargate": {"repository": repository, "commit": commit, "directory": directory.name,
-                           "receipt": receipt}}
+              "stargate": build or current_build()}
     RESTORE_FILE.parent.mkdir(mode=0o700, exist_ok=True)
     staged = RESTORE_FILE.with_suffix(".new")
     staged.write_text(json.dumps(record))
@@ -463,11 +468,50 @@ def put_back(path, aside):
     return note
 
 
+GATEWAY = re.compile(r"subspace-fleet-gateway(?:-opencode|-agent-[a-z0-9-]+)?\.service")  # fleet_sections.GATEWAY_UNIT
+
+
+def process_start(pid):
+    """When process pid started, in seconds since the epoch, from /proc (its start in clock ticks since boot)."""
+    ticks = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+    boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime"))
+    return boot + ticks / os.sysconf("SC_CLK_TCK")
+
+
+def running_builds():
+    """For every gateway unit, the build its running main process uses (the Stargate directory under the installed
+    sources in its command line: bun, then the build's entrypoint), its PID and when it started."""
+    found = {}
+    for unit in sorted(name for name in units() if GATEWAY.fullmatch(name)):
+        pid = run("systemctl", "show", unit, "-p", "MainPID", "--value", check=False).stdout.strip()
+        if not pid.isdigit() or pid == "0":
+            found[unit] = {"pid": None}
+            continue
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+            started = process_start(pid)
+        except OSError:
+            found[unit] = {"pid": int(pid), "gone": True}
+            continue
+        builds = sorted({match[1] for arg in argv if (match := re.match(rf"{re.escape(str(APP))}/src/(stargate-[^/]+)/",
+                                                                         arg))})
+        found[unit] = {"pid": int(pid), "started": started, "build": builds[0] if len(builds) == 1 else builds}
+    return found
+
+
+def generations():
+    return {path.name for path in (APP / "src").glob("stargate-*-*") if path.is_dir() and not path.is_symlink()}
+
+
 # One install.sh run in a transient unit.
 
-def upgrade(*extra, stop_when=None):
-    command = ["/bin/bash", BOOTSTRAP / "subspace-installer/install.sh", "upgrade", "--config", INPUTS / "fleet.json",
-               *extra]
+def upgrade(*extra, stop_when=None, config=None):
+    """One install.sh upgrade from the bootstrap: with config, a private copy of fleet.json, beside which the fleet's
+    own secrets are named."""
+    inputs = ["--config", INPUTS / "fleet.json"] if config is None else [
+        "--config", config, "--secrets", INPUTS / "fleet.secrets.json",
+        *(("--secrets-dir", INPUTS / "fleet.secrets") if (INPUTS / "fleet.secrets").is_dir() else ())]
+    command = ["/bin/bash", BOOTSTRAP / "subspace-installer/install.sh", "upgrade", *inputs, *extra]
     run("systemctl", "reset-failed", f"{RUN}.service", check=False)
     started = time.time()
     run("systemd-run", f"--unit={RUN}", "--property=RemainAfterExit=yes", "--setenv=HOME=/root",
@@ -536,7 +580,7 @@ def changed(before, after):
 class Guest:
     def __init__(self, installer, work, evidence):
         self.installer, self.work, self.evidence = installer, work, evidence
-        self.versions, self.payloads, self.baseline = {}, {}, {}
+        self.versions, self.payloads, self.baseline, self.stargate_new = {}, {}, {}, None
         self.cfg = json.loads((INPUTS / "fleet.json").read_text())
         self.rear, self.captains = officers(self.cfg)
 
@@ -548,10 +592,10 @@ class Guest:
                                     toolchainByPrefix=prefix_pinned(self.cfg),
                                     officers={"rearAdmiral": self.rear, "captains": self.captains})
 
-    def run_version(self, name, *extra, stop_when=None):
+    def run_version(self, name, *extra, stop_when=None, config=None):
         publish(self.payloads[name])
         before = snapshot(self.versions)
-        outcome, journal = upgrade(*extra, stop_when=stop_when)
+        outcome, journal = upgrade(*extra, stop_when=stop_when, config=config)
         after = snapshot(self.versions)
         return {"run": outcome, "before": before["installed"], "after": after["installed"], "units": after["units"],
                 "refreshed": changed(before["fetched"], after["fetched"])}, journal
@@ -605,7 +649,7 @@ class Guest:
         return record, journal
 
     def restore_case(self, mode, damage=None, undo=None, besides=(), *, at_b=True, addresses=(), observe=None,
-                     after_run=None):
+                     after_run=None, build=None):
         """From B: damage, restore A with --restore, after_run() as soon as the run ends, then read the fleet's
         health and observe(record, journal), all before undo() puts the damage back. after_run() runs again on
         every way out, so it must be idempotent."""
@@ -617,7 +661,7 @@ class Guest:
             note = damage() if damage else None
             network(mode, addresses)
             try:
-                record, journal = self.run_version("A", *restore_arguments(self.versions["A"][0]))
+                record, journal = self.run_version("A", *restore_arguments(self.versions["A"][0], build))
                 record["outbound"] = outbound(record["run"]["started"])
             finally:
                 restore_network()
@@ -707,6 +751,48 @@ class Guest:
     def offline(self):
         return self.restore_case("drop")
 
+    def older_stargate(self):
+        """A on the guest's own Stargate (S_old), a normal upgrade to B on S_new (a private copy of fleet.json),
+        then A restored with S_old's saved build: the running gateways must then use that build."""
+        new = self.stargate_new
+        old_ref = (self.cfg.get("stargate") or {}).get("ref")
+        if not new or not old_ref or new == old_ref:
+            raise RuntimeError("older-stargate needs fleet.json to pin stargate.ref, and --stargate-new another commit")
+        if installed(self.versions).get("version") != "A":
+            record, journal = self.run_version("A")
+            self.evidence.step(f"to-A-{len(self.evidence.report['steps'])}", record, journal)
+        old, on_a = current_build(), running_builds()
+        config = self.work / "fleet-stargate-new.json"
+        config.write_text(json.dumps({**self.cfg, "stargate": {**self.cfg["stargate"], "ref": new}}))
+        config.chmod(0o600)
+        network("count")
+        try:
+            to_b, journal = self.run_version("B", config=config)
+        finally:
+            restore_network()
+        on_b, kept = running_builds(), (APP / "src" / old["directory"]).is_dir()
+        to_b["stargate"] = {"onB": on_b, "oldBuild": old["directory"], "oldBuildKeptOnB": kept}
+        self.evidence.step("older-stargate-to-B", to_b, journal)
+        if to_b["run"]["exit"] != 0 or any(f"stargate-{new}-" not in str(gateway.get("build")) for gateway in on_b.values()):
+            raise RuntimeError("the upgrade to B did not leave every gateway running S_new")
+        before, started = generations(), time.time()
+        record, journal = self.restore_case("count", at_b=False, build=old)
+        after = running_builds()
+        record["stargate"] = {"old": old_ref, "new": new, "oldBuild": old["directory"], "oldBuildKeptOnB": kept,
+                              "onA": on_a, "onB": on_b, "afterRestore": after,
+                              "newGenerations": sorted(generations() - before),
+                              "oldReceiptUnchanged": kept and current_build() == old}
+        problems = [unit for unit, gateway in after.items()
+                    if gateway.get("build") != old["directory"] or (gateway.get("started") or 0) <= started]
+        if not kept:
+            record["result"], record["error"] = "failed", "the upgrade to B removed S_old's saved build"
+        elif record["result"] == "passed" and (problems or record["stargate"]["newGenerations"]
+                                               or not record["stargate"]["oldReceiptUnchanged"]):
+            record["result"] = "failed"
+            record["error"] = (f"not running S_old's build, started after the restore: {', '.join(problems)}"
+                               if problems else "the restore fetched or built a Stargate generation")
+        return record, journal
+
     def checkout(self):
         """The captain's first repository checkout, its Git directory, and a root Git reading it."""
         captain = self.captains[0]
@@ -792,6 +878,7 @@ def main(argv=None):
     parser.add_argument("--cases", default=",".join(FIRST))
     parser.add_argument("--evidence", type=Path, default=Path("/root/restore-guest"))
     parser.add_argument("--keep", action="store_true", help="keep the packed versions and work directory")
+    parser.add_argument("--stargate-new", help="older-stargate only: the full SHA of the Stargate commit B moves to")
     options = parser.parse_args(argv)
     here = Path(__file__).absolute().parent
     sys.path[:0] = [str(here.parent / "lib"), str(here)]
@@ -800,6 +887,9 @@ def main(argv=None):
         sys.exit("restore-guest: refusing to run without --yes on a marked disposable VM")
     if unknown := set(cases) - set(CASES):
         sys.exit(f"restore-guest: unknown cases {sorted(unknown)}")
+    if ("older-stargate" in cases) != bool(options.stargate_new) or (
+            options.stargate_new and not re.fullmatch(r"[0-9a-f]{40}", options.stargate_new)):
+        sys.exit("restore-guest: --stargate-new FULL_SHA goes with --cases older-stargate, and only with it")
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     work = None
@@ -817,6 +907,7 @@ def main(argv=None):
         evidence.report["driverSha"] = source.read_text().strip() if source.is_file() else None
         work = Path(tempfile.mkdtemp(prefix="restore-guest-", dir="/var/tmp"))
         guest = Guest(installer, work, evidence)
+        guest.stargate_new = options.stargate_new
         guest.prepare(options.installer_sha)
         guest.setup()
         results = {name: guest.case(name) for name in cases}

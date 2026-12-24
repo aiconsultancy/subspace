@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -252,6 +253,80 @@ class RealPayloadTest(unittest.TestCase):
         self.assertEqual([line.split("  ", 1)[1] for line in differ], ["lib/payload_manifest.py"] * 2)
         source = json.loads((self.b_payload / "source.json").read_text())
         self.assertEqual((source["commit"], source["localChanges"]), (self.b_sha, False))
+
+
+class OlderStargateTest(unittest.TestCase):
+    OLD, NEW = "1" * 40, "2" * 40
+
+    def test_a_gateways_build_and_start_come_from_its_real_process(self):
+        with tempfile.TemporaryDirectory() as root:
+            entry = f"{root}/src/stargate-{self.OLD}-{'3' * 64}-abc/src/main.ts"
+            before = time.time()
+            child = subprocess.Popen(["/bin/sh", "-c", "sleep 30", entry])
+            try:
+                shown = {"subspace-fleet-gateway.service": "active", "subspace-fleet-engine-vega.service": "active"}
+                with patch.object(restore_guest, "APP", Path(root)), patch.object(restore_guest, "units", return_value=shown), \
+                        patch.object(restore_guest, "run", return_value=Done(f"{child.pid}\n")):
+                    found = restore_guest.running_builds()
+            finally:
+                child.kill()
+                child.wait()
+        self.assertEqual(list(found), ["subspace-fleet-gateway.service"])
+        gateway = found["subspace-fleet-gateway.service"]
+        self.assertEqual((gateway["pid"], gateway["build"]), (child.pid, f"stargate-{self.OLD}-{'3' * 64}-abc"))
+        self.assertLess(abs(gateway["started"] - before), 2)
+
+    def case(self, after, kept=True, restarted=True):
+        """older_stargate with the upgrades faked: after is the build each gateway runs once A is restored."""
+        root = Path(tempfile.mkdtemp())
+        old = {"repository": "https://github.com/example/stargate.git", "commit": self.OLD,
+               "directory": f"stargate-{self.OLD}-x", "receipt": "4" * 64}
+        if kept:
+            (root / "src" / old["directory"]).mkdir(parents=True)
+        guest = object.__new__(restore_guest.Guest)
+        guest.cfg, guest.stargate_new, guest.work = {"stargate": {"ref": self.OLD}}, self.NEW, root
+        guest.versions, guest.evidence = {"A": ("# manifest\n", None)}, restore_guest.Evidence(root / "evidence", set())
+        builds = iter([{"g": {"build": old["directory"], "started": 1}}, {"g": {"build": f"stargate-{self.NEW}-y", "started": 2}},
+                       {"g": {"build": after, "started": time.time() + (5 if restarted else -100)}}])
+        written = {}
+
+        def run_version(name, config=None):
+            written["config"] = json.loads(Path(config).read_text())
+            return {"run": {"exit": 0, "started": 0}}, ""
+
+        def restore_case(mode, at_b, build):
+            written["build"] = build
+            return {"result": "passed"}, "restored"
+
+        with patch.object(restore_guest, "installed", return_value={"version": "A"}), \
+                patch.object(restore_guest, "current_build", return_value=old), \
+                patch.object(restore_guest, "running_builds", lambda: next(builds)), \
+                patch.object(restore_guest, "generations", return_value={old["directory"]}), \
+                patch.object(restore_guest, "network"), patch.object(restore_guest, "restore_network"), \
+                patch.object(restore_guest, "APP", root), patch.object(guest, "run_version", run_version), \
+                patch.object(guest, "restore_case", restore_case):
+            record, _ = guest.older_stargate()
+        return record, written, old
+
+    def test_it_passes_only_on_s_olds_build_restarted_after_the_restore(self):
+        record, written, old = self.case(after=f"stargate-{self.OLD}-x")
+        self.assertEqual(record["result"], "passed")
+        self.assertEqual(written["config"], {"stargate": {"ref": self.NEW}}, "B's private copy differs only in ref")
+        self.assertEqual(written["build"], old, "the restore names the build captured before B")
+        self.assertTrue(record["stargate"]["oldBuildKeptOnB"])
+        self.assertEqual(self.case(after=f"stargate-{self.NEW}-y")[0]["result"], "failed")
+        self.assertIn("started after the restore", self.case(after=f"stargate-{self.OLD}-x", restarted=False)[0]["error"])
+
+    def test_an_upgrade_that_removed_s_olds_build_is_reported_as_such(self):
+        record, _, _ = self.case(after=f"stargate-{self.OLD}-x", kept=False)
+        self.assertEqual((record["result"], record["error"]), ("failed", "the upgrade to B removed S_old's saved build"))
+
+    def test_stargate_new_goes_with_the_case_and_is_a_full_sha(self):
+        for argv in (["--cases", "older-stargate"], ["--stargate-new", self.NEW],
+                     ["--cases", "older-stargate", "--stargate-new", "abc"]):
+            with self.assertRaises(SystemExit) as raised:
+                restore_guest.main(["--yes", "--installer", "/x", "--installer-sha", self.OLD, *argv])
+            self.assertIn("--stargate-new FULL_SHA", str(raised.exception))
 
 
 class SettleTest(unittest.TestCase):
