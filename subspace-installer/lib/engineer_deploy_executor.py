@@ -29,7 +29,10 @@ The ports are the injected local effects (Ports), each keyed by the quiesce entr
   for unknown. A Recovery attests the exact write set it covers (its footprint, settings included) and the
   generation, carries recovery-store IDs (never paths or locators) for its handle, artefacts and data point, the
   previous revision of each written component (and of the deployment repository when written) as a commit or
-  Prior.ABSENT (confirmed not installed; unknown is no proof), and the configuration digest. Its verified says only
+  Prior.ABSENT (confirmed not installed; unknown is no proof), the deployment's remote (origin) when the checkout
+  existed, and the configuration digest. revisions, deployment and origin are what the point stored when it was
+  taken: observed at a later time, at recovering included, they are still those stored values, never a fresh look at
+  what is installed or checked out now. Its verified says only
   that the port found the point intact, durable and restorable: never that it matches what is installed now, which
   the apply driver observes itself (apply.observe) and the apply effect checks atomically (intent.baseline), and
   which a partial apply has moved by the time a restore needs the point.
@@ -116,10 +119,14 @@ class Absent(Enum):
 
 
 class Refusal(Enum):
-    LOST = "lost"  # the recovery point or its journal is missing, contradictory or corrupt: never a handoff
-    REVOKED = "revoked"  # apply only: the plan, target or settings no longer admit the write set
-    ORIGIN_CHANGED = "origin-changed"  # recovering only: the settings' deploymentRepositoryUrl is not the
-    # deployment's repository any more; the recovery point is still good, and putting the URL back restores it
+    # Never a handoff. LOST: the recovery point or its journal is really missing, contradictory or corrupt; for a
+    # restore driver it may end recovery. REVOKED (apply only): the plan, target or settings no longer admit the
+    # write set. ORIGIN_CHANGED (recovering only): the settings' deploymentRepositoryUrl is no longer the
+    # deployment's repository; the point is still good, the deploy stays at recovering, and putting the URL back
+    # restores it. (Unknown, raised, is neither: the deploy stays where it is and the driver reads again.)
+    LOST = "lost"
+    REVOKED = "revoked"
+    ORIGIN_CHANGED = "origin-changed"
 
 
 WriteSet = deploys.WriteSet
@@ -137,7 +144,7 @@ class Recovery:
     config_digest: str
     data_point: str
     verified: bool  # the port found it intact, durable and restorable (never a comparison with what is installed)
-    origin: str | None = None  # independently observed deployment remote, None for absent or unselected
+    origin: str | None = None  # the deployment remote the point recorded at capture, None for absent or unselected
 
 
 @dataclass(frozen=True)
@@ -302,6 +309,14 @@ def prior(value):
     if plain(value, COMMIT_SHA):
         return value
     raise Unknown("capture-unproved")
+
+
+RECORD = ("plan", "key", "scope", "target", "previous", "recovery", "state", "attempts", "phase_inputs")
+
+
+def unchanged(fresh, deploy):
+    """Whether a fresh read of the deploy has the record the check began with."""
+    return all(fresh[key] == deploy[key] for key in RECORD)
 
 
 def origin_recorded(deploy, writes):
@@ -622,27 +637,24 @@ class Driver:
             self.unwind(entry, str(error), FAILED)
         return None
 
-    def matched(self, deploy, capture, entry, generation, writes):
-        """(record, fresh deploy) when the live recovery point capture equals the journal in full: its projected
-        record (entry, generation, frozen write set, component revisions, deployment and origin, handle, data point,
-        artefacts in order, config digest) is the done capture step's, and gives the deploy's previous and recovery,
-        and a fresh read of the deploy is unchanged. Refusal.LOST when it is missing or contradicts the journal;
-        Unknown for an answer that is not a Recovery or cannot be read."""
+    def point(self, deploy, capture, entry, generation, writes):
+        """The live recovery point capture projected into its record (entry, generation, frozen write set, component
+        revisions, deployment and origin, handle, data point, artefacts in order, config digest). Refusal.LOST when
+        it is missing or contradicts what the entry froze; Unknown for an answer that is not a Recovery or cannot be
+        read."""
         if capture is Absent.NONE:
             return Refusal.LOST
         if type(capture) is not Recovery:
             raise Unknown("capture-unknown")
         try:
-            seen = proof(capture, entry, generation, writes, deploy["target"])
+            return proof(capture, entry, generation, writes, deploy["target"])
         except Contradiction:
             return Refusal.LOST
-        fresh = self.read()
-        if (any(fresh[key] != deploy[key] for key in ("plan", "key", "scope", "target", "previous", "recovery",
-                                                     "state", "attempts", "phase_inputs"))
-                or handover(seen) != (fresh["previous"], fresh["recovery"])
-                or not self.recorded_capture(entry, generation, seen)):
-            return Refusal.LOST
-        return seen, fresh
+
+    def journalled(self, seen, fresh, entry, generation):
+        """Whether the projected record seen is the done capture step's and gives fresh's previous and recovery."""
+        return handover(seen) == (fresh["previous"], fresh["recovery"]) and self.recorded_capture(entry, generation,
+                                                                                                  seen)
 
     def verified_capture(self, deploy, *, admit):
         """Under the caller's lease. Only new effects need live admission. A receipt needs its original proof."""
@@ -657,10 +669,12 @@ class Driver:
         if (pause is Pause.NONE or pause is Pause.PARTIAL or owned(pause) and pause.generation != generation
                 or capture is Absent.NONE):
             return Refusal.LOST
-        matched = self.matched(deploy, capture, entry, generation, writes)
-        if isinstance(matched, Refusal):
-            return matched
-        seen, fresh = matched
+        seen = self.point(deploy, capture, entry, generation, writes)
+        if isinstance(seen, Refusal):
+            return seen
+        fresh = self.read()
+        if not unchanged(fresh, deploy) or not self.journalled(seen, fresh, entry, generation):
+            return Refusal.LOST
         if not owned(pause):
             raise Unknown("pause-unknown")
         # A receipt survives plan withdrawal, never a change of installation origin.
@@ -677,22 +691,35 @@ class Driver:
         """verified_capture's proof for a deploy at recovering, under the caller's lease, after a restart included.
 
         It never observes the quiesce port and needs no live pause: the generation is the one the entry's done
-        quiesce step recorded, which the recovery point must also carry. The live recovery point must equal the
-        journal in full (matched); nothing compares it with what is installed now. No admission: a withdrawn or
-        superseded plan never stops a restore. The settings are read only when the write set includes the
-        deployment: unreadable, Unreadable (unknown); a deploymentRepositoryUrl that is no longer the deployment's
-        repository, Refusal.ORIGIN_CHANGED. A deployment capture without its recorded origin is Refusal.LOST."""
+        quiesce step recorded, which the recovery point must also carry. No admission: a withdrawn or superseded plan
+        never stops a restore. Its answers, for the future restore driver:
+        - Unknown, raised (the deploy stays where it is; read again and retry): the deploy given is not at
+          recovering ("restore-state"); a fresh read after the port answered differs from it, state included
+          ("record-changed"), which is checked before anything is judged lost; the capture port's answer is not a
+          Recovery or cannot be read; the settings cannot be read (Unreadable).
+        - Refusal.LOST (it may end recovery): with the record unchanged, the entry or frozen write set is missing or
+          malformed, the done quiesce step or the done capture step is missing or corrupt, a deployment capture
+          lacks its recorded origin, the point is missing, not verified or contradicts the entry (its own entry,
+          generation, write set or origin), or it is not the journal's in full (the capture step, previous and
+          recovery). Nothing compares it with what is installed now.
+        - Refusal.ORIGIN_CHANGED (the deploy stays at recovering): only when the write set includes the deployment,
+          the settings' deploymentRepositoryUrl is no longer the deployment's repository.
+        - Otherwise its Captured."""
+        if deploy["state"] != S.RECOVERING.value:
+            raise Unknown("restore-state")
         entry, writes = frozen(deploy["phase_inputs"])
-        if deploy["state"] != S.RECOVERING.value or entry is None or writes is None:
+        generation = self.generation(entry) if entry is not None else None
+        capture = (observe(self.ports.capture, entry) if writes is not None and generation is not None else None)
+        if not unchanged(self.read(), deploy):
+            raise Unknown("record-changed")  # Never a lost point: the record moved while the port answered.
+        if entry is None or writes is None or generation is None or not origin_recorded(deploy, writes):
             return Refusal.LOST
-        generation = self.generation(entry)
-        if generation is None or not origin_recorded(deploy, writes):
+        seen = self.point(deploy, capture, entry, generation, writes)
+        if isinstance(seen, Refusal):
+            return seen
+        if not self.journalled(seen, deploy, entry, generation):
             return Refusal.LOST
-        matched = self.matched(deploy, observe(self.ports.capture, entry), entry, generation, writes)
-        if isinstance(matched, Refusal):
-            return matched
-        seen, fresh = matched
-        if writes.deployment and not same_deployment(fresh["target"], self.settings()):
+        if writes.deployment and not same_deployment(deploy["target"], self.settings()):
             return Refusal.ORIGIN_CHANGED
         return captured(seen, entry, generation, writes)
 

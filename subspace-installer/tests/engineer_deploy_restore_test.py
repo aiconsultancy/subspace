@@ -48,7 +48,9 @@ class Unneeded:
         raise AssertionError("not needed")
 
 
-class Restore(DeployFixture):
+class RestoreFixture(DeployFixture):
+    """Helpers only: a deploy captured through the real path, moved to recovering, and changed by hand."""
+
     def captured(self, selects=True, **shape):
         """A deploy at applying whose recovery point the real capture path took, and the guard's handoff for it."""
         self.capture.shape = shape
@@ -80,6 +82,8 @@ class Restore(DeployFixture):
                             (json.dumps(value), deploy_id))
         self.db.commit()
 
+
+class Restore(RestoreFixture):
     def test_a_present_deployment_binds_its_captured_origin_and_commit_and_nothing_secret(self):
         deploy_id, handoff = self.recovering()
         intent = self.intent(deploy_id, handoff)
@@ -265,7 +269,7 @@ class Untouchable:
 ARTEFACTS = ("rs:artefact-0001", "rs:artefact-0002")
 
 
-class RecoveryCapture(Restore):
+class RecoveryCapture(RestoreFixture):
     """engineer_deploy_apply.recovery_handoff (executor.recovered_capture) for a deploy already at recovering."""
 
     def setUp(self):
@@ -288,6 +292,21 @@ class RecoveryCapture(Restore):
         self.assertEqual(self.snapshot(), before, "nothing written")
         self.assertEqual(self.quiet.calls, [], "the quiesce port is never asked")
         return result
+
+    def assertUnknown(self, call, reason, writes=()):
+        """call raises Unknown with that fixed reason code, gives no handoff and writes nothing of its own: the
+        journal afterwards is as before, or, with writes, as those statements (the test's own change) leave it."""
+        expected = self.snapshot()
+        if writes:
+            self.db.execute("SAVEPOINT expected")
+            for statement, parameters in writes:
+                self.db.execute(statement, parameters)
+            expected = self.snapshot()
+            self.db.execute("ROLLBACK TO expected")
+            self.db.execute("RELEASE expected")
+        with self.assertRaises(executor.Unknown) as raised:
+            call()
+        self.assertEqual((str(raised.exception), self.snapshot(), self.quiet.calls), (reason, expected, []))
 
     def test_after_a_restart_it_gives_the_handoff_captured_at_applying_and_restore_intent_accepts_it(self):
         for selects, shape in ((True, {}), (True, {"deployment": Prior.ABSENT, "origin": None}), (False, {})):
@@ -415,26 +434,50 @@ class RecoveryCapture(Restore):
                                   self.clock)
             self.assertNotIsInstance(driver.assess(self.get(deploy_id), started=False), apply.Handoff)
 
-    def test_a_record_that_changes_while_the_port_answers_is_refused(self):
-        for name, change in (("state", "UPDATE deploys SET state='failed', failure='apply' WHERE id=?"),
-                             ("attempts", "UPDATE deploys SET attempts=attempts+1 WHERE id=?"),
-                             ("recovery", "UPDATE deploys SET recovery=json_set(recovery, '$.dataPoint', "
-                                          "'dp-elsewhere-0001') WHERE id=?")):
+    def changing(self, deploy_id, change):
+        """The capture port's answer comes after change has moved the deploy record."""
+        real = self.capture.observe
+
+        def answering(entry):
+            self.db.execute(change, (deploy_id,))
+            self.db.commit()
+            return real(entry)
+        self.capture.observe = answering
+
+    CHANGES = (("state", "UPDATE deploys SET state='failed', failure='apply' WHERE id=?"),
+               ("attempts", "UPDATE deploys SET attempts=attempts+1 WHERE id=?"),
+               ("recovery", "UPDATE deploys SET recovery=json_set(recovery, '$.dataPoint', 'dp-elsewhere-0001') "
+                            "WHERE id=?"))
+
+    def test_a_record_that_changes_while_the_port_answers_is_unknown_never_lost(self):
+        for name, change in self.CHANGES:
+            for live in ("good", "mismatched", "missing"):
+                with self.subTest(change=name, live=live):
+                    self.setUp()
+                    deploy_id, _, entry = self.at_recovering()
+                    if live == "mismatched":
+                        self.capture.points[entry] = replace(self.capture.points[entry], handle="rp-elsewhere-0001")
+                    elif live == "missing":
+                        self.capture.points.pop(entry)
+                    deploy = self.get(deploy_id)
+                    self.changing(deploy_id, change)
+                    self.assertUnknown(lambda: apply.recovery_handoff(
+                        self.db, deploy, Ports(self.quiet, self.capture), config=self.config, clock=self.clock),
+                        "record-changed", writes=[(change, (deploy_id,))])
+
+    def test_at_applying_a_record_that_changes_while_the_port_answers_is_still_lost(self):
+        for name, change in self.CHANGES:
             with self.subTest(change=name):
                 self.setUp()
-                deploy_id, _, entry = self.at_recovering()
-                real = self.capture.observe
+                deploy_id, _ = self.captured(artefacts=ARTEFACTS)
+                deploy = self.get(deploy_id)
+                self.changing(deploy_id, change)
+                self.assertIs(executor.verified_capture(self.db, deploy, self.ports, admit=False, config=self.config,
+                                                        clock=self.clock), Refusal.LOST)
 
-                def answering(entry, deploy_id=deploy_id, change=change):
-                    self.db.execute(change, (deploy_id,))
-                    self.db.commit()
-                    return real(entry)
-                self.capture.observe = answering
-                self.assertIs(self.handoff(deploy_id), Refusal.LOST)
-
-    def test_every_other_state_is_refused_and_nothing_is_written(self):
+    def test_every_other_state_is_unknown_and_nothing_is_written(self):
         deploy_id, captured = self.captured(artefacts=ARTEFACTS)
-        self.assertIs(self.assertNothingWritten(lambda: self.handoff(deploy_id)), Refusal.LOST, "at applying")
+        self.assertUnknown(lambda: self.handoff(deploy_id), "restore-state")
         self.assertEqual(apply.captured_handoff(self.db, self.get(deploy_id), self.ports, config=self.config,
                                                 clock=self.clock), captured, "apply's own path is unchanged")
         deploys.transition(self.db, deploy_id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
@@ -445,9 +488,9 @@ class RecoveryCapture(Restore):
         for state in DeployState:
             if state is not S.RECOVERING:
                 with self.subTest(state=state.value):  # Synthetic: the same record at every other state.
-                    self.assertIs(self.assertNothingWritten(lambda: executor.recovered_capture(
+                    self.assertUnknown(lambda: executor.recovered_capture(
                         self.db, {**deploy, "state": state.value}, Ports(self.quiet, self.capture),
-                        config=self.config, clock=self.clock)), Refusal.LOST)
+                        config=self.config, clock=self.clock), "restore-state")
 
 
 if __name__ == "__main__":
