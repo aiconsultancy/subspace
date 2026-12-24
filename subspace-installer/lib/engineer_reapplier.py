@@ -213,19 +213,20 @@ class Lease:
     @contextmanager
     def pinned(self, acquisition):
         """A block that keeps acquisition's descriptors open until it ends: True only while that grant is current."""
-        pin = Pin(threading.get_ident())
-        with self._lifecycle:
-            pinned = self.current(acquisition)
-            if pinned:
-                self._pins.append(pin)
-        try:
+        pin, pinned = Pin(threading.get_ident()), False
+        try:  # From before the pin is added, so an asynchronous exception never leaves it behind.
+            with self._lifecycle:
+                pinned = self.current(acquisition)
+                if pinned:
+                    self._pins.append(pin)
             yield pinned
         finally:
             if pinned:
                 with self._lifecycle:
-                    self._pins.remove(pin)
-                    if self._exited and not self._pins:
-                        self._release()
+                    if pin in self._pins:  # Not yet added if interrupted between the two.
+                        self._pins.remove(pin)
+                        if self._exited and not self._pins:
+                            self._release()
 
     def admitted(self, acquisition):
         """The final admission of the calling thread's (innermost) pinned section: True only while the grant is
