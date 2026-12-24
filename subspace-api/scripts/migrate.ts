@@ -114,9 +114,9 @@ try {
       console.error(`PostgreSQL client session: ${JSON.stringify(client)}`);
   } else if (error instanceof MigrationLocksBusy) {
     if (error.holders === undefined)
-      console.error("Could not inspect current PostgreSQL relation locks.");
+      console.error("Could not inspect current PostgreSQL migration lock holders.");
     else if (!error.holders.length)
-      console.error("No possible relation-lock blockers remain visible.");
+      console.error("No possible migration lock blockers remain visible.");
     for (const holder of error.holders ?? [])
       console.error(`Possible migration lock blocker: ${JSON.stringify(holder)}`);
   }

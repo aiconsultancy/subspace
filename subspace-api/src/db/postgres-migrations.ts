@@ -21,6 +21,9 @@ export { migrationClientPredicate } from "./postgres-migration-activity";
 
 export const postgresMigrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url));
 export const DEFAULT_MIGRATION_LOCK_RETRY_SECONDS = 300;
+/** The text whose hashtext names the migration advisory lock, which the migrator takes and the diagnostic reports. */
+export const migrationAdvisoryKey = "subspace-api-migrations";
+const advisoryKey = sql`pg_catalog.hashtext(${migrationAdvisoryKey}::pg_catalog.text)::pg_catalog.int8`;
 type Db = (typeof Database)["Service"];
 
 function appliedNames(db: Db) {
@@ -95,7 +98,12 @@ type MigrationClient = {
 const activityIdentifiers = sql`a.pid, host(a.client_addr) AS client_addr,
   to_char(a.backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS backend_start`;
 
-/** After rollback, sample current candidates, not an exact historical wait graph. */
+/**
+ * After rollback, sample current candidates, not an exact historical wait graph: sessions holding a
+ * relation lock in the migration schemas, and the holder of the migration advisory lock. The
+ * single-bigint advisory lock is stored as objsubid 1, its key's high and low 32 bits as classid and
+ * objid; they are compared without multiplying, which would overflow bigint for a negative key.
+ */
 function sampleLockHolders(db: Db) {
   return db.transaction((tx) =>
     catalogActivity(tx, (schemas) =>
@@ -104,13 +112,19 @@ function sampleLockHolders(db: Db) {
         SELECT ${activityIdentifiers}
         FROM pg_catalog.pg_stat_activity a
         WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()
-          AND EXISTS (
+          AND (EXISTS (
             SELECT 1 FROM pg_catalog.pg_locks l
             JOIN pg_catalog.pg_class c ON c.oid = l.relation
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE l.pid = a.pid AND l.granted AND l.locktype = 'relation' AND l.database = a.datid
               AND n.nspname = ANY(${sql.param(schemas)}::name[]) AND c.relkind IN ('r', 'p', 'f', 'm')
-          )
+          ) OR EXISTS (
+            SELECT 1 FROM pg_catalog.pg_locks l
+            WHERE l.pid = a.pid AND l.granted AND l.locktype = 'advisory' AND l.database = a.datid
+              AND l.objsubid = 1
+              AND l.objid::pg_catalog.int8 = (${advisoryKey} & 4294967295)
+              AND l.classid::pg_catalog.int8 = ((${advisoryKey} >> 32) & 4294967295)
+          ))
         ORDER BY a.pid
       `,
         "objects",
@@ -213,7 +227,7 @@ export function migratePostgres(
           if (requireIdle) yield* requireIdleDatabase(tx);
           // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
           const [lock] = yield* tx.execute<{ acquired: boolean }>(
-            sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
+            sql`SELECT pg_catalog.pg_try_advisory_xact_lock(${advisoryKey}) AS acquired`,
             "objects",
           );
           if (!lock?.acquired) return "busy" as const;
