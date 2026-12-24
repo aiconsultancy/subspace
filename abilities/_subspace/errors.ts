@@ -20,3 +20,8 @@ export class SubspaceUnavailable extends Schema.TaggedError<SubspaceUnavailable>
   "SubspaceUnavailable",
   { reason: Schema.String },
 ) {}
+
+export class SubspaceAgentRequired extends Schema.TaggedError<SubspaceAgentRequired>()(
+  "SubspaceAgentRequired",
+  { reason: Schema.String },
+) {}

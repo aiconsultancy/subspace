@@ -29,7 +29,7 @@ export const ProposeSubspaceDecisionLive = ProposeSubspaceDecision.live(
       const body = {
         ...texts,
         projectId: yield* account.projectId(project),
-        decision: signed(me, decision, agent),
+        decision: yield* signed(me, decision, agent),
         status: "proposed",
         decidedOn: today,
         issueIds,

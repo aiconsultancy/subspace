@@ -3,7 +3,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Effect, Option, Redacted, Schema } from "effect";
-import { SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable } from "./errors.ts";
+import {
+  SubspaceAgentRequired,
+  SubspaceNotConnected,
+  SubspaceRefused,
+  SubspaceUnavailable,
+} from "./errors.ts";
 
 // The installed helper owns sign-in. A paired device needs a fresh token per request.
 // An argv path makes the helper run its own CLI when imported.
@@ -67,8 +72,16 @@ const Project = Schema.Struct({ id: Schema.String });
  * Say in a text who wrote it. Agents use the account of a person, and Subspace asks
  * them to always say so. An agent with an account of its own does not.
  */
-export const signed = ({ kind, displayName }: Me, text: string, agent = "Suco") =>
-  kind === "agent" ? text : `**On behalf of ${displayName} (${agent}):**\n\n${text}`;
+export const signed = ({ kind, displayName }: Me, text: string, agent?: string) => {
+  if (kind === "agent") return Effect.succeed(text);
+  if (!agent)
+    return Effect.fail(
+      SubspaceAgentRequired.make({
+        reason: "Supply your exact model and version in agent when writing for a person.",
+      }),
+    );
+  return Effect.succeed(`**On behalf of ${displayName} (${agent}):**\n\n${text}`);
+};
 
 const problem = Schema.Struct({ detail: Schema.String });
 type Query = Readonly<Record<string, string | boolean | readonly string[] | undefined>>;

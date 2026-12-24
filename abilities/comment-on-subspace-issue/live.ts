@@ -15,7 +15,7 @@ export const CommentOnSubspaceIssueLive = CommentOnSubspaceIssue.live(
       return yield* account.send(
         "POST",
         `/issues/${encodeURIComponent(issue)}/comments`,
-        { body: signed(yield* account.me, body, agent), needsAttention },
+        { body: yield* signed(yield* account.me, body, agent), needsAttention },
         Added,
       );
     }),

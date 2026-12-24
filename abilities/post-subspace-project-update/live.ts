@@ -14,7 +14,7 @@ export const PostSubspaceProjectUpdateLive = PostSubspaceProjectUpdate.live(
       const { update } = yield* account.send(
         "POST",
         `/projects/${encodeURIComponent(project)}/updates`,
-        { health, body: signed(yield* account.me, body, agent) },
+        { health, body: yield* signed(yield* account.me, body, agent) },
         Posted,
       );
       return update;

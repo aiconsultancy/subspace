@@ -1,8 +1,15 @@
 import { Schema } from "effect";
-import { SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable } from "./errors.ts";
+import {
+  SubspaceAgentRequired,
+  SubspaceNotConnected,
+  SubspaceRefused,
+  SubspaceUnavailable,
+} from "./errors.ts";
 
 /** What each request to Subspace can fail with. */
 export const SUBSPACE_ERRORS = [SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable];
+
+export const WRITE_ERRORS = [...SUBSPACE_ERRORS, SubspaceAgentRequired];
 
 /** What an ability needs to use Subspace. */
 export const SUBSPACE_SECRETS = {

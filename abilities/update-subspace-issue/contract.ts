@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
-  SUBSPACE_ERRORS,
+  WRITE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceAgent,
   SubspaceIssue,
@@ -41,6 +41,6 @@ export class UpdateSubspaceIssue extends Ability("update-subspace-issue", {
     agent: Schema.optionalKey(SubspaceAgent),
   },
   output: SubspaceIssue.fields,
-  errors: [...SUBSPACE_ERRORS, SubspaceStateNotFound, SubspaceUserNotFound],
+  errors: [...WRITE_ERRORS, SubspaceStateNotFound, SubspaceUserNotFound],
   secrets: SUBSPACE_SECRETS,
 }) {}
