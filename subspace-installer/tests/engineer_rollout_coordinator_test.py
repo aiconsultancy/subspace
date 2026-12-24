@@ -818,6 +818,122 @@ class LeaseTest(Rollout):
         self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [1, 1, 1])
 
 
+class CompatRequestTest(Rollout):
+    """compat_check counts a check only when A made it after this fleet first saw the step, by A's check run
+    numbers; in every state anything else is dropped, unpublished, and asked again."""
+
+    def member(self, check_delay=0):
+        b = self.fleets(check_delay=check_delay)["fleet-b"]
+        return b
+
+    def old_check(self, b):
+        """A check A has pending since before the step was seen, which its next check_now joins: its run."""
+        old, _ = b.deploy.check_now(b.db)
+        real, joined = b.deploy.check_now, []
+
+        def check_now(db):
+            if not joined:
+                joined.append(old)
+                b.deploy.calls.append(("check-now", False))
+                return old, f"result-{old}"
+            return real(db)
+
+        b.deploy.check_now = check_now
+        return old
+
+    def step(self, b, document, previous, tick=1):
+        status = b.rollouts.compat_check(document, TargetState.PENDING.value, previous)
+        self.time += tick
+        return {"fleet": "fleet-b", "rollout": document["key"], **status}
+
+    def asks(self, b):
+        return b.deploy.calls.count(("check-now", False))
+
+    def compat(self, key="k"):
+        return {"state": S.COMPAT.value, "key": key, "sharedAt": self.time - 5}
+
+    def deferred(self, key="k"):
+        return {**self.compat(key), "state": S.DEFERRED.value, "deferredFrom": S.COMPAT.value}
+
+    def test_a_status_from_before_the_upgrade_is_dropped_and_a_new_check_asked_for(self):
+        for start in ("compat", "deferred"):
+            for cached in (False, True):
+                with self.subTest(start=start, cached=cached):
+                    self.setUp()
+                    b = self.member()
+                    old, _ = b.deploy.check_now(b.db)
+                    previous = {"fleet": "fleet-b", "rollout": "k", "checkRun": old,
+                                "checkNow": {"at": self.time, "healthy": True} if cached else None}
+                    if start == "deferred":
+                        previous = self.step(b, self.deferred(), previous)
+                        self.assertEqual((previous["checkRun"], previous["checkNow"]), (None, None))
+                    status = self.step(b, self.compat(), previous)
+                    self.assertNotEqual(status["checkRun"], old)
+                    self.assertTrue(status["checkNow"]["healthy"], "a new check, which counts")
+                    self.assertEqual(self.asks(b), 2)
+
+    def test_the_seen_row_never_moves_with_the_clock_and_is_replaced_for_another_rollout(self):
+        b = self.member()
+        previous = self.step(b, self.compat(), {})
+        first = b.store.journal.status(f"rollout {SCOPE} compat seen")
+        for tick in (-1000, 500, -50, 2000, 1):
+            previous = self.step(b, self.compat(), previous, tick=tick)
+            self.assertEqual(b.store.journal.status(f"rollout {SCOPE} compat seen"), first)
+        b.deploy.check_now(b.db)
+        self.step(b, self.compat("other"), {})
+        second = b.store.journal.status(f"rollout {SCOPE} compat seen")
+        self.assertEqual(second["rollout"], "other")
+        self.assertGreater(second["run"], first["run"])
+
+    def test_a_valid_check_survives_a_deferral_a_restart_and_the_resume_without_a_second_one(self):
+        for pending in (True, False):
+            with self.subTest(pending=pending):
+                self.setUp()
+                b = self.member(check_delay=4 if pending else 0)
+                previous = self.step(b, self.compat(), {})
+                run = previous["checkRun"]
+                self.assertIsNotNone(run)
+                previous = self.step(b, self.deferred(), previous)
+                self.assertEqual(previous["checkRun"], run)
+                b.rollouts = Rollouts(b.db, b.rollouts.settings, b.deploy, self.exchange, self.pins, self.clock)
+                for _ in range(5):
+                    previous = self.step(b, self.compat(), previous)
+                self.assertEqual((previous["checkRun"], previous["checkNow"]["healthy"]), (run, True))
+                self.assertEqual(self.asks(b), 1)
+
+    def test_in_the_second_the_step_was_seen_an_old_check_never_counts_and_a_new_one_does(self):
+        b = self.member()
+        old = self.old_check(b)
+        previous = self.step(b, self.compat(), {}, tick=0)  # seen, and A joins the old check: not kept
+        self.assertEqual((previous["checkRun"], previous["checkNow"]), (None, None))
+        status = self.step(b, self.compat(), previous, tick=0)  # the same second
+        self.assertNotEqual(status["checkRun"], old)
+        self.assertTrue(status["checkNow"]["healthy"])
+
+    def test_a_check_run_a_has_no_record_of_is_dropped_and_asked_again(self):
+        b = self.member()
+        self.step(b, self.compat(), {})
+        status = self.step(b, self.compat(), {"fleet": "fleet-b", "rollout": "k", "checkRun": 999, "checkNow": None})
+        self.assertNotEqual(status["checkRun"], 999)
+        self.assertTrue(status["checkNow"]["healthy"])
+
+    def test_a_retry_after_a_halt_in_the_step_discards_a_joined_older_check(self):
+        b = self.member()
+        b.deploy.compatible = False
+        old, _ = b.deploy.check_now(b.db)  # pending since before the step
+        failed = self.step(b, self.compat(), {})
+        self.assertIs(failed["checkNow"]["healthy"], False)
+        b.deploy.compatible = True
+        self.time += STALE + 1
+        halted = {**self.compat(), "state": S.HALTED.value, "haltedIn": S.COMPAT.value}
+        real = b.deploy.check_now
+        b.deploy.check_now = lambda db: (b.deploy.check_now.__setattr__("joined", True) or (old, f"result-{old}")) \
+            if not getattr(b.deploy.check_now, "joined", False) else real(db)
+        retried = self.step(b, halted, failed)  # the failed result expired; A joins the old pending check
+        self.assertEqual((retried["checkRun"], retried["checkNow"]), (None, None))
+        self.assertTrue(self.step(b, halted, retried)["checkNow"]["healthy"])
+
+
 SECRET = "fixture refusal at https://deploy.example.com/secret token-0123"
 
 

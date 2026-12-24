@@ -144,6 +144,10 @@ class FakeDeploy:
                                         "verification": {"checks": []}}
         return number, f"result-{number}"
 
+    def last_check(self, db):
+        """The highest check run admitted so far, or 0: a later check gets a higher one, as A's does."""
+        return max((row["id"] for row in self.rows.values() if row["kind"] == "check"), default=0)
+
     def hold(self, db, key=None, until=None, reason=""):
         self.held[key] = (until, reason)
 

@@ -275,11 +275,11 @@ def by_run(db, run_id):
 
 class DeployRecord:
     def __init__(self, config, *, check_now=None, check_result=by_run, snapshot=None, clock=time.time,
-                 proof_max_age=15 * 60):
+                 proof_max_age=15 * 60, last_check=None):
         self.config, self.clock = config, clock
         self._check_now = check_now or (lambda db: status.check_now(db, clock=clock))
         self._snapshot = snapshot or (lambda db: status.snapshot(db, config, clock=clock))
-        self._check_result = check_result
+        self._check_result, self._last_check = check_result, last_check
         try:
             fleet = engineer_deploys.settings(config)[0]
         except engineer_deploys.DeployRefused:
@@ -338,6 +338,19 @@ class DeployRecord:
 
     def check_now(self, db):
         return self._check_now(db)
+
+    def last_check(self, db):
+        """The highest check run A has recorded, or 0 with no check or no check table yet. A never deletes a check
+        and gives each new one a higher run, so a check made later has a higher run."""
+        if self._last_check is not None:
+            return self._last_check(db)
+        try:
+            row = db.execute("SELECT max(run) FROM main.deploy_checks").fetchone()
+        except sqlite3.OperationalError as error:
+            if str(error).startswith("no such table"):
+                return 0
+            raise
+        return row[0] or 0
 
     def snapshot(self, db):
         return self._snapshot(db)

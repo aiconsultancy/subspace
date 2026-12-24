@@ -59,7 +59,7 @@ class RealFleet:
                        "shared": {item["component"]: item["host"] for item in shared
                                                  if item["kind"] == "vm"}}
         self.record = DeployRecord(self.config, check_now=self.check_now, check_result=self.check_result,
-                                   snapshot=self.snapshot, clock=case.clock)
+                                   snapshot=self.snapshot, clock=case.clock, last_check=lambda db: len(self.checks))
         settings = Settings(name, SCOPE, waves, shared, "fleet-a", standby, "#fixture-engineer", 600, 300)
         self.rollouts = Rollouts(self.db, settings, self.record, case.exchange, case.pins, case.clock)
         self.store = self.rollouts.store
@@ -1084,6 +1084,127 @@ class RefusalTest(Harness):
                 self.assertIn("rolling halted on fleet-b", a.steps())
                 self.assertEqual(self.waiting_steps(a), [])
                 self.assertEqual([row[3] for row in self.all_rows("fleet-b")], ["failed"], "no other deploy")
+
+
+class CompatRequestTest(Harness):
+    """The compatibility step counts only a check A made after this fleet first saw the step, proved by A's check
+    run numbers, not a clock: A joins a pending check, whose inputs it collects after that check's own request. On
+    A's real check record."""
+
+    def real_checks(self, fleet, behind=0):
+        """fleet's port with A's real check_now, check reader and last_check, its own clock behind by behind."""
+        clock = lambda: self.time - behind  # noqa: E731
+        fleet.record = DeployRecord(fleet.config, snapshot=fleet.snapshot, clock=clock)
+        fleet.rollouts = Rollouts(fleet.db, fleet.rollouts.settings, fleet.record, self.exchange, self.pins, clock)
+        fleet.store = fleet.rollouts.store
+
+    def settle(self, fleet, healthy):
+        """A settles every pending check now, its revisions what fleet runs."""
+        verification = {"at": self.time, "healthy": healthy, "revisions": dict(fleet.running), "checks": []}
+        fleet.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE verification IS NULL",
+                         (self.time, json.dumps(verification)))
+        fleet.db.commit()
+
+    def checks(self, fleet):
+        return fleet.db.execute("SELECT count(*) FROM deploy_checks").fetchone()[0]
+
+    def to_compat_with_an_old_check(self, behind=0):
+        """A rollout in compatibility on fleet-b, with a check A had pending since before the shared deploy."""
+        fleet = self.fleets()
+        b = fleet["fleet-b"]
+        self.real_checks(b, behind)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        status.check_now(b.db, clock=self.clock)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        self.seen_at = self.time
+        self.round()  # the step is seen; A joins the old check, which is not kept
+        self.assertEqual(self.checks(b), 1, "joined")
+        return b
+
+    def held_in_compat(self, rounds=3):
+        for _ in range(rounds):
+            self.round()
+            self.assertIsNone(self.exchange.read_status("fleet-b").document.get("checkNow"), "never published")
+            self.assertEqual(self.state(), S.COMPAT.value, "it neither passes nor halts the step")
+
+    def test_a_joined_check_from_before_the_shared_deploy_never_counts_and_the_next_one_does(self):
+        for old in (True, False):  # the old check settles healthy, or failed
+            with self.subTest(old_healthy=old):
+                self.setUp()
+                b = self.to_compat_with_an_old_check()
+                self.time += 5
+                self.settle(b, old)
+                self.held_in_compat()
+                self.assertEqual(self.checks(b), 2, "one new check is requested")
+                self.settle(b, True)
+                self.run_until(lambda: self.state() == S.ROLLING.value)
+                self.assertEqual(self.checks(b), 2, "no loop")
+
+    def test_an_old_check_that_ends_while_deferred_never_counts_after_the_resume(self):
+        for old in (True, False):
+            with self.subTest(old_healthy=old):
+                self.setUp()
+                b = self.to_compat_with_an_old_check()
+                self.exchange.set_controls(SCOPE, {"defer": True})
+                self.run_until(lambda: self.state() == S.DEFERRED.value)
+                self.time += 5
+                self.settle(b, old)  # it ends while deferred, after the shared deploy
+                self.assertGreater(self.time, self.document()["sharedAt"])
+                for _ in range(3):
+                    self.round()
+                    self.assertIsNone(self.exchange.read_status("fleet-b").document.get("checkNow"))
+                self.exchange.set_controls(SCOPE, {"defer": False})
+                self.run_until(lambda: self.state() == S.COMPAT.value)
+                self.held_in_compat()
+                self.assertEqual(self.checks(b), 2, "one new check, which alone decides")
+                self.settle(b, True)
+                self.run_until(lambda: self.state() == S.ROLLING.value)
+                self.assertEqual(self.checks(b), 2)
+
+    def test_a_clock_set_back_after_the_step_was_seen_never_lets_an_old_check_count(self):
+        # Sol's case: the step is seen, the fleet's clock is then set back past that moment, and the old joined check
+        # ends after the shared deploy. Run numbers, not the clock, decide.
+        b = self.to_compat_with_an_old_check()
+        shared_at, seen_at = self.document()["sharedAt"], self.seen_at
+        self.time += 1
+        behind = self.time - (shared_at + seen_at + 1) // 2  # reset to between the shared deploy and the step
+        self.real_checks(b, behind=behind)
+        self.assertTrue(shared_at < self.time - behind < seen_at, (shared_at, self.time - behind, seen_at))
+        self.settle(b, True)
+        self.held_in_compat(rounds=1)
+        self.assertEqual(self.checks(b), 2)
+        requested = b.db.execute("SELECT requested FROM deploy_checks ORDER BY id DESC").fetchone()[0]
+        self.assertLess(requested, seen_at, "the new check is requested with the clock still behind")
+        self.settle(b, True)
+        self.run_until(lambda: self.state() == S.ROLLING.value)  # and it counts
+
+    def test_the_ordinary_step_makes_exactly_one_check(self):
+        fleet = self.fleets()
+        b = fleet["fleet-b"]
+        self.real_checks(b)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        self.run_until(lambda: self.checks(b))
+        self.settle(b, True)
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        self.assertEqual(self.checks(b), 1)
+
+    def test_last_check_is_the_highest_check_run_or_zero(self):
+        record = DeployRecord({"fleet": "fleet-a"}, clock=self.clock)
+        empty = sqlite3.connect(":memory:")
+        self.addCleanup(empty.close)
+        self.assertEqual(record.last_check(empty), 0, "no table yet")
+        a = self.fleets()["fleet-a"]
+        self.assertEqual(record.last_check(a.db), 0, "no check")
+        first, _ = status.check_now(a.db, clock=self.clock)
+        self.assertEqual(record.last_check(a.db), first, "a pending check")
+        self.settle(a, True)
+        self.time += 1
+        second, _ = status.check_now(a.db, clock=self.clock)
+        self.assertGreater(second, first)
+        self.assertEqual(record.last_check(a.db), second, "after an ended one")
 
 
 class AdmissionTest(Harness):

@@ -104,6 +104,7 @@ class DeployPort(Protocol):
     def receipt_identity(self, db, key): ...  # who the deploy for key is, never its health: for drift detection
     def proof_request(self, db, key, consumer, attempt): ...  # a held proof's request time, local only
     def check_now(self, db): ...  # (run id, result id): admitted; the run's verification is the result
+    def last_check(self, db): ...  # the highest check run A has recorded, or 0: a later check has a higher one
     def snapshot(self, db): ...
 
 
@@ -473,6 +474,10 @@ class Rollouts:
         rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
         if rollout.state in FINAL or not self.refusals(rollout):
             self.keep_refusals(rollout, {})  # a finished or replaced rollout's refusals are no longer current
+        seen = self.store.journal.status(self.compat_seen_key())
+        if seen is not None and (rollout.state in FINAL or not isinstance(seen, dict)
+                                 or seen.get("rollout") != rollout.key):
+            self.store.journal.set_status(self.compat_seen_key(), None)
         # A legacy local completion cannot vouch for a still-active shared rollout.
         if rollout.state is RolloutState.DONE and document["state"] != RolloutState.DONE.value:
             return {}
@@ -567,24 +572,64 @@ class Rollouts:
         stream A for one check (after the shared components were confirmed, so its result is too), keeps the check
         run's id, and publishes the run's verification once the run has ended, its revisions limited to the given
         fleet-local component names: its own evidence, never a shared component's owner revision. Retry a failed
-        check after the freshness interval while halted."""
+        check after the freshness interval while halted.
+
+        A may join a check already pending, whose inputs it collected after that check's own request, so a check
+        counts only when A made it after this fleet first saw the step: when its run is above the newest check run
+        A had then (compat_seen), whatever the clocks say. In every state, deferred too, a kept checkRun or checkNow
+        counts only for such a run that A still records; anything else, or with no such record of the step, is
+        dropped, unpublished, and asked again when the step allows it."""
         same = previous.get("fleet") == self.settings.fleet and previous.get("rollout") == document["key"]
         run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
         if check is not None and not isinstance(check, dict):
             run_id, check = None, None
         checking = document["state"] == RolloutState.COMPAT.value
         halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
+        seen = self.compat_seen(document, note=checking or halted)
+        if run_id is not None and not (self.after_seen(run_id, seen) and self.deploy.get(self.db, id=run_id)):
+            run_id, check = None, None
         if (checking or halted) and check and not self.recent(check.get("at")):
             run_id, check = None, None
         if run_id is None and (checking or halted) and own != TargetState.HEALTHY.value and not self.deferred() and \
                 self.now() > (document["sharedAt"] or 0):
             run_id, _ = self.deploy.check_now(self.db)
+            if not self.after_seen(run_id, seen):
+                return {"checkRun": None, "checkNow": None}  # A joined an older pending check: asked again later
         run = self.deploy.get(self.db, id=run_id) if run_id is not None and check is None else None
         if isinstance(run, dict) and run.get("state") in ENDING:
             check = run.get("verification")
             if run["state"] != "done" or not checked_since(check, document["sharedAt"]):
                 check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check if names is None else relayed(check, names)}
+
+    @staticmethod
+    def after_seen(run_id, seen):
+        """Whether check run run_id was made after the step was first seen, at A's newest check run seen."""
+        return type(run_id) is int and type(seen) is int and run_id > seen
+
+    def compat_seen_key(self):
+        """This scope's one local row of A's newest check run when the fleet first saw a compatibility step."""
+        return f"rollout {self.settings.scope} compat seen"
+
+    def compat_seen(self, document, note=True):
+        """A's newest check run when this fleet first saw document's compatibility step, or None. With note, noted
+        once per rollout key under the writer lock, so that no check request can slip between the read and the
+        write; a valid row for the same rollout is never rewritten, and a malformed one is noted again now, which
+        can only be stricter."""
+        def kept():
+            row = self.store.journal.status(self.compat_seen_key())
+            valid = (isinstance(row, dict) and row.get("rollout") == document["key"] and type(row.get("run")) is int
+                     and row["run"] >= 0)
+            return row["run"] if valid else None
+
+        if kept() is not None or not note:
+            return kept()
+        with self.store.write():
+            if kept() is not None:
+                return kept()
+            run = self.deploy.last_check(self.db)
+            self.store.journal.put_status(self.compat_seen_key(), {"rollout": document["key"], "run": run})
+        return run
 
     def refusals(self, rollout=None):
         """{target: {code, since, detail}} of rollout's refused submits, from this scope's one local row; with no
