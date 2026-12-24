@@ -345,7 +345,9 @@ class IntegrationWorker:
             result = unit_result(attempt.unit, self.run, self.sleep,
                                  timeout=0 if launched is Launch.UNCONFIRMED else self.wait_seconds())
         except UnitWaitTimeout:
-            return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
+            if launched is Launch.RECOVERED and not self.started(attempt):
+                return None  # Never known to start, or started before a reboot: requeue, uncharged.
+            return IntegrationResult.STOPPED  # A timeout costs one attempt, recovered or not.
         except OSError:
             if launched is Launch.UNCONFIRMED:
                 # With no usable result after a client timeout, journal STOPPED and cancel any queued start.
