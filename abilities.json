@@ -7,6 +7,12 @@
       "secrets": []
     },
     {
+      "name": "collect-delivery-evidence",
+      "description": "Prepare fixture-only capture instructions, preview a GitHub PR's pinned cards or checks, then update one Subspace evidence entry. Only publish after explicit approval of the preview and visual inspection of all fixture cards. Use the installed Subspace evidence helper's account.",
+      "effect": "writes",
+      "secrets": []
+    },
+    {
       "name": "comment-on-subspace-issue",
       "description": "Add a comment to an issue of Subspace, such as NAV-12. Use it for a question, a problem that stops the work, or a finished result, and not to say that you started or that nothing changed. `body` is Markdown. Set `needsAttention` if a person must act. `agent` is your exact model and version. After `SubspaceUnavailable` the comment can exist, so look with `read-subspace-issue` before you try again.",
       "effect": "writes",

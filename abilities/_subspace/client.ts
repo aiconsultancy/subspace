@@ -59,7 +59,7 @@ const local = Effect.tryPromise({
   ),
 );
 
-const Me = Schema.Struct({
+export const Me = Schema.Struct({
   userId: Schema.String,
   kind: Schema.Literals(["human", "agent"]),
   displayName: Schema.String,
