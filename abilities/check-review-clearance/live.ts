@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
+import { githubRead } from "../_subspace/github.ts";
 import { createHash } from "node:crypto";
-import { promisify } from "node:util";
-import { Effect, Schema, Option } from "effect";
+
+import { Effect, Schema } from "effect";
 import { coverage, requirements, Sha } from "./review.ts";
 import { CheckReviewClearance } from "./contract.ts";
 
-const run = promisify(execFile);
 const Pull = Schema.Struct({
   state: Schema.Literal("open"),
   head: Schema.Struct({ sha: Sha }),
@@ -32,26 +31,7 @@ export const CheckReviewClearanceLive = CheckReviewClearance.live(
         reviews: [],
       });
       return Effect.promise(async (signal) => {
-        const get = async <A, I>(path: string, schema: Schema.Codec<A, I>) => {
-          const response = await run(
-            "gh",
-            [
-              "api",
-              "--hostname",
-              "github.com",
-              "--method",
-              "GET",
-              "repos/" + repository + "/" + path,
-            ],
-            { signal, timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
-          ).catch(() => null);
-          return (
-            response &&
-            Schema.decodeUnknownOption(Schema.fromJsonString(schema))(response.stdout).pipe(
-              Option.getOrNull,
-            )
-          );
-        };
+        const { get } = githubRead(repository, signal);
         const snapshot = async () => {
           const pr = await get("pulls/" + pullRequest, Pull);
           if (!pr) return null;

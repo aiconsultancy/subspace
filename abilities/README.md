@@ -1,19 +1,20 @@
 # Use Subspace with Suco
 
-The optional collection exposes eight reads and seven writes. Tracker abilities use
-the Subspace API directly. Review clearance uses the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
+The optional collection exposes nine reads and seven writes. Tracker abilities use
+the Subspace API directly. Review clearance and delivery readiness use the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
 cards, evidence and IRC.
 
-| Ability                   | Result                                                |
-| ------------------------- | ----------------------------------------------------- |
-| `check-review-clearance`  | Independent review coverage for an open GitHub PR     |
-| `prepare-fleet-briefing`  | Fleet work, blockers, decisions and recent deliveries |
-| `prepare-issue-work`      | Issue briefing, dependencies, decisions and rules     |
-| `find-subspace-projects`  | Projects, status and latest health                    |
-| `find-subspace-issues`    | Issues filtered by project, text, tracker or assignee |
-| `read-subspace-issue`     | Issue details, children and a page of comments        |
-| `find-subspace-decisions` | Decisions filtered by project, issue, text or status  |
-| `read-subspace-decision`  | Context, alternatives, choices and any answer         |
+| Ability                    | Result                                                  |
+| -------------------------- | ------------------------------------------------------- |
+| `check-delivery-readiness` | PR checks, review coverage, evidence and issue blockers |
+| `check-review-clearance`   | Independent review coverage for an open GitHub PR       |
+| `prepare-fleet-briefing`   | Fleet work, blockers, decisions and recent deliveries   |
+| `prepare-issue-work`       | Issue briefing, dependencies, decisions and rules       |
+| `find-subspace-projects`   | Projects, status and latest health                      |
+| `find-subspace-issues`     | Issues filtered by project, text, tracker or assignee   |
+| `read-subspace-issue`      | Issue details, children and a page of comments          |
+| `find-subspace-decisions`  | Decisions filtered by project, issue, text or status    |
+| `read-subspace-decision`   | Context, alternatives, choices and any answer           |
 
 | Write                          | Result                                          |
 | ------------------------------ | ----------------------------------------------- |
@@ -145,6 +146,34 @@ on a replaced receipt only after verifying the
 replacement and any resolutions. Set `complete` to true only after checking
 the entire review history. A `covered` result concerns review evidence alone.
 The ability never approves, merges, posts comments or checks CI.
+
+## Check delivery readiness
+
+Start with the canonical issue key and the same `review` input used above.
+
+```sh
+suco run aiconsultancy/check-delivery-readiness --input '{"issue":"NAV-12","review":{"repository":"example/navigation","pullRequest":42,"requirePair":true}}'
+```
+
+The first run lists blockers. Supply verified receipts and `complete` inside
+`review`. At the top level, set `localChecksPassedAt` to the full head SHA
+only after all applicable local checks pass. Use `maintainerReadAt` for the
+head with a recorded maintainer read when instructions or automation change.
+Both values are caller attestations. Check for custom task runners and other
+project rules yourself. List any extra required GitHub check run names in
+`requiredChecks`.
+
+The read checks the open PR, actual target ref, mergeability, Subspace
+presubmit checks and commit statuses. It checks dependencies, to-dos, human
+approval and general review requirements against the PR URL and revision.
+One entry must record the head and a non-empty checks note. Rendered fixture
+cards must match the pinned files and evidence hashes. Assess the note and
+any need for visual evidence yourself.
+
+Missing data, an incomplete page (up to 100 files, runs, statuses or evidence
+entries per list), or a moving PR blocks readiness. Inspect `blockers` and
+`review.reviews` and repeat after any change. This GET-only snapshot never
+runs checks, records reviews, publishes evidence, closes issues or merges.
 
 ## Collect delivery evidence
 

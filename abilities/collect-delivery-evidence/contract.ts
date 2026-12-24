@@ -7,10 +7,11 @@ import {
   SubspaceText,
 } from "../_subspace/schemas.ts";
 
+import { IssueKey, Card } from "../_subspace/github.ts";
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const client = Schema.Literals(["web", "desktop", "ios"]);
 const delivery = {
-  issue: Schema.String.check(Schema.isPattern(/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/u)),
+  issue: IssueKey,
   pullRequest: Schema.String.check(
     Schema.isPattern(
       /^https:\/\/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\/pull\/[1-9][0-9]*$/u,
@@ -20,13 +21,7 @@ const delivery = {
   title: Schema.NonEmptyString,
   checks: SubspaceText.check(Schema.isMaxLength(10000)),
   agent: SubspaceAgent,
-  cards: Schema.Array(
-    Schema.String.check(
-      Schema.isPattern(
-        /^docs\/changes\/[a-zA-Z0-9_-]+\/evidence\/[a-zA-Z0-9_.-]+\.(?:png|jpe?g|gif|webp)$/iu,
-      ),
-    ),
-  ).check(Schema.isMaxLength(12)),
+  cards: Schema.Array(Card).check(Schema.isMaxLength(12)),
 };
 export const Preview = Schema.Struct({
   issue: Schema.String,
