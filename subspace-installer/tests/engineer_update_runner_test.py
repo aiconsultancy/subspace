@@ -564,6 +564,19 @@ def validate(config, *args, **kwargs):
                 self.production().pair({**selected, "upgrade": upgrade})
                 self.assertEqual(seen.pop(), expected)
 
+    def test_a_pair_check_that_could_not_launch_keeps_its_clients_message_in_the_step_result(self):
+        # SUB-179 to-do 122: the pair's summary kept only name, status, exit code and reason.
+        launch_failed = Outcome("launchFailed", None, 0, client="sudo: unable to resolve host guest")
+        self.pair = lambda sources, inputs, scratch, **kwargs: [CheckReceipt.of("installer-plan", Outcome("exited", 0, 0)),
+                                                                CheckReceipt.of("installer:shellcheck", launch_failed)]
+        repo = self.fixture.subspace_oss.as_uri()
+        selected = {"components": {"subspace": {"repository": repo, "commit": self.fixture.base},
+                                   "stargate": {"repository": self.fixture.stargate_oss.as_uri(),
+                                                "commit": self.fixture.st1, "release": "v0.1.0"}}}
+        passed, failed = self.production().pair(selected).result["receipts"]
+        self.assertNotIn("client", passed)
+        self.assertEqual((failed["status"], failed["client"]), ("launchFailed", "sudo: unable to resolve host guest"))
+
     def test_production_uses_one_path_for_each_publication_step(self):
         production = self.production()
         self.assertEqual(production.steps().integrate, production.integrate)

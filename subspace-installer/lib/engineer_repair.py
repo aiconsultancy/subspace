@@ -250,6 +250,13 @@ def apply_patch(tree, patch):
                        check=True, timeout=GIT_TIMEOUT)
 
 
+def failure_diagnostics(failures):
+    """The repair prompt's lines for failed checks: each one's name and output tail only, never other receipt fields
+    such as the launcher client's own diagnostics, which can name the host."""
+    return tuple(f"{failure.get('name')}: {str(failure.get('tail') or '')[-MAX_TAIL:]}"
+                 if isinstance(failure, dict) else str(failure) for failure in failures)
+
+
 class DeploymentRepair:
     """DeployRepoStep.repair for one plan: the failed head's checks, repaired once per head by the same runner; a
     restart that repairs that head again reuses the sealed patch instead of asking the model twice."""
@@ -272,8 +279,7 @@ class DeploymentRepair:
             return None
         if self.repair.too_late(self.plan, self.step(prepared), "check", 1):
             raise RepairDeferred(TOO_LATE)  # Before the change stages anything, so the step refunds its round.
-        diagnostics = tuple(f"{failure.get('name')}: {str(failure.get('tail') or '')[-MAX_TAIL:]}"
-                            if isinstance(failure, dict) else str(failure) for failure in failures)
+        diagnostics = failure_diagnostics(failures)
 
         def change(tree):
             with tempfile.TemporaryDirectory(dir=self.repair.area, prefix="deployment-repair-") as scratch:

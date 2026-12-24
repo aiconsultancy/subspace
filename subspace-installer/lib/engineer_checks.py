@@ -158,11 +158,12 @@ class CheckReceipt:
     sha256: str | None = None
     reason: str | None = None
     unit_result: str | None = None  # the unit's own Result (engineer_systemd.Outcome.result): the verdict's evidence
+    client: str | None = None  # for launchFailed: what sudo or systemd-run said (Outcome.client); local records only
 
     @classmethod
     def of(cls, name: str, outcome: Outcome, *, tail: str | None = None, sha256: str | None = None) -> "CheckReceipt":
         return cls(name, outcome.status, outcome.exit_code, outcome.duration, tail=tail, sha256=sha256,
-                   unit_result=outcome.result)
+                   unit_result=outcome.result, client=outcome.client)
 
     @classmethod
     def not_run(cls, name: str, reason: str) -> "CheckReceipt":
@@ -170,7 +171,8 @@ class CheckReceipt:
 
     def wire(self) -> dict:
         detail = {key: value for key, value in (("tail", self.tail), ("sha256", self.sha256), ("reason", self.reason),
-                                                ("unitResult", self.unit_result)) if value is not None}
+                                                ("unitResult", self.unit_result), ("client", self.client))
+                  if value is not None}
         return {"name": self.name, "outcome": self.outcome, "exitCode": self.exit_code,
                 "durationSeconds": round(self.duration, 3), **detail}
 
