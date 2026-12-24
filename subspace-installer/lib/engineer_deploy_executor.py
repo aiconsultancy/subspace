@@ -6,7 +6,7 @@ journal another way.
     advance(db, deploy_id, ports, *, config, clock) -> Outcome
     revalidate(db, deploy_id, ports, *, config, clock) -> bool   the boolean pre-effect check
     verified_capture(db, deploy, ports, *, admit, config, clock) -> Captured | Refusal   the guard's live proof
-    recovered_capture(db, deploy, ports, *, config, clock) -> Captured | Refusal   the same proof at recovering
+    recovered_capture(db, deploy, ports, *, clock) -> Captured | Refusal   the same proof at recovering
     write_set(deploy, config, target_digest) -> WriteSet | None   the admission rules without the plan row (pure)
 
 Admission. A deploy starts only from a plan that is still ready with the same selection, a target that the planner's
@@ -26,8 +26,10 @@ The ports are the injected local effects (Ports), each keyed by the quiesce entr
   interruption nor a reboot; the driver refuses one an earlier entry of the deploy recorded.
 - capture.apply(entry, generation, write_set) takes a recovery point only while that exact generation still holds the
   pause, checked atomically with taking it; capture.observe(entry) gives that Recovery, Absent.NONE, or anything else
-  for unknown. A Recovery attests the exact write set it covers (its footprint, settings included) and the
-  generation, carries recovery-store IDs (never paths or locators) for its handle, artefacts and data point, the
+  for unknown. Its two negative answers are confirmations: Absent.NONE that the store has confirmed it holds no point
+  for that entry, and a Recovery with verified False that it has confirmed the point is damaged. Anything the port
+  cannot confirm now is unknown: it raises, or gives an answer that is not a Recovery. A Recovery attests the exact
+  write set it covers (its footprint, settings included) and the generation, carries recovery-store IDs (never paths or locators) for its handle, artefacts and data point, the
   previous revision of each written component (and of the deployment repository when written) as a commit or
   Prior.ABSENT (confirmed not installed; unknown is no proof), the deployment's remote (origin) when the checkout
   existed, and the configuration digest. revisions, deployment and origin are what the point stored when it was
@@ -121,12 +123,9 @@ class Absent(Enum):
 class Refusal(Enum):
     # Never a handoff. LOST: the recovery point or its journal is really missing, contradictory or corrupt; for a
     # restore driver it may end recovery. REVOKED (apply only): the plan, target or settings no longer admit the
-    # write set. ORIGIN_CHANGED (recovering only): the settings' deploymentRepositoryUrl is no longer the
-    # deployment's repository; the point is still good, the deploy stays at recovering, and putting the URL back
-    # restores it. (Unknown, raised, is neither: the deploy stays where it is and the driver reads again.)
+    # write set. (Unknown, raised, is neither: at recovering the deploy stays where it is and the driver reads again.)
     LOST = "lost"
     REVOKED = "revoked"
-    ORIGIN_CHANGED = "origin-changed"
 
 
 WriteSet = deploys.WriteSet
@@ -175,7 +174,9 @@ class Ports:
 
 
 class Unknown(Exception):
-    """The step cannot be shown safe: unwind, then fail. Its argument is a fixed reason code."""
+    """The state cannot be shown safe now. Before apply (advance) the step unwinds, then fails; at recovering
+    (recovered_capture) the deploy stays where it is and the driver reads again. Its argument is a fixed reason
+    code."""
 
 
 class CorruptStep(Unknown):
@@ -691,39 +692,49 @@ class Driver:
         """verified_capture's proof for a deploy at recovering, under the caller's lease, after a restart included.
 
         It never observes the quiesce port and needs no live pause: the generation is the one the entry's done
-        quiesce step recorded, which the recovery point must also carry. No admission: a withdrawn or superseded plan
-        never stops a restore. Its answers, for the future restore driver:
+        quiesce step recorded, which the recovery point must also carry. It reads no settings: a broken or changed
+        configuration never blocks its own repair. The origin is proved by the point, the journal and the frozen
+        target alone: a present checkout's captured origin must be the target's repository, and its digest the
+        recovery record's deploymentOrigin; an absent one has no origin to prove. No admission: a withdrawn or
+        superseded plan never stops a restore. The answer is worked out first (steps, point, comparison); the deploy
+        record is read once more as the very last step. Its answers, for the future restore driver:
         - Unknown, raised (the deploy stays where it is; read again and retry): the deploy given is not at
-          recovering ("restore-state"); a fresh read after the port answered differs from it, state included
-          ("record-changed"), which is checked before anything is judged lost; the capture port's answer is not a
-          Recovery or cannot be read; the settings cannot be read (Unreadable).
+          recovering ("restore-state"); the last read of the record differs from it, state included
+          ("record-changed"), whatever the answer would have been, so a changed record is never LOST; the capture
+          port raised or did not answer a Recovery ("capture-unknown"), or answered one that cannot be read
+          ("capture-unproved").
         - Refusal.LOST (it may end recovery): with the record unchanged, the entry or frozen write set is missing or
           malformed, the done quiesce step or the done capture step is missing or corrupt, a deployment capture
-          lacks its recorded origin, the point is missing, not verified or contradicts the entry (its own entry,
-          generation, write set or origin), or it is not the journal's in full (the capture step, previous and
-          recovery). Nothing compares it with what is installed now.
-        - Refusal.ORIGIN_CHANGED (the deploy stays at recovering): only when the write set includes the deployment,
-          the settings' deploymentRepositoryUrl is no longer the deployment's repository.
+          lacks its recorded origin, the store confirmed no point (Absent.NONE) or a damaged one (not verified),
+          the point contradicts the entry (its own entry, generation, write set, or an origin that is not the
+          target's repository), or it is not the journal's in full (the capture step, previous and recovery).
+          Nothing compares it with what is installed now.
         - Otherwise its Captured."""
         if deploy["state"] != S.RECOVERING.value:
             raise Unknown("restore-state")
-        entry, writes = frozen(deploy["phase_inputs"])
         try:
-            generation = self.generation(entry) if entry is not None else None
+            answer = self.recovered(deploy)
         except CorruptStep:
-            generation = None  # A corrupt quiesce step is LOST, but only once the record is shown unchanged.
-        capture = (observe(self.ports.capture, entry) if writes is not None and generation is not None else None)
+            answer = Refusal.LOST
+        except Unknown as error:
+            answer = error
         if not unchanged(self.read(), deploy):
-            raise Unknown("record-changed")  # Never a lost point: the record moved while the port answered.
+            raise Unknown("record-changed")  # Last, after every read: never a lost point for a moved record.
+        if isinstance(answer, Unknown):
+            raise answer
+        return answer
+
+    def recovered(self, deploy):
+        """recovered_capture's answer before its final record check: LOST, Captured, or Unknown raised."""
+        entry, writes = frozen(deploy["phase_inputs"])
+        generation = self.generation(entry) if entry is not None else None
         if entry is None or writes is None or generation is None or not origin_recorded(deploy, writes):
             return Refusal.LOST
-        seen = self.point(deploy, capture, entry, generation, writes)
+        seen = self.point(deploy, observe(self.ports.capture, entry), entry, generation, writes)
         if isinstance(seen, Refusal):
             return seen
         if not self.journalled(seen, deploy, entry, generation):
             return Refusal.LOST
-        if writes.deployment and not same_deployment(deploy["target"], self.settings()):
-            return Refusal.ORIGIN_CHANGED
         return captured(seen, entry, generation, writes)
 
     def revalidate(self):
@@ -742,13 +753,10 @@ def verified_capture(db, deploy, ports, *, admit, config=None, clock=time.time):
         return Refusal.LOST
 
 
-def recovered_capture(db, deploy, ports, *, config=None, clock=time.time):
+def recovered_capture(db, deploy, ports, *, clock=time.time):
     """The restore guard's read-only check of a recovering deploy, with the caller holding the driver lease
-    (Driver.recovered_capture)."""
-    try:
-        return Driver(db, deploy["id"], ports, config, clock).recovered_capture(deploy)
-    except CorruptStep:
-        return Refusal.LOST
+    (Driver.recovered_capture). It reads no settings."""
+    return Driver(db, deploy["id"], ports, None, clock).recovered_capture(deploy)
 
 
 def advance(db, deploy_id, ports, *, config=None, clock=time.time):

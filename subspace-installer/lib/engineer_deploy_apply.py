@@ -71,7 +71,7 @@ The rules:
   Explicit settings and deployment-only targets remain unsupported.
 - Records hold component names, commits, digests and IDs only: never paths, commands, port text or secrets.
 - captured_handoff supplies the guard's pre-apply proof from the executor's live ports and durable journal;
-  recovery_handoff the same proof for a restore at recovering, which needs no pause and no admission.
+  recovery_handoff the same proof for a restore at recovering, which needs no pause, no admission and no settings.
   Runtime gates: a real lease and guarded journal transaction, a pause generation the adapter checks atomically, and
   the adapter itself.
 """
@@ -255,15 +255,20 @@ def captured_handoff(db, deploy, ports, *, admit=True, config=None, clock=time.t
     return handoff_of(deploy, executor.verified_capture(db, deploy, ports, admit=admit, config=config, clock=clock))
 
 
-def recovery_handoff(db, deploy, ports, *, config=None, clock=time.time):
+def recovery_handoff(db, deploy, ports, *, clock=time.time):
     """The Handoff a restore driver gets for a deploy already at recovering, under the caller's lease, after a restart
-    included: executor.recovered_capture's proof (no live pause, no admission, the live recovery point equal to the
-    journal), as captured_handoff gives it at applying, or its Refusal. An observation failure propagates.
+    included: executor.recovered_capture's proof (no live pause, no admission, no settings, the live recovery point
+    equal to the journal), as captured_handoff gives it at applying, or its Refusal. An observation failure
+    propagates.
 
     It is unwired. The future restore driver must: get this handoff; pin it with guard.retain; get it again under
     the pin and require the same handoff; and hold the recovery point pinned from before the retirement command
-    until the journal settles. engineer_deploy_restore.restore_intent then binds it."""
-    return handoff_of(deploy, executor.recovered_capture(db, deploy, ports, config=config, clock=clock))
+    until the journal settles. engineer_deploy_restore.restore_intent then binds it. The deployment a restore
+    writes is the installed record (engineer_installed_pins), never a Git checkout or store: under the lease,
+    before the identity retirement and again before the first write to any component, the driver must find that
+    record to be the captured one or the one this deploy applied, and otherwise write and retire nothing and stay
+    at recovering."""
+    return handoff_of(deploy, executor.recovered_capture(db, deploy, ports, clock=clock))
 
 
 def handoff_of(deploy, proof):
