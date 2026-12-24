@@ -35,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import stat
+from types import MappingProxyType
 from typing import NamedTuple
 
 from durable_file import sync_directory, write_durable
@@ -56,7 +57,7 @@ MANIFEST_LIMIT = 1024 * 1024  # bytes of an installed manifest (engineer_reapply
 class LocalPins(NamedTuple):
     repository: str
     commit: str
-    components: dict  # canonical origin and commit of each installed pin
+    components: MappingProxyType  # read-only {name: (canonical origin, commit)} of each installed pin
     manifest: str  # the Subspace manifest digest (the module docstring)
 
 
@@ -99,7 +100,7 @@ def selection(repository, commit, entries, manifest):
         if pin.state is not State.PIN or not pin.repo or not (key := remote_key(pin.repo)):
             raise ValueError("Invalid deployment pin")
         components[name] = (key, pin.commit)
-    return LocalPins(origin, commit, components, manifest)
+    return LocalPins(origin, commit, MappingProxyType(components), manifest)
 
 
 def parse(text):
@@ -244,7 +245,8 @@ def decode(row):
 
 
 def capture(*, path=INSTALLED, owners=INSTALLER_OWNERS):
-    """Only a missing leaf in an existing trusted installation means absent."""
+    """Strict, for a restore: None only for a proved absence (a missing leaf in an existing trusted installation);
+    an unreadable, untrusted or malformed receipt raises ValueError."""
     return load(path, owners, require_parent=True)
 
 
@@ -261,7 +263,8 @@ def load(path, owners, *, require_parent):
 
 
 def read(*, path=INSTALLED, owners=INSTALLER_OWNERS):
-    """Reading the local receipt does not prove that the fleet runs those pins."""
+    """Tolerant, for display only: None for an absent receipt and for every failure, so never evidence for a restore.
+    Reading the local receipt does not prove that the fleet runs those pins."""
     try:
         return load(path, owners, require_parent=False)
     except ValueError:
@@ -273,7 +276,9 @@ def restore(repository, before, applied, observed, *, path=INSTALLED, owners=INS
 
     before and applied are from the bound recovery point and write intent respectively, each
     with its manifest digest: a restore uses only these saved values. Only the installer's
-    pins receipt is materialised here. Never touch a Git checkout.
+    pins receipt is materialised here. Never touch a Git checkout. An absent before holds no
+    pins to check the components against: for absence the caller proves the components'
+    rollback separately, and this only removes the receipt.
     Retrying a lost reply must also flush the directory before reporting success.
     """
     try:

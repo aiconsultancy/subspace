@@ -153,7 +153,7 @@ class Prove(unittest.TestCase):
         return rechecks.settle_and_prove(
                 self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
                 collect=collect or batch, drift=DRIFT, max_age=300, clock=clock or (lambda: now),
-                capture=capture, observe=lambda: receipt.components if observed is None else observed)
+                capture=capture, observe=lambda: dict(receipt.components) if observed is None else observed)
 
     def collector(self, scan, sites=lambda: ()):
         return rechecks.FreshChecks(host=Host(None, (), None, (), None), scan=scan, migrations=lambda: (True, "applied"),
@@ -234,6 +234,22 @@ class Prove(unittest.TestCase):
         self.assertIsNone(self.snapshot().check.verification)
         self.assertIsInstance(self.recheck(receipt).verdict, Proof)
 
+    def test_an_unreadable_receipt_settles_as_a_fixed_reason_without_its_text(self):
+        self.pending_batch()
+        why = "Cannot establish deployment receipt: /etc/example-private/receipt.json belongs to example-person"
+        capture = mock.Mock(side_effect=ValueError(why))
+        result = rechecks.settle_and_prove(
+            self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
+            collect=mock.Mock(side_effect=AssertionError("no collection")), drift=DRIFT, max_age=300,
+            clock=lambda: AT, capture=capture, observe=mock.Mock(side_effect=AssertionError("no observation")))
+        self.assertEqual(result, rechecks.Unsettled(Reason.RECEIPT))
+        capture.assert_called_once_with()
+        self.assertIsNone(self.snapshot().check.verification)
+        rows = [str(row) for table, in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                for row in self.db.execute(f"SELECT * FROM {table}")]
+        self.assertFalse([row for row in rows for text in ("example-private", "example-person", "Cannot establish")
+                          if text in row], "no part of the reason reaches the journal")
+
     def test_receipt_alone_cannot_cover_a_drifted_component(self):
         self.assertIs(self.recheck(self.pending_batch(), observed={}).outcome, Reason.EVIDENCE_MISSING)
 
@@ -304,7 +320,7 @@ class Prove(unittest.TestCase):
 
         def observe():
             clock.return_value = GATHERED + 301
-            return receipt.components
+            return dict(receipt.components)
 
         def collect(_config, _pins, _clock, *, origins):
             at = int(clock())
