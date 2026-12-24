@@ -4415,6 +4415,61 @@ one is refused, none of them is applied.
   the fleet installer alone, edit your `fleet.json` the same way and run
   `sudo ./install.sh upgrade --config ~/fleet.json --dry-run`.
 
+### Restore without the network
+
+`install.sh upgrade --restore FILE` puts back a version that was installed
+before, from what is on the VM, without refreshing any repository. It is for
+the Chief Engineer's restore of a failed update, which runs the captured
+version's installer with its saved settings; an operator does not need it.
+The settings are whatever `--config` and `--secrets` pass, as in any upgrade.
+
+- **What it refuses.** Any other action or mode: `install`, `uninstall`, a dry
+  run, `--reapply`, `--no-systemd`, `--stargate-checkout`, `--prune-secrets`,
+  `--verify-toolchains`, `prepare-stargate` and `apply-prepared`. A refusal
+  comes before the installer reads or changes anything.
+- **The file.** Small strict JSON, written by the restore unit: a version
+  number, the SHA-256 of the running installer's payload manifest, and the
+  Stargate build to use (repository, commit, the build's directory under the
+  installed sources and the SHA-256 of its build receipt, taken at capture).
+  It must be a regular file of root's that only root can write, in
+  directories of root's that only root can write, reached through no link,
+  and at most 4 KiB. The installer checks it, and that the named build is on
+  disk and matches its receipt, before it takes its lock, and again under the
+  lock. A file that is missing, malformed, unprotected or for another
+  installer version stops the run before any change, with a fixed message
+  that never quotes the file. A build that disappears while the installer
+  waits for its lock is refused by the check under the lock, which comes
+  after the Engineer's request list may already have been narrowed.
+- **Repositories.** None of the installer's own steps reads a repository's
+  URL, though a checkout's own hooks and filters, such as Git LFS, still run
+  and can use the network, within the time limit. Mirrors and checkouts
+  are used as they are on disk. A missing reference or checkout is cloned
+  only from a mirror on disk, never from its URL; one that cannot be is
+  reported. An officer's or crew member's checkout that fails (a changed
+  origin, a broken checkout, a hook that fails or waits) is left as it is
+  and reported, and the rest is prepared. Each of their steps has a time
+  limit; after one runs out, the rest of that officer's steps are skipped
+  for the run, and reported. The maintenance timer, where it is configured,
+  later refreshes only the mirrors and reference checkouts.
+- **Officers.** The Engineer's request list keeps only the people on both the
+  current and the saved list, as a reapply does. An officer whose engine
+  does not start, or whose engine restart systemd refuses, is named in a
+  warning, and the rest of the fleet starts. So is a captain whose root
+  session cannot be pinned. A failed `fleetctl register` is a warning too.
+  Every other unit and step still stops the run as in an upgrade.
+- **What it reports.** One fixed line for each part it skipped or left as
+  it was, with the repository and the officer or crew member, and for each
+  officer who cannot start without it. Nothing an officer controls, such as
+  a URL, a path from a checkout or Git's output, reaches that report. Output
+  from tools in later steps can still appear in the run's log.
+- **Known limits.** A restore still needs the network for a remote IRC
+  server with Fleet Audit, whose channel modes it checks, and for whatever
+  is not on disk: system packages that are not installed, release tools that
+  are missing or at another version, Docker, the local IRC checkout and
+  image, and Impeccable. A Stargate build missing from disk when the run
+  starts stops it before any change. A toolchain that cannot be installed is a warning, and
+  what is on disk stays.
+
 ## Stargate pin
 
 On a fresh install, guided setup defaults to the latest public release. A

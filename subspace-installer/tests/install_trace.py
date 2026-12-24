@@ -126,6 +126,13 @@ elif name == "dpkg-query":
     sys.stdout.write("installed")
 elif name == "systemctl" and verb in ("list-units", "list-jobs"):
     pass
+elif name == "systemctl" and verb == "show" and "--property=InvocationID" in args:
+    # Each unit's invocation, which a start or restart that systemd accepts replaces.
+    known = Path(root) / "invocations.json"
+    if args[-1] in os.environ.get("TRACE_NO_INVOCATION", "").split():
+        print("")  # Not loaded: systemd shows an empty InvocationID.
+    else:
+        print(json.loads(known.read_text()).get(args[-1], "1") if known.exists() else "1")
 elif name == "systemctl" and verb == "is-active":
     # A failed engine waits to restart (Restart=on-failure), which is-active reports as activating.
     state = "activating" if args[-1] in os.environ.get("TRACE_DEAD", "").split() else "active"
@@ -134,6 +141,21 @@ elif name == "systemctl" and verb == "is-active":
 elif name == "systemctl" and verb in ("start", "restart") and set(args) & set(os.environ.get("TRACE_DEAD",
                                                                                             "").split()):
     sys.exit(1)  # An engine whose working directory is gone: its start fails, and with it the batch.
+if name == "systemctl" and {"start", "restart"} & set(args[:2]):
+    if "--no-block" in args and os.environ.get("TRACE_REFUSE"):
+        # systemd refused the request (each listed ordinal of the run's engine requests, or "all"): nothing was
+        # queued, and every unit keeps its invocation.
+        count = Path(root) / "engine-requests"
+        number = int(count.read_text()) + 1 if count.exists() else 1
+        count.write_text(str(number))
+        refused = os.environ["TRACE_REFUSE"].split()
+        if "all" in refused or str(number) in refused:
+            sys.exit(1)
+    known = Path(root) / "invocations.json"
+    invocations = json.loads(known.read_text()) if known.exists() else {}
+    for unit in args[args.index("--") + 1:] if "--" in args else ():
+        invocations[unit] = str(int(invocations.get(unit, "1")) + 1)
+    known.write_text(json.dumps(invocations))
 '''
 
 

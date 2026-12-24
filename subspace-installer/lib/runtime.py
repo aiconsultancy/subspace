@@ -4748,15 +4748,19 @@ RESTORE_MISSING = {
     "checkout problem": "left {repo}: {who}'s checkout has a problem and is left as it is",
     "crew problem": "left {repo}: crew member {who}'s worktree has a problem and is left as it is",
     "crew blocked": "skipped {repo}: crew member {who}'s worktree, as its officer's checkout has a problem",
+    "out of time": "skipped {repo}: {who}'s steps, as an earlier step for the same officer ran out of time",
 }
 
 
 def restore_workspaces(cfg, homes, provision, roots, rear_directory, *, report):
-    """render_fleet's workspaces in a restore: offline, and reported unless report is False."""
+    """render_fleet's workspaces in a restore: offline and reported. With report False, commission's render after
+    the install's own, they are not visited again: nothing new can come of it offline, and so one officer's time
+    limits are spent once a run."""
+    if not report:
+        return
     missing = []
     reconcile_workspaces(cfg, homes, provision=provision, offline=missing)
-    if report:
-        report_restore(cfg, roots, rear_directory, homes, missing)
+    report_restore(cfg, roots, rear_directory, homes, missing)
 
 
 def report_restore(cfg, roots, rear_directory, homes, missing):
