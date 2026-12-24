@@ -44,12 +44,13 @@ The rules:
   in it, and only outside a transaction, since no SQLite transaction may span an external effect: each journal write
   in work is its own. With None, the recovery path, the lease alone is enough and the pause is not consulted, so a
   lost pause never blocks recovery. With a generation, the apply path, work runs inside the pause port's
-  hold(generation): a held context, not an answer at one moment (the Pause protocol). After the hold is entered, the
-  lease, the owner, the closed flag and the transaction state are checked again, since entering the hold may itself
-  have ended them. Last, the lease admits the section (engineer_reapplier.Lease.admitted), with the closed flag
-  checked on both sides of it, in one decision with its exit: an exit before that runs nothing, and one after it
-  lets the admitted section finish under the held locks, its own token still valid in its own thread (and nowhere
-  else) until it ends, so it can observe, retain and settle what it did. Its answer is work's; a refusal is False,
+  hold(generation): a held context, not an answer at one moment (the Pause protocol). On both paths, immediately
+  before admission (for apply, after the hold is entered, which may itself have ended them), the closed flag, the
+  lease, the owner and the transaction state are checked again. Last, the lease admits the section
+  (engineer_reapplier.Lease.admitted), with the closed flag checked straight after it, in one decision with its
+  exit: an exit before that runs nothing, and one after it lets the admitted section finish under the held locks,
+  its own token still valid in its own thread (and nowhere else) until it ends, so it can observe, retain and
+  settle what it did. Its answer is work's; a refusal is False,
   having run nothing. Once work has
   returned an Outcome, a failure of the pause hold's exit or of the pin's descriptor release no longer replaces it:
   the outcome stands and a Cleanup (the step (including resource release) and the exception's type name) is added to cleanups. When work and resource release both fail, the work error wins and the resource failure is recorded.
@@ -243,12 +244,14 @@ class InstallationGuard:
                     hold = stack.enter_context(self._pause.hold(generation))
                 except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
                     return False
-                if hold is not True or not self.ready(lease):
-                    return False  # Entering the hold may itself have ended the lease, the owner or the state.
-            # The lease's own admission, ordered with its exit, comes last, with the closed flag checked on both
-            # sides. The second check is the close boundary (the module docstring): a close() that returned before
-            # it runs nothing; one after it is a close during work, which settles first.
-            if self._closed or not self._lease.admitted(acquisition) or self._closed:
+                if hold is not True:
+                    return False
+            # On both paths ready() (the closed flag, token, owner and state) is checked again immediately before the
+            # lease's own admission, which is ordered with its exit; for apply it is also the check after the hold
+            # was entered, which may itself have ended them. The closed check straight after admission is the close
+            # boundary (the module docstring): a close() that returned before it runs nothing; one after it is a
+            # close during work, which settles first.
+            if not self.ready(lease) or not self._lease.admitted(acquisition) or self._closed:
                 return False
             self._active = section = _Section(self, lease, generation)  # Reachable only from admitted work.
             try:

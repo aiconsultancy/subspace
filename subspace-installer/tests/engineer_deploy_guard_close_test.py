@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import sys
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +23,7 @@ SOURCE = Path(GUARD).read_text().splitlines()
 # The first line after the boundary (the closed check just after admission): a close from here on is during work.
 AFTER_BOUNDARY = next(number for number, line in enumerate(SOURCE, 1)
                       if "self._active = section = _Section(" in line)
+ADMISSION = next(number for number, line in enumerate(SOURCE, 1) if "self._lease.admitted(acquisition)" in line)
 
 
 class Closing(GuardFixture):
@@ -207,12 +207,40 @@ class Closing(GuardFixture):
                 self.assertTrue(self.free(), "the locks are free")
 
     def test_a_close_at_every_point_on_the_path_runs_nothing_before_the_boundary_and_settles_after_it(self):
-        started_at = time.monotonic()
-        swept = {generation: self.sweep(generation) for generation in (None, GENERATION)}
-        print(f"\nswept {swept} (points, started) in {time.monotonic() - started_at:.1f}s", file=sys.stderr)
-        for points, started in swept.values():
+        for generation in (None, GENERATION):
+            points, started = self.sweep(generation)
             self.assertGreater(points, 50)
             self.assertGreater(started, 0)
+
+    def test_both_paths_check_readiness_again_immediately_before_admission(self):
+        """The lock path replaced, or a transaction opened, just as the admission line is reached: only the
+        readiness check on that line can see it, on the recovery path as on apply."""
+        def replace_lock():
+            moved = self.locks[1].with_name("moved.lock")
+            self.locks[1].rename(moved)
+            self.locks[1].touch()  # The path now names a file nobody holds.
+
+        def open_transaction():
+            self.db.execute("INSERT INTO status (key, value) VALUES ('x', '1')")
+        for generation in (None, GENERATION):
+            for change in (replace_lock, open_transaction):
+                with self.subTest(generation=generation, change=change.__name__):
+                    self.setUp()
+                    with self.guarded_lease() as (lease, guard):
+                        token, ran, changed = guard.lease(), [], []
+
+                        def local(frame, event, arg):
+                            if (event == "line" and frame.f_code.co_filename == GUARD
+                                    and frame.f_lineno == ADMISSION and not changed):
+                                changed.append(change())
+                            return local
+                        sys.settrace(lambda frame, event, arg: local if frame.f_code.co_filename == GUARD else None)
+                        try:
+                            result = guard.guarded(token, generation, lambda: ran.append(1))
+                        finally:
+                            sys.settrace(None)
+                        self.db.rollback()
+                        self.assertEqual((len(changed), result, ran), (1, False, []), "refused at admission")
 
     # During work and cleanup.
 
