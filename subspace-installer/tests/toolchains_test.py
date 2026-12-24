@@ -796,6 +796,64 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(calls[3].args[0], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "node", "pnpm"])
         self.assertEqual(calls[5].args[0][-4:], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "rust"])
 
+    def test_restore_warns_once_per_failure_and_tries_the_later_officers(self):
+        cfg = {"toolchains": toolchains.toolchain_config({"rust": "1.99.0"}),
+               "members": [{"id": "ouzel", "role": "captain"}, {"id": "vireo", "role": "captain"}]}
+        homes = {person["id"]: Path("/fixture") / person["id"] for person in cfg["members"]}
+        failure = subprocess.CalledProcessError(1, "mise", stderr="fixture private diagnostic")
+        timeout = ["/usr/bin/timeout", "--kill-after=10s", f"{runtime.RESTORE_STEP_SECONDS}s"]
+        with patch.object(runtime, "directory"), patch.object(runtime.subprocess, "run", side_effect=[failure, failure, None]) as run, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            runtime.install_toolchains(cfg, homes, restore=True)
+        shared, first, later = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(shared, [*timeout, str(toolchains.MISE), "install", "node@24"])
+        for argv, officer in ((first, "ouzel"), (later, "vireo")):
+            self.assertEqual(argv[:6], ["runuser", "-u", f"ss-{officer}", "--", "/usr/bin/env", "-i"])
+            self.assertEqual(argv[-6:], [*timeout, str(toolchains.MISE), "install", "rust@1.99.0"])
+        self.assertEqual(errors.getvalue().splitlines(), [
+            "subspace-fleet: warning: restore could not install shared tools (node@24); what is on disk stays until the next upgrade.",
+            "subspace-fleet: warning: restore could not install tools for ss-ouzel (rust@1.99.0); what is on disk stays until the next upgrade.",
+        ])
+        self.assertTrue(all(call.kwargs["stderr"] == subprocess.DEVNULL for call in run.call_args_list))
+
+        for outcomes, calls, error in (([failure], 1, Invalid), ([None, failure], 2, subprocess.CalledProcessError)):
+            with self.subTest(calls=calls), patch.object(runtime, "directory"), \
+                    patch.object(runtime.subprocess, "run", side_effect=outcomes) as run, self.assertRaises(error):
+                runtime.install_toolchains(cfg, homes)
+            self.assertEqual(run.call_count, calls)
+            self.assertEqual(run.call_args_list[0].args[0], [str(toolchains.MISE), "install", "node@24"])
+            self.assertTrue(all("/usr/bin/timeout" not in call.args[0] for call in run.call_args_list))
+
+    def test_restore_timeout_stops_mise_and_its_child(self):
+        cfg = {"toolchains": toolchains.toolchain_config({}), "members": []}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            mise = root / "mise"
+            mise.write_text(f"#!{sys.executable}\n" + '''
+import os, signal
+from pathlib import Path
+if os.fork() == 0:
+    def stop(*_):
+        Path("child-stopped").touch()
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.alarm(4)  # Bound the regression even if the outer timeout is accidentally removed.
+    Path("child-started").touch()
+    signal.pause()
+else:
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    os.wait()
+''')
+            mise.chmod(0o700)
+            with patch.object(runtime, "directory"), patch.object(runtime, "APP", root), \
+                    patch.object(runtime, "RESTORE_STEP_SECONDS", 1), patch.object(toolchains, "MISE", mise), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                runtime.install_toolchains(cfg, {}, restore=True)
+            self.assertTrue((root / "child-started").is_file())
+            self.assertTrue((root / "child-stopped").is_file())
+            self.assertEqual(len(errors.getvalue().splitlines()), 1)
+            self.assertIn("restore could not install shared tools (node@24)", errors.getvalue())
+
 
 class EngineTests(unittest.TestCase):
     """The engine and a Claude Agent SDK officer's gateway start with the officer's tool environment from their

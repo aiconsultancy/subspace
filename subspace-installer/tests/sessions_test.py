@@ -433,6 +433,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
         self.start(patch.object(runtime.mockups, "SOCKETS", root / "run" / "previews"))
         self.real_write = runtime.write
+        self.real_install_toolchains = runtime.install_toolchains
         self.start(patch.object(runtime, "write", side_effect=write))
         self.start(patch.object(runtime.durable_file, "write_durable", side_effect=durable))
         for name in ("directory", "run", "configure_git", "install_toolchains", "install_screenshots"):
@@ -519,6 +520,21 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.render(*self.fleets()["no-api"])
         for path in stale:
             self.assertFalse(path.exists(), path)
+
+    def test_restore_render_finishes_after_a_toolchain_failure(self):
+        config, secrets = self.fleets()["no-api"]
+        cfg = runtime.validate(config, secrets)
+        source = runtime.stargate_features(setup_stubs.installed_source(cfg).path)
+
+        def install(*args, **kwargs):
+            with patch.object(runtime.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "mise")):
+                return self.real_install_toolchains(*args, **kwargs)
+
+        with patch.object(runtime, "restore_workspaces"), patch.object(runtime, "install_toolchains", side_effect=install), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            runtime.render(cfg, {"tokens": MANAGEMENT_KEY, "cloud": {}}, source, restore=True)
+        self.assertIn("restore could not install shared tools", errors.getvalue())
+        self.assertTrue((self.etc / "units").is_file(), "render continued after the install failure")
 
     def test_one_web_server_serves_previews_officer_code_and_sites(self):
         config, secrets = crew_fleet("ouzel")
