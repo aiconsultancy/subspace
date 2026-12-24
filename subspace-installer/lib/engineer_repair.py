@@ -121,10 +121,11 @@ class ModelRepair:
 
     def wait(self):
         """The worker's bound on waiting for the unit: its launch's, or for one recovered from an earlier run, what
-        this planner run can spare (the worker also stops at the unit's own limit)."""
+        this planner run can spare less the time to stop the unit and record its outcome (systemd itself ends the
+        unit at its RuntimeMaxSec, and the wait with it)."""
         if self.bound:
             return self.bound[1]
-        return None if self.deadline is None else max(1, int(self.deadline - self.clock()))
+        return None if self.deadline is None else max(1, int(self.deadline - self.clock()) - JOB_TIMEOUT_SECONDS - 15)
 
     def launch(self, attempt, state_dir, argv, root, *, run):
         """IntegrationWorker's launch, as the Engineer (ENGINEER_USER) rather than its network-less DynamicUser

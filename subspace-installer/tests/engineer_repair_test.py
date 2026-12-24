@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -40,7 +39,7 @@ class FakeSystemd:
 
     def __init__(self, area=None):
         self.units, self.launched, self.modes, self.area, self.removed = {}, [], set(), area, []
-        self.environments, self.pending, self.remaining = [], {}, {}
+        self.environments, self.pending = [], {}
 
     def planner_stopped(self):
         self.units.clear()
@@ -57,8 +56,6 @@ class FakeSystemd:
         return subprocess.CompletedProcess(args, 0, f"Id={unit}\nLoadState=loaded\nActiveState={state}\nJob=\n"
                                            f"SubState={'exited' if result else 'running'}\nResult={result}\n"
                                            f"ExecMainCode={code}\n"
-                                           f"RuntimeMaxUSec={int(self.remaining.get(unit, 1320) * 1e6)}\n"
-                                           f"ActiveEnterTimestampMonotonic={int(time.monotonic() * 1e6)}\n"
                                            f"ExecMainStatus={status}\n")
 
     def root(self, *args, **kwargs):
@@ -358,15 +355,15 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.assertIn("not confirmed", self.run_fork(candidate)["reason"])
         self.assertEqual((self.attempt().failures, self.launches()), (1, 1), "never relaunched or charged again")
 
-    def test_a_recovered_attempt_waits_no_longer_than_its_unit_has_left_or_the_planner_can_spare(self):
+    def test_a_recovered_attempt_waits_what_the_planner_can_spare_less_its_stop_and_record(self):
         waits = []
 
         def waited(name, run, sleep, *, timeout, clock=None):
             waits.append(timeout)
             raise integration.UnitWaitTimeout("still running")
 
-        for left, spare, expected in ((100, 10_000, 100 + integration.JOB_TIMEOUT_SECONDS + 15), (5_000, 400, 400)):
-            with self.subTest(left=left, spare=spare):
+        for spare, expected in ((10_000, 10_000 - integration.JOB_TIMEOUT_SECONDS - 15), (50, 1)):
+            with self.subTest(spare=spare):
                 self.doCleanups()
                 self.setUp()
                 self.current = None
@@ -376,12 +373,11 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
                     self.run_fork(candidate, RESOLUTION)
                 self.systemd.modes = set()
                 self.plans.recover_running(self.current.id)
-                self.systemd.remaining[self.systemd.launched[0][0]] = left  # What its RuntimeMaxSec leaves it.
                 self.deadline, self.now = NOW + spare, NOW
                 with patch.object(integration, "unit_result", waited), \
                         patch.object(repair.ModelRepair, "too_late", lambda *args: False):
                     self.run_fork(candidate)
-                self.assertAlmostEqual(waits[-1], expected, delta=2)
+                self.assertEqual(waits[-1], expected)  # Room left to stop the unit and record the charge.
 
     def test_a_unit_that_succeeds_without_sealing_is_one_charge_not_a_requeue(self):
         self.runner.seal = "no"
@@ -506,6 +502,27 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.assertEqual((self.attempt().state, self.attempt().failures), (StepState.PENDING, 0))
         self.runner.exit = None
         self.assertEqual(self.run_fork(candidate, RESOLUTION).get("repairs"), 1)
+
+    def test_a_recovered_unit_ended_at_its_own_limit_during_the_wait_is_charged_once(self):
+        candidate = self.conflict()
+        self.killed(candidate, "running")
+        unit = self.systemd.launched[0][0]
+        self.systemd.units[unit] = ("active", "", "", "")  # Still running as the next run recovers it.
+        shown, polls = self.systemd.run, []
+
+        def run(*args, **kwargs):
+            polls.append(args)
+            if len(polls) == 3:
+                self.systemd.units[unit] = ("failed", "timeout", "2", "15")  # systemd ends it at its RuntimeMaxSec.
+            return shown(*args, **kwargs)
+
+        with patch.object(self.systemd, "run", run):
+            self.assertIn("conflict repair not confirmed", self.run_fork(candidate)["reason"])
+        self.plans.clock = lambda: 10**9
+        self.assertIn("conflict repair not confirmed", self.run_fork(candidate)["reason"])
+        attempt = self.attempt()
+        self.assertEqual((attempt.state, attempt.attempts, attempt.failures, self.launches()),
+                         (StepState.FAILED, 1, 1, 1))
 
     def test_a_repair_that_times_out_is_one_attempt_whatever_the_restarts(self):
         candidate = self.conflict()
