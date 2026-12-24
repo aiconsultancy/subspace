@@ -467,9 +467,23 @@ class Rollouts:
             "key": document["key"], "state": document["state"], "wave": document["wave"], "plan": plan,
             "steps": [[old.value, new.value, event, step, impact] for old, new, event, step, impact in steps]})
 
+    def owed(self):
+        """The local row of reports owed, or None for none or a row out of the shape owe() writes, which owes
+        nothing."""
+        row = self.store.journal.status(self.owed_key())
+        def step(item):
+            return (isinstance(item, list) and len(item) == 5 and item[0] in STATES and item[1] in STATES
+                    and all(isinstance(text, str) for text in item[2:4])
+                    and (item[4] is None or isinstance(item[4], str)))
+        valid = (isinstance(row, dict) and isinstance(row.get("key"), str) and row.get("state") in STATES
+                 and type(row.get("wave")) is int and (row.get("plan") is None or type(row.get("plan")) is int)
+                 and isinstance(row.get("steps"), list) and all(step(item) for item in row["steps"]))
+        return row if valid else None
+
     def deliver(self, rollout, owed):
         """Write owed's reports for rollout and clear the row, in one transaction."""
         if owed is None:
+            self.store.journal.set_status(self.owed_key(), None)
             return
         self.store.report_all(rollout, [(new, f"{old} to {new}", lambda run, event=event, step=step, impact=impact:
                                          rollout_line(run, self.settings.scope, event, self.settings.channel, step,
@@ -491,8 +505,11 @@ class Rollouts:
         (its key, state and wave, under this fleet's lease, or any lease for a halt, which a standby may have taken
         over since), write them, taking up a first publication as coordinator; otherwise drop them, and the step is
         taken again from the published state."""
-        owed = self.store.journal.status(self.owed_key())
-        if not isinstance(owed, dict):
+        if self.store.journal.status(self.owed_key()) is None:
+            return
+        owed = self.owed()
+        if owed is None:  # a damaged row owes nothing
+            self.store.journal.set_status(self.owed_key(), None)
             return
         document = self.exchange.read_rollout(self.settings.scope).document
         landed = (isinstance(document, dict) and (document.get("key"), document.get("state"), document.get("wave"))
@@ -994,7 +1011,7 @@ class Rollouts:
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
         self.owe(updated, self.unpublished)
         if self.publish_bound(self.plans.get(rollout.plan), updated, read.version, rollout):
-            self.deliver(rollout, self.store.journal.status(self.owed_key()))
+            self.deliver(rollout, self.owed())
         else:
             self.store.journal.set_status(self.owed_key(), None)
 
@@ -1047,7 +1064,7 @@ class Rollouts:
                     created = self.take_up(plan, digest(plan.selected), waves, shared,
                                            RolloutState(replacement["state"]))
                     if created is not None:
-                        self.deliver(created, self.store.journal.status(self.owed_key()))
+                        self.deliver(created, self.owed())
                         return None
                 self.store.journal.set_status(self.owed_key(), None)
                 return None

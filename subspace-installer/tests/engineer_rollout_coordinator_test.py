@@ -1663,8 +1663,8 @@ class FinalTest(Rollout):
         self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([], []))
 
 
-class FirstAcknowledgementTest(Rollout):
-    """The exchange applies the coordinator's first rollout document but its answer is lost (Unavailable)."""
+class Answers(Rollout):
+    """Helpers for rollout writes whose answer is lost; no tests of its own."""
 
     def lose(self, count=1, when=lambda document, version: True):
         """The next count rollout writes that when() selects are applied, then answer Unavailable."""
@@ -1704,6 +1704,9 @@ class FirstAcknowledgementTest(Rollout):
             self.exchange.set_controls(SCOPE, {"defer": False})
         self.finish()
         return self.steps(), self.roles(), [self.roles(name) for name in ("fleet-b", "fleet-c")]
+
+class FirstAcknowledgementTest(Answers):
+    """The exchange applies the coordinator's first rollout document but its answer is lost (Unavailable)."""
 
     def test_a_lost_first_acknowledgement_leaves_the_coordinator_as_if_it_had_arrived(self):
         expected = self.acknowledged()
@@ -1832,7 +1835,7 @@ class Crash(Exception):
     """The process stops part-way through a tick."""
 
 
-class LostAnswerTest(FirstAcknowledgementTest):
+class LostAnswerTest(Answers):
     """A rollout write whose answer never arrives (Unavailable), whether or not the exchange applied it, reports each
     step exactly as when every answer arrives, also across a restart before the next tick."""
 
@@ -1906,9 +1909,17 @@ class LostAnswerTest(FirstAcknowledgementTest):
             self.assertEqual((crashed, restarted), ([True], [True]), name)
         return self.steps(), [role for role, _ in self.roles()]
 
+    EXPECTED = {}
+
+    def expected(self, name):
+        """The scenario with every answer arriving, run once for every test that compares with it."""
+        if name not in self.EXPECTED:
+            self.EXPECTED[name] = self.run_scenario(name)
+        return self.EXPECTED[name]
+
     def test_each_step_is_reported_once_when_its_answer_is_lost(self):
         for name in self.SCENARIOS:
-            expected = self.run_scenario(name)
+            expected = self.expected(name)
             for applied in (True, False):
                 for restart in (False, True):
                     with self.subTest(name, applied=applied, restart=restart):
@@ -1917,7 +1928,7 @@ class LostAnswerTest(FirstAcknowledgementTest):
     def test_a_crash_between_a_confirmed_write_and_its_report_reports_it_once_after_the_restart(self):
         for name in ("first publication", "ordinary step", "halt"):
             with self.subTest(name):
-                expected = self.run_scenario(name)
+                expected = self.expected(name)
                 self.assertEqual(self.run_scenario(name, restart=True, crash=True), expected)
 
     def test_a_halt_whose_answer_was_lost_is_reported_once_by_its_writer_after_a_takeover(self):
@@ -1940,6 +1951,37 @@ class LostAnswerTest(FirstAcknowledgementTest):
             self.round()
         self.assertEqual(self.steps(), ["canary started", "canary halted on fleet-a"])
         self.assertEqual(self.steps("fleet-b"), [])
+
+    def test_a_damaged_owed_row_owes_nothing_and_never_stops_the_coordinator(self):
+        expected = self.expected("ordinary step")
+        for case, damage in {
+                "empty": lambda d: {},
+                "not an object": lambda d: ["canary"],
+                "no key": lambda d: {"state": d["state"], "wave": d["wave"], "plan": None, "steps": []},
+                "a step of four": lambda d: {**d, "steps": [["canary", "canary-verify", "x", "y"]]},
+                "steps not a list": lambda d: {**d, "steps": "canary"},
+                "an unknown state": lambda d: {**d, "state": "later"},
+                "an unknown step state": lambda d: {**d, "steps": [["canary", "later", "x", "y", None]]},
+                "a boolean wave": lambda d: {**d, "wave": False},
+                "a text plan": lambda d: {**d, "plan": "1"},
+                "a number for a text": lambda d: {**d, "steps": [["canary", "canary-verify", 7, "y", None]]},
+                "not the published document": lambda d: {**d, "key": "f" * 64, "steps": "x"}}.items():
+            with self.subTest(case):
+                self.setUp()
+                a = self.fleets()["fleet-a"]
+                self.round()
+                document = self.document()
+                matching = {"key": document["key"], "state": document["state"], "wave": document["wave"],
+                            "plan": None, "steps": [["planned", "canary", "canary started", "verify", None]]}
+                a.store.journal.set_status(a.rollouts.owed_key(), damage(matching))
+                reported = self.steps()
+                self.assertTrue(a.rollouts.tick(), case)
+                self.assertIsNone(a.store.journal.status(a.rollouts.owed_key()), case)
+                self.assertEqual(self.steps()[:len(reported)], reported)
+                self.finish()
+                for _ in range(3):
+                    self.round()
+                self.assertEqual((self.steps(), [role for role, _ in self.roles()]), expected, case)
 
     def test_a_refused_write_releases_its_intent_and_reports_nothing(self):
         a = self.fleets()["fleet-a"]
