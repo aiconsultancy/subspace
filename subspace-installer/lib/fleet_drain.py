@@ -16,6 +16,47 @@ class Status(NamedTuple):
     idle: bool
 
 
+READ_LIMIT = 4096  # bytes of the read helper's output: one marker identity, or null
+
+
+class DrainUnknown(Invalid):
+    """Whether this process owns the pause cannot be established now. Fixed text only: never an account, path or
+    output."""
+
+
+class UnreadableRoster(DrainUnknown):
+    def __init__(self):
+        super().__init__("A maintenance participant's marker cannot be read")
+
+
+class ExpiredDrain(DrainUnknown):
+    def __init__(self):
+        super().__init__("Fleet did not drain before its deadline")
+
+
+class IncompleteDrain(DrainUnknown):
+    """A claim or release that only some participants show: held of them still hold this generation."""
+
+    def __init__(self, held):
+        super().__init__(f"Maintenance is incomplete: {held} participants still hold it")
+        self.held = held
+
+
+def marker(text):
+    """The read helper's answer: exactly one JSON value, null or [runID, pid, startedAt], at most READ_LIMIT bytes;
+    anything else is UnreadableRoster."""
+    if not isinstance(text, str) or len(text.encode()) > READ_LIMIT:
+        raise UnreadableRoster()
+    try:
+        value = json.loads(text)
+    except ValueError:
+        raise UnreadableRoster() from None
+    if value is None or (type(value) is list and len(value) == 3 and type(value[0]) is str
+                         and 1 <= len(value[0]) <= 100 and all(type(item) is int and item > 0 for item in value[1:])):
+        return value
+    raise UnreadableRoster()
+
+
 _DRAIN = """
 const [source, action] = Bun.argv.slice(1);
 const api = await import(source);
@@ -53,7 +94,7 @@ def drain_request(bun, source, user, action, record):
     if result.returncode == 78:
         raise Invalid("The installed Stargate does not expose maintenance state.")
     result.check_returncode()
-    return json.loads(result.stdout) if action == "read" else None
+    return marker(result.stdout) if action == "read" else None
 
 
 def drain_source(stargate):
@@ -114,12 +155,13 @@ class MaintenanceDrain:
             self.record = None
             return None
         if not self.confirmed or not all(held):
-            raise Invalid("Maintenance ownership incomplete")
+            raise IncompleteDrain(sum(held))
         idle = check_idle()
-        if not all(self.held(user) for user in self.users):
-            raise Invalid("Maintenance ownership changed during the idle check")
+        after = [self.held(user) for user in self.users]
+        if not all(after):
+            raise IncompleteDrain(sum(after))  # Ownership changed during the idle check.
         if not self.drained and time.monotonic() >= self.deadline:
-            raise Invalid("Fleet did not drain before its deadline")
+            raise ExpiredDrain()
         self.drained |= idle
         return Status(self.record["runID"], idle)
 
@@ -158,6 +200,6 @@ class MaintenanceDrain:
                     self.request(user, "write", phase)
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass  # Only the final read can distinguish a lost reply from a failed release.
-        if any(self.held(user) for user in self.users):
-            raise Invalid("Maintenance release is not confirmed")
+        if held := sum(self.held(user) for user in self.users):
+            raise IncompleteDrain(held)  # The release is not confirmed.
         self.record = None

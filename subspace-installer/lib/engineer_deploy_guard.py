@@ -72,8 +72,11 @@ What this guard does not do (later slices):
   Engineer's own repairs. The apply, identity-retirement and recovery adapters, the pause and service adapters and
   the recovery store must take part (check the lease and generation atomically with their first effect) before any
   of them is wired; nothing here makes another writer wait.
-- The pause's exclusion is its adapter's: hold() must keep any other writer from changing the generation until the
-  block ends. No such adapter exists yet, and the apply adapter still rechecks the generation atomically.
+- The pause's exclusion is its adapter's, and it is narrow: Stargate refuses any other owner's claim or write while
+  this generation's record is active, but an account can edit or delete its own marker. That is detected after the
+  effect, when the apply driver asks fenced() again before it settles (a lost pause goes to recovery), not
+  prevented. The pause keeps new work from being admitted; the files are the installation lease's. The apply
+  adapter still rechecks the generation atomically.
 - No crash recovery beyond the apply driver's own journal rules, no root or descriptor transfer of its own, and no
   installer replacement or repository rollback.
 """
@@ -104,8 +107,9 @@ class Pause(Protocol):
         """Whether generation owns the pause now: an observation (fenced), never permission to act."""
 
     def hold(self, generation: str) -> ContextManager[bool]:
-        """A block that gives True only when generation owns the pause, and, until it ends, lets no other writer
-        change the pause's generation; else False."""
+        """A block that gives True only when generation owns the pause on entry, else False. Until it ends, another
+        owner cannot take or end the pause (Stargate refuses it while this owner's record is active); an account's
+        own edit of its marker is not prevented, only detected afterwards by owns() (fenced)."""
 
 
 def answer(method, *args):
