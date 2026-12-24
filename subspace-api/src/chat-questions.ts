@@ -3,7 +3,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiBuilder } from "eff
 import { CurrentMember, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
-import { liveRoutes, type ChatRelay, Topic } from "./project-chat-relay";
+import { liveRoutes, routeTopics, type ChatRelay, Topic } from "./project-chat-relay";
 import { QuestionText, type QuestionRow } from "./stores/chat-questions/contract";
 import { questionBinding } from "./stores/chat-questions/policy";
 import { requireInitiativeAdministrator } from "./stores/initiative-members/policy";
@@ -107,7 +107,7 @@ function manage(
       const [actorId, user] = person;
       const recipientId = user.toLowerCase();
       const topic = input ? (input.topic ?? null) : (existing?.topic ?? null);
-      if (topic && topic !== route.adviceTopic) return yield* denied();
+      if (topic && !routeTopics(route).includes(topic)) return yield* denied();
       const target = {
         organisationId,
         projectId,

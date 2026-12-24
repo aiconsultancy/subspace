@@ -47,7 +47,7 @@ export type QuestionTarget = {
   actorId: string;
   bindingId: string;
   conversationKind: string;
-  adviceTopic?: string | undefined;
+  adviceTopics: readonly string[];
   requestId: string;
   source: RoleSource;
 };

@@ -25,14 +25,21 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await enrol();
         const binding = "/project-chat/teams/bindings/" + userId;
         await call(200, admin, binding, "PUT", { enabled: true });
-        const {
-          id: routeId,
-          generation,
-          appId,
-          tenantId,
-          conversationId,
-          conversationKind,
-        } = routes[1];
+        const { id: routeId, generation: previousGeneration, adviceTopic, ...base } = routes[1];
+        const url = "/project-chat/routes/" + routeId;
+        const config = { ...base, adviceTopics: ["launch", "support"] };
+        for (const invalid of [
+          { ...config, adviceTopic },
+          { ...base, adviceTopics: ["launch", "launch"] },
+        ])
+          await call(400, admin, url, "PUT", { previousGeneration, route: invalid });
+        const { generation, appId, tenantId, conversationId, conversationKind } = await call(
+          200,
+          admin,
+          url,
+          "PUT",
+          { previousGeneration, route: config },
+        );
         const route = "/integrations/project-chat/routes/" + routeId;
         const context = {
           audience: "subspace:project-chat:v1",
@@ -78,17 +85,26 @@ for (const engine of ["sqlite", "postgres"] as const) {
         }
         const topics = `/projects/${projectId}/chat-topics/${userId}`;
         const { version } = await call(200, admin, topics, "GET");
-        await call(200, admin, topics, "PUT", { version, topics: ["launch"] });
+        const grants = await call(200, admin, topics, "PUT", {
+          version,
+          topics: ["launch", "support", "unrouted"],
+        });
+        await call(403, admin, route + "/questions/" + randomUUID(), "PUT", {
+          text: "Check?",
+          recipientUserId: userId,
+          topic: "unrouted",
+        });
         await execute("update organisations set initiative_access_mode='scoped'");
         await execute("update initiative_memberships set role='viewer' where user_id=$1", userId);
         await event(403)("admit", { title: "Launch", summary: "Check status." }, "issue-request");
-        for (const action of ["reply", "advice"]) {
+        for (const topic of [undefined, "launch", "support"]) {
+          const action = topic ? "advice" : "reply";
           const questionId = randomUUID();
           const path = route + "/questions/" + questionId;
           const payload = {
             text: "Ready to launch?",
             recipientUserId: userId,
-            ...(action === "advice" && { topic: "launch" }),
+            ...(topic && { topic }),
           };
           await call(403, member, path, "PUT", payload);
           const pending = await call(200, admin, path, "PUT", payload);
@@ -115,6 +131,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
           if (action === "advice") await event(403)("admit", input, "reply");
           const { admissionId } = await answer("admit", input, action);
           expect(admissionId).toBeString();
+          if (topic === "launch") {
+            await call(200, admin, topics, "PUT", { version: grants.version, topics: ["support"] });
+            await event(403)("admit", input, action);
+            await answer("apply", input, action, admissionId, 403);
+            continue;
+          }
           await answer("apply", input, action, admissionId);
           expect(await answer("deliver", input, action, admissionId)).toMatchObject({
             outcome: "answer-recorded",
