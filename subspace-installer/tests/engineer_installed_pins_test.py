@@ -182,6 +182,41 @@ class InstalledPins(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore(REPO, before, applied, OBSERVED, **params)
 
+    def pair(self):
+        """(before, applied): two receipts, applied the one on disk."""
+        params = dict(path=self.path, owners={0, os.getuid()})
+        self.install(REPO, "a" * 40, json.dumps(INPUT), OBSERVED)
+        before = capture(**params)
+        new = {**INPUT, "subspace": {**INPUT["subspace"], "commit": "f" * 40}}
+        self.install(REPO, "b" * 40, json.dumps(new), {**OBSERVED, "subspace": (OBSERVED["subspace"][0], "f" * 40)})
+        return before, capture(**params), params
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "Linux descriptor-based trust checks")
+    def test_a_replacement_whose_sync_was_lost_is_retried_without_a_rewrite(self):
+        before, applied, params = self.pair()
+        with patch("durable_file.sync_directory", side_effect=OSError), self.assertRaises(OSError):
+            restore(REPO, before, applied, OBSERVED, **params)  # Replaced, but the directory sync was lost.
+        self.assertEqual(self.read(), before)
+        written, info = self.path.read_bytes(), self.path.stat()
+        with patch("engineer_installed_pins.sync_directory") as sync, \
+                patch("engineer_installed_pins.persist", side_effect=AssertionError("rewritten")):
+            restore(REPO, before, applied, OBSERVED, **params)
+            sync.assert_called_once_with(self.path.parent)
+        after = self.path.stat()
+        self.assertEqual((self.path.read_bytes(), after.st_ino, after.st_mtime_ns),
+                         (written, info.st_ino, info.st_mtime_ns), "only the directory is synced again")
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "Linux descriptor-based trust checks")
+    def test_receipt_values_cannot_be_changed_and_are_written_as_before(self):
+        _, applied, _ = self.pair()
+        with self.assertRaises(TypeError):
+            applied.components["subspace"] = ("https://github.com/example/other", "0" * 40)
+        self.assertEqual(applied, applied._replace(components=dict(applied.components)), "equality by value")
+        self.assertEqual(pins.record(applied), pins.record(applied._replace(components=dict(applied.components))))
+        self.assertEqual(pins.decode(pins.record(applied)), applied)
+        self.assertEqual(self.path.read_text(), json.dumps(pins.record(applied), sort_keys=True) + "\n",
+                         "the bytes on disk are the record's")
+
     @unittest.skipUnless(hasattr(os, "O_PATH"), "Linux descriptor-based trust checks")
     def test_never_capture_a_broken_receipt_as_absent(self):
         owners = {0, os.getuid()}
