@@ -1,15 +1,13 @@
 import { useLocation } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import type { EvidenceIssue } from "@/integrations/issues/types.ts";
 
 import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
 import { IssueEvidencePanel } from "./IssueEvidencePanel.tsx";
 
-import type {
-  IssueEvidenceEditor,
-  IssueEvidenceState,
-} from "./use-issue-evidence-state.ts";
+import { useRestoredEditor } from "./use-restored-editor.ts";
+import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
 
 interface IssueEvidenceAndAttachmentsProps {
   readonly issue: EvidenceIssue;
@@ -23,7 +21,7 @@ export function IssueEvidenceAndAttachments({
   canEdit,
   evidence,
 }: IssueEvidenceAndAttachmentsProps) {
-  const [editor, setEditor] = useState<IssueEvidenceEditor | null>(null);
+  const { editor, changeEditor } = useRestoredEditor(issue, canEdit, evidence);
   const evidencePanel = useRef<HTMLDivElement>(null);
 
   const linkedToEvidence = useLocation({
@@ -47,21 +45,6 @@ export function IssueEvidenceAndAttachments({
       target.scrollIntoView();
   }, [linkedToEvidence, panelVisible]);
 
-  // Keep a missing entry's draft open so it can be added as new evidence.
-  const editorAvailable =
-    editor !== null &&
-    canEdit &&
-    evidence.status === "ready" &&
-    (editor.kind === "new" ||
-      evidence.entries.find(({ id }) => id === editor.entry.id)?.canEdit !==
-        false);
-
-  useEffect(() => {
-    // Discard the selection so a later permission change cannot reopen it.
-    // oxlint-disable-next-line react/set-state-in-effect
-    if (editor !== null && !editorAvailable) setEditor(null);
-  }, [editor, editorAvailable]);
-
   return (
     <>
       {panelVisible ? (
@@ -70,15 +53,15 @@ export function IssueEvidenceAndAttachments({
             issue={issue}
             evidence={evidence}
             canEdit={canEdit}
-            editor={editorAvailable ? editor : null}
-            onEditorChange={setEditor}
+            editor={editor}
+            onEditorChange={changeEditor}
           />
         </div>
       ) : null}
       <AttachmentsPanel
         issueKey={issue.identifier}
         canEdit={canEdit}
-        pasteEnabled={!editorAvailable}
+        pasteEnabled={editor === null}
         note={
           panelVisible ? (
             <p className="text-[13px] text-muted-foreground">

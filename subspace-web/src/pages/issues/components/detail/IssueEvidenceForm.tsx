@@ -25,6 +25,7 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
   const titleInput = useRef<HTMLInputElement>(null);
 
   const {
+    dirty,
     errors,
     valueOf,
     change,
@@ -77,6 +78,11 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
       <h4 id={id} className="text-sm font-semibold text-strong">
         {heading}
       </h4>
+      {dirty ? (
+        <p className="text-[13px] text-muted-foreground">
+          Unsaved draft · Return in this tab to resume. Cancel discards it.
+        </p>
+      ) : null}
       {orphaned ? (
         <p role="alert" className="text-[13px] text-danger">
           This evidence was removed. Add it as new evidence to keep your notes

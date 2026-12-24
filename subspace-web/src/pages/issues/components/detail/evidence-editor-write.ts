@@ -1,6 +1,7 @@
 import { removeCachedEvidenceEntry } from "@/integrations/issues/evidence-cache.ts";
 import { evidenceWriteUncertain } from "@/integrations/issues/evidence-retry.ts";
 import { issueEvidenceFieldNames } from "@/integrations/issues/evidence-fields.ts";
+import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import {
@@ -139,5 +140,22 @@ export function afterFailedWrite(
     write: { kind: from === "recover" ? "recover" : "edit" },
     draft,
     failure,
+  };
+}
+
+const fieldMap = Object.fromEntries(
+  issueEvidenceFieldNames.map((field) => [field, field] as const),
+);
+
+export function evidenceWriteProblem(failure: ApiError) {
+  const { fields, others } = splitFieldErrors(failure, fieldMap);
+
+  return {
+    fields,
+    message:
+      others.join(" ") ||
+      (Object.keys(fields).length === 0
+        ? writeProblem(failure, "evidence")
+        : null),
   };
 }
