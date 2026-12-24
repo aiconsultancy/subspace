@@ -1,4 +1,4 @@
-"""The restore driver's intent (SUB-DOC-10 revision 11): what one restore of a recovering deploy restores, bound to the
+"""The restore driver's intent (SUB-DOC-10 revision 10): what one restore of a recovering deploy restores, bound to the
 recovery point captured before its apply. It is unwired: no driver, timer or entry point calls it yet, and it writes,
 reads and changes nothing itself.
 
@@ -16,9 +16,10 @@ The rules:
   recovery handle and captured deployment), and match the frozen write set's components and deployment. A write set
   with settings is refused, as apply refuses one: a restore of settings is not defined. Anything else, unknown,
   malformed, stale or mismatched, is None.
-- It binds the recovery point it restores: its handle, dataPoint, artefacts (in recorded order) and configDigest, as
-  journalled in recovery and confirmed against the live recovery point under the lease. They are in the intent's ID
-  and its record, and a change to any of them is another intent. The handle comes with the checked handoff; the
+- It binds the recovery point it restores, following the wording agreed for revision 11, which is still being
+  drafted: its handle, dataPoint, artefacts (in recorded order) and configDigest, as journalled in recovery and
+  confirmed against the live recovery point under the lease. They are in the intent's ID and its record, and a
+  change to any of them is another intent. The handle comes with the checked handoff; the
   other three are read from the deploy record's recovery and must be well formed, by the rules capture uses (a
   recovery-store ID each, a digest, one to the capture's limit of artefacts). The confirmation against the live
   point is the driver's: through recovery_handoff, which requires the live point to equal the journal in full.
