@@ -34,7 +34,7 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
  * screenshot keys per entry, a replay answers 201 with the first result, and a removed record's key
  * answers 410. `faults` changes the next matching request's answer.
  */
-function fakeApi() {
+function fakeApi(guardedActorId) {
   const entries = new Map();
   const entryKeys = new Map();
   const imageKeys = new Map();
@@ -56,7 +56,7 @@ function fakeApi() {
     if (parts[2] !== "evidence") return problem(404);
     if (parts.length === 3 && method === "GET") {
       const items = [...entries.values()].filter(entry => !entry.removed).reverse().map(live);
-      return { status: 200, body: { items, nextCursor: null } };
+      return { status: 200, body: { items, nextCursor: null, guardedActorId } };
     }
     if (parts.length === 3 && method === "POST") {
       const input = JSON.parse(body.toString());
@@ -141,8 +141,8 @@ function fakeApi() {
   return { server, entries, requests, faults, live: () => [...entries.values()].filter(entry => !entry.removed).map(live) };
 }
 
-async function fixture(t) {
-  const api = fakeApi();
+async function fixture(t, guardedActorId) {
+  const api = fakeApi(guardedActorId);
   api.server.listen(0, "127.0.0.1");
   await once(api.server, "listening");
   t.after(() => new Promise(resolve => {
@@ -224,6 +224,14 @@ describe("add", () => {
     assert.match(again.stdout, /^unchanged evidence/);
     assert.equal(api.requests.filter(request => request.method !== "GET").length, writes);
     assert.equal(api.live().length, 1);
+  });
+
+  test("a guarded save with a lost reply preserves exit status 3", async t => {
+    const { api, run } = await fixture(t, randomUUID());
+    api.faults.push({ method: "POST", match: /evidence\/for-pr$/, status: 504 });
+    const result = await run(evidenceArgs([]));
+    assert.equal(result.code, 3);
+    assert.match(result.stderr, /may or may not have happened.*Inspect the entry/s);
   });
 
   test("a retry after lost replies leaves one entry with one copy of each image", async t => {

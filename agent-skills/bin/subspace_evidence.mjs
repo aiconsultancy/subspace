@@ -430,30 +430,30 @@ async function update(api, { issue, images, fields }, entry) {
   return `updated evidence ${entry.id} on ${issue}: kept ${kept.size}, uploaded ${uploaded.length}, removed ${drop.length}`;
 }
 
-/** Match once for both the standalone command and preview-based callers. */
-export async function planDelivery(api, request, expectedActorId) {
-  const { issue, fields, images } = request;
-  const { id, identifier } = await api.issue(issue);
-  if (expectedActorId && identifier !== issue) throw new CommandError("Check the current issue key.");
-  const { entries, actor } = await api.inspect(expectedActorId ? id : issue);
-  if (expectedActorId && !actor) throw new CommandError("Update the API to support guarded PR evidence.");
-  if (expectedActorId && expectedActorId !== actor) throw new CommandError("The publishing account changed.");
+function matchingEntry({ issue, fields }, entries) {
   const url = fields.pullRequestUrl;
   const matches = entries.filter(row => url
     ? row.pullRequestUrl?.toLowerCase() === url.toLowerCase()
     : row.pullRequestUrl === null && row.title === fields.title);
   if (matches.length > 1 || matches.some(row => row.pullRequestUrl !== url))
     throw new CommandError(`${issue} has ${matches.length} entries for ${url ?? JSON.stringify(fields.title) + " with no pull request"} (${matches.map(m => m.id).join(", ")}). It is not clear which to update. Resolve duplicate or noncanonical entries before publishing.`);
-  const previous = matches[0] ?? null;
-  // Only the standalone command supports older servers and work without a PR.
-  if (!url || !actor) {
-    const publish = previous
-      ? () => update(api, request, previous)
-      : () => createLegacy(api, request, id, entries);
-    return { id, previous, publish };
-  }
+  return matches[0] ?? null;
+}
+
+function guardedPlan(api, id, { fields, images }, previous, expectedActorId) {
   const changes = imageChanges(images, previous ?? { media: [] });
-  return { id, previous, guarded: true, publish: () => publishDelivery(api, id, { ...fields, expectedActorId: actor }, previous, changes) };
+  const publish = () => publishDelivery(api, id, { ...fields, expectedActorId }, previous, changes);
+  return { id, previous, publish };
+}
+
+/** A preview requires a canonical issue and the same account on every read and write. */
+export async function planDelivery(api, request, expectedActorId) {
+  const { id, identifier } = await api.issue(request.issue);
+  if (identifier !== request.issue) throw new CommandError("Check the current issue key.");
+  const { entries, actor } = await api.inspect(id);
+  if (!actor) throw new CommandError("Update the API to support guarded PR evidence.");
+  if (expectedActorId !== actor) throw new CommandError("The publishing account changed.");
+  return guardedPlan(api, id, request, matchingEntry(request, entries), actor);
 }
 
 async function publishDelivery(api, id, fields, previous, { missing, drop }) {
@@ -473,12 +473,17 @@ async function publishDelivery(api, id, fields, previous, { missing, drop }) {
 }
 
 export async function add(api, request) {
-  const plan = await planDelivery(api, request);
+  const { id } = await api.issue(request.issue);
+  const { entries, actor } = await api.inspect(request.issue);
+  const previous = matchingEntry(request, entries);
+  // Only the standalone command supports older servers and work without a PR.
+  if (!actor || !request.fields.pullRequestUrl)
+    return previous ? update(api, request, previous) : createLegacy(api, request, id, entries);
   try {
-    return await plan.publish();
+    return await guardedPlan(api, id, request, previous, actor).publish();
   } catch (error) {
-    if (plan.guarded && error instanceof CommandError)
-      throw new CommandError(error.message + " Inspect the entry and its screenshots before retrying.");
+    if (error instanceof CommandError)
+      error.message += " Inspect the entry and its screenshots before retrying.";
     throw error;
   }
 }
