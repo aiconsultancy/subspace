@@ -274,7 +274,10 @@ def observe_publication(forge, checkpoint, history, surveyed, now, save, prior_a
     try:
         reserved = begin_observation(checkpoint, now)
     except ReconciliationUnavailable:
-        return PublicationReview(PublicationState.RETRY, checkpoint, action=prior_action)
+        # Never hold on an expired window without one read-only look first. The read's kind decides: a pull request
+        # found is followed, an outage waits, a lag is counted, and a lookup that finds nothing or a definite failure
+        # keeps the expired window, which is held as before. A look never pushes or posts.
+        return reconcile_publication(forge, checkpoint, history, surveyed, pull=pull, selected=selected)
     if save is not None and not save(reserved.wire()):
         raise DeployRepoError("the deploy-repo step no longer holds its reconciliation claim")
     return reconcile_publication(forge, reserved, history, surveyed, pull=pull, selected=selected)
@@ -682,7 +685,7 @@ class Run:
             try:
                 self.record(begin_observation(checkpoint, int(self.clock())))
             except ReconciliationUnavailable:
-                return PublicationReview(PublicationState.RETRY, checkpoint, action=self.prior_action).outcome(int(self.clock()))
+                pass  # An expired window still gets one read-only look before it can be held (observe_publication).
             review = reconcile_publication(self.step.forge, self.checkpoint, self.history, self.deployment_head)
             self.record(review.checkpoint)
             if review.state is not PublicationState.RECONCILED:
@@ -697,7 +700,10 @@ class Run:
         if isinstance(pull, Outcome):
             return pull
         if pull.state == "merged" and pull != verified:
-            self.record(begin_observation(self.checkpoint, int(self.clock())))
+            try:
+                self.record(begin_observation(self.checkpoint, int(self.clock())))
+            except ReconciliationUnavailable:
+                pass  # As above: look once, read-only, before an expired window can be held.
             review = reconcile_publication(self.step.forge, self.checkpoint, self.history, self.deployment_head, pull=pull)
             self.record(review.checkpoint)
             if review.state is not PublicationState.RECONCILED:

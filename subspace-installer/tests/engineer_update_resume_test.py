@@ -9,7 +9,7 @@ import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
 import engineer_update_deploy_test as fixtures
@@ -987,6 +987,149 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         merged = self.forge.merge(REPO, old["pull"], "squash")
         self.assertNotEqual(self.shown(merged, "README.md"), self.shown(tested, "README.md"))
         self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+
+    def lost_create_a_day_ago(self):
+        """Production's guarded path: GitHub accepted the POST, but its reply and the lookup after it were lost; a day
+        later the publication window has long expired."""
+        self.forge.lose_next_create = True
+        plan, intent = self.published()
+        self.assertEqual((intent["pull"], intent["pending"]["create_attempted"]), (None, True))
+        self.clock.now += 24 * 3600
+        return plan
+
+    def lookup_answers(self, answer):
+        """The pull request lookup by head answered by answer(request), every other request as normal."""
+        real_open = self.github.open
+
+        def open_(request, *, timeout):
+            if request.method == "GET" and urlsplit(request.full_url).path == f"/repos/{REPO}/pulls":
+                return answer(request)
+            return real_open(request, timeout=timeout)
+
+        return patch.object(self.github, "open", side_effect=open_)
+
+    def assert_adopted_once(self, plan):
+        row = self.deploy(plan)
+        self.assertEqual((row.failures, row.external["pull"]), (0, 1), row.result)
+        self.assertNotEqual(row.due, HELD)
+        self.assertEqual((self.github.calls.count(("POST", "/pulls")), self.push_count), (1, 1))
+
+    def test_a_lost_create_is_looked_up_and_adopted_the_next_day_on_the_guarded_path(self):
+        plan = self.lost_create_a_day_ago()
+        self.run_production()
+        self.assert_adopted_once(plan)
+
+    def test_a_lost_create_waits_through_an_outage_and_is_adopted_the_day_after(self):
+        plan = self.lost_create_a_day_ago()
+        with patch.object(self.github, "open", side_effect=URLError("fixture outage")):
+            self.run_production()
+        row = self.deploy(plan)
+        self.assertEqual((row.state, row.failures, row.external["pull"]), (StepState.WAITING, 0, None))
+        self.assertNotEqual(row.due, HELD)
+        self.clock.now += 24 * 3600
+        self.run_production()
+        self.assert_adopted_once(plan)
+
+    def test_a_lost_create_whose_lookup_finds_nothing_the_next_day_is_held(self):
+        plan = self.lost_create_a_day_ago()
+        with self.lookup_answers(lambda request: BytesIO(b"[]")):
+            self.assertEqual(self.run_production()["state"], "blocked")
+        self.assert_held(plan, "ReconciliationUnavailable", "deployment pull request")
+        self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1)
+
+    def test_a_run_killed_after_saving_its_observation_window_is_looked_up_the_next_day(self):
+        self.forge.lose_next_create = True
+        plan, _ = self.published()
+        self.clock.now += 61  # Within the window: the observation is reserved and saved, then the run dies.
+        with patch.object(deploy, "reconcile_publication", side_effect=SystemExit("killed during the read")), \
+                self.assertRaises(SystemExit):
+            self.run_production()
+        saved = self.deploy(plan).external["pending"]
+        self.assertEqual((saved["reconcile_started"], saved["reconcile_passes"]), (self.clock.now - 61, 2),
+                         "the observation was reserved and saved before the read")
+        self.clock.now += 24 * 3600
+        self.run_production()
+        self.assert_adopted_once(plan)
+
+    def guarded_script(self):
+        """The GitHub fixture's answers on the guarded path, as each daily run sets them."""
+        real_open = self.github.open
+        script = SimpleNamespace(ref=None, outage=False, numbered=None)
+
+        def open_(request, *, timeout):
+            path = urlsplit(request.full_url).path.removeprefix(f"/repos/{REPO}")
+            if script.outage:
+                raise URLError("fixture outage")
+            if path.startswith("/git/ref/heads/engineer") and self.push_count and script.ref == "missing":
+                raise HTTPError(request.full_url, 404, "Not Found", None, None)
+            if path.startswith("/pulls/") and script.numbered == "timeout":
+                raise URLError("fixture timeout")
+            if path.startswith("/pulls/") and script.numbered == "missing":
+                raise HTTPError(request.full_url, 404, "Not Found", None, None)
+            return real_open(request, timeout=timeout)
+
+        self.enterContext(patch.object(self.github, "open", side_effect=open_))
+        return script
+
+    def next_day(self):
+        self.clock.now += 24 * 3600
+        return self.run_production()
+
+    def test_guarded_a_stale_read_then_an_outage_before_the_first_create_publish_on_a_later_day(self):
+        script = self.guarded_script()
+        script.ref = "missing"
+        plan = self.run_production()["plan"]
+        self.assertEqual(self.next_day()["state"], "waiting")
+        script.ref, script.outage = None, True
+        self.assertEqual(self.next_day()["state"], "waiting")
+        script.outage = False
+        self.next_day()
+        self.assert_adopted_once(plan)
+
+    def test_guarded_a_numbered_read_that_times_out_after_expiry_waits_then_follows(self):
+        script = self.guarded_script()
+        script.numbered = "missing"
+        plan = self.run_production()["plan"]
+        self.assertEqual(self.deploy(plan).external["pull"], 1)
+        script.numbered = "timeout"
+        self.assertEqual(self.next_day()["state"], "waiting")
+        self.assertEqual(self.deploy(plan).failures, 0)
+        script.numbered = None
+        self.assertEqual(self.next_day()["state"], "waiting")
+        self.assert_adopted_once(plan)
+        self.assertIsNone(self.deploy(plan).external["pending"])
+
+    def test_guarded_a_branch_that_stays_missing_ends_at_the_visibility_limit(self):
+        script = self.guarded_script()
+        script.ref = "missing"
+        plan = self.run_production()["plan"]
+        for _ in range(DELIVERY_POLLS + 2):
+            if self.next_day()["state"] == "blocked":
+                break
+        row = self.deploy(plan)
+        self.assertEqual(row.state, StepState.BLOCKED)
+        self.assertIn("Restore the tested branch", row.result["action"])
+        self.assertEqual((self.push_count, self.github.calls.count(("POST", "/pulls"))), (1, 0))
+
+    def test_guarded_an_unconfirmed_repair_push_through_daily_outages_redelivers_within_its_limits(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.github.verdicts[old["head"]] = "failure"
+        self.repair = fixtures.add_notes
+        self.drop_push = True
+        self.run_production()
+        pending = self.deploy(plan).external["pending"]
+        self.assertEqual((pending["attempted"], pending["delivered"]), (True, False), "a repair push that never landed")
+        pushes = self.push_count
+        with patch.object(self.github, "open", side_effect=URLError("fixture outage")):
+            for _ in range(3):
+                self.assertEqual(self.next_day()["state"], "waiting")
+        for _ in range(4):
+            self.next_day()
+        row = self.deploy(plan)
+        self.assertNotEqual(row.state, StepState.BLOCKED, row.result)
+        self.assertLessEqual(self.push_count - pushes, fixtures.engineer_update_deploy.MAX_REDELIVERIES)
+        self.assertEqual((self.github.calls.count(("POST", "/pulls")), len(self.forge.pulls(REPO))), (1, 1))
 
     def test_a_lost_create_is_reconciled_without_republishing_after_the_merge(self):
         self.forge.lose_next_create = True
