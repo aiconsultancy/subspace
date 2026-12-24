@@ -1,16 +1,22 @@
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-import { DraftEditor } from "./DraftEditor.tsx";
 import { useDocumentDraft } from "./use-document-draft.ts";
 
 import type { ReactNode } from "react";
 import type { DraftTarget, SaveDraft } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
+
+// Keep the Markdown scanner out of read-only document views.
+const DraftEditor = lazy(async () => {
+  const module = await import("./DraftEditor.tsx");
+
+  return { default: module.DraftEditor };
+});
 
 type Text = Pick<SaveDraft, "title" | "content">;
 
@@ -60,27 +66,29 @@ export function EditableDocument({
 
   if (editing && state)
     return (
-      <DraftEditor
-        state={state}
-        latest={latest}
-        revision={revision}
-        restore={older}
-        refreshing={query.isFetching}
-        failed={query.isError}
-        onRetry={() => {
-          onRefresh();
-          void query.refetch();
-        }}
-        write={write}
-        onClose={() => {
-          setEditing(false);
-          write.reset();
-        }}
-        onPublished={() => {
-          setEditing(false);
-          onPublished();
-        }}
-      />
+      <Suspense fallback={<p>Loading draft…</p>}>
+        <DraftEditor
+          state={state}
+          latest={latest}
+          revision={revision}
+          restore={older}
+          refreshing={query.isFetching}
+          failed={query.isError}
+          onRetry={() => {
+            onRefresh();
+            void query.refetch();
+          }}
+          write={write}
+          onClose={() => {
+            setEditing(false);
+            write.reset();
+          }}
+          onPublished={() => {
+            setEditing(false);
+            onPublished();
+          }}
+        />
+      </Suspense>
     );
 
   const editLabel = state?.draft ? "Resume draft" : "Edit document";

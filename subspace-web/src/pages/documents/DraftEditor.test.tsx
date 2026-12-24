@@ -44,7 +44,7 @@ describe("private document editing", () => {
     async (route) => {
       await renderApp(route);
       await click("Edit document");
-      const save = screen.getByRole("button", { name: "Save draft" });
+      const save = await screen.findByRole("button", { name: "Save draft" });
       const publish = screen.getByRole("button", { name: "Publish revision" });
 
       for (const length of [65_536, 65_537]) {
@@ -213,10 +213,55 @@ describe("private document editing", () => {
     expect(markdown()).toHaveValue("My draft");
   });
 
+  it.each([
+    [issue, "[notes]: https://example.test/notes", "reference definitions"],
+    [project, "- [x] Review changes", "task lists"],
+  ] as const)(
+    "preserves Markdown on a blocked mode change and autosave on %s",
+    async (route, syntax, reason) => {
+      const { container } = await renderApp(route);
+      await click("Edit document");
+      const source = `# Notes\n\n${syntax}`;
+      edit(source);
+      await click("Formatted");
+      expect(screen.getByRole("alert")).toHaveTextContent(reason);
+      expect(screen.getByRole("button", { name: "Markdown" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(markdown()).toHaveValue(source);
+      await expect(axe(container)).resolves.toHaveNoViolations();
+      const changed = source.replace("Notes", "Plan");
+      edit(changed);
+      await screen.findByText("Saved privately", {}, { timeout: 5000 });
+      await click("Close editor");
+      await click("Resume draft");
+      expect(markdown()).toHaveValue(changed);
+    },
+  );
+
+  it("allows formatted edits after removing unsupported syntax", async () => {
+    await renderApp(issue);
+    await click("Edit document");
+    edit("- [ ] Task");
+    await click("Formatted");
+    expect(screen.getByRole("alert")).toHaveTextContent("task lists");
+    edit("Plain text");
+    await click("Formatted");
+
+    const editor = await screen.findByRole("textbox", {
+      name: "Formatted content",
+    });
+
+    fireEvent.paste(editor, { clipboardData: { getData: () => "More " } });
+    await click("Markdown");
+    expect(markdown()).toHaveValue("More Plain text");
+  });
+
   it("keeps literal Markdown when switching modes without edits", async () => {
     await renderApp(project);
     await click("Edit document");
-    const source = "<em>source</em>  \n\n| x | y |\n|---|---|\n| 1 | 2 |\n";
+    const source = "_source_  \n\n| x | y |\n|---|---|\n| 1 | 2 |\n";
     edit(source);
     await click("Formatted");
     await screen.findByRole("textbox", { name: "Formatted content" });

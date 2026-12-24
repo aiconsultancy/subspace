@@ -6,6 +6,8 @@ import { FormField } from "@/components/patterns/FormField.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { Input, Textarea } from "@/components/ui/input.tsx";
 
+import { markdownOnlyReason } from "./formatted/markdown-only.ts";
+
 const FormattedEditor = lazy(async () => {
   const module = await import("./formatted/FormattedEditor.tsx");
 
@@ -34,6 +36,10 @@ export function DraftFields({
 }: DraftFieldsProps) {
   const [mode, setMode] = useState<"Markdown" | "Formatted">("Markdown");
 
+  const [warning, setWarning] = useState<{ source: string; reason: string }>();
+  // A reload can replace the source while the warning is visible.
+  const reason = warning?.source === content ? warning.reason : null;
+
   return (
     <>
       <FormField
@@ -57,8 +63,27 @@ export function DraftFields({
         label="Editing mode"
         items={modes}
         current={mode}
-        onSelect={setMode}
+        onSelect={(next) => {
+          if (next === "Formatted" && mode === "Markdown") {
+            const problem = markdownOnlyReason(content);
+
+            if (problem) {
+              setWarning({ source: content, reason: problem });
+
+              return;
+            }
+          }
+
+          setWarning(undefined);
+          setMode(next);
+        }}
       />
+      {reason ? (
+        <Callout tone="warning">
+          Keep editing in Markdown to preserve {reason}. Formatted edits could
+          change this content.
+        </Callout>
+      ) : null}
       {mode === "Markdown" ? (
         <Textarea
           aria-label="Markdown content"
@@ -67,6 +92,7 @@ export function DraftFields({
           value={content}
           disabled={locked}
           onChange={(event) => {
+            setWarning(undefined);
             onContent(event.target.value);
           }}
         />
