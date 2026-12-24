@@ -30,8 +30,8 @@ from engineer_plan_model import PlanState, StepState
 from engineer_plans import CreateReservation, digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
-from engineer_updates import (Outcome, StepContext, bound_reconciliation, deferred, error_text, forge_outcome, fork_inputs,
-                              reconciliation_left, recovery_due, start_reconciliation)
+from engineer_updates import (Outcome, StepContext, bound_reconciliation, deferred, error_text, expired, forge_outcome,
+                              fork_inputs, reconciliation_left, recovery_due, start_reconciliation)
 from git_source import remote_key
 
 
@@ -809,11 +809,11 @@ class Integrator:
                             raise ReconciliationUnavailable()
 
                     now = context.store.now()
-                    if recovery_due(checkpoint.reconcile_started, now) and checkpoint.create_attempted \
-                            and checkpoint.number is None:
+                    reserved = checkpoint.create_attempted and checkpoint.number is None
+                    if reserved and recovery_due(checkpoint.reconcile_started, now):
                         # A create may have been sent: only a read-only lookup may adopt it, never a second POST.
                         pull = publication.pull.recover(None, checkpoint.tested_head)
-                    elif recovery_due(checkpoint.reconcile_started, now):
+                    elif not reserved and expired(checkpoint.reconcile_started, now):
                         # Nothing was posted, or the PR's number is known: renew the window and run the in-window
                         # flow. Its counters bound every completed read that lags (ref, number and create polls, and
                         # the push allowance); a temporary read failure waits uncharged, as within the window.

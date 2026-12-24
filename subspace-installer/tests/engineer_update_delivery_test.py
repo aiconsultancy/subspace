@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import engineer_update_deploy_test as fixture
 from engineer_update_deploy_test import DeploymentStore, DeployStepTestCase, REPO, add_notes, run, updates
 import engineer_update_deploy
-from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS
+from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, NoAnswer, VisibilityLag
 from engineer_git import Result
 from engineer_inventory_fixture import git
 from engineer_plan_model import StepState
@@ -274,7 +274,7 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
 
         def answer(request, *, timeout):
             path = urlsplit(request.full_url).path.removeprefix(f"/repos/{REPO}")
-            if script.outage:
+            if script.outage is True or (script.outage == "after-push" and self.push_count):
                 raise URLError("fixture outage")
             if path.startswith("/git/ref/heads/engineer") and self.push_count and script.ref == "missing":
                 raise HTTPError(request.full_url, 404, "Not Found", None, None)
@@ -309,6 +309,23 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.assertEqual(self.daily(plan)[1], (StepState.WAITING, 0))
         self.assertEqual(self.deploy(plan).external["pull"], 1)
         self.assertEqual((self.push_count, self.github.posts, len(self.forge.pulls(REPO))), (1, 1, 1))
+
+    def test_an_outage_through_the_minute_after_expiry_waits_uncharged_then_publishes(self):
+        script = self.forge_script()
+        script.outage = "after-push"
+        started = self.clock.now
+        plan = self.plan()["plan"]
+        self.assertEqual(self.deploy(plan).external["pending"]["reconcile_started"], started)
+        for now in (started + RECONCILIATION_SECONDS, started + RECONCILIATION_SECONDS + 30):
+            self.clock.now = now
+            self.plan()
+            row = self.deploy(plan)
+            self.assertEqual((row.state, row.failures), (StepState.WAITING, 0), (now, row.result))
+            self.assertNotEqual(row.due, HELD)
+        script.outage = False
+        self.clock.now = started + RECONCILIATION_SECONDS + 90
+        self.plan()
+        self.assertEqual((self.deploy(plan).external["pull"], self.push_count, self.github.posts), (1, 1, 1))
 
     def test_a_numbered_pull_request_read_that_times_out_after_expiry_waits_then_follows(self):
         script = self.forge_script()
@@ -404,21 +421,25 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.assertIn("Restore the tested branch", row.result["action"])
         self.assertEqual((self.push_count, self.github.posts, self.checks_run), (1, 0, checked))
 
-    def test_moved_deployment_ref_and_failed_reads_reach_reconciliation_deadline(self):
+    def test_moved_deployment_ref_waits_uncharged_through_failed_reads_then_ends_at_the_visibility_limit(self):
+        # Until this change, failed reads with nothing posted were held at the deadline. They now wait, and only
+        # completed reads of the moved ref count, so it still ends at DELIVERY_POLLS.
         started = self.clock.now
         plan = self.moved_first_ref()
-        with patch.object(self.github, "open", side_effect=URLError("fixture timeout")) as opener:
-            for now in (self.deploy(plan).due, started + RECONCILIATION_SECONDS - 1):
-                self.clock.now = now
+        with patch.object(self.github, "open", side_effect=URLError("fixture timeout")):
+            for now in (self.deploy(plan).due, started + RECONCILIATION_SECONDS - 1,
+                        started + RECONCILIATION_SECONDS, started + RECONCILIATION_SECONDS + 30):
+                self.clock.now = max(now, self.clock.now)
                 self.assertEqual(self.plan()["state"], "waiting")
-                self.assertEqual(self.deploy(plan).external["pending"]["visibility_polls"], 1)
-            self.clock.now = self.deploy(plan).due
-            self.assertEqual(self.clock.now, started + RECONCILIATION_SECONDS)
-            opener.reset_mock()
-            self.assertEqual(self.plan()["state"], "blocked")
-            opener.assert_not_called()
+                row = self.deploy(plan)
+                self.assertEqual((row.failures, row.external["pending"]["visibility_polls"]), (0, 1))
+        for _ in range(DELIVERY_POLLS):
+            self.clock.now = max(self.clock.now + 60, self.deploy(plan).due)
+            if self.plan()["state"] == "blocked":
+                break
         row = self.deploy(plan)
-        self.assertEqual((row.result["reason"], row.failures), ("ReconciliationUnavailable", 1))
+        self.assertEqual((row.state, row.external["pending"]["visibility_polls"]), (StepState.BLOCKED, DELIVERY_POLLS))
+        self.assertIn("Restore the tested branch", row.result["action"])
         self.assertEqual((self.push_count, self.github.posts), (1, 0))
 
     def test_deployment_ref_recovers_from_a_short_burst_of_failed_reads(self):
@@ -524,6 +545,22 @@ class ForgeCheckTests(DeployStepTestCase):
         row = self.deploy(plan)
         self.assertEqual(row.state, StepState.BLOCKED, row.result)
         self.assertEqual((self.push_count, self.github.posts), (pushes, posts))
+
+    def test_a_waiting_failure_on_a_known_pull_request_spends_the_window_by_its_kind(self):
+        plan, number, first, pushes, posts = self.unconfirmed_repair_through_daily_outages()
+        before = self.deploy(plan).external["pending"]
+        for error, polls in ((NoAnswer(), before["visibility_polls"]),
+                             (VisibilityLag("fixture: the pull request lags"), before["visibility_polls"] + 1)):
+            with self.subTest(error=type(error).__name__), \
+                    patch("engineer_update_deploy.Run.advance", side_effect=error):
+                self.clock.now += DAY
+                self.plan()
+                row = self.deploy(plan)
+                pending = row.external["pending"]
+                self.assertEqual((row.state, row.failures), (StepState.WAITING, 0))
+                self.assertEqual((pending["visibility_polls"], pending["reconcile_started"]), (polls, None))
+                self.assertEqual((pending["observations"], pending["redeliveries"]),
+                                 (before["observations"], before["redeliveries"]))
 
     def test_an_empty_pull_list_does_not_make_a_known_pull_post_again(self):
         plan, number, first = self.published()

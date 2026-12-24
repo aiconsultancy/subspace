@@ -154,6 +154,11 @@ def reconciliation_left(started, now):
     return RECONCILIATION_SECONDS - max(0, now - started)
 
 
+def expired(started, now):
+    """Whether a started window has run out: from its last second, when start_reconciliation refuses another pass."""
+    return type(started) is int and started >= 0 and reconciliation_left(started, now) <= 0
+
+
 def recovery_due(started, now):
     """Leave a full retry interval after expiry before looking for a restored pull request."""
     return type(started) is int and started >= 0 and reconciliation_left(started, now) <= -60

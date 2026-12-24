@@ -594,7 +594,7 @@ class ForkPublicationTests(ProductionFixture):
         script = SimpleNamespace(ref=None, outage=False, numbered=None, lookup=None)
 
         def reply(method, path, **kwargs):
-            if script.outage:
+            if script.outage is True or (script.outage == "after-push" and fx.pushes):
                 raise URLError("fixture outage")
             if path.startswith("/git/ref/heads/engineer") and fx.pushes and script.ref == "missing":
                 raise FileNotFoundError(path)
@@ -633,6 +633,20 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(self.daily(fx, plan, 101 + 2 * DAY)[:2], ("waiting", 0))
         script.outage = False
         self.assertEqual(self.daily(fx, plan, 101 + 3 * DAY)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_an_outage_through_the_minute_after_expiry_waits_uncharged_then_publishes(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.outage = "after-push"
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        self.assertEqual(fx.read(plan)["external"]["integration"]["reconcile_started"], 101)
+        for now in (101 + RECONCILIATION_SECONDS, 101 + RECONCILIATION_SECONDS + 30):
+            self.assertEqual(self.daily(fx, plan, now)[:2], ("waiting", 0), now)
+        script.outage = False
+        self.assertEqual(self.daily(fx, plan, 101 + RECONCILIATION_SECONDS + 90)[:2], ("waiting", 0))
         self.assert_published_once(fx, plan)
 
     def test_a_numbered_pull_request_read_that_times_out_after_expiry_waits_then_follows(self):
@@ -847,7 +861,9 @@ class ForkPublicationTests(ProductionFixture):
             self.assertEqual(fx.run(start + 1)["state"], "waiting")
         return fx, lambda: runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
 
-    def test_permanently_moved_fork_ref_and_failed_reads_reach_reconciliation_deadline(self):
+    def test_permanently_moved_fork_ref_waits_uncharged_through_failed_reads_then_ends_at_the_ref_limit(self):
+        # Until this change, failed reads with nothing posted were charged at the deadline. They now wait, and only
+        # completed reads of the moved ref count, so it still ends at MAX_REF_OBSERVATIONS.
         fx, step = self.moved_ref()
         deadline = 101 + RECONCILIATION_SECONDS
         self.assertEqual(step().external["integration"]["ref_polls"], 1)
@@ -857,15 +873,18 @@ class ForkPublicationTests(ProductionFixture):
             fresh_cache = self.root / "deadline-restarted-sources"
             fresh_cache.mkdir(mode=0o700)
             self.assertEqual(fx.run(deadline - 1, db=resumed, cache=fresh_cache)["state"], "waiting")
-            self.assertEqual(step().external["integration"]["ref_polls"], 1)
             self.assertEqual(step().external["integration"]["reconcile_started"], 101)
             self.assertEqual(step().due, deadline)
-            requests = list(fx.transport.requests)
-            self.assertEqual(fx.run(deadline, db=resumed, cache=fresh_cache)["state"], "blocked")
-            self.assertEqual((step().result["reason"], step().failures), ("ReconciliationUnavailable", 1))
-            self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
-            self.assertEqual(fx.run(deadline + 1)["state"], "blocked")
-            self.assertEqual(fx.transport.requests, requests)
+            for now in (deadline, deadline + 30):
+                self.assertEqual(fx.run(now, db=resumed, cache=fresh_cache)["state"], "waiting")
+                self.assertEqual((step().failures, step().external["integration"]["ref_polls"]), (0, 1))
+        now = deadline + 60
+        for _ in range(MAX_REF_OBSERVATIONS):
+            if fx.run(now)["state"] == "blocked":
+                break
+            now = max(now + 60, step().due)
+        self.assertEqual((step().failures, step().external["integration"]["ref_polls"]), (1, MAX_REF_OBSERVATIONS))
+        self.assertIn("Restore the tested Engineer branch", step().result["action"])
         self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 0))
 
     def test_backward_clock_cannot_extend_fork_reconciliation_beyond_pass_cap(self):

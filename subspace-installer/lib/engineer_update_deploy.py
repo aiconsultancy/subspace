@@ -42,8 +42,8 @@ from engineer_plan_model import StepState
 from engineer_plans import CreateReservation, PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_source_cache import StoreUnavailable
-from engineer_updates import (Outcome, RepairDeferred, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left, recovery_due,
-                              start_reconciliation)
+from engineer_updates import (Outcome, RepairDeferred, bound_reconciliation, done, error_text, expired, forge_outcome,
+                              reconciliation_left, recovery_due, start_reconciliation)
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
@@ -496,9 +496,9 @@ class DeployRepoStep:
             if isinstance(error, PublicationPrerequisite) and run.checkpoint.pending is not None:
                 run.suspend_reconciliation()
             elif outcome.state is StepState.WAITING and run.checkpoint.pull is not None and run.checkpoint.pending:
-                # A temporary failure reading a known pull request waits uncounted, without keeping the observation
-                # window that the next run would otherwise find expired and hold.
-                run.record(spend_observation(run.checkpoint, TEMPORARY))
+                # A waiting failure reading a known pull request spends the observation window by its kind: an
+                # outage uncounted, a lag counted, neither keeping the window the next run would find expired.
+                run.record(spend_observation(run.checkpoint, read_failure(error)))
         except DeployRepoError as error:
             receipt = getattr(error, "receipt", None)
             # What else failed meanwhile, such as reclaiming the scratch area after the script's own failure: the
@@ -950,17 +950,19 @@ class Run:
             if not (pending.attempted or pending.delivered or pending.create_attempted):
                 self.suspend_reconciliation()
                 pending = self.checkpoint.pending
-            if recovery_due(pending.reconcile_started, int(self.clock())):
-                if (pending.create_attempted and checkpoint.pull is None) or (checkpoint.pull is not None
-                                                                               and not pending.delivered):
-                    # A create may have been sent, or a known PR waits for an unconfirmed push: only a read-only
-                    # lookup may resume it. A temporary read failure waits uncharged.
-                    pull = self.publication().recover(checkpoint.pull, pending.intended)
-                    self.confirm(pull)
-                    return pull
-                # Nothing was posted, or a delivered head's PR is known: renew the window and run the in-window
-                # flow, whose counters bound every completed read that lags.
-                self.update_pending(reconcile_started=int(self.clock()), reconcile_passes=1)
+            now = int(self.clock())
+            read_only = (pending.create_attempted and checkpoint.pull is None) or (checkpoint.pull is not None
+                                                                                   and not pending.delivered)
+            if read_only and recovery_due(pending.reconcile_started, now):
+                # A create may have been sent, or a known PR waits for an unconfirmed push: only a read-only lookup
+                # may resume it. A temporary read failure waits uncharged.
+                pull = self.publication().recover(checkpoint.pull, pending.intended)
+                self.confirm(pull)
+                return pull
+            if not read_only and expired(pending.reconcile_started, now):
+                # Nothing was posted, or a delivered head's PR is known: renew the window as soon as it has run out
+                # and run the in-window flow, whose counters bound every completed read that lags.
+                self.update_pending(reconcile_started=now, reconcile_passes=1)
             else:
                 self.start_reconciliation()
         publication = self.publication()
