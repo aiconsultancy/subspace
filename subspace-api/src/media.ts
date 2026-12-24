@@ -7,6 +7,7 @@ import {
   excel,
   imageTypes,
   issueFileTypes,
+  maxChatBytes,
   maxImageBytes,
   maxIssueBytes,
   mermaid,
@@ -75,7 +76,6 @@ export const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E,
       }),
   });
 
-const maxChatBytes = 25_000_000;
 const chatExpiration = 30 * 86_400_000;
 const uploadChunkBytes = 32_768;
 
