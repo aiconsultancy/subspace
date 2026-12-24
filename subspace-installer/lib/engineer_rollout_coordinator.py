@@ -61,7 +61,6 @@ import json
 import time
 from typing import Callable, Protocol
 
-from engineer_deploys import HOLD_AFTER
 from engineer_plan_model import PlanState
 from engineer_plans import PlanStore, digest
 from engineer_report import rollout_line
@@ -84,7 +83,7 @@ class InvalidControls(Exception):
 
 class SubmitRefused(Exception):
     """The deploy port refused a submit (A's DeployRefused), as opposed to a lost turn: code, from REFUSALS, names
-    the kind of refusal by its type alone, and detail is A's message, which is kept locally only."""
+    the kind of refusal by the type A raised (the port's mapping), and detail is A's message, kept locally only."""
 
     def __init__(self, code, detail):
         super().__init__(code)
@@ -230,23 +229,6 @@ def kept_cutoff(target, verification):
 
 
 REFUSED = object()  # a submit that A refused, or another plan's deploy: the target waits, never STARTED
-
-
-def refused_code(refusal, document, snapshot):
-    """refusal's code, from its type; a plain refusal is described from A's snapshot, which can predate the submit:
-    release-held when it lists this release with failures at A's hold limit, active-held while the active deploy is
-    held, busy while another deploy is active. Only a description: nothing is gated on it."""
-    if refusal.code != "refused":
-        return refusal.code if refusal.code in REFUSALS else "refused"
-    holds = snapshot.get("releaseHolds") if isinstance(snapshot, dict) else None
-    if isinstance(holds, list) and any(isinstance(hold, dict) and hold.get("targetDigest") == document["targetDigest"]
-                                       and type(hold.get("failures")) is int and hold["failures"] >= HOLD_AFTER
-                                       for hold in holds):
-        return "release-held"
-    active = snapshot.get("activeRun") if isinstance(snapshot, dict) else None
-    if isinstance(active, dict) and active.get("key"):
-        return "active-held" if active.get("state") == "held" else "busy"
-    return "refused"
 
 
 def entry_of(status, name):
@@ -511,7 +493,8 @@ class Rollouts:
                         authorised=lambda: self.exchange.authorise_turn(self.settings.scope, document)
                         and self.still_ready(rollout.plan, rollout.target_digest))
                 except SubmitRefused as refusal:  # waits as before, and says why
-                    admission = self.refused(rollout, name, refused_code(refusal, document, snapshot), refusal.detail)
+                    code = refusal.code if refusal.code in REFUSALS else "refused"  # a code this version doesn't know
+                    admission = self.refused(rollout, name, code, refusal.detail)
                 if admission is None:
                     return {}  # A lost turn: nothing was asked of A.
                 if admission is not REFUSED and not self.own_plan(rollout, name, admission[1], plan):

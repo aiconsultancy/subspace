@@ -261,6 +261,19 @@ class WinningProofs:
         return False
 
 
+def refusal_code(refusal):
+    """The REFUSALS code for stream A's refusal, by its type alone."""
+    if isinstance(refusal, engineer_deploys.DeployWaiting):
+        return "waiting"
+    if isinstance(refusal, engineer_deploys.PlanMismatch):
+        return "plan-mismatch"
+    if isinstance(refusal, engineer_deploys.ReleaseHeld):
+        return "release-held"
+    if isinstance(refusal, engineer_deploys.DeployActive):
+        return "active-held" if refusal.state is DeployState.HELD else "busy"
+    return "refused"
+
+
 def by_run(db, run_id):
     """The check run's state, its verification once A has one, and requested: when A admitted the request, as A
     recorded it. requested is admission time, never when the verified inputs were collected; it is kept for local
@@ -314,9 +327,7 @@ class DeployRecord:
                                            config=self.config, clock=self.clock,
                                            authorised=authorised)
         except engineer_deploys.DeployRefused as refusal:  # Only its type leaves this fleet; its text stays local.
-            code = ("waiting" if isinstance(refusal, engineer_deploys.DeployWaiting) else
-                    "plan-mismatch" if isinstance(refusal, engineer_deploys.PlanMismatch) else "refused")
-            raise SubmitRefused(code, str(refusal)) from refusal
+            raise SubmitRefused(refusal_code(refusal), str(refusal)) from refusal
 
     def get(self, db, key=None, id=None, consumer=None):
         """A check run by id, or the deploy for key as the rollout consumer (its local id and key) may see it."""
