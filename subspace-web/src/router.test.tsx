@@ -62,7 +62,13 @@ function personaFor(routeId: string) {
 const pairPage = "/pair";
 
 /** Routes that only redirect or pass through, and the layouts. */
-const redirects = ["/_shell/", "/_shell/admin/", "/auth/callback"];
+const redirects = [
+  "/_shell/",
+  "/_shell/admin/",
+  "/auth/callback",
+  "/_shell/documents/project/$projectKey/$documentId",
+];
+
 const layouts: readonly string[] = ["__root__", "/_shell", "/_shell/admin"];
 
 describe("routes", () => {

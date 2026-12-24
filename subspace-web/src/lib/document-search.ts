@@ -11,14 +11,23 @@ export interface DocumentSearch {
 export function readDocumentSearch(
   search: Record<string, unknown>,
 ): DocumentSearch {
+  const catalogue =
+    search["from"] === "documents" && search["catalogueProject"] === undefined
+      ? {
+          catalogueProject: search["project"],
+          catalogueQ: search["q"],
+          catalogueCursor: search["cursor"],
+        }
+      : search;
+
   return {
     revision:
       typeof search["revision"] === "number"
         ? search["revision"]
         : readString(search["revision"]),
-    catalogueProject: readString(search["catalogueProject"]),
-    catalogueQ: readString(search["catalogueQ"])?.slice(0, 200),
-    catalogueCursor: readString(search["catalogueCursor"]),
+    catalogueProject: readString(catalogue["catalogueProject"]),
+    catalogueQ: readString(catalogue["catalogueQ"])?.slice(0, 200),
+    catalogueCursor: readString(catalogue["catalogueCursor"]),
   };
 }
 

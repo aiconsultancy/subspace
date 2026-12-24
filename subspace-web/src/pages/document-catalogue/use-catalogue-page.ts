@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
+import { useServices } from "@/app/services-context.ts";
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 import {
   catalogueReadDenied,
@@ -13,6 +14,7 @@ import type { CatalogueTab } from "@/integrations/documents/catalogue.ts";
 const route = getRouteApi("/_shell/documents/");
 
 export function useCataloguePage() {
+  const { catalogueTrail } = useServices();
   const params = route.useSearch();
   const navigate = route.useNavigate();
   const directory = useProjectSelection(params.project);
@@ -20,6 +22,13 @@ export function useCataloguePage() {
   const project = selection.status === "selected" ? selection.project : null;
   const projectKey = project?.key ?? null;
   const tab: CatalogueTab = params.tab ?? "project";
+
+  const pageKey = (cursor: string) =>
+    JSON.stringify([projectKey, tab, params.q, cursor]);
+
+  const previousCursor = useSyncExternalStore(catalogueTrail.subscribe, () =>
+    params.cursor ? catalogueTrail.previous(pageKey(params.cursor)) : undefined,
+  );
 
   const list = useDocumentCatalogue(projectKey, {
     tab,
@@ -63,6 +72,7 @@ export function useCataloguePage() {
     query: params.q,
     cursor: params.cursor,
     paged: params.cursor !== undefined,
+    previousCursor,
     handleProjectChange: (key: string) => {
       void navigate({
         search: (previous) => ({
@@ -73,15 +83,20 @@ export function useCataloguePage() {
       });
     },
     handleTabChange: (next: CatalogueTab) => {
+      // Drop the shared scope alias so it cannot override the new tab.
       void navigate({
-        search: (previous) => ({
-          ...previous,
+        search: {
+          project: projectKey ?? undefined,
+          q: params.q,
           tab: next === "issue" ? next : undefined,
           cursor: undefined,
-        }),
+        },
       });
     },
     goToPage: (cursor?: string) => {
+      if (cursor && cursor === list.data?.nextCursor)
+        catalogueTrail.remember(pageKey(cursor), params.cursor ?? null);
+
       void navigate({ search: (previous) => ({ ...previous, cursor }) });
     },
   };

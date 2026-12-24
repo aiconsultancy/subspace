@@ -100,7 +100,7 @@ export function CatalogueResults({
       {paged || next ? (
         <nav
           aria-label="Document pages"
-          className="flex items-center justify-end gap-2"
+          className="flex flex-wrap items-center justify-end gap-2"
         >
           {paged ? (
             <Button
@@ -114,6 +114,18 @@ export function CatalogueResults({
               First page
             </Button>
           ) : null}
+          {page.previousCursor === undefined ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                goToPage(page.previousCursor ?? undefined);
+              }}
+            >
+              Previous page
+            </Button>
+          )}
           {next ? (
             <Button
               type="button"

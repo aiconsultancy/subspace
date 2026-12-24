@@ -18,6 +18,11 @@ you are reading. Check the [current approval rule](docs/changes/approval-status/
 separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
 
+Use [**Previous page**](docs/changes/catalogue-navigation/README.md) to
+step back through pages you visited in this tab for the same project,
+document type and search. If you open a shared page or reload the browser,
+use **First page** to start again.
+
 Choose **Edit document** to write a private draft in Markdown or formatted
 text. The [document limit](docs/changes/document-capacity/README.md) is
 200,000 characters of Markdown, including formatting. **Resume draft**

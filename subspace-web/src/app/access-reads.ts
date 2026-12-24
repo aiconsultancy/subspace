@@ -34,3 +34,41 @@ export function forgetRecordReads(queryClient: QueryClient) {
 
   clearMermaidCache();
 }
+
+/** Keep the last 100 catalogue steps across visits to the document reader. */
+export function createCatalogueTrail() {
+  const pages = new Map<string, string | null>();
+  const listeners = new Set<() => void>();
+
+  function notify() {
+    for (const listener of listeners) listener();
+  }
+
+  return {
+    /** Undefined means unknown, null means first page, a string is an opaque cursor. */
+    previous: (key: string) => pages.get(key),
+    remember(key: string, previous: string | null) {
+      pages.delete(key);
+      pages.set(key, previous);
+
+      if (pages.size > 100) {
+        const oldest = pages.keys().next();
+
+        if (!oldest.done) pages.delete(oldest.value);
+      }
+
+      notify();
+    },
+    clear: () => {
+      pages.clear();
+      notify();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
