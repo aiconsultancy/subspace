@@ -21,7 +21,7 @@ import engineer_update_runner as runner  # noqa: E402
 import engineer_integration as integration  # noqa: E402
 from engineer_integration import Attempt, IntegrationWorker  # noqa: E402
 from engineer_model import ENGINEER_USER, LockState  # noqa: E402
-from engineer_plans import StepState  # noqa: E402
+from engineer_plans import PlanStore, StepState  # noqa: E402
 from engineer_update_fixture import KIT_FIX, PORT, RESOLUTION, ScriptedModel  # noqa: E402
 
 STEP = fork_tests.STEP
@@ -114,6 +114,25 @@ class ScriptedRunner:
 
 class Repairs:
     """A ModelRepair over the real IntegrationWorker and FakeSystemd, with a clock and the planner's deadline."""
+
+    def assert_attempt_rows_inert(self, db, plan_id):
+        """The plan's repair attempt rows change nothing the plan reports or selects: not its status, its show
+        state, its selection or whether a later plan may replace it, as the same plan without them."""
+        from engineer_updates import HELD, show, status
+
+        def seen():
+            shown = show(db, plan_id)
+            return (status(db), shown["state"], shown["selected"], PlanStore(db).selection(plan_id),
+                    [step for step in shown["steps"] if ":repair-" not in step["name"]])
+
+        attempts = [step for step in PlanStore(db).steps(plan_id) if ":repair-" in step.name]
+        self.assertTrue(attempts)
+        self.assertTrue(all(step.selected is None and step.due != HELD for step in attempts), attempts)
+        before = seen()
+        with db:
+            for table in ("plan_step_claims", "plan_step_outcomes", "plan_steps"):
+                db.execute(f"DELETE FROM {table} WHERE plan=? AND step LIKE '%:repair-%'", (plan_id,))
+        self.assertEqual(seen(), before)
 
     def setup_repairs(self, plans, state, area, model):
         self.systemd, self.now, self.deadline, self.boot = FakeSystemd(area), NOW, None, BOOT
@@ -225,6 +244,11 @@ class ForkRepairTests(fork_tests.IntegrationTests, Repairs):
         self.killed(candidate, "running")
         self.assertEqual(list(self.scratch.iterdir()), [], "the scratch mount stopped with the planner")
         self.assert_charged_once(candidate)
+        self.assert_attempt_rows_inert(self.plans.db, self.current.id)  # A failed attempt row.
+
+    def test_a_done_attempt_row_changes_nothing_the_plan_reports_or_selects(self):
+        self.run_fork(self.conflict(), RESOLUTION)
+        self.assert_attempt_rows_inert(self.plans.db, self.current.id)
 
     def test_a_planner_killed_after_its_repair_sealed_its_result_uses_it_uncharged_whatever_the_boot(self):
         for boot in (BOOT, "00000000-0000-4000-8000-000000000002"):
@@ -426,6 +450,7 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
         self.assertEqual((self.repairs(result), self.launches()), (1, 1))
         self.run_plan()
         self.assertEqual((len(self.forge.pulls(deploy_tests.REPO)), self.launches()), (1, 1))
+        self.assert_attempt_rows_inert(self.db, result["plan"])
 
     def test_too_little_time_spends_no_deployment_round(self):
         self.failing_remote()
@@ -622,9 +647,12 @@ class InstalledCommandTests(unittest.TestCase):
         # Sol's P1 on #726: under -I the script's directory is off the path, so the command died importing its
         # siblings before the model started. This runs InstalledRunner.command's argv as it is, in a subprocess, from
         # a copied app root (engineer_launcher.INSTALL_ROOT is parents[1] of its own file) with the ScriptedModel as
-        # bin/opencode. Without the root broker (sudo) the installer lease is unknown, so the furthest real outcome
-        # here is RETRY_LATER; the lease grant and the model run itself are the guest run's.
+        # bin/opencode. The child runs with no_new_privs, so sudo can never reach the root lease broker, on any host:
+        # the furthest real outcome is RETRY_LATER from when_idle, and the lease and model run are the guest run's.
+        import ctypes
         from tempfile import TemporaryDirectory
+        if os.geteuid() == 0:
+            self.skipTest("as root, sudo needs no privilege to gain: the lease is the guest run's")
         with TemporaryDirectory() as folder:
             root = Path(folder)
             app = root / "app"
@@ -642,10 +670,11 @@ class InstalledCommandTests(unittest.TestCase):
             argv = (installed[0], *installed[1:3], str(app / "lib/engineer_repair.py"), *installed[4:])
             self.assertEqual(argv[:3], ("/usr/bin/python3", "-I", "-B"))
             marker = root / "started"
+            no_new_privileges = 38  # PR_SET_NO_NEW_PRIVS: a setuid sudo then gains nothing.
             ran = subprocess.run(argv, cwd=workspace / "home", capture_output=True, text=True, timeout=120,
-                                 env={"PATH": "/usr/bin:/bin", repair.STARTED_ENV: str(marker)})
-            self.assertNotIn("ModuleNotFoundError", ran.stderr)
-            self.assertEqual(ran.returncode, repair.RETRY_LATER, ran.stderr[-2000:])
+                                 env={"PATH": "/usr/bin:/bin", repair.STARTED_ENV: str(marker)},
+                                 preexec_fn=lambda: ctypes.CDLL(None, use_errno=True).prctl(no_new_privileges, 1, 0, 0, 0))
+            self.assertEqual((ran.returncode, ran.stderr), (repair.RETRY_LATER, ""), "into when_idle, then refused")
             self.assertFalse(marker.exists(), "not marked started without the installer lease")
 
 
