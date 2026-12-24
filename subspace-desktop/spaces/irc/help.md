@@ -194,9 +194,11 @@ alone. Opening the request or choosing **Mark all read** clears its badge
 for you on this device. The request remains on Status until resolved.
 An escalation alerts you again.
 
-On those channels and Command, human mentions and replies directly to
-your messages also count. Updates from officers and crew stay in
-**Messages** without adding a badge, even when they mention you.
+On those channels and Command, people can get your attention with
+an explicit mention (such as **@yourname**) or a direct reply to your
+message. A matching keyword alone adds no badge. Officer and crew
+messages stay in **Messages**, even when they reply directly to you.
+Their requests appear on Status.
 The number beside **Messages** counts only mentions and replies that
 need your attention.
 

@@ -139,8 +139,11 @@ impl Hub {
             .state
             .buffer(key)
             .map(|buffer| {
-                self.comms
-                    .projected(key, buffer, Some(self.roster(&key.network, cx)))
+                self.comms.projected(
+                    key,
+                    buffer,
+                    Some((self.roster(&key.network, cx), self.state.nick(&key.network))),
+                )
             })
             .unwrap_or_default();
         messages.iter().fold((0, 0), |(n, at), row| {
@@ -163,7 +166,7 @@ impl Hub {
                 rows.extend(self.comms.projected(
                     key,
                     buffer,
-                    managed.then(|| self.roster(&key.network, cx)),
+                    managed.then(|| (self.roster(&key.network, cx), self.state.nick(&key.network))),
                 ));
             }
         }
@@ -187,12 +190,17 @@ impl Hub {
                     .any(|e| e.line.own && e.line.id.as_ref() == Some(id))
             })
         });
-        if crate::comms::routine(&self.roster(&line.buffer.network, cx), line, direct) {
-            Delivery::Silent
-        } else if direct {
-            Delivery::Reply
-        } else {
-            Delivery::Standard
+        let network = &line.buffer.network;
+        match crate::comms::directed(
+            &self.roster(network, cx),
+            self.state.nick(network),
+            line,
+            self.state.is_highlight(line),
+            direct,
+        ) {
+            None => Delivery::Silent,
+            Some(activity) if activity.reply => Delivery::Reply,
+            Some(_) => Delivery::Standard,
         }
     }
 }
