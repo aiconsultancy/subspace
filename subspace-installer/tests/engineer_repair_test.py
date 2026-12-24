@@ -418,6 +418,38 @@ class InstalledRunnerTests(unittest.TestCase):
             self.assertIn("export", export["args"])
 
 
+class InstalledCommandTests(unittest.TestCase):
+    def test_the_installed_runners_own_command_starts_in_a_real_isolated_interpreter(self):
+        # Sol's P1 on #726: under -I the script's directory is off the path, so the command died importing its
+        # siblings before the model started. This runs InstalledRunner.command's argv as it is, in a subprocess, from
+        # a copied app root (engineer_launcher.INSTALL_ROOT is parents[1] of its own file) with the ScriptedModel as
+        # bin/opencode. Without the root broker (sudo) the installer lease is unknown, so the furthest real outcome
+        # here is RETRY_LATER; the lease grant and the model run itself are the guest run's.
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            app = root / "app"
+            app.mkdir()
+            subprocess.run(("cp", "-a", "--", str(Path(repair.__file__).resolve().parent), str(app / "lib")), check=True)
+            ScriptedModel(app / "bin").script(({"rules.py": "fixed\n"}, "Fixed."))
+            settings = root / "engineer.json"
+            settings.write_text(json.dumps({"sessionModel": {"providerID": "fixture", "id": "scripted-model"},
+                                            "opencodeConfig": str(root / "profile.json"), "proxyKey": "example-key"}))
+            workspace = root / "workspace"
+            for name in ("checkout", "home"):
+                (workspace / name).mkdir(parents=True)
+            (workspace / repair.CONTEXT).write_text(json.dumps({"checkout": str(workspace / "checkout")}))
+            installed = repair.InstalledRunner(settings).command(None, workspace)
+            argv = (installed[0], *installed[1:3], str(app / "lib/engineer_repair.py"), *installed[4:])
+            self.assertEqual(argv[:3], ("/usr/bin/python3", "-I", "-B"))
+            marker = root / "started"
+            ran = subprocess.run(argv, cwd=workspace / "home", capture_output=True, text=True, timeout=120,
+                                 env={"PATH": "/usr/bin:/bin", repair.STARTED_ENV: str(marker)})
+            self.assertNotIn("ModuleNotFoundError", ran.stderr)
+            self.assertEqual(ran.returncode, repair.RETRY_LATER, ran.stderr[-2000:])
+            self.assertFalse(marker.exists(), "not marked started without the installer lease")
+
+
 class RecordedTreeTests(unittest.TestCase):
     def test_a_store_holding_the_tree_leaves_only_changed_files_to_write(self):
         from tempfile import TemporaryDirectory
@@ -443,7 +475,7 @@ class RecordedTreeTests(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this file's tests: the fixtures' own classes run in their own files."""
     suite = unittest.TestSuite()
-    for case in (ForkRepairTests, DeploymentRepairTests, InstalledRunnerTests, RecordedTreeTests):
+    for case in (ForkRepairTests, DeploymentRepairTests, InstalledRunnerTests, InstalledCommandTests, RecordedTreeTests):
         suite.addTests(case(name) for name in vars(case) if name.startswith("test_"))
     return suite
 

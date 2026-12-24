@@ -24,6 +24,10 @@ import tempfile
 import time
 from typing import Callable, Protocol
 
+if __name__ == "__main__":
+    # Python's isolated mode (-I, as InstalledRunner starts it) deliberately omits the trusted script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from durable_file import sync_directory
 from engineer_git import GIT_TIMEOUT
 from engineer_integrate import MAX_PATCH, MAX_TAIL, IntegrationError, RepairNotConfirmed, RepairPrompt, StepRepair
