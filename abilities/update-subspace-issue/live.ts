@@ -23,8 +23,10 @@ export const UpdateSubspaceIssueLive = UpdateSubspaceIssue.live(
       const account = accountFor(secrets.SUBSPACE_TOKEN);
       const path = `/issues/${encodeURIComponent(issue)}`;
 
+      const current = yield* Effect.cached(account.get(path, SubspaceIssue));
+      const me = yield* Effect.cached(account.me);
       const stateId = Effect.fnUntraced(function* (name: string) {
-        const { projectKey } = yield* account.get(path, SubspaceIssue);
+        const { projectKey } = yield* current;
         const { items } = yield* account.get(
           `/projects/${encodeURIComponent(projectKey)}/workflow-states`,
           States,
@@ -41,12 +43,14 @@ export const UpdateSubspaceIssueLive = UpdateSubspaceIssue.live(
 
       const userId = Effect.fnUntraced(function* (username: string) {
         if (username === "me") {
-          return (yield* account.me).userId;
+          return (yield* me).userId;
         }
         // Subspace searches in names and email addresses, but not in usernames.
+        const { projectKey } = yield* current;
         let cursor: string | null | undefined;
         while (cursor !== null) {
           const page: typeof Users.Type = yield* account.get("/users", Users, {
+            project: projectKey,
             limit: "200",
             cursor,
           });
@@ -70,7 +74,7 @@ export const UpdateSubspaceIssueLive = UpdateSubspaceIssue.live(
         ...(parent === undefined ? {} : { parentId: parent }),
         ...(description === undefined
           ? {}
-          : { description: signed(yield* account.me, description, agent) }),
+          : { description: yield* signed(yield* me, description, agent) }),
       };
       return yield* account.send("PATCH", path, body, SubspaceIssue);
     }),

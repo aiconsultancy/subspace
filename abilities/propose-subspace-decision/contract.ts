@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
-  SUBSPACE_ERRORS,
+  WRITE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceAgent,
   SubspaceDecision,
@@ -13,7 +13,7 @@ import {
 
 export class ProposeSubspaceDecision extends Ability("propose-subspace-decision", {
   description:
-    "Propose a decision in Subspace after checking for existing decisions. Give the question in `title`, recommendation in `decision`, alternatives in `choices` and main issue first in `issues`. Give your exact model and version in `agent`. Show the identifier and wait for acceptance before acting. Check for an existing proposal after an uncertain response.",
+    "Propose a decision for the signed-in person to answer, even without linked issues. Check for existing decisions first. Give the question in `title`, recommendation in `decision`, alternatives in `choices` and main issue first in `issues`. Give your exact model and version in `agent`. Show the identifier and wait for acceptance before acting. Check for an existing proposal after an uncertain response.",
   effect: "writes",
   input: {
     project: SubspaceReference,
@@ -43,6 +43,6 @@ export class ProposeSubspaceDecision extends Ability("propose-subspace-decision"
     agent: Schema.optionalKey(SubspaceAgent),
   },
   output: SubspaceDecision.fields,
-  errors: SUBSPACE_ERRORS,
+  errors: WRITE_ERRORS,
   secrets: SUBSPACE_SECRETS,
 }) {}

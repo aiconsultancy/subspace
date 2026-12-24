@@ -285,17 +285,32 @@ test("the installed pairing helper signs each page request separately", async ()
 async function checkWrites(run, settings, client) {
   const input = { project: "NAV", title: "Chart", summary: "Draw a chart.", agent: "Example 1" };
   const call = (name, args) => run(settings, name, args);
-  const created = await call("create-subspace-issue", input);
+  expect(await call("create-subspace-issue", { ...input, agent: undefined })).toMatchObject({
+    error: { _tag: "SubspaceAgentRequired" },
+  });
+  const tracker = await call("create-subspace-issue", {
+    ...input,
+    title: "Routes",
+    summary: "Plan routes.",
+    type: "tracker",
+  });
+  const created = await call("create-subspace-issue", { ...input, parent: tracker.identifier });
   expect(created).toMatchObject({ title: "Chart", projectKey: "NAV" });
   const target = { issue: created.identifier };
   const by = "**On behalf of ";
   const marker = " (Example 1):**\n\n";
   const original = await call("read-subspace-issue", target);
+  expect(original.parent).toBe(tracker.identifier);
   expect(original.description.startsWith(by)).toBe(true);
   expect(original.description.endsWith(marker + input.summary)).toBe(true);
   expect(await call("ensure-subspace-issue", { ...input, title: "CHART" })).toMatchObject({
     created: false,
     issue: { identifier: created.identifier },
+  });
+  const greek = await call("create-subspace-issue", { ...input, title: "ος" });
+  expect(await call("ensure-subspace-issue", { ...input, title: "ΟΣ" })).toMatchObject({
+    created: false,
+    issue: { identifier: greek.identifier },
   });
   const change = {
     ...target,
@@ -311,6 +326,9 @@ async function checkWrites(run, settings, client) {
   });
   expect(await call("update-subspace-issue", change)).toMatchObject({
     error: { _tag: "SubspaceRefused", status: 409 },
+  });
+  expect(await call("update-subspace-issue", { ...change, assignee: "nobody" })).toMatchObject({
+    error: { _tag: "SubspaceUserNotFound" },
   });
   expect(await call("update-subspace-issue", { ...change, state: "missing" })).toMatchObject({
     error: { _tag: "SubspaceStateNotFound" },
@@ -364,6 +382,13 @@ async function checkWrites(run, settings, client) {
     includeArchived: true,
   });
   expect(trackers.issues.map((i) => i.type)).toEqual(["tracker"]);
+  const current = await call("read-subspace-issue", target);
+  await call("update-subspace-issue", {
+    ...target,
+    version: current.issue.version,
+    parent: trackers.issues[0].identifier,
+  });
+  expect((await call("read-subspace-issue", target)).parent).toBe(trackers.issues[0].identifier);
 }
 
 test("selective ensure pages through matches and retries only idempotent creates", async () => {

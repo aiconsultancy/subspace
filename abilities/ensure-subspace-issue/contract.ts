@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
-import { NewSubspaceIssue, SUBSPACE_ERRORS, SubspaceIssue } from "../_subspace/schemas.ts";
+import { NewSubspaceIssue, WRITE_ERRORS, SubspaceIssue } from "../_subspace/schemas.ts";
 import { CreateSubspaceIssue } from "../create-subspace-issue/contract.ts";
 import { FindSubspaceIssues } from "../find-subspace-issues/contract.ts";
 
@@ -10,6 +10,6 @@ export class EnsureSubspaceIssue extends Ability("ensure-subspace-issue", {
   effect: "writes",
   input: NewSubspaceIssue.fields,
   output: { issue: SubspaceIssue, created: Schema.Boolean },
-  errors: SUBSPACE_ERRORS,
+  errors: WRITE_ERRORS,
   uses: [FindSubspaceIssues, CreateSubspaceIssue],
 }) {}

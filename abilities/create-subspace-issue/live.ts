@@ -12,7 +12,7 @@ export const CreateSubspaceIssueLive = CreateSubspaceIssue.live(
         ...issue,
         projectId: yield* account.projectId(project),
         // An issue without a description must also say who wrote it.
-        description: signed(yield* account.me, description ?? issue.summary, agent),
+        description: yield* signed(yield* account.me, description ?? issue.summary, agent),
         ...(parent === undefined ? {} : { parentId: parent }),
         // Subspace creates one issue for this key, so a second try is safe.
         idempotencyKey: crypto.randomUUID(),

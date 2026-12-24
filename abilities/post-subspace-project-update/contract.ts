@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
-  SUBSPACE_ERRORS,
+  WRITE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceAgent,
   SubspaceHealth,
@@ -20,6 +20,6 @@ export class PostSubspaceProjectUpdate extends Ability("post-subspace-project-up
     agent: Schema.optionalKey(SubspaceAgent),
   },
   output: { id: Schema.String, createdAt: Schema.String },
-  errors: SUBSPACE_ERRORS,
+  errors: WRITE_ERRORS,
   secrets: SUBSPACE_SECRETS,
 }) {}

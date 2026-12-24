@@ -12,14 +12,14 @@ cards, evidence and IRC.
 | `find-subspace-decisions` | Decisions filtered by project, issue, text or status  |
 | `read-subspace-decision`  | Context, alternatives, choices and any answer         |
 
-| Write | Result |
-| --- | --- |
-| `create-subspace-issue` | Create an issue or tracker with a summary |
-| `ensure-subspace-issue` | Reuse an open title match or create an issue |
-| `update-subspace-issue` | Change selected fields at a known version |
-| `comment-on-subspace-issue` | Add a comment |
-| `post-subspace-project-update` | Report progress and health |
-| `propose-subspace-decision` | Ask for a decision and link the relevant issues |
+| Write                          | Result                                          |
+| ------------------------------ | ----------------------------------------------- |
+| `create-subspace-issue`        | Create an issue or tracker with a summary       |
+| `ensure-subspace-issue`        | Reuse an open title match or create an issue    |
+| `update-subspace-issue`        | Change selected fields at a known version       |
+| `comment-on-subspace-issue`    | Add a comment                                   |
+| `post-subspace-project-update` | Report progress and health                      |
+| `propose-subspace-decision`    | Ask for a decision and link the relevant issues |
 
 ## Install
 
@@ -63,7 +63,7 @@ also installs the find and create abilities it uses.
 
 Follow the [tracker rules](../agent-skills/skills/subspace-tracker/SKILL.md).
 Supply the exact model and version in `agent` for text written on a person's
-account. The client adds the attribution. Fleet agents keep their own identity.
+account. The client refuses unattributed text with `SubspaceAgentRequired`. Fleet agents keep their own identity.
 
 Before filing, search with `find-subspace-issues`, a relevant `query` and
 `includeArchived: true`. Leave `openOnly` unset and use `type: "tracker"` for
@@ -75,7 +75,9 @@ fleet filing disabled.
 Issue creation retries an unavailable response twice with the same key.
 After an uncertain result, check the tracker before running a write again.
 On a 409, read the current version and reconcile the change. A proposed
-decision still needs a human answer.
+decision still needs a human answer. When using a person’s account, this ability
+asks that person even for project-wide questions. Use the tracker directly for
+an open question that any eligible person may answer.
 
 ## Check a change
 

@@ -12,7 +12,15 @@ export const EnsureSubspaceIssueLive = EnsureSubspaceIssue.live(
 
     return Effect.fn(function* (input) {
       const { project, title } = input;
-      const search = { project, query: title, type: input.type ?? "issue", openOnly: true };
+      // Unicode case conversion in JavaScript can differ from database search
+      // (for example, Greek final sigma). Compare those titles across all pages.
+      const query = /^[ -~]+$/u.test(title) ? title : undefined;
+      const search = {
+        project,
+        ...(query === undefined ? {} : { query }),
+        type: input.type ?? "issue",
+        openOnly: true,
+      };
       // The search also gives issues that have the title in another text.
       let page = yield* findIssues(search);
       while (true) {

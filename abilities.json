@@ -10,7 +10,7 @@
     },
     {
       "name": "create-subspace-issue",
-      "description": "Create an issue in a project of Subspace. First look with `find-subspace-issues` if there is one for this work. `project` is the key, such as NAV. `summary` says in one line what the issue is for, and `description` is Markdown. `type` is `issue` if you do not give it, and `tracker` for one that groups others. `parent` puts it below a tracker, such as the tracker `General updates` that each project has. `agent` is your exact model and version: Subspace shows it, because you write in the name of the user. After `SubspaceUnavailable` the issue can exist, so look before you try again.",
+      "description": "Create an issue in a project of Subspace. Search first with `find-subspace-issues` and `includeArchived` true. `project` is the key, such as NAV. `summary` says in one line what the issue is for, and `description` is Markdown. `type` is `issue` if you do not give it, and `tracker` for one that groups others. Give the tracker key, such as NAV-12, in `parent`. `agent` is your exact model and version: Subspace shows it, because you write in the name of the user. After `SubspaceUnavailable` the issue can exist, so look before you try again.",
       "effect": "writes",
       "secrets": [
         "SUBSPACE_TOKEN"
@@ -58,7 +58,7 @@
     },
     {
       "name": "propose-subspace-decision",
-      "description": "Propose a decision in Subspace after checking for existing decisions. Give the question in `title`, recommendation in `decision`, alternatives in `choices` and main issue first in `issues`. Give your exact model and version in `agent`. Show the identifier and wait for acceptance before acting. Check for an existing proposal after an uncertain response.",
+      "description": "Propose a decision for the signed-in person to answer, even without linked issues. Check for existing decisions first. Give the question in `title`, recommendation in `decision`, alternatives in `choices` and main issue first in `issues`. Give your exact model and version in `agent`. Show the identifier and wait for acceptance before acting. Check for an existing proposal after an uncertain response.",
       "effect": "writes",
       "secrets": [
         "SUBSPACE_TOKEN"
