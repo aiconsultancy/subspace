@@ -68,6 +68,8 @@ export function useInboxPage() {
     list,
     denied,
     data,
+    scope,
+    countUncertain: counts.isFetching || counts.isError,
     count: denied ? null : (counts.data?.total ?? null),
     importantCount: denied
       ? null

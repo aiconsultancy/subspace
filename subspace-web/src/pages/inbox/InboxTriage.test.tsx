@@ -44,8 +44,8 @@ describe("Inbox triage", () => {
     await screen.findByRole("button", { name: /^Agents\s*1$/u });
     await screen.findByRole("button", { name: /^Unread\s*0$/u });
     expect(
-      screen.getByRole("button", { name: "Mark matching as read" }),
-    ).toBeDisabled();
+      screen.getByRole("button", { name: "Mark matching as read (0)" }),
+    ).toHaveAttribute("aria-disabled", "true");
   });
 
   it("uses only the failed subset on retry and supports marking selected unread", async () => {
