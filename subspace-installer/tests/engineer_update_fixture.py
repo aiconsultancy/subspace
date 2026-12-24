@@ -817,8 +817,11 @@ if "run" in args:
         sys.exit(1)
     step = json.loads(steps[0].read_text())
     steps[0].rename(steps[0].with_suffix(".done"))
+    # A repair job names its checkout in the attached file; any other job edits the working directory.
+    job = Path(args[args.index("--file") + 1]) if "--file" in args else None
+    root = Path(json.loads(job.read_text()).get("checkout", ".")) if job and job.suffix == ".json" else Path.cwd()
     for name, text in step["files"].items():
-        path = Path.cwd() / name
+        path = root / name
         if text is None:
             path.unlink()
         else:
@@ -834,7 +837,7 @@ else:
 
 class ScriptedModel:
     """A stub opencode at path: each `run` applies the next scripted step's files to its working directory (the
-    worktree an attempt edits) and prints OpenCode's JSON events, in the session SESSION; `session export` names the
+    worktree an attempt edits), or to the checkout a repair job's attached file names, and prints OpenCode's JSON events, in the session SESSION; `session export` names the
     fixture model. With no steps left a run fails with a provider error, as engineer_launcher.classify reads one.
     Every call is recorded with its working directory."""
 

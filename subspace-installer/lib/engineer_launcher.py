@@ -127,7 +127,12 @@ def project_config_conflict(home):
 
 def attempt(private, settings):
     """Read settings inside the transient service; the credential only enters the inference environment."""
-    home = private / "home"
+    return run_job(private / "home", settings, private / "diagnostics.json",
+                   "Complete this Chief Engineer job and verify the result.")
+
+
+def run_job(home, settings, context, message):
+    """One verified run of the installed Engineer's model, from home, with the context file attached."""
     if project_config_conflict(home):
         return ModelResult(ModelStatus.CONFLICT)
     try:
@@ -140,8 +145,8 @@ def attempt(private, settings):
     try:
         env = harness_env(home, profile)
         cli = [str(INSTALL_ROOT / "bin/opencode"), "--standalone", "--log-level", "none"]
-        code, output = bounded([*cli, "run", "--format", "json", "--file", str(private / "diagnostics.json"),
-                                "--", "Complete this Chief Engineer job and verify the result."], home, {**env, PROXY_KEY_ENV: key}, OUTPUT_LIMIT)
+        code, output = bounded([*cli, "run", "--format", "json", "--file", str(context), "--", message], home,
+                               {**env, PROXY_KEY_ENV: key}, OUTPUT_LIMIT)
         result = classify(output, code)
         if isinstance(result, ModelStatus):
             return ModelResult(result)
@@ -289,15 +294,18 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
     return recover(private)
 
 
+def when_idle(job):
+    """job() once no installer holds its locks, which are released before the Engineer runs: setup and upgrade
+    acquire these same locks for their own writes."""
+    with Lease(subprocess.Popen) as lease:
+        idle = lease.lock is LockState.FREE
+    return job() if idle else ModelResult(ModelStatus.UNAVAILABLE)
+
+
 def main(directory, settings):
     if claim(directory):
         try:
-            # Defer to an active installer. Release before invoking the Engineer:
-            # setup and upgrade acquire these same locks for their own writes.
-            with Lease(subprocess.Popen) as lease:
-                idle = lease.lock is LockState.FREE
-            result = attempt(directory, settings) if idle else ModelResult(ModelStatus.UNAVAILABLE)
-            write_receipt(directory, result)
+            write_receipt(directory, when_idle(lambda: attempt(directory, settings)))
         except OSError as error:
             print(f"Engineer model receipt could not be written ({type(error).__name__}).", file=sys.stderr)
 

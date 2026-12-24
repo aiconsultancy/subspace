@@ -692,7 +692,7 @@ class Planner:
             stage, _, component = step.name.partition(":")
             if stage == "integrate" and component in forks:
                 selected["components"][component] = integrated_revision(part, component, forks[component].repository)
-            elif stage == "deploy-repo" and plan.base.get("deployment"):
+            elif step.name == "deploy-repo" and plan.base.get("deployment"):  # Not its repair attempts.
                 selected["deployment"] = part["deployment"]
             elif stage == "effective":
                 if part.get("settings"):

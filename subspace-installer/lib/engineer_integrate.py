@@ -225,6 +225,9 @@ class StepRepair:
         metadata = result.get("handoff")
         if result.get("status") == IntegrationResult.COMPLETED.value and isinstance(metadata, dict):
             return self.read_patch(prompt, metadata)
+        if attempt and attempt.state == StepState.PENDING:
+            # Requeued uncharged: not started (no time left, the model unreachable). A later run repairs it.
+            raise RepairNotConfirmed(StepState.WAITING, f"{prompt.kind} repair waits for a later run")
         state = StepState.FAILED if attempt and attempt.state == StepState.FAILED else StepState.BLOCKED
         raise RepairNotConfirmed(state, f"{prompt.kind} repair not confirmed")
 

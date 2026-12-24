@@ -61,6 +61,7 @@ lib/engineer_forge.py lib/engineer_forge.py 0644
 lib/engineer_update_runner.py lib/engineer_update_runner.py 0644
 lib/engineer_integrate.py lib/engineer_integrate.py 0644
 lib/engineer_integration.py lib/engineer_integration.py 0644
+lib/engineer_repair.py lib/engineer_repair.py 0644
 lib/engineer_repair_paths.py lib/engineer_repair_paths.py 0644
 lib/engineer_deployment_evidence.py lib/engineer_deployment_evidence.py 0644
 lib/engineer_update_deploy.py lib/engineer_update_deploy.py 0644
