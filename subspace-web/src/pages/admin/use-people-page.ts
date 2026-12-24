@@ -26,9 +26,12 @@ function matches(person: PersonRow, text: string) {
 }
 
 /** The People page's data, filters, drawers and what follows a change. */
-export function usePeoplePage() {
+export function usePeoplePage(
+  projectId: string,
+  canInspect: boolean,
+  setProjectId: (id: string) => void,
+) {
   const { identity, people, initiatives } = useAdminLists();
-  const [projectId, setProjectId] = useState("");
   const afterChange = useAfterRosterChange(identity.me.userId);
   const dismissed = useDismissedAccess();
   const [notice, setNotice] = useState<string | null>(null);
@@ -65,9 +68,6 @@ export function usePeoplePage() {
     () => buildInitiativeIndex(initiativeList),
     [initiativeList],
   );
-
-  const canInspect =
-    self.isAdmin && self.features.includes("projectMembershipRoles");
 
   const waiting = awaitingAccess(rows, readOnlyAdminIds, dismissed.dismissed);
 

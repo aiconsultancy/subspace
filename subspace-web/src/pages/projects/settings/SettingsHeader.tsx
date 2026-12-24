@@ -38,7 +38,9 @@ export function SettingsHeader({ project }: { readonly project: Project }) {
           project.access?.canManageMembers &&
           me.features.includes("projectMembershipRoles") ? (
             <Button asChild size="sm" variant="outline">
-              <Link to="/admin/people">Project access</Link>
+              <Link to="/admin/people" search={{ project: project.id }}>
+                Project access
+              </Link>
             </Button>
           ) : null}
         </>

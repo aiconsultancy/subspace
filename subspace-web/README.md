@@ -112,7 +112,9 @@ See [Inspect project access in People](docs/changes/project-access/README.md).
 ## Project settings
 
 Open a project and choose **Project settings** for its details, issue
-workflow and estimates. To restore an archived project, open **Projects**,
+workflow and estimates. Use the
+[section links and access summary](docs/changes/settings-context/README.md)
+to share a panel or open the project roster. To restore an archived project, open **Projects**,
 choose **Archived projects**, then select its name. See
 [project settings](docs/changes/project-settings/README.md) for permissions
 and how to handle concurrent edits.
