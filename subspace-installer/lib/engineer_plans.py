@@ -489,8 +489,10 @@ class PlanStore:
         Preserve attempts and external references so the next attempt can reconcile remote work first.
         """
         with self.write() as db:
+            # A model repair's attempt steps (integrate:*:repair-*, deploy-repo:*:repair-*) are recovered from
+            # their receipts by IntegrationWorker: requeued here, a finished attempt would be launched again.
             count = db.execute("UPDATE plan_steps SET state='pending', due=0 WHERE plan=? "
-                               "AND (state='running' OR (step=? AND state='done')) "
+                               "AND (state='running' OR (step=? AND state='done')) AND step NOT LIKE '%:repair-%' "
                                f"AND plan IN (SELECT id FROM update_plans WHERE {IN_FLIGHT_SQL})",
                                (plan_id, confirmation)).rowcount
             if count:
@@ -567,6 +569,13 @@ class PlanStore:
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
         return self.db.execute(f"SELECT 1 FROM plan_steps WHERE {RUNNING_CLAIM}",
                                claim_params(plan_id, step, input_digest, claim)).fetchone() is not None
+
+    def requeue_unrecorded(self, plan_id, step):
+        """A running step whose claim no receipt recorded (killed between its claim and its receipt): pending again,
+        without a failure. Only for IntegrationWorker's attempt steps, under updates.lock."""
+        with self.write() as db:
+            return db.execute("UPDATE plan_steps SET state='pending', due=0 WHERE plan=? AND step=? AND state='running'",
+                              (plan_id, step)).rowcount > 0
 
     def requeue_step(self, plan_id, step, input_digest, claim: str):
         """Make an interrupted attempt pending again, unsettled and without a failure, if claim still owns it for

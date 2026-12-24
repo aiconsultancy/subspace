@@ -24,6 +24,8 @@ from engineer_deploy_repo import DeploymentStore, reclaim_as_root
 from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
 from engineer_git import GIT_TIMEOUT, GroupUncertain, git_operation, run as run_command
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
+from engineer_integration import IntegrationWorker
+from engineer_repair import DeploymentRepair, InstalledRunner, ModelRepair
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
@@ -236,7 +238,7 @@ class Production:
     def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, catalogue: ReleaseCatalogue, decisions=None,
                  publication=None, pair_runner=run_pair, effective_runner=effective_settings,
                  integrate_step=Integrator, deploy_step=DeployRepoStep, forge_resolver=None,
-                 check_runner=None, check_group=None, deployment_repair=None):
+                 check_runner=None, check_group=None, deployment_repair=None, repair_runner=None, deadline=None):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
         self.scratch, self.state, self.scope = scratch, state, scope
         self.decisions = decisions
@@ -245,6 +247,7 @@ class Production:
         self.integrate_step, self.deploy_step = integrate_step, deploy_step
         self.forge_resolver = forge_resolver
         self.check_group, self.deployment_repair = check_group, deployment_repair
+        self.repair_runner, self.deadline = repair_runner, deadline  # Model repairs fit the planner run (deadline).
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
     def release_source(self, name):
@@ -406,7 +409,9 @@ class Production:
         try:
             with self.fork_store(fork, plan.target[component]["repository"]) as mirror:
                 step = self.integrate_step(context.store, mirror, self.scratch.path, state_dir=self.state, forge=forge,
-                                           repair=require_fork_repair, check_workspace=check_workspace,
+                                           repair=self.model_repair(context.store, mirror=mirror)
+                                           or require_fork_repair,
+                                           check_workspace=check_workspace,
                                            check_runner=partial(self.check_runner, private_copy=True), runner=mirror.runner)
                 return step(plan, fork, context)
         except StoreNeedsReconciliation as error:
@@ -460,13 +465,25 @@ class Production:
             if context is not None and context.guarded:
                 return publication_access_failure(context, forge)
             return forge
+        repair = self.deployment_repair
+        if repair is None and context is not None and (model := self.model_repair(context.plans)) is not None:
+            repair = DeploymentRepair(model, plan, context.plans)
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
-                                self.scratch.path, self.deployment_repair)
+                                self.scratch.path, repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
         if context is not None:
             context = replace(context, original_base=plan.base, history=partial(self.deployment_history, repository))
         return remote_selection(step(bound, selected, context), forge.repository, repository)
+
+    def model_repair(self, plans, *, mirror=None):
+        """The Engineer's model repair for one planner writer, or None with no runner configured."""
+        if self.repair_runner is None or plans is None:
+            return None
+        worker = lambda launch, wait, area: IntegrationWorker(plans, self.state, privileged, launch=launch, wait=wait,
+                                                              area=area)
+        return ModelRepair(worker, self.repair_runner, persistent(self.state, "repair-patches"), self.scratch.path,
+                           deadline=self.deadline, objects=mirror.path / "objects" if mirror is not None else None)
 
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
@@ -648,7 +665,8 @@ def check_installation(config_path):
         publication = configured_publication(config)
         production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], catalogue=GitHubReleases(),
                                 decisions=configured_decisions(config), publication=publication,
-                                check_group=check_group_id())
+                                check_group=check_group_id(), repair_runner=InstalledRunner(config_path),
+                                deadline=started + UPDATE_START_TIMEOUT)
         with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
             return production.run(db, config.get("deploymentRepositoryUrl"))
 

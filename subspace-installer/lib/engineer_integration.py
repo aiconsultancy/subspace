@@ -1,9 +1,10 @@
 """Unwired plan-step attempts in a separate, unprivileged transient service."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -27,6 +28,16 @@ MOUNT_GUARD = Path(__file__).with_name("engineer_workspace_guard.py").resolve()
 WORKSPACES = Path("/var/lib")
 STORAGE = WORKSPACES / "private"
 LANE = f"{ATTEMPT_PREFIX}-integration-"
+# An attempt's command may write the boot ID here, beside its receipt in the state directory, before its work starts:
+# found on this boot with the unit gone, the attempt is charged as stopped rather than requeued. The scratch it works
+# in is no evidence, as the planner's scratch mount stops whenever the planner does.
+STARTED = "started"
+STARTED_ENV = "SUBSPACE_ATTEMPT_STARTED"
+RECEIPT = "attempt.json"
+HANDOFF = "handoff.json"  # A model repair's own sealed result, beside its receipt: {"claim", "patch" or "refused"}.
+REFUSALS = {"empty", "oversized", "unreadable"}
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+RETRY_LATER = 75  # EX_TEMPFAIL: the command could not start its work (a busy installer, an unreachable provider).
 
 
 class IntegrationResult(str, Enum):
@@ -39,6 +50,7 @@ class IntegrationResult(str, Enum):
 
 class Launch(Enum):
     STARTED = "started"
+    DEFERRED = "deferred"  # Not started: too little time left for it in this run. Requeued, uncharged.
     REFUSED = "refused"
     UNCONFIRMED = "unconfirmed"
     RECOVERED = "recovered"
@@ -48,12 +60,14 @@ class Launch(Enum):
 class Attempt:
     plan: int
     step: str
+    # A directory the caller owns for its workspaces, instead of DynamicUser's /var/lib/private tmpfs.
+    area: Path | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if type(self.plan) is not int or not 1 <= self.plan < 2**63:
             raise ValueError("Invalid integration plan identifier")
-        if not checked_name(self.step).startswith("integrate:") or not self.step.removeprefix("integrate:"):
-            raise ValueError("An integration attempt needs an integrate:* plan step")
+        if not re.fullmatch(r"(?:integrate|deploy-repo):.+", checked_name(self.step)):
+            raise ValueError("An integration attempt needs an integrate:* or deploy-repo:* plan step")
 
     @property
     def name(self):
@@ -66,17 +80,36 @@ class Attempt:
 
     @property
     def workspace(self):
-        return WORKSPACES / self.name
+        return (self.area or WORKSPACES) / self.name
 
     @property
     def storage(self):
-        return STORAGE / self.name
+        return self.workspace if self.area else STORAGE / self.name
 
     def private(self, state_dir):
         return state_dir / "integration-attempts" / self.name
 
     def record_path(self, state_dir):
-        return self.private(state_dir) / "attempt.json"
+        return self.private(state_dir) / RECEIPT
+
+    def started_path(self, state_dir):
+        return self.private(state_dir) / STARTED
+
+
+def sealed_handoff(attempt, state_dir, claim):
+    """The hand-off an area attempt's own command sealed for this claim before it exited, without the claim: a patch
+    beside it, or a refusal. None if absent, partial, malformed or another claim's."""
+    try:
+        with open_regular(attempt.private(state_dir) / HANDOFF, "rb") as record:
+            row = json.loads(record.read(1025))
+        sealed = {key: value for key, value in row.items() if key != "claim"}
+    except (OSError, ValueError, AttributeError):
+        return None
+    patch = sealed.get("patch")
+    valid = sealed in ({"refused": refusal} for refusal in REFUSALS) or (
+        list(sealed) == ["patch"] and isinstance(patch, str) and re.fullmatch(r"[0-9a-f]{64}\.patch", patch)
+        and (attempt.private(state_dir) / patch).is_file())
+    return sealed if valid and row.get("claim") == claim else None
 
 
 def checked_root(root, message, *argv):
@@ -85,6 +118,8 @@ def checked_root(root, message, *argv):
 
 
 def mounted(attempt, root):
+    if attempt.area:
+        return attempt.workspace.is_dir()
     exists = root("/usr/bin/test", "-d", str(attempt.storage)).returncode
     if exists == 1:
         return False
@@ -98,6 +133,9 @@ def mounted(attempt, root):
 
 def allocate(attempt, root):
     """Prepare bounded host-visible storage for staging and hand-off across the transient unit's exit."""
+    if attempt.area:
+        attempt.workspace.mkdir(mode=0o700)  # Already there: recover its previous attempt first.
+        return
     failed = "Could not allocate integration storage"
     checked_root(root, failed, "/usr/bin/install", "-d", "-m", "0700", "--", attempt.storage)
     if mounted(attempt, root):
@@ -150,6 +188,11 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command) -> Launch:
 
 def reclaim(attempt, root):
     """After confirmed stop, remove both the public alias and DynamicUser's managed directory."""
+    if attempt.area:
+        # As root: a command with sudo may leave files the Engineer cannot remove.
+        checked_root(root, "Could not remove the integration workspace", "/usr/bin/rm", "-rf", "--one-file-system", "--",
+                     attempt.workspace)
+        return
     if mounted(attempt, root):
         checked_root(root, "Could not unmount the integration workspace", "/usr/bin/umount", "--", attempt.storage)
     checked_root(root, "Could not remove the integration workspace", "/usr/bin/rm", "-rf", "--one-file-system", "--",
@@ -220,13 +263,14 @@ class IntegrationWorker:
     and step. Neither callback is supplied by repository content.
     """
 
-    def __init__(self, plans, state_dir, root, *, run=command, sleep=time.sleep, launch=run_attempt):
+    def __init__(self, plans, state_dir, root, *, run=command, sleep=time.sleep, launch=run_attempt, wait=None,
+                 area=None, boot=lambda: BOOT_ID.read_text().strip()):
         self.plans, self.state_dir, self.root = plans, checked_state_dir(state_dir), root
-        self.run, self.sleep, self.launch = run, sleep, launch
+        self.run, self.sleep, self.launch, self.wait, self.area, self.boot = run, sleep, launch, wait, area, boot
 
     def retire(self, plan_id, name):
         """Stop and reclaim an attempt without importing its tree, including after a worker restart."""
-        attempt = Attempt(plan_id, name)
+        attempt = Attempt(plan_id, name, self.area)
         release_unit(attempt.unit, self.root, self.run)
         record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
@@ -235,7 +279,7 @@ class IntegrationWorker:
             reclaim(attempt, self.root)
 
     def step(self, plan_id, name, prepare, handoff):
-        attempt = Attempt(plan_id, name)
+        attempt = Attempt(plan_id, name, self.area)
         record_path = attempt.record_path(self.state_dir)
         launched = Launch.RECOVERED
         if record_path.is_file():
@@ -244,6 +288,8 @@ class IntegrationWorker:
             step = self.plans.step(plan_id, name)
             if step is None:
                 return None
+            if step.state is StepState.RUNNING:  # Claimed, but killed before its receipt: it never launched.
+                self.plans.requeue_unrecorded(plan_id, name)
             # With no owned receipt, nothing at this stable name may supply the next claim's outcome.
             activity = unit_activity(attempt.unit, self.run)
             if activity in {"unknown", "queued"}:
@@ -269,17 +315,35 @@ class IntegrationWorker:
                     release_unit(attempt.unit, self.root, self.run)
                 raise
             release_unit(attempt.unit, self.root, self.run)
+        sealed = None
+        if attempt.area and record.handoff is None:
+            if record.status is None:
+                release_unit(attempt.unit, self.root, self.run)  # Before a requeue discards anything.
+            # Decided once its unit is stopped, when nothing can write any more: an area attempt's command sealed
+            # its result for this claim, however its unit ended or what was provisionally saved, or it did not.
+            sealed = sealed_handoff(attempt, self.state_dir, record.claim)
+            if sealed is not None:
+                record = replace(record, status=IntegrationResult.COMPLETED)
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
-            # A reboot loses tmpfs even though the receipt remains.
-            record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
+            # The workspace's tmpfs is gone after a reboot, or a stopped planner's scratch, though the receipt remains.
+            # An area attempt's sealed record is beside the receipt, which survives both.
+            kept = sealed is not None if attempt.area else mounted(attempt, self.root)
+            record = record.with_handoff(handoff(attempt)) if kept else record.lost()
         return self.settle(attempt, record)
 
+    def wait_seconds(self):
+        """The bound on waiting for a launched unit: the caller's (a callable, read at launch), or WAIT_SECONDS."""
+        wait = self.wait() if callable(self.wait) else self.wait
+        return wait or WAIT_SECONDS
+
     def outcome(self, attempt, launched):
+        if launched is Launch.DEFERRED:
+            return None
         if launched is Launch.REFUSED:
             return IntegrationResult.STOPPED
         try:
             result = unit_result(attempt.unit, self.run, self.sleep,
-                                 timeout=0 if launched is Launch.UNCONFIRMED else WAIT_SECONDS)
+                                 timeout=0 if launched is Launch.UNCONFIRMED else self.wait_seconds())
         except UnitWaitTimeout:
             return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
         except OSError:
@@ -289,9 +353,21 @@ class IntegrationWorker:
             raise
         if result.state == "succeeded":
             return IntegrationResult.COMPLETED
+        if result.state == "failed" and result.exit_code == RETRY_LATER and attempt.area is not None:
+            return None  # A model repair's command whose work never started: requeued, uncharged.
         if result.state == "failed":
             return IntegrationResult.WORKSPACE_REFUSED if result.exit_code == MOUNT_REFUSED else IntegrationResult.FAILED
-        return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
+        if launched is Launch.RECOVERED and not self.started(attempt):
+            return None  # Never known to start, or started before a reboot: requeue, uncharged.
+        return IntegrationResult.STOPPED  # Started on this boot, then stopped, as a killed planner's is: charged.
+
+    def started(self, attempt):
+        """Whether the attempt's command marked itself started (STARTED) on this boot. A mark from another boot
+        means the host restarted under it: requeued, like an attempt that never started."""
+        try:
+            return attempt.started_path(self.state_dir).read_text().strip() == self.boot()
+        except FileNotFoundError:
+            return False
 
     def _prepare(self, attempt, record, prepare):
         private = attempt.private(self.state_dir)

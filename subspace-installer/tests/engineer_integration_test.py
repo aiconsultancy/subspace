@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_integration import (Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, Launch, MOUNT_GUARD,
-                                  WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
+from engineer_integration import (BOOT_ID, Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, Launch, MOUNT_GUARD,
+                                  RETRY_LATER, WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_model import Action, COMMAND_TIMEOUT, Fault, GATEWAY, Request  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
@@ -92,8 +92,8 @@ class IntegrationTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/rm":
             self.assertFalse(self.mounted)
-            self.assertEqual(args[1:], ("-rf", "--one-file-system", "--", str(self.attempt.workspace),
-                                       str(Path("/var/lib/private") / self.attempt.name)))
+            private = () if self.attempt.area else (str(Path("/var/lib/private") / self.attempt.name),)
+            self.assertEqual(args[1:], ("-rf", "--one-file-system", "--", str(self.attempt.workspace), *private))
             self.storage_exists = self.cleanup_fails
             return subprocess.CompletedProcess(args, int(self.cleanup_fails))
         self.assertEqual(args[0], "/usr/bin/systemd-run")
@@ -212,6 +212,47 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
         self.assertFalse(self.attempt.private(self.state).exists())
 
+    def killed_mid_attempt(self, *, started, boot=None):
+        """The planner dies while its attempt runs; its stop then leaves no unit (systemd's "gone") and empties its
+        scratch. A started command marked itself, with the boot ID, beside its receipt."""
+        def launch(attempt, state_dir, *args, **kwargs):
+            self.active = "active"
+            if started:
+                attempt.started_path(state_dir).write_text(boot or BOOT_ID.read_text())
+            raise KeyboardInterrupt  # The planner is killed before it reads the outcome.
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.step(launch)
+        self.active = "inactive"
+
+    def test_a_started_attempt_stopped_with_its_planner_is_charged_once(self):
+        # Without the STARTED mark, "gone" requeued it uncharged on every run: a restart loop with no limit.
+        # (StepRepair never asks the worker again for a settled attempt: engineer_repair_test.)
+        self.killed_mid_attempt(started=True)
+        self.mounted = False  # The planner's scratch went with it: the mark is in the state directory.
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.attempts, step.failures), (StepState.FAILED, 1, 1))
+        self.assertFalse(self.attempt.private(self.state).exists(), "the mark goes with its receipt")
+
+    def test_a_claim_killed_before_its_receipt_is_launched_once_uncharged(self):
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertIsNotNone(self.plans.start_step(self.plan.id, STEP, step.input_digest))  # Then the planner died.
+        self.assertIs(self.step(), IntegrationResult.COMPLETED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures), (StepState.DONE, 0))
+        self.assertEqual(len([args for args in self.calls if args[0] == "/usr/bin/systemd-run"]), 1)
+
+    def test_an_attempt_that_never_started_or_started_before_a_reboot_is_requeued_uncharged(self):
+        for started, boot in ((False, None), (True, "00000000-0000-4000-8000-000000000002")):
+            with self.subTest(started=started, boot=boot):
+                self.setUp()
+                self.killed_mid_attempt(started=started, boot=boot)
+                self.assertIsNone(self.step())
+                step = self.plans.step(self.plan.id, STEP)
+                self.assertEqual((step.state, step.failures), (StepState.PENDING, 0))
+                self.assertFalse(self.attempt.private(self.state).exists(), "no mark for a later attempt to inherit")
+
     def test_pre_launch_errors_settle_once_as_failures_without_starting_a_unit(self):
         worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
 
@@ -314,6 +355,25 @@ class IntegrationTests(unittest.TestCase):
         self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.PENDING)
         self.assertEqual(self.handoffs, [])
         self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemctl", "/usr/bin/rm"])
+
+    def test_exit_75_requeues_only_a_model_repair_and_fails_an_ordinary_job(self):
+        self.exit_code = RETRY_LATER  # An ordinary job's own status: no claim that its work never started.
+        self.assertIs(self.step(), IntegrationResult.FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.attempts, step.failures), (StepState.FAILED, 1, 1))
+        self.setUp()
+        with TemporaryDirectory() as area:
+            self.attempt = Attempt(self.plan.id, STEP, Path(area))
+
+            def launch(attempt, state_dir, *args, **kwargs):
+                self.active, self.exit_code = "failed", RETRY_LATER  # The model repair's command could not start.
+                return Launch.STARTED
+
+            worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd, launch=launch,
+                                       area=Path(area))
+            self.assertIsNone(worker.step(self.plan.id, STEP, lambda _: ("/bin/true",), self.handoff))
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, self.handoffs), (StepState.PENDING, 0, []))
 
     def test_nonzero_process_exit_reclaims_without_handoff(self):
         self.exit_code = 1
