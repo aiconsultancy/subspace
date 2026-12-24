@@ -1,3 +1,5 @@
+import { formatDate } from "@/lib/format/dates.ts";
+import { describeStatus } from "@/lib/format/statuses.ts";
 import {
   PROJECT_KEY_PATTERN,
   compileRefPattern,
@@ -18,6 +20,7 @@ export const filters = [
 
 const searchPages = [
   { to: "/issues/mine", title: "My issues" },
+  { to: "/inbox", title: "Inbox" },
   { to: "/issues", title: "Issues" },
   { to: "/trackers", title: "Trackers" },
   { to: "/decisions", title: "Decisions" },
@@ -28,7 +31,11 @@ const searchPages = [
 type PageTarget = (typeof searchPages)[number]["to"];
 
 export type SearchRow =
-  | { readonly type: "record" | "open"; readonly record: SearchPick }
+  | {
+      readonly type: "record" | "open";
+      readonly record: SearchPick;
+      readonly context?: string;
+    }
   | { readonly type: "page"; readonly to: PageTarget; readonly title: string };
 
 export interface ResultGroup {
@@ -60,10 +67,12 @@ function directReference(
 
 function recordRow(
   kind: "issue" | "decision",
-  row: SearchResults["issues"]["items"][number],
+  row: SearchResults["issues" | "decisions"]["items"][number],
+  context: string,
 ): SearchRow {
   return {
     type: "record",
+    context,
     record: {
       kind,
       key: row.identifier,
@@ -102,10 +111,27 @@ export function resultGroups(
     );
   }
 
-  const issues = data?.issues.items.map((row) => recordRow("issue", row)) ?? [];
+  const issues =
+    data?.issues.items.map((row) =>
+      recordRow(
+        "issue",
+        row,
+        row.stateName
+          ? `${row.type === "tracker" ? "Tracker" : "Issue"} · ${row.stateName}`
+          : "",
+      ),
+    ) ?? [];
 
   const decisions =
-    data?.decisions.items.map((row) => recordRow("decision", row)) ?? [];
+    data?.decisions.items.map((row) =>
+      recordRow(
+        "decision",
+        row,
+        row.decidedOn
+          ? `${describeStatus("decision", row.status).label} · ${formatDate(row.decidedOn)}`
+          : "",
+      ),
+    ) ?? [];
 
   const isExact = (row: SearchRow) =>
     row.type === "record" &&

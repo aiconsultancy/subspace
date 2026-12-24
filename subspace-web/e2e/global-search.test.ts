@@ -76,3 +76,28 @@ test("supports slash and filters without showing old results", async ({
   ).toHaveCount(0);
   await expect(dialog.getByRole("status")).toHaveText("0 results");
 });
+
+test("shows current search context and opens Inbox from the keyboard", async ({
+  page,
+}) => {
+  await page.goto(start, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Search workspace" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Global search" });
+  const input = dialog.getByRole("combobox", { name: /Search issues/u });
+
+  await input.fill("API");
+  await expect(dialog.getByRole("option", { name: /PLAT-7$/u })).toContainText(
+    "Tracker · In progress",
+  );
+  await expect(
+    dialog.getByRole("option", { name: /D-00042-PLAT$/u }),
+  ).toContainText("Proposed · 2 Dec 2026");
+
+  await input.fill("Inbox");
+  await expect(
+    dialog.getByRole("option", { name: "Inbox", exact: true }),
+  ).toBeVisible();
+  await input.press("Enter");
+  await expect(page).toHaveURL(/\/inbox$/u);
+});

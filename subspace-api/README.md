@@ -321,7 +321,9 @@ contains `items` and `hasMore`, including groups left out of `types`.
   projects are excluded.
 
 Issue and decision hits contain an ID, identifier, title and project key.
-Project hits contain an ID, key, name and archive flag.
+Issue hits include `type`, `stateName` and `stateType`. Decision hits include
+`status` and `decidedOn` (YYYY-MM-DD). Project hits contain an ID, key, name
+and archive flag.
 
 ## Issue attachments and recent project documents
 

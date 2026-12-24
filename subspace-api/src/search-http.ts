@@ -4,6 +4,7 @@ import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import { search, searchKinds } from "./stores/search/read";
+import { decisionStatuses, issueTypes, stateTypes } from "./schema";
 import { Line, Paragraph, Uuid } from "./validation";
 
 const Types = Schema.String.check(
@@ -33,8 +34,21 @@ export const searchGroup = HttpApiGroup.make("search")
         limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
       },
       success: Schema.Struct({
-        issues: group(record),
-        decisions: group(record),
+        issues: group(
+          Schema.Struct({
+            ...record.fields,
+            type: Schema.Literals(issueTypes),
+            stateName: Schema.String,
+            stateType: Schema.Literals(stateTypes),
+          }),
+        ),
+        decisions: group(
+          Schema.Struct({
+            ...record.fields,
+            status: Schema.Literals(decisionStatuses),
+            decidedOn: Schema.String,
+          }),
+        ),
         projects: group(
           Schema.Struct({
             id: Uuid,

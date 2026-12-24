@@ -27163,13 +27163,38 @@
                               },
                               "projectKey": {
                                 "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "issue",
+                                  "tracker"
+                                ]
+                              },
+                              "stateName": {
+                                "type": "string"
+                              },
+                              "stateType": {
+                                "type": "string",
+                                "enum": [
+                                  "triage",
+                                  "backlog",
+                                  "unstarted",
+                                  "started",
+                                  "completed",
+                                  "canceled",
+                                  "duplicate"
+                                ]
                               }
                             },
                             "required": [
                               "id",
                               "identifier",
                               "title",
-                              "projectKey"
+                              "projectKey",
+                              "type",
+                              "stateName",
+                              "stateType"
                             ],
                             "additionalProperties": false
                           }
@@ -27205,13 +27230,28 @@
                               },
                               "projectKey": {
                                 "type": "string"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "proposed",
+                                  "accepted",
+                                  "rejected",
+                                  "superseded",
+                                  "withdrawn"
+                                ]
+                              },
+                              "decidedOn": {
+                                "type": "string"
                               }
                             },
                             "required": [
                               "id",
                               "identifier",
                               "title",
-                              "projectKey"
+                              "projectKey",
+                              "status",
+                              "decidedOn"
                             ],
                             "additionalProperties": false
                           }

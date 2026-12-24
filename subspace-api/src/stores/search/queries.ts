@@ -50,6 +50,7 @@ export function searchQueries(
 
   return {
     issues: sql`select ${issues.id} as id, ${issues.identifier} as identifier,
+        ${issues.type} as type, ${states.name} as "stateName", ${states.type} as "stateType",
         ${issues.title} as title, ${projects.key} as "projectKey"
       from ${issues}
       inner join ${projects} on ${joins.project}
@@ -69,6 +70,7 @@ export function searchQueries(
       order by (${issueExact}) desc, ${issues.lastActivityAt} desc, ${issues.id}
       limit ${limit + 1}`,
     decisions: sql`select ${decisions.id} as id, ${decisions.identifier} as identifier,
+        ${decisions.status} as status, cast(${decisions.decidedOn} as text) as "decidedOn",
         ${decisions.title} as title, ${projects.key} as "projectKey"
       from ${decisions}
       inner join ${projects} on ${decision.projectJoin}
