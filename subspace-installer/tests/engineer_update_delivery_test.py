@@ -376,6 +376,38 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.assertEqual(self.deploy(plan).external["pull"], 1)
         self.assertEqual((self.push_count, self.github.posts), (1, 1))
 
+    def reserved_create_at_expiry(self):
+        """A create whose reply was lost, then the clock at exactly the end of its window."""
+        self.forge.lose_next_create = True
+        started = self.clock.now
+        plan = self.plan()["plan"]
+        pending = self.deploy(plan).external["pending"]
+        self.assertEqual((pending["create_attempted"], pending["reconcile_started"], self.deploy(plan).external["pull"]),
+                         (True, started, None))
+        self.clock.now = started + RECONCILIATION_SECONDS
+        return plan
+
+    def test_a_reserved_create_with_an_outage_as_its_window_ends_waits_then_adopts(self):
+        plan = self.reserved_create_at_expiry()
+        script = self.forge_script()
+        script.lookup = "outage"
+        self.plan()
+        row = self.deploy(plan)
+        self.assertEqual((row.state, row.failures), (StepState.WAITING, 0), row.result)
+        self.assertNotEqual(row.due, HELD)
+        script.lookup = None
+        self.clock.now = row.due
+        self.plan()
+        self.assertEqual((self.deploy(plan).external["pull"], self.push_count, self.github.posts), (1, 1, 1))
+
+    def test_a_reserved_create_whose_lookup_finds_nothing_as_its_window_ends_is_held(self):
+        plan = self.reserved_create_at_expiry()
+        self.github.omit_list = True
+        self.assertEqual(self.plan()["state"], "blocked")
+        row = self.deploy(plan)
+        self.assertEqual((row.state, row.due, row.result["reason"]), (StepState.BLOCKED, HELD, "ReconciliationUnavailable"))
+        self.assertEqual(self.github.posts, 1)
+
     def test_an_expired_window_does_not_shorten_a_wait(self):
         waiting = updates.Outcome(StepState.WAITING, retry_after=60)
         self.assertEqual(updates.bound_reconciliation(waiting, 0, RECONCILIATION_SECONDS + 3600).retry_after, 60)

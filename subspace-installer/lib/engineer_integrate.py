@@ -31,7 +31,7 @@ from engineer_plans import CreateReservation, digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import (Outcome, StepContext, bound_reconciliation, deferred, error_text, expired, forge_outcome,
-                              fork_inputs, reconciliation_left, recovery_due, start_reconciliation)
+                              fork_inputs, reconciliation_left, start_reconciliation)
 from git_source import remote_key
 
 
@@ -810,7 +810,7 @@ class Integrator:
 
                     now = context.store.now()
                     reserved = checkpoint.create_attempted and checkpoint.number is None
-                    if reserved and recovery_due(checkpoint.reconcile_started, now):
+                    if reserved and expired(checkpoint.reconcile_started, now):
                         # A create may have been sent: only a read-only lookup may adopt it, never a second POST.
                         pull = publication.pull.recover(None, checkpoint.tested_head)
                     elif not reserved and expired(checkpoint.reconcile_started, now):

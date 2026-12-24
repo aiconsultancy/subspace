@@ -43,7 +43,7 @@ from engineer_plans import CreateReservation, PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_source_cache import StoreUnavailable
 from engineer_updates import (Outcome, RepairDeferred, bound_reconciliation, done, error_text, expired, forge_outcome,
-                              reconciliation_left, recovery_due, start_reconciliation)
+                              reconciliation_left, start_reconciliation)
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
@@ -953,7 +953,7 @@ class Run:
             now = int(self.clock())
             read_only = (pending.create_attempted and checkpoint.pull is None) or (checkpoint.pull is not None
                                                                                    and not pending.delivered)
-            if read_only and recovery_due(pending.reconcile_started, now):
+            if read_only and expired(pending.reconcile_started, now):
                 # A create may have been sent, or a known PR waits for an unconfirmed push: only a read-only lookup
                 # may resume it. A temporary read failure waits uncharged.
                 pull = self.publication().recover(checkpoint.pull, pending.intended)

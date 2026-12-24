@@ -604,6 +604,8 @@ class ForkPublicationTests(ProductionFixture):
                 raise FileNotFoundError(path)
             if path == "/pulls" and method == "GET" and script.lookup == "outage":
                 raise URLError("fixture lookup outage")
+            if path == "/pulls" and method == "GET" and script.lookup == "empty":
+                return []
             return original(method, path, **kwargs)
 
         self.enterContext(patch.object(fx.transport, "reply", side_effect=reply))
@@ -704,6 +706,31 @@ class ForkPublicationTests(ProductionFixture):
         loaded = Checkpoint.load(external)
         self.assertNotIn("create_recovered", loaded.external()["integration"])
         self.assertNotIn("recovery_windows", loaded.external()["integration"])
+
+    def reserved_create_at_expiry(self, lookup):
+        """A create whose reply was lost, then a run at exactly the end of its window with the lookup set to lookup."""
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["create_attempted"], saved["number"], saved["reconcile_started"]), (True, None, 101))
+        script = self.forge_script(fx)
+        script.lookup = lookup
+        return fx, plan, script, self.daily(fx, plan, 101 + RECONCILIATION_SECONDS)
+
+    def test_a_reserved_create_with_an_outage_as_its_window_ends_waits_then_adopts(self):
+        fx, plan, script, (state, failures, _) = self.reserved_create_at_expiry("outage")
+        self.assertEqual((state, failures), ("waiting", 0))
+        script.lookup = None
+        self.assertEqual(self.daily(fx, plan, 101 + RECONCILIATION_SECONDS + 61)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_reserved_create_whose_lookup_finds_nothing_as_its_window_ends_is_unavailable(self):
+        fx, plan, script, (state, failures, result) = self.reserved_create_at_expiry("empty")
+        self.assertEqual((state, failures, result["reason"]), ("blocked", 1, "ReconciliationUnavailable"))
+        self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
 
     def test_a_head_github_cannot_see_yet_counts_as_a_ref_observation(self):
         self.fixture.clean_release()
