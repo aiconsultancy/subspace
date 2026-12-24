@@ -3707,6 +3707,12 @@ instruction disappears until Starbase refreshes. An update from another
 ship leaves the current lead’s instruction in place. Reading the briefing
 never advances the schedule or publishes newer updates.
 
+If a contributing ship has missed its check-in or its briefing no longer
+matches the work, the scheduled check stays due. The next renewal can
+include a repaired briefing for that ship. Other ships keep the original
+cut-off. Once repairs are complete, checks resume on the original schedule.
+A later scheduled boundary covers any remaining missed checks.
+
 Requests bypass the schedule. The recipient retains access
 to unresolved requests during a vacancy. A replacement officer does not
 inherit the previous officer's personal requests. Historical text is

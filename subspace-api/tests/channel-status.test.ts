@@ -897,6 +897,60 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
           },
         });
       });
+    // A missed lease keeps this boundary due. Only the ship being repaired
+    // may supply a replacement after that boundary.
+    yield* publish(captain, "Before repair.");
+    yield* publish(other, "Original update.");
+    const initial = yield* refresh();
+    const tick = Date.now();
+    const scheduled = () =>
+      reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240 });
+    yield* alter(sql`update channel_statuses set next_due_at=${tick}
+      where channel_key='starbase' returning revision`);
+    yield* alter(sql`update channel_statuses set checked_at=${tick - 4 * minute}
+      where ship_id=${captain.agentShipId} returning revision`);
+    const partialTick = yield* scheduled();
+    expect(partialTick.nextDueAt).toBe(new Date(tick).toISOString());
+    expect(partialTick.revision).toBe(initial.revision);
+    expect(yield* scheduled()).toEqual(partialTick);
+    yield* publish(other, "Later update.");
+    yield* publish(captain, "Repaired update.");
+    const repaired = yield* scheduled();
+    expect(repaired.nextDueAt).toBe(new Date(tick + 240 * minute).toISOString());
+    expect(repaired.changed).toBe(true);
+    const summary = (yield* read()).current!;
+    expect([summary.headline, summary.body].sort()).toEqual([
+      "Original update.",
+      "Repaired update.",
+    ]);
+    expect(yield* scheduled()).toEqual({ ...repaired, changed: false });
+    // The failed captain cannot hold back another ship across intervals.
+    const latestTick = Date.now();
+    yield* alter(sql`update channel_statuses set next_due_at=${latestTick - 480 * minute}
+      where channel_key='starbase' returning revision`);
+    yield* alter(sql`update channel_statuses set checked_at=${latestTick - 4 * minute}
+      where ship_id=${captain.agentShipId} returning revision`);
+    expect((yield* scheduled()).nextDueAt).toBe(new Date(latestTick).toISOString());
+    const advanced = (yield* read()).current!;
+    expect([advanced.headline, advanced.body]).toContain("Later update.");
+    const edited = yield* reconcileChannelStatus(signed(admiral), fleet, {
+      intervalMinutes: 240,
+      briefing: {
+        ...fence(yield* channelStatus(signed(admiral), fleet, {})),
+        headline: "Fleet update.",
+        body: "",
+        nextStep: "",
+        confirmed: true,
+        issueReferences: [],
+      },
+    });
+    expect(edited.nextDueAt).toBe(new Date(latestTick).toISOString());
+    expect((yield* scheduled()).nextDueAt).toBe(edited.nextDueAt);
+    yield* reconcileChannelStatus(signed(captain), fleet, {});
+    expect((yield* scheduled()).nextDueAt).toBe(new Date(latestTick + 240 * minute).toISOString());
+    yield* alter(sql`delete from channel_requests returning channel_key`);
+    yield* alter(sql`delete from channel_statuses returning revision`);
+
     const first = "First ".repeat(60).trim();
     // Leave room for the second ship’s instruction within its 60-word limit.
     const second = "Second ".repeat(55).trim();
@@ -1052,8 +1106,18 @@ function verifyIdleShip(
     yield* move(f.issue.stateId);
     expect((yield* renew()).changed).toBe(false);
     yield* move(f.completed);
+    const missed = Date.now();
+    yield* alter(sql`update channel_statuses set next_due_at=${missed}
+        where channel_key='starbase' returning revision`);
+    const partial = yield* batch();
+    expect(partial.nextDueAt).toBe(new Date(missed).toISOString());
     expect((yield* renew()).changed).toBe(false);
+    expect(yield* batch()).toEqual({ ...partial, changed: false });
     expect((yield* renew()).changed).toBe(true);
+    const caughtUp = yield* batch();
+    expect(caughtUp.changed).toBe(true);
+    expect(caughtUp.nextDueAt).toBe(new Date(missed + 240 * minute).toISOString());
+    expect(yield* batch()).toEqual({ ...caughtUp, changed: false });
     const automatic = yield* view();
     expect(automatic).toMatchObject({
       freshness: "current",
