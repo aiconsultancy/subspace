@@ -6,8 +6,14 @@ import { mediaDescriptor } from "./issue-media";
 import { canonicalBase64, digest, storeReservedFile, withStores } from "./media";
 import { attachmentFields } from "./media-contract";
 import { problem } from "./problems";
-import { chatDenied, type ChatRelay, Envelope, teamsAttachmentEvent } from "./project-chat-relay";
-import { transaction, type Store } from "./stores/chat-operations/store";
+import {
+  liveRoutes,
+  chatDenied,
+  type ChatRelay,
+  Envelope,
+  teamsAttachmentEvent,
+} from "./project-chat-relay";
+import { snapshot, transaction, type Store } from "./stores/chat-operations/store";
 import type { UploadRow } from "./stores/media-reads/contract";
 import type { ReservedFile } from "./stores/media-writes/contract";
 import { insertReserved, issueMediaAudit, requireUploadIssue } from "./stores/media-writes/policy";
@@ -53,7 +59,10 @@ const verifyImport = Effect.fnUntraced(function* (
     !key?.scopes.includes("api")
   )
     return yield* deny();
-  const { claim, route, target, source } = yield* teamsAttachmentEvent(relay, input.routeId, input);
+  const { claim, route, target, source } = yield* Effect.flatMap(
+    teamsAttachmentEvent(relay, input.routeId, input),
+    snapshot,
+  );
   const ops = route.operations;
   if (
     claim.action !== "importTeamsAttachment" ||
@@ -71,14 +80,17 @@ const verifyImport = Effect.fnUntraced(function* (
     input.contentType !== intent.contentType
   )
     return yield* deny();
-  return { key, claim, route, target, source, ops, intent };
+  return { relay, key, claim, route, target, source, ops, intent };
 });
 
 export const importTeamsAttachment = Effect.fnUntraced(function* (
   member: Member,
   input: typeof TeamsAttachment.Type,
 ) {
-  const { key, claim, route, target, source, ops, intent } = yield* verifyImport(member, input);
+  const { relay, key, claim, route, target, source, ops, intent } = yield* verifyImport(
+    member,
+    input,
+  );
   const bytes = yield* canonicalBase64(input.base64);
   if (bytes.length > maxIssueBytes)
     return yield* Effect.fail(problem(400, "This file is too large."));
@@ -91,6 +103,8 @@ export const importTeamsAttachment = Effect.fnUntraced(function* (
   let reservedBinding: string | undefined;
   const check = (store: Store) =>
     Effect.gen(function* () {
+      if ((yield* liveRoutes(store.rows, relay)).get(route.id)?.generation !== route.generation)
+        return yield* deny();
       const binding = yield* store.links.verify(link, key.id);
       if (reservedBinding !== undefined && reservedBinding !== binding) return yield* deny();
       yield* currentAccess(store.questions.roster, { target, source, action: "order" });

@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import { projectChatAdmissions as table, users } from "../../db/sqlite-schema";
 import { linksSqlite } from "../chat-links/store";
 import { chatActionsSqlite } from "../chat-actions/sqlite";
+import { sqliteRows } from "../fleet-reads/queries";
 import { questionStoreSqlite } from "../chat-questions/sqlite";
 import type { Admission } from "./store";
 import { mediaWriteOpsSqlite } from "../media-writes/sqlite";
@@ -20,6 +21,7 @@ export function operationsSqlite(
 ) {
   const query = queries(table, users, org);
   return {
+    rows: sqliteRows(tx),
     media: mediaWriteOpsSqlite(tx),
     links: linksSqlite(tx),
     actions: chatActionsSqlite(tx, append, publish),

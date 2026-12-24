@@ -142,21 +142,27 @@ export async function chatLinksFixture(
       sharedReads: true,
     };
     const legacy = { ...route("slack", "T1", "U1"), operations: undefined };
-    api = await startApi(
-      postgres?.url,
-      {
-        ...env,
-        ...(media && { AGENT_TOKEN_AUDIENCE: media.audience }),
-        PROJECT_CHAT_RELAY: JSON.stringify({
-          secret,
-          publicKey: publicKey.export({ format: "pem", type: "spki" }),
-          organisationId,
-          routes: [...routes, group, legacy],
-        }),
-      },
-      tenant.fetchRemote,
-      media?.store,
-    );
+    const startRelay = () =>
+      startApi(
+        postgres?.url,
+        {
+          ...env,
+          ...(media && { AGENT_TOKEN_AUDIENCE: media.audience }),
+          PROJECT_CHAT_RELAY: JSON.stringify({
+            secret,
+            publicKey: publicKey.export({ format: "pem", type: "spki" }),
+            organisationId,
+            routes: [...routes, group, legacy],
+          }),
+        },
+        tenant.fetchRemote,
+        media?.store,
+      );
+    api = await startRelay();
+    const restart = async () => {
+      await api!.close();
+      api = await startRelay();
+    };
     const slack: LinkTarget = {
       organisationId,
       userId,
@@ -172,6 +178,7 @@ export async function chatLinksFixture(
     return {
       api,
       call,
+      restart,
       admin,
       member,
       adminId,

@@ -7,17 +7,12 @@ import {
   HttpApiSchema,
   type HttpApiBuilder,
 } from "effect/http-api";
-import { onBackend } from "./db/selected";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { organisationTransaction } from "./organisation-lock";
 import { endpointErrors, problem } from "./problems";
-import type { ChatRelay } from "./project-chat-relay";
+import { liveRoutes, type ChatRelay } from "./project-chat-relay";
 import { manageLink, type LinkChange } from "./stores/chat-links/policy";
-import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
-import { rosterEditsPostgres } from "./stores/initiative-members/postgres";
-import { rosterEditsSqlite } from "./stores/initiative-members/sqlite";
-
+import { transaction } from "./stores/chat-operations/store";
 import { Line, Timestamp, Uuid } from "./validation";
 
 export const chatLinksGroup = HttpApiGroup.make("chatLinks")
@@ -48,29 +43,24 @@ function manage(relay: ChatRelay, change: LinkChange) {
   return handleDb(
     Effect.gen(function* () {
       const member = yield* CurrentMember;
-      const routes =
-        relay && member.organisationId === relay.organisationId
-          ? [...relay.bindings.values()].filter((route) =>
-              change.kind === "teams"
-                ? route.operations?.platform === "teams"
-                : route.operations?.platform === "slack" && route.tenantId === change.workspace,
-            )
-          : [];
-      if (
-        !routes.length &&
-        (change.kind === "challenge" || (change.kind === "teams" && change.enabled))
-      )
-        return yield* Effect.fail(problem(404, "Project chat is unavailable."));
-      return yield* onBackend({
-        postgres: (db) =>
-          organisationTransaction(db, member.organisationId, (tx) =>
-            manageLink(postgresRows(tx), rosterEditsPostgres(tx), member, change, routes),
-          ),
-        sqlite: ({ db }) =>
-          db.transaction((tx) =>
-            manageLink(sqliteRows(tx), rosterEditsSqlite(tx, Effect.void), member, change, routes),
-          ),
-      });
+      return yield* transaction(member.organisationId, ({ rows, questions }) =>
+        Effect.gen(function* () {
+          const routes =
+            relay && member.organisationId === relay.organisationId
+              ? [...(yield* liveRoutes(rows, relay)).values()].filter((route) =>
+                  change.kind === "teams"
+                    ? route.operations?.platform === "teams"
+                    : route.operations?.platform === "slack" && route.tenantId === change.workspace,
+                )
+              : [];
+          if (
+            !routes.length &&
+            (change.kind === "challenge" || (change.kind === "teams" && change.enabled))
+          )
+            return yield* Effect.fail(problem(404, "Project chat is unavailable."));
+          return yield* manageLink(rows, questions.roster, member, change, routes);
+        }),
+      );
     }),
   );
 }

@@ -103,7 +103,7 @@ export function chatLinks(rows: Rows, apiScope: SQL) {
       on conflict do nothing returning id`);
       if (!link) return yield* refuse();
     });
-  return { verify, pair };
+  return { verify, pair, enrolment };
 }
 
 export type LinkChange =

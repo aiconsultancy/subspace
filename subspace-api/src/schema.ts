@@ -901,6 +901,15 @@ export const projectChatQuestions = pgTable(
   ],
 );
 
+export const projectChatRoutes = pgTable(
+  "project_chat_routes",
+  {
+    organisationId: organisationId().primaryKey(),
+    routes: jsonb("routes").$type<unknown[]>().notNull(),
+  },
+  (t) => [check("project_chat_routes_routes_json", sql`jsonb_typeof(${t.routes}) = 'array'`)],
+);
+
 export const projectChatAdmissions = pgTable(
   "project_chat_admissions",
   {
