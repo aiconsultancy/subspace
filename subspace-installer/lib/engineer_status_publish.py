@@ -18,12 +18,13 @@ so.
 
 Health is honest about what it does not know (`health.state`): `ok` only for a passing result with an explicit list
 of failing checks that is empty and had nothing dropped, whose time is neither in the future nor older than
-health_max_age seconds; `failing` when a check failed; `stale` when the last pass is older; `unknown` otherwise,
-including a time in the future and a snapshot that could not be read (`error`). `health.ok` repeats that state,
-never the input's flag: true only for `ok`, false only for `failing`, else null. Labels in `failing` never establish
-success. This is presentation for the Fleet Console only, not a verification or canary interface: a rollout gate
-reads A's own verification. HEALTH_MAX_AGE is provisional, not derived from the repair pass cadence; a caller that
-knows the cadence passes health_max_age.
+health_max_age seconds; `failing` when a check failed, at any age and also with a time that is missing, malformed or
+in the future (`at` is then null, or that future time, as for any state); `stale` when the last pass is older;
+`unknown` otherwise, including a pass whose time is missing, malformed or in the future and a snapshot that could not
+be read (`error`). `health.ok` repeats that state, never the input's flag: true only for `ok`, false only for
+`failing`, else null. Labels in `failing` never establish success. This is presentation for the Fleet Console only,
+not a verification or canary interface: a rollout gate reads A's own verification. HEALTH_MAX_AGE is provisional, not
+derived from the repair pass cadence; a caller that knows the cadence passes health_max_age.
 
 The document, version 1 (every field always present; a renderer ignores fields it does not know):
 
@@ -177,10 +178,10 @@ class Projection:
         at, ok, failing = self.count(value.get("at")), self.flag(value.get("ok")), self.names(raw)
         # A pass is vouched for only with an explicit list of failing checks, every one of them a kept name.
         dropped = not isinstance(raw, list) or len(failing) != len(raw)
-        if at is None or at > now:
-            state = "unknown"  # no time, or one from the future: nothing to vouch for
-        elif ok is False or failing:
-            state = "failing"
+        if ok is False or failing:
+            state = "failing"  # a check seen to fail is a failure, whatever its time says
+        elif at is None or at > now:
+            state = "unknown"  # no time, or one from the future: no pass to vouch for
         elif now - at > max_age:
             state = "stale"
         elif ok is True and not dropped:

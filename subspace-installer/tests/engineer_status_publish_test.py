@@ -117,10 +117,13 @@ class Projected(unittest.TestCase):
         self.assertEqual(state(at=NOW - publish.HEALTH_MAX_AGE - 1), "stale")
         self.assertEqual(state(at=NOW - publish.HEALTH_MAX_AGE - 1, ok=False, failing=[]), "failing")
         self.assertEqual(state(at=NOW + 1), "unknown", "a time in the future is never verified")
-        self.assertEqual(state(at=NOW + 1, ok=False), "unknown")
+        self.assertEqual(state(at=NOW + 1, ok=False), "failing", "a failure is a failure whatever its time says")
         self.assertEqual(state(at=None), "unknown")
         self.assertEqual(state(at="recent"), "unknown")
         self.assertEqual(state(at=True), "unknown")
+        for at in (None, "recent", True):
+            self.assertEqual(state(at=at, ok=False, failing=[]), "failing", at)
+            self.assertEqual(state(at=at, ok=None, failing=["api"]), "failing", at)
 
     def test_every_combination_of_time_verdict_and_labels(self):
         times = {"current": NOW - 60, "stale": NOW - publish.HEALTH_MAX_AGE - 1, "future": NOW + 1, "missing": None,
@@ -130,10 +133,10 @@ class Projected(unittest.TestCase):
 
         def expected(when, verdict, label):
             """The documented rules, in order."""
+            if verdict == "false" or label == "failing":
+                return "failing"  # a known failure, at any age and whatever its time says
             if when not in {"current", "stale"}:
                 return "unknown"  # no trusted time
-            if verdict == "false" or label == "failing":
-                return "failing"  # a known failure, at any age
             if when == "stale":
                 return "stale"
             return "ok" if verdict == "true" and label == "none" else "unknown"
@@ -154,6 +157,14 @@ class Projected(unittest.TestCase):
         document = project({**SNAPSHOT, "pendingDecisions": kept + refused})
         self.assertEqual(document["pendingDecisions"], kept)
         self.assertEqual(document["redacted"], len(refused))
+
+    def test_a_failed_check_without_a_trusted_time_is_published_as_failing(self):
+        # Stream A's snapshot for a failed check whose time is missing or invalid.
+        document = project({**SNAPSHOT, "health": {"at": None, "ok": False, "failing": ["api"]}})
+        self.assertEqual(document["health"], {"state": "failing", "at": None, "ok": False, "failing": ["api"]})
+        self.assertEqual(document["redacted"], project()["redacted"])
+        future = project({**SNAPSHOT, "health": {"at": NOW + 1, "ok": False, "failing": []}})["health"]
+        self.assertEqual(future, {"state": "failing", "at": NOW + 1, "ok": False, "failing": []})
 
     def test_a_fresh_pass_without_an_explicit_list_of_kept_labels_is_unknown(self):
         def health(**fields):
