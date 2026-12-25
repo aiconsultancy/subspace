@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
@@ -22,8 +22,12 @@ export function InitiativeHeader({
   readonly canManage: boolean;
   readonly scoped: boolean;
 }) {
-  const [settings, setSettings] = useState(false);
-  const [visited, setVisited] = useState(false);
+  const linked = useLocation({
+    select: ({ hash }) => hash === "initiative-settings",
+  });
+
+  const [settings, setSettings] = useState(linked);
+  const [visited, setVisited] = useState(linked);
 
   const editable = !initiative.archived && !initiative.ancestorArchived;
   const archivedParent = initiative.path.find(({ archived }) => archived);
@@ -60,7 +64,7 @@ export function InitiativeHeader({
         <div
           id="initiative-settings"
           hidden={!settings}
-          className="mb-4 space-y-3"
+          className="mb-4 scroll-mt-20 space-y-3"
         >
           {editable ? (
             <InitiativePeople initiative={initiative} scoped={scoped} />

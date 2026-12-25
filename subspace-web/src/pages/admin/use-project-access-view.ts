@@ -16,9 +16,7 @@ function available(project: Project) {
 }
 
 /** Never pass an arbitrary URL value on to the roster or access drawer. */
-export function usePeopleProject() {
-  const { project } = route.useSearch();
-  const navigate = route.useNavigate();
+export function useRequestedProject(project: string | undefined) {
   const directory = useProjectDirectory();
 
   const { me } = useIdentity();
@@ -34,9 +32,20 @@ export function usePeopleProject() {
 
   return {
     canInspect,
-    projectId: selected?.id ?? "",
+    selected,
     loading: requested && directory.isPending,
     unavailable: requested && !directory.isPending && !selected,
+  };
+}
+
+export function usePeopleProject() {
+  const { project } = route.useSearch();
+  const navigate = route.useNavigate();
+  const { selected, ...state } = useRequestedProject(project);
+
+  return {
+    ...state,
+    projectId: selected?.id ?? "",
     selectProject: (id: string) => {
       void navigate({ search: id ? { project: id } : {}, replace: true });
     },

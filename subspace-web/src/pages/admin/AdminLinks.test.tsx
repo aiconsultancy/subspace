@@ -1,0 +1,87 @@
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { projects } from "@/mocks/fixtures/projects.ts";
+import { renderApp } from "@/test/render.tsx";
+
+const platform = initiativeIds.platform;
+const project = projects.find((item) => item.key === "PLAT")?.id;
+const access = `/admin/access?initiative=${platform}&project=${project}`;
+
+describe("shared administration links", () => {
+  it("opens settings for the requested initiative", async () => {
+    const { router } = await renderApp(
+      `/admin/initiatives?initiative=${platform}`,
+    );
+
+    await screen.findByRole("textbox", { name: "Channels" });
+    expect(
+      screen.getByRole("heading", { name: "Platform launch", level: 1 }),
+    ).toBeVisible();
+    expect(router.state.location.search).toMatchObject({
+      initiative: platform,
+    });
+  });
+
+  it("opens the first initiative when the address has no selection", async () => {
+    await renderApp("/admin/initiatives");
+    await expect(
+      screen.findByRole("button", {
+        name: "Initiative settings",
+        expanded: true,
+      }),
+    ).resolves.toBeVisible();
+  });
+
+  it("opens the organisation document types catalogue", async () => {
+    await renderApp("/admin/document-types");
+    await expect(
+      screen.findByRole("button", { name: "Rename Architecture" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("selects the verified project in People", async () => {
+    const { router } = await renderApp(access, { persona: "project-admin" });
+
+    const picker = await screen.findByRole("combobox", {
+      name: "Filter by project",
+    });
+
+    expect(picker).toHaveDisplayValue("Platform API (PLAT)");
+    expect(router.state.location.pathname).toBe("/admin/people");
+    expect(router.state.location.search).toMatchObject({ project });
+    expect(router.state.location.search.initiative).toBeUndefined();
+  });
+
+  it.each([
+    [access, "admin", "Platform launch"],
+    [
+      `/admin/access?initiative=${initiativeIds.mobile}&project=${project}`,
+      "project-admin",
+      "Mobile client",
+    ],
+    [
+      `/admin/access?initiative=${platform}&project=missing`,
+      "project-admin",
+      "Platform launch",
+    ],
+  ] as const)(
+    "keeps initiative access for unavailable or mismatched projects on %s as %s",
+    async (path, persona, name) => {
+      const { router } = await renderApp(path, { persona });
+      await screen.findByRole("region", { name: `Members of ${name}` });
+      expect(router.state.location.pathname).toBe("/admin/access");
+    },
+  );
+
+  it.each(["/admin/initiatives", "/admin/document-types", access])(
+    "keeps the admin guard on %s",
+    async (path) => {
+      await renderApp(path, { persona: "contributor" });
+      await expect(
+        screen.findByRole("heading", { name: "You can’t see this page" }),
+      ).resolves.toBeVisible();
+    },
+  );
+});

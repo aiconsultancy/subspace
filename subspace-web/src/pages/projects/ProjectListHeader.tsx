@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
@@ -19,7 +19,11 @@ export function ProjectListHeader({
 }) {
   const [showArchived, setShowArchived] = useState(false);
 
-  const [showTypes, setShowTypes] = useState(false);
+  const linked = useLocation({
+    select: ({ hash }) => hash === "document-types",
+  });
+
+  const [showTypes, setShowTypes] = useState(linked);
   const hasArchived = archived.length > 0;
 
   return (

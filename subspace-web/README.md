@@ -173,6 +173,9 @@ In **People**, administrators can filter by project to see direct and inherited 
 Choose **Change** to edit a direct role or check what will remain after removal.
 See [Inspect project access in People](docs/changes/project-access/README.md).
 
+[Shared administration links](docs/changes/admin-links/README.md) open initiative
+settings, document types or a project’s member list.
+
 ## Project settings
 
 Open a project and choose **Project settings** for its details, issue

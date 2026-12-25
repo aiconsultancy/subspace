@@ -1,9 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { titleHead } from "@/lib/page-title.ts";
-import { NotFoundPage } from "@/pages/not-found/NotFoundPage.tsx";
+import { AdminSettingsPage } from "@/pages/admin/AdminSettingsPage.tsx";
 
 export const Route = createFileRoute("/_shell/admin/$")({
-  head: () => titleHead("Page not found"),
-  component: NotFoundPage,
+  head: ({ params: { _splat: path } }) =>
+    titleHead(
+      path === "initiatives" || path === "document-types"
+        ? "Settings"
+        : "Page not found",
+    ),
+  component: AdminSettingsPage,
 });
