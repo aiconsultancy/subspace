@@ -31,3 +31,6 @@ export type NewStakeholder =
 
 export type EditStakeholder =
   operations["stakeholders.edit"]["requestBody"]["content"]["application/json"];
+
+export type InitiativeRepository =
+  operations["initiatives.initiativeRepositories"]["responses"][200]["content"]["application/json"]["items"][number];

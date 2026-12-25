@@ -1,0 +1,5 @@
+{
+  "title": "Check linked projects before removal",
+  "crop": [334, 782, 1236, 952],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

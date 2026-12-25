@@ -146,6 +146,11 @@ fleet and repository settings. In organisation access mode, the initiative
 owner can also edit its details and parent, archive it and restore it. Find archived initiatives under
 **Projects** to restore them. See the [initiative settings change record](docs/changes/initiative-settings/README.md).
 
+In **Initiatives and access**, [repository usage](docs/changes/repository-usage/README.md)
+checks each visible project, including archived projects, for links.
+The server also blocks removal if a project outside your view uses the repository.
+Unlink it from those projects before confirming removal from the catalogue.
+
 ## Fleet access
 
 In **People → Fleet access**, choose a person with the Admiral or Fleet
