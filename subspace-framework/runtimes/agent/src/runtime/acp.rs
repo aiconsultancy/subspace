@@ -25,6 +25,8 @@ use subspace_agent_tools::ChatToolServer;
 use subspace_core::config::AcpConfig;
 use tokio::process::Command as ProcessCommand;
 
+#[path = "acp/approval_card.rs"]
+mod approval_card;
 #[path = "acp/cancellation.rs"]
 mod cancellation;
 #[path = "acp/chat.rs"]

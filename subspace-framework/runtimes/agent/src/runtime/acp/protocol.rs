@@ -7,7 +7,7 @@ use crate::runtime::summary;
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 /// JSON-RPC's code for a method the receiver does not implement.
 const METHOD_NOT_FOUND: i64 = -32601;
-/// The widest tool title an approval card repeats.
+/// The widest tool title an approval's summary repeats.
 const SUMMARY_TITLE_LIMIT: usize = 120;
 /// ACP's code for a request that needs `authenticate` first.
 const AUTH_REQUIRED: i64 = -32000;
@@ -188,7 +188,7 @@ pub(super) fn permission_outcome(option: Option<&str>) -> Value {
     }
 }
 
-/// The approval card's text for one `session/request_permission`.
+/// One line about a `session/request_permission`.
 pub(super) fn permission_summary(agent: &str, params: &Value) -> String {
     let call = &params["toolCall"];
     let title = call["title"]

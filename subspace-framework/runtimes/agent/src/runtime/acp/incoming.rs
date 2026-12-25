@@ -69,7 +69,7 @@ impl AcpActor {
         tokio::spawn(async move {
             let request = format!("acp-{}", next_id());
             let allowed = decisions
-                .approval(chat, request, ask.summary.clone())
+                .approval_showing(chat, request, &ask.summary, &ask.card)
                 .await
                 .unwrap_or(false);
             let _ = sender
