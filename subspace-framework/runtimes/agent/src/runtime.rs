@@ -382,7 +382,6 @@ fn acp_disabled_message(stage: FeatureStage) -> String {
 
 fn remember_secrets(events: &EventQueue, config: &Config, engine: ChatEngine) {
     events.remember_secrets(config.github.token.clone());
-    const SERVICE_SECRETS: [&str; 3] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
     const PI_PROVIDER_SECRETS: [&str; 17] = [
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_API_KEY",
@@ -403,7 +402,7 @@ fn remember_secrets(events: &EventQueue, config: &Config, engine: ChatEngine) {
         "AWS_SECRET_ACCESS_KEY",
     ];
     events.remember_secrets(
-        SERVICE_SECRETS
+        child::SERVICE_SECRETS
             .into_iter()
             .filter_map(|name| std::env::var(name).ok().map(Secret::new)),
     );
