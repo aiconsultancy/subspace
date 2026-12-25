@@ -15,7 +15,7 @@ import { createQueryClient } from "@/lib/query-client.ts";
 import { loadRuntimeConfig } from "@/lib/runtime-config.ts";
 import { noteAccessRequired } from "@/integrations/identity/queries.ts";
 
-import { forgetRecordReads } from "./access-reads.ts";
+import { createCatalogueTrail, forgetRecordReads } from "./access-reads.ts";
 import { createAccessResets } from "./access-resets.ts";
 import { liveCacheOptions, watchStreamScope } from "./live-cache.ts";
 
@@ -36,6 +36,7 @@ export interface Services {
    * but not on an access change.
    */
   readonly sessionResets: AccessResets;
+  readonly catalogueTrail: ReturnType<typeof createCatalogueTrail>;
   readonly api: ApiClient;
   readonly live: LiveUpdates;
   readonly queryClient: QueryClient;
@@ -55,6 +56,8 @@ export function createServices(options: ServicesOptions = {}): Services {
   const queryClient = options.queryClient ?? createQueryClient();
   const accessResets = createAccessResets();
   const sessionResets = createAccessResets();
+  const catalogueTrail = createCatalogueTrail();
+  accessResets.register(catalogueTrail.clear);
 
   const auth = new AuthSession({
     loadConfig: options.loadConfig ?? (async () => loadRuntimeConfig()),
@@ -128,5 +131,13 @@ export function createServices(options: ServicesOptions = {}): Services {
     live.refresh();
   });
 
-  return { auth, accessResets, sessionResets, api, live, queryClient };
+  return {
+    auth,
+    accessResets,
+    sessionResets,
+    catalogueTrail,
+    api,
+    live,
+    queryClient,
+  };
 }
