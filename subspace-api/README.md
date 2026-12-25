@@ -192,6 +192,21 @@ absolute database path and the original API settings. Check `/health`,
 then sign in and read an existing issue and attachment. Keep the original
 volume until those checks pass.
 
+## Project detail
+
+`GET /api/v1/projects/{reference}` and `subspace_get_project` take a project
+key or UUID. The detail response includes the following fields.
+
+- `openIssueCounts` counts unarchived issues, including trackers, by workflow
+  state type. It always includes `triage`, `backlog`, `unstarted` and `started`,
+  with zero for empty groups.
+- `repositories` contains the same ordered items as the project repositories
+  endpoint, including each repository’s effective fleet checkout setting.
+- `latestUpdateId` and `latestUpdateAt` identify the first item in the project
+  updates list and its creation time. Both are null before the first update.
+
+The project list and write responses keep their summary format.
+
 ## Default project tracker
 
 Creating a project also creates its **General updates** tracker in Backlog.

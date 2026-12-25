@@ -4,7 +4,14 @@ import {
   HumanApprovalRules,
   humanApprovalRuleModes,
 } from "./human-approval-rules";
-import { inArray } from "drizzle-orm";
+import { inArray, sql, type SQL } from "drizzle-orm";
+import { ProjectRepository, repositoryItems } from "./project-repositories";
+import type { GithubReadReads } from "./stores/github-read-settings/contract";
+import { readsPostgres } from "./stores/github-read-settings/postgres";
+import { readsSqlite } from "./stores/github-read-settings/sqlite";
+import type { ProjectUpdateReads } from "./stores/project-updates/contract";
+import { projectUpdatesPostgres } from "./stores/project-updates/postgres";
+import { projectUpdatesSqlite } from "./stores/project-updates/sqlite";
 import { Effect, Schema } from "effect";
 import type { Database } from "./db";
 import { onBackend } from "./db/selected";
@@ -184,6 +191,19 @@ export const Project = Schema.Struct({
   humanApprovalRules: HumanApprovalRules,
   humanApprovalRuleModes: Schema.optional(Schema.Array(ApprovalRuleMode)),
 }).annotate({ identifier: "Project" });
+const OpenIssueCounts = Schema.Struct({
+  triage: Schema.Int,
+  backlog: Schema.Int,
+  unstarted: Schema.Int,
+  started: Schema.Int,
+});
+export const ProjectDetail = Schema.Struct({
+  ...Project.fields,
+  openIssueCounts: OpenIssueCounts,
+  repositories: Schema.Array(ProjectRepository),
+  latestUpdateId: Schema.NullOr(Uuid),
+  latestUpdateAt: Schema.NullOr(Timestamp),
+}).annotate({ identifier: "ProjectDetail" });
 export const ProjectState = Schema.Struct({
   id: Uuid,
   projectId: Uuid,
@@ -515,10 +535,64 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
       ),
   });
 
+type OpenCount = { type: keyof typeof OpenIssueCounts.Type; count: number };
+
+// Resolve access before reading project detail. Use the same snapshot and
+// ordering as the repository and update endpoints, without enriching list rows.
+function projectDetail<E>(
+  member: Member,
+  reference: string,
+  updates: ProjectUpdateReads,
+  github: Pick<GithubReadReads, "repositories">,
+  counts: (statement: SQL) => Effect.Effect<readonly OpenCount[], E>,
+) {
+  return Effect.gen(function* () {
+    const { project, lead, policy } = yield* readProjectWith(updates, member, reference);
+    const { organisationId, id } = project;
+    const rows = yield* counts(sql`
+      select s.type, cast(count(*) as integer) as count
+      from issues i join workflow_states s
+        on s.organisation_id = i.organisation_id and s.project_id = i.project_id and s.id = i.state_id
+      where i.organisation_id = ${organisationId} and i.project_id = ${id} and i.archived_at is null
+        and s.type in ('triage', 'backlog', 'unstarted', 'started')
+      group by s.type`);
+    const openIssueCounts = { triage: 0, backlog: 0, unstarted: 0, started: 0 };
+    for (const row of rows) openIssueCounts[row.type] = row.count;
+    const repositories = yield* github.repositories(organisationId, id);
+    const [latest] = yield* updates.updates(organisationId, id, { limit: 1 });
+    return {
+      ...projectDto(project, lead, policy, member),
+      openIssueCounts,
+      repositories: repositoryItems(repositories),
+      latestUpdateId: latest?.row.id ?? null,
+      latestUpdateAt: dateTimeOrNull(latest?.row.createdAt ?? null),
+    };
+  });
+}
+
 export const getProject = (member: Member, reference: string) =>
-  Effect.map(readSelectedProject(member, reference), ({ project, lead, policy }) =>
-    projectDto(project, lead, policy, member),
-  );
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          projectDetail(
+            member,
+            reference,
+            projectUpdatesPostgres(tx),
+            readsPostgres(tx),
+            (statement) => tx.execute<OpenCount>(statement, "objects"),
+          ),
+        readOnly,
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          projectDetail(member, reference, projectUpdatesSqlite(tx), readsSqlite(tx), (statement) =>
+            tx.all<OpenCount>(statement),
+          ),
+        ),
+      ),
+  });
 
 export const createProject = (member: Member, payload: typeof ProjectInput.Type) =>
   onBackend({

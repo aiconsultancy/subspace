@@ -5226,6 +5226,82 @@ export interface components {
             }[];
             nextCursor: string | null;
         };
+        ProjectDetail: {
+            access?: {
+                role: ("viewer" | "contributor") | null;
+                /** @enum {string} */
+                source: "direct" | "inherited" | "fleet" | "organisationAdmin" | "organisation";
+                fromInitiativeId: string | null;
+                canEditWork: boolean;
+                canManageSettings: boolean;
+                canManageMembers: boolean;
+            } | null;
+            /** Format: uuid */
+            id: string;
+            key: string;
+            name: string;
+            /** Format: uuid */
+            leadId: string;
+            leadName: string | null;
+            leadAvailable: boolean;
+            /** @enum {string} */
+            status: "backlog" | "planned" | "started" | "paused" | "completed" | "canceled";
+            priority: number;
+            startDate: string | null;
+            targetDate: string | null;
+            description: string | null;
+            version: number;
+            /** Format: uuid */
+            createdByUserId: string;
+            archived: boolean;
+            archivedByUserId: string | null;
+            createdAt: string;
+            updatedAt: string;
+            archivedAt: string | null;
+            /** Format: uuid */
+            defaultStateId: string;
+            initiativeId: string | null;
+            health: ("onTrack" | "atRisk" | "offTrack") | null;
+            /** @enum {string} */
+            estimateScale: "notUsed" | "fibonacci" | "exponential" | "linear" | "tShirt";
+            cycleSettings: {
+                enabled: boolean;
+                lengthWeeks: number;
+                /** @enum {string} */
+                startDay: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+                cyclesAhead: number;
+                carryOver: boolean;
+            };
+            requireFrontendDesignApproval: boolean;
+            requiredHumanApprovalTypes: (("design" | "spec" | "requirements" | "general") | string)[];
+            humanApprovalApprovers: {
+                [key: string]: string;
+            };
+            humanApprovalRules: {
+                [key: string]: {
+                    /** @enum {string} */
+                    mode: "any" | "all";
+                    approvers: string[];
+                    ruleVersion?: string | null;
+                };
+            };
+            humanApprovalRuleModes?: ("any" | "all")[] | null;
+            openIssueCounts: {
+                triage: number;
+                backlog: number;
+                unstarted: number;
+                started: number;
+            };
+            repositories: {
+                repository: string;
+                githubRepositoryId: null;
+                url: string;
+                archived: null;
+                fleetCheckoutEnabled: boolean;
+            }[];
+            latestUpdateId: string | null;
+            latestUpdateAt: string | null;
+        };
         InitiativeStakeholder: {
             /** Format: uuid */
             id: string;
@@ -10144,13 +10220,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Project */
+            /** @description ProjectDetail */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Project"];
+                    "application/json": components["schemas"]["ProjectDetail"];
                 };
             };
             /** @description Problem400 */

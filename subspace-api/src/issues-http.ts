@@ -67,6 +67,7 @@ import {
   MilestonePage,
   MilestoneInput,
   Project,
+  ProjectDetail,
   ProjectInput,
   ProjectQuery,
   projectStates,
@@ -92,7 +93,7 @@ export const projectGroup = HttpApiGroup.make("projects")
     }),
     HttpApiEndpoint.get("project", "/projects/:reference", {
       params,
-      success: Project,
+      success: ProjectDetail,
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("projectEvidence", "/projects/:reference/evidence", {

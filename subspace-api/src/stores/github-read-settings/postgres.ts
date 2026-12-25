@@ -38,7 +38,7 @@ const query = githubProjectQueries(
   sql.raw('collate "C"'),
 );
 
-function readsPostgres(db: EffectPgDatabase): GithubReadReads {
+export function readsPostgres(db: EffectPgDatabase): GithubReadReads {
   return {
     scope: (member) => scopedInitiativePolicy(db, member),
     project: (organisationId, reference) => lookupProjectPostgres(db, organisationId, reference),
