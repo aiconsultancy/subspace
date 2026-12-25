@@ -61,8 +61,19 @@ impl Decisions {
         id: String,
         summary: String,
     ) -> Result<bool, String> {
-        if subspace_agent_tools::secrets::looks_like_credential(&summary)
-            || self.events.has_secret(&summary)
+        self.approval_showing(chat, id, &summary, &summary).await
+    }
+
+    /// Asks with `card` as the text; `summary` must hold no credential.
+    pub(super) async fn approval_showing(
+        &self,
+        chat: ChatId,
+        id: String,
+        summary: &str,
+        card: &str,
+    ) -> Result<bool, String> {
+        if subspace_agent_tools::secrets::looks_like_credential(summary)
+            || self.events.has_secret(summary)
         {
             return Err(
                 "The proposed operation includes credential-like data and cannot be approved."
@@ -76,7 +87,7 @@ impl Decisions {
                 chat,
                 ChatEvent::Approval {
                     request_id: id.clone(),
-                    summary: redact(&summary),
+                    summary: redact(card),
                 },
             ))
             .await;

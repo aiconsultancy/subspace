@@ -47,6 +47,8 @@ pub(super) struct PermissionAsk {
     pub(super) generation: u64,
     pub(super) options: Value,
     pub(super) summary: String,
+    /// The whole request, as the approval card shows it.
+    pub(super) card: String,
 }
 
 pub(super) struct AcpChat {

@@ -1,4 +1,5 @@
 //! Every agent request receives a reply, including requests racing Stop.
+use super::approval_card::approval_card;
 use super::chat::{AcpChat, PermissionAsk};
 use super::{Value, protocol};
 
@@ -25,6 +26,7 @@ impl AcpChat {
             generation,
             options: params["options"].clone(),
             summary: protocol::permission_summary(self.agent, params),
+            card: approval_card(self.agent, params),
         }))
     }
 
