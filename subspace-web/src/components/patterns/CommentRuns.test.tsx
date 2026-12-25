@@ -33,9 +33,12 @@ async function fixture() {
   const update = body.items.find((row) => row.kind === "update");
   const question = body.items.find((row) => row.needsAttention);
 
-  if (!update || !question) throw new Error("Missing progress fixture");
+  const status = body.items.find((row) => row.kind === "status");
 
-  return { update, question };
+  if (!update || !question || !status)
+    throw new Error("Missing progress fixture");
+
+  return { update, question, status };
 }
 
 function replaceRoots(read: () => readonly unknown[]) {
@@ -45,6 +48,110 @@ function replaceRoots(read: () => readonly unknown[]) {
     ),
   );
 }
+
+describe("current issue status", () => {
+  it.each([
+    ["agent", /^People/u],
+    ["human", /^Agents/u],
+  ] as const)(
+    "keeps the %s status outside the discussion filter and counts",
+    async (kind, filter) => {
+      const { update, question } = await fixture();
+
+      const status = {
+        ...update,
+        kind: "status",
+        actualAuthor: { ...update.actualAuthor, kind },
+      };
+
+      replaceRoots(() => [status, question]);
+      await renderLive(issue);
+      const panel = await issuePanel();
+      const choices = panel.getByRole("group", { name: "Whose comments" });
+
+      await userEvent.click(
+        within(choices).getByRole("button", { name: filter }),
+      );
+
+      expect(choices).toHaveTextContent("All1People0Agents1");
+      expect(
+        panel.getByRole("region", { name: "Status threads" }),
+      ).toHaveTextContent(update.body);
+      expect(panel.getAllByText(update.body)).toHaveLength(1);
+    },
+  );
+
+  it("filters archived statuses by author", async () => {
+    const { update } = await fixture();
+    replaceRoots(() => [{ ...update, kind: "status" }]);
+    await renderLive(issue);
+    const panel = await issuePanel();
+    await userEvent.click(panel.getByRole("button", { name: "Archived" }));
+    await expect(panel.findByText("Archived statuses")).resolves.toBeVisible();
+    const choices = panel.getByRole("group", { name: "Whose comments" });
+    await userEvent.click(
+      within(choices).getByRole("button", { name: /^People/u }),
+    );
+    expect(panel.queryByText("Archived statuses")).not.toBeInTheDocument();
+    expect(choices).toHaveTextContent("All1People0Agents1");
+  });
+
+  it("omits a deleted status without replies from both lists", async () => {
+    const { update } = await fixture();
+    replaceRoots(() => [
+      {
+        ...update,
+        kind: "status",
+        body: "",
+        deletedAt: "2026-12-01T12:00:00Z",
+      },
+    ]);
+    await renderLive(issue);
+    const panel = await issuePanel();
+
+    expect(panel.getByText("No comments yet.")).toBeVisible();
+    expect(
+      panel.queryByRole("region", { name: "Status threads" }),
+    ).not.toBeInTheDocument();
+    expect(
+      panel.queryByText("This comment was deleted."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a mixed discussion under each participant's filter", async () => {
+    const { status } = await fixture();
+    replaceRoots(() => [{ ...status, kind: "comment" }]);
+    await renderLive(issue);
+    const panel = await issuePanel();
+    const choices = panel.getByRole("group", { name: "Whose comments" });
+
+    expect(choices).toHaveTextContent("All1People1Agents1");
+    await userEvent.click(
+      within(choices).getByRole("button", { name: /^People/u }),
+    );
+    expect(panel.getByText(status.body)).toBeVisible();
+    await userEvent.click(
+      within(choices).getByRole("button", { name: /^Agents/u }),
+    );
+    expect(panel.getByText(/queued events arrive in order/u)).toBeVisible();
+  });
+
+  it("keeps live replies to a deleted status in Current status", async () => {
+    const { status } = await fixture();
+
+    replaceRoots(() => [
+      { ...status, body: "", deletedAt: "2026-12-01T12:00:00Z" },
+    ]);
+    await renderLive(issue);
+    const panel = await issuePanel();
+    const current = panel.getByRole("region", { name: "Status threads" });
+
+    expect(current).toHaveTextContent("This comment was deleted.");
+    expect(current).toHaveTextContent("queued events arrive in order");
+    expect(current).toHaveTextContent("Needs attention · 1");
+    expect(panel.queryByText("No comments yet.")).not.toBeInTheDocument();
+  });
+});
 
 describe("routine updates", () => {
   it("reveals the same linked post again after leaving a collapsed, filtered run", async () => {

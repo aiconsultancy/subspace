@@ -62,13 +62,27 @@ export function CommentThreads({
   const { archive } = conversation;
   const { archived, headingRef, supported, handleSelect } = archive;
   const threads = archived ? (archive.threads ?? []) : active;
-  const shown = new Set(filterThreads(threads, filter));
+
+  const statusesInView = new Set(threads.filter((thread) => isStatus(thread)));
+  const discussion = threads.filter(({ root }) => root.kind !== "status");
+
+  // Keep the original API order for archive links, regardless of display order.
+  const counted = archived
+    ? threads.filter(
+        (thread) => thread.root.kind !== "status" || statusesInView.has(thread),
+      )
+    : discussion;
+
+  const shown = new Set(filterThreads(counted, filter));
 
   const ordered = orderThreads(threads, order);
 
   const statuses = ordered.filter(
-    (thread) => shown.has(thread) && isStatus(thread),
+    (thread) => statusesInView.has(thread) && (!archived || shown.has(thread)),
   );
+
+  const showEmpty =
+    shown.size === 0 && (counted.length > 0 || statuses.length === 0);
 
   const renderThread = (thread: Thread, hidden: boolean) => (
     <CommentThread
@@ -101,7 +115,7 @@ export function CommentThreads({
         </h4>
         <ToggleTabs
           label="Whose comments"
-          items={filterChoices(threads)}
+          items={filterChoices(counted)}
           current={filter}
           onSelect={onFilterChange}
         />
@@ -139,7 +153,7 @@ export function CommentThreads({
           <ol>{statuses.map((thread) => renderThread(thread, false))}</ol>
         </section>
       ) : null}
-      {shown.size === 0 ? (
+      {showEmpty ? (
         <p className="text-[13px] text-muted-foreground empty:hidden">
           {empty}
         </p>
@@ -149,7 +163,7 @@ export function CommentThreads({
         items={ordered}
         root={(thread) => thread.root}
         replies={(thread) => thread.replies}
-        visible={(thread) => shown.has(thread) && !isStatus(thread)}
+        visible={(thread) => shown.has(thread) && !statusesInView.has(thread)}
         renderThread={renderThread}
       />
       {order === "oldest" ? writer : null}

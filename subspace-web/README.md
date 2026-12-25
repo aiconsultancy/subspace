@@ -410,8 +410,9 @@ to continue. If a page fails, choose **Retry loading relations**. See [issue rel
 
 **All** opens the discussion with routine agent updates grouped together.
 Expand an update summary to read the individual posts. **People** and
-**Agents** narrow the discussion. On issues, **Current status** shows
-each author's status with reply and attention counts. See
+**Agents** narrow the discussion. In the **Active** view, the filters and their
+counts apply only to discussion threads. [Current status](docs/changes/current-status/README.md)
+stays visible with reply and attention counts. See
 [status threads and routine updates](docs/changes/conversation-updates/README.md).
 
 Choose **Newest first** or **Oldest first** to order threads. Replies
