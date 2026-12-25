@@ -41,6 +41,12 @@ See the [document catalogue change record](docs/changes/document-catalogue/READM
 default view. Switch to **All** to see read notifications as well. Filter by
 people, agents, important notifications or one or more notification types.
 The address keeps these filters so you can return to the same view.
+Shared links can mix individual types and groups. For example,
+`/inbox?types=mentions,decisions` shows mentions, assignments, decision
+comments and decision answers. The `comments` and `states` groups select
+issue comments and state changes respectively. The unread count and
+**Mark matching as read** use the same selection.
+
 [Clear filters](docs/changes/inbox-navigation/README.md) keeps the current
 tab and leaves your saved **Important** preference unchanged.
 

@@ -20,6 +20,27 @@ function main() {
 }
 
 describe("Inbox", () => {
+  it("keeps grouped link filters on the unread rows, count and bulk action", async () => {
+    const user = userEvent.setup();
+    await renderApp(
+      "/inbox?types=mentions,issueAssigned,decisions,issueStateChanged",
+      { persona: "contributor" },
+    );
+
+    await screen.findByRole("link", { name: mention });
+    expect(main().getByRole("link", { name: reply })).toBeVisible();
+    expect(main().queryByRole("link", { name: agent })).toBeNull();
+    expect(main().getAllByRole("listitem")).toHaveLength(5);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Mark matching as read (5)" }),
+    );
+    await screen.findByRole("link", { name: /^Inbox\s*1\s*unread$/u });
+    await user.click(main().getByRole("button", { name: "Clear filters" }));
+    await main().findByRole("link", { name: agent });
+    expect(main().getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it("keeps the filtered view in the URL and marks just the matching set read", async () => {
     const { router, container } = await renderApp("/inbox", {
       persona: "contributor",
