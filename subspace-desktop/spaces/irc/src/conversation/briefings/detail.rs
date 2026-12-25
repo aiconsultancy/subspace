@@ -12,8 +12,7 @@ use subspace_framework::dashboard::{avatar, badge::Pill};
 pub(crate) fn attention(freshness: Coverage, count: usize) -> Option<&'static str> {
     match freshness {
         Coverage::Current => (count == 0).then_some("Nothing needed from you"),
-        Coverage::Unconfirmed => Some("Awaiting confirmation"),
-        Coverage::Pending => Some("Updates pending"),
+        Coverage::Unconfirmed | Coverage::Pending => None,
         Coverage::Empty => Some("No status yet"),
         Coverage::Stale => Some("Status overdue"),
         Coverage::Unverified => Some("Status unverified"),

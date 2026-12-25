@@ -210,9 +210,11 @@ the transcript's read marker in place. Switching back to a managed
 channel or reconnecting opens Status again. Mention notifications take you
 straight to Messages.
 
-**Awaiting confirmation** means the person responsible has yet to confirm
-the current briefing. An automatic summary cannot confirm that you have
-nothing to do. Pending, overdue or unverified briefings may be incomplete. Channels without a status publisher keep their transcript.
+Routine changes keep the briefing and known requests visible without a
+warning. **Status overdue** means coverage has expired. **Status unverified**
+means Desktop could not verify the status. Only a current, confirmed officer
+briefing with no requests can say **Nothing needed from you**.
+Channels without a status publisher keep their transcript.
 The role labels and channel icons follow **Settings → Appearance → Fleet universe**.
 
 ### Transcript

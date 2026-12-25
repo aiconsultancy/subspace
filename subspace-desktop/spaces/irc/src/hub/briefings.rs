@@ -91,8 +91,8 @@ pub(crate) enum Coverage {
 }
 
 /// Freshness governs the all-clear, never the number of messages.
-fn coverage(online: bool, status: &ChannelStatus) -> Coverage {
-    if !online
+fn coverage(read_ok: bool, status: &ChannelStatus) -> Coverage {
+    if !read_ok
         || !status.enabled
         || status
             .current
@@ -101,10 +101,8 @@ fn coverage(online: bool, status: &ChannelStatus) -> Coverage {
     {
         return Coverage::Unverified;
     }
-    if status.current.is_none() {
-        return Coverage::Empty;
-    }
     match status.freshness.as_str() {
+        "current" | "pending" if status.current.is_none() => Coverage::Empty,
         "current"
             if status.confirmed
                 && status
@@ -130,6 +128,7 @@ pub(crate) struct Feed {
     scope: Option<Scope>,
     items: Items,
     failed_reads: HashSet<String>,
+    awaiting_snapshot: HashSet<String>,
     // Retain only activation while an offline snapshot expires.
     enabled: BTreeMap<String, HashSet<Option<String>>>,
     reconnected: HashSet<String>,
@@ -201,6 +200,15 @@ impl Feed {
             .is_none_or(|t| now.saturating_duration_since(t) >= delay)
     }
 
+    fn display_coverage(&self, fleet: &str, connected: bool, status: &ChannelStatus) -> Coverage {
+        match coverage(!self.failed_reads.contains(fleet), status) {
+            Coverage::Current if !connected || self.awaiting_snapshot.contains(fleet) => {
+                Coverage::Unconfirmed
+            }
+            state => state,
+        }
+    }
+
     /// A snapshot from before a reconnect cannot confirm the new session.
     pub(super) fn resync(&mut self, fleet: &str) {
         if self.items.contains_key(fleet)
@@ -210,7 +218,7 @@ impl Feed {
                 .is_some_and(|s| s.fleets.iter().any(|f| f == fleet))
         {
             self.checked = None;
-            self.failed_reads.insert(fleet.into());
+            self.awaiting_snapshot.insert(fleet.into());
             if self.fetch.is_some() {
                 self.reconnected.insert(fleet.into());
             }
@@ -235,8 +243,9 @@ impl Feed {
             .filter(|(_, read)| read.is_err())
             .map(|(fleet, _)| fleet.clone())
             .collect();
-        let changed = self.failed_reads != failed;
-        self.failed_reads = failed;
+
+        let changed = self.failed_reads != failed || !self.awaiting_snapshot.is_empty();
+        let prior_failed = std::mem::replace(&mut self.failed_reads, failed);
         for (fleet, read) in &reads {
             match read {
                 Ok(list) => {
@@ -266,7 +275,9 @@ impl Feed {
         let installed = self.install(result);
         if !self.reconnected.is_empty() {
             self.checked = None;
-            self.failed_reads.extend(self.reconnected.drain());
+            self.failed_reads
+                .extend(prior_failed.intersection(&self.reconnected).cloned());
+            self.reconnected.clear();
             return true;
         }
         installed || changed
@@ -275,6 +286,7 @@ impl Feed {
     fn record_success(&mut self, reads: &BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) {
         for (fleet, result) in reads {
             if result.is_ok() {
+                self.awaiting_snapshot.remove(fleet);
                 self.confirmed.insert(fleet.clone(), Instant::now());
             }
         }
@@ -318,6 +330,7 @@ impl Feed {
         if old.selection != next.selection || old.fleets != next.fleets {
             self.items.clear();
             self.failed_reads.clear();
+            self.awaiting_snapshot.clear();
             self.confirmed.clear();
             self.enabled.clear();
         }
@@ -414,10 +427,8 @@ impl Hub {
         key: &Route,
         status: &ChannelStatus,
     ) -> Coverage {
-        coverage(
-            self.channel_connected(buffer) && !self.briefings.failed_reads.contains(&key.fleet),
-            status,
-        )
+        self.briefings
+            .display_coverage(&key.fleet, self.channel_connected(buffer), status)
     }
 
     pub(crate) fn quiet(&self, buffer: &BufferKey, cx: &App) -> bool {

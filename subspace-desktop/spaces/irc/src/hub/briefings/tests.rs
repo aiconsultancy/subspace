@@ -163,11 +163,37 @@ fn only_complete_coverage_can_say_nothing_is_needed() {
     assert_eq!(attention(Coverage::Current, 0), clear);
     assert_eq!(attention(Coverage::Current, 1), None);
     let mut status = fixture(None);
-    for freshness in ["pending", "stale", "unverified", "empty", "unknown"] {
+    for freshness in ["stale", "unverified", "empty", "unknown"] {
         status.freshness = freshness.into();
         let state = coverage(true, &status);
         assert_ne!(attention(state, 0), clear);
         assert!(attention(state, 1).is_some());
+    }
+}
+
+#[test]
+fn routine_changes_are_quiet_until_verification_fails_or_coverage_expires() {
+    for ship in [None, Some("lark")] {
+        let mut status = fixture(ship);
+        status.current.as_mut().unwrap().generated = ship.is_none();
+        for freshness in ["current", "pending"] {
+            status.freshness = freshness.into();
+            for count in [0, 1, 2] {
+                assert_eq!(attention(coverage(true, &status), count), None);
+            }
+        }
+        let failed = Some("Status unverified");
+        assert_eq!(attention(coverage(false, &status), 1), failed);
+        for current in [status.current.take(), None] {
+            status.current = current;
+            status.freshness = "unverified".into();
+            assert_eq!(attention(coverage(true, &status), 0), failed);
+            status.freshness = "stale".into();
+            assert_eq!(
+                attention(coverage(true, &status), 1),
+                Some("Status overdue")
+            );
+        }
     }
 }
 

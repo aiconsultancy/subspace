@@ -23,7 +23,15 @@ The fixture uses the Twilight Two theme and a synthetic fleet.
 An all-clear requires a current, connected, explicitly confirmed briefing
 with an author, no generated fallback and no requests for the reader.
 A missing `confirmed` field defaults to false. Known requests remain visible
-while confirmation is pending. A channel question links back to the
+while confirmation is pending. Both ship and Starbase keep routine changes
+and unconfirmed summaries quiet. An expired deadline shows **Status overdue**.
+Failed reads and unverifiable coverage show **Status unverified**. These
+warnings survive a missing briefing. Reconnecting with a valid snapshot
+withholds the all-clear quietly until a fresh read succeeds. A prior read
+failure stays visible through the reconnect. [Compare the pending fixture before
+and after the change](evidence/quiet-review.png) with two live requests.
+
+A channel question links back to the
 originating channel. A review or merge opens the canonical pull request.
 Opening a link never resolves it. Each new snapshot replaces the action list
 independently of the narrative revision, so resolving a decision cannot
