@@ -1,4 +1,4 @@
-use super::{Feed, fixture};
+use super::{Coverage, Feed, fixture};
 
 #[test]
 fn reconnect_waits_for_a_new_snapshot_without_losing_questions() {
@@ -9,20 +9,46 @@ fn reconnect_waits_for_a_new_snapshot_without_losing_questions() {
     let update = || [("fleet".into(), Ok(vec![ship.clone()]))].into();
     assert!(feed.apply(update()));
     assert!(!feed.failed_reads.contains("fleet"));
+    assert_eq!(
+        feed.display_coverage("fleet", false, &ship),
+        Coverage::Unconfirmed
+    );
     feed.resync("personal");
     assert!(!feed.failed_reads.contains("fleet"));
     assert!(feed.checked.is_some());
     feed.resync("fleet");
-    assert!(feed.failed_reads.contains("fleet"));
+    assert_eq!(
+        feed.display_coverage("fleet", true, &ship),
+        Coverage::Unconfirmed
+    );
     assert_eq!(feed.actions().len(), 1);
     feed.reconnected.insert("fleet".into());
     let mut stale = ship.clone();
     stale.actions[0].id = "already-resolved".into();
     assert!(feed.apply([("fleet".into(), Ok(vec![stale]))].into()));
     assert_eq!(feed.actions()[0].1.id, ship.actions[0].id);
-    assert!(feed.failed_reads.contains("fleet"));
+    assert_eq!(
+        feed.display_coverage("fleet", true, &ship),
+        Coverage::Unconfirmed
+    );
+    assert!(feed.apply([("fleet".into(), Err(super::super::Error::Network))].into()));
+    assert_eq!(
+        feed.display_coverage("fleet", true, &ship),
+        Coverage::Unverified
+    );
+    feed.resync("fleet");
+    feed.reconnected.insert("fleet".into());
     assert!(feed.apply(update()));
-    assert!(!feed.failed_reads.contains("fleet"));
+    assert_eq!(
+        feed.display_coverage("fleet", true, &ship),
+        Coverage::Unverified
+    );
+    assert_eq!(feed.actions().len(), 1);
+    assert!(feed.apply(update()));
+    assert_eq!(
+        feed.display_coverage("fleet", true, &ship),
+        Coverage::Current
+    );
 }
 
 #[test]
