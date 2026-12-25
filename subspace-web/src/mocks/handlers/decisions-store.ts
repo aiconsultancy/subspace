@@ -202,6 +202,7 @@ export function toItem(record: FixtureDecision): Decision {
     identifier: record.identifier,
     title: record.title,
     status: record.status,
+    approvalProgress: record.approvalProgress,
     requiredApprovers: proposed
       ? (record.approvalProgress?.approvers.flatMap((id) => member(id) ?? []) ??
         [])
@@ -288,7 +289,6 @@ export function toDetail(record: FixtureDecision): DecisionDetail {
     implications: record.implications,
     alternatives: record.alternatives,
     choices: record.choices,
-    approvalProgress: record.approvalProgress,
     selectedOptionId: record.selectedOptionId,
     chatAnswerSource: record.chatAnswerSource,
     acceptedAt: accepted.at,

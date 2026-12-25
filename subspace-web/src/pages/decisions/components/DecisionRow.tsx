@@ -4,7 +4,11 @@ import { DateText } from "@/components/patterns/DateText.tsx";
 import { RefText } from "@/components/content";
 import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 import { listShowsNoPrimaryIssue } from "@/pages/decisions/lifecycle.ts";
-import { linkedCount, proposerOf } from "@/pages/decisions/wording.ts";
+import {
+  linkedCount,
+  proposerOf,
+  responderOf,
+} from "@/pages/decisions/wording.ts";
 
 import type { Decision } from "@/integrations/decisions/types.ts";
 
@@ -19,6 +23,8 @@ export interface DecisionRowProps {
  * title with reference tiles, a meta line and the status.
  */
 export function DecisionRow({ decision, showProject }: DecisionRowProps) {
+  const responder = responderOf(decision);
+
   return (
     <li className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 py-3 first:border-t-0 hover:bg-primary/5 has-[a[data-row-link]:focus-visible]:outline-2 has-[a[data-row-link]:focus-visible]:-outline-offset-2 has-[a[data-row-link]:focus-visible]:outline-solid has-[a[data-row-link]:focus-visible]:outline-ring sm:grid-cols-[110px_minmax(0,1fr)_auto]">
       <Link
@@ -39,6 +45,11 @@ export function DecisionRow({ decision, showProject }: DecisionRowProps) {
       <p className="col-span-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground sm:col-span-1 sm:col-start-2">
         <DateText value={decision.decidedOn} />
         <span>{proposerOf(decision)}</span>
+        {responder === null ? null : (
+          <span className="font-medium text-foreground wrap-anywhere">
+            {responder}
+          </span>
+        )}
         {decision.issues.count > 0 ? (
           <span>{linkedCount(decision.issues.count)}</span>
         ) : null}

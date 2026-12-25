@@ -36,6 +36,22 @@ describe("the decisions log", () => {
       await expect(axe(container)).resolves.toHaveNoViolations();
     });
 
+    it("shows each proposal’s responders directly in the log", async () => {
+      await renderApp("/decisions");
+
+      const list = within(
+        await screen.findByRole("list", { name: "Decisions" }),
+      );
+
+      expect(
+        list.getByText("Any can approve · Ada Kim, Rui Barros"),
+      ).toBeVisible();
+      expect(list.getByText("Approver · Rui Barros")).toBeVisible();
+      expect(list.getByText("Assigned to Ada Kim")).toBeVisible();
+      expect(list.getByText("Assigned to Rui Barros")).toBeVisible();
+      expect(list.getAllByText("Open to eligible people")).toHaveLength(2);
+    });
+
     it("keeps the status and filters in the address", async () => {
       const user = userEvent.setup();
       const { router } = await renderApp("/decisions");

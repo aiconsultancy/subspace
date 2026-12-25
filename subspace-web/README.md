@@ -446,6 +446,11 @@ See the [decision outcomes change record](docs/changes/decision-outcomes/README.
 
 ## Answering decisions
 
+The [Decisions list](docs/changes/decision-responders/README.md) shows who
+can respond to each proposal. It names required approvers or the assignee
+and marks unassigned proposals as **Open to eligible people**. Your access
+still determines whether you can answer.
+
 On a proposal with choices, choose an option or select **Custom answer** and
 write your alternative. The comment is separate. Approval decisions use the
 project’s reviewer rules and never offer a custom answer.
