@@ -411,7 +411,9 @@ class SettingsTests(unittest.TestCase):
     def test_units_run_unsandboxed_and_independent_with_a_daily_check(self):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"), **UNIT_FIXTURE)
-        self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
+        self.assertIn("engineer_auto.py daily", files[engineer_install.DAILY_CHECK])
+        self.assertIn("engineer_auto.py follow", files[engineer_install.FOLLOW])
+        self.assertEqual(set(files), {engineer_install.FOLLOW, engineer_install.FOLLOW_TIMER, "subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
                                       "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",
                                       "subspace-fleet-engineer-survey.service", "subspace-fleet-engineer-update.service"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
@@ -739,7 +741,7 @@ class SettingsTests(unittest.TestCase):
             publish.assert_called_once_with(loaded.database, 42, config={"stateDir": str(loaded.state_dir),
                                                                        "fleet": settings.get("fleet")})
         self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-model.service",
-                                        "subspace-fleet-engineer-daily.timer"))
+                                        "subspace-fleet-engineer-daily.timer", engineer_install.FOLLOW_TIMER))
         self.assertIn("subspace-fleet-engineer-daily.service", own)
 
     def test_the_installer_does_not_load_the_engineer_service(self):

@@ -3417,7 +3417,8 @@ and depends on no other fleet service. The installer starts its units right
 after verifying sudo, or stops, disables and removes them when the Engineer is
 off, before it checks the rest of the fleet.
 `subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
-service has stopped.
+service has stopped. It also queues [automatic updates](docs/chief-engineer.md#automatic-updates).
+The follow timer handles shared deployment reviews and merged pins.
 
 ### Installer locks
 

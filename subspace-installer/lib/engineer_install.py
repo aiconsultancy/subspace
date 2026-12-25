@@ -15,7 +15,7 @@ from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
 from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL, ENGINEER_CHECK_GROUP,
                             ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE,
-                            FORGE_CREDENTIAL, INSTALLED_UNITS, MODEL_WORKER,
+                            FOLLOW, FOLLOW_TIMER, FORGE_CREDENTIAL, INSTALLED_UNITS, MODEL_WORKER,
                             PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH, UPDATE_START_TIMEOUT)
 from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
@@ -537,10 +537,17 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_
         MODEL_WORKER: service(" model worker", "model-worker"),
         DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}",
                                 *daily_update, "",
-                                "[Service]", "Type=oneshot", *common, exec_start("check"), ""]),
+                                "[Service]", "Type=oneshot", *common, exec_start("check"),
+                                f"ExecStartPost=+/usr/bin/python3 -B {app}/lib/engineer_auto.py daily", ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
                                 "[Install]", "WantedBy=timers.target", ""]),
+        FOLLOW: "\n".join(["[Unit]", "Description=Check fleet update reviews and merged pins", "",
+                           "[Service]", "Type=oneshot", "UMask=0077",
+                           f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_auto.py follow", ""]),
+        FOLLOW_TIMER: "\n".join(["[Unit]", "Description=Follow fleet deployment pull requests", "",
+                                 "[Timer]", "OnActiveSec=5min", "OnUnitInactiveSec=5min", "RandomizedDelaySec=30s",
+                                 "", "[Install]", "WantedBy=timers.target", ""]),
         # Never enabled, so activation leaves it alone: install.sh starts it, best effort, after the fleet cutover,
         # and the daily check wants it. Retirement still lists it (UNITS).
         SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey",
