@@ -11,6 +11,7 @@ import {
   notesLabel,
   outcomeHeading,
 } from "./answering.ts";
+import { responderOf } from "./wording.ts";
 import { readFilters, searchFor } from "./filters.ts";
 import {
   listShowsNoPrimaryIssue,
@@ -443,5 +444,41 @@ describe("logging", () => {
         "p",
       ),
     ).toBe("D-1 is rejected. Only an accepted decision can be replaced.");
+  });
+});
+
+describe("proposal responders", () => {
+  const proposal = detail("D-00040-PLAT");
+  const approval = detail("D-00041-PLAT");
+
+  const rule = approval.approvalProgress;
+  const assignee = proposal.assignee;
+
+  if (!rule || !assignee) throw new Error("Missing responder fixtures");
+
+  it("prioritises required reviewers over an assignment", () => {
+    expect(
+      responderOf({
+        ...approval,
+        assignee,
+        approvalProgress: { ...rule, mode: "all" },
+      }),
+    ).toBe("All must approve · Ada Kim, Rui Barros");
+  });
+
+  it("marks former members instead of implying they can still respond", () => {
+    expect(
+      responderOf({ ...proposal, assignee: { ...assignee, available: false } }),
+    ).toBe("Assigned to Ada Kim (unavailable)");
+  });
+
+  it("does not describe hidden names or closed decisions as open", () => {
+    expect(responderOf({ ...proposal, assignee: null })).toBe(
+      "Assignee unavailable",
+    );
+    expect(responderOf({ ...approval, requiredApprovers: [] })).toBe(
+      "Approvers unavailable",
+    );
+    expect(responderOf({ ...proposal, status: "accepted" })).toBeNull();
   });
 });
