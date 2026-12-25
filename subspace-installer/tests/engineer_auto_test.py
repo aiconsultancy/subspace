@@ -71,6 +71,17 @@ class Review(unittest.TestCase):
         self.offer(fleet("elm"))
         self.clients["elm"].request.assert_called_once()
 
+    def test_failed_delivery_recovers(self):
+        self.clients["oak"].request.side_effect = OSError
+        for _ in range(2):
+            with self.assertRaises(OSError):
+                self.offer(fleet("oak"))
+            self.now += 3600
+        self.clients["oak"].request.side_effect = None
+        self.now += 86400
+        self.offer(fleet("oak"))
+        self.assertEqual(len(self.comments), 3)
+
     def test_simultaneous_offers_obey_first_comment(self):
         original = self.api
         def race(method, path, **kwargs):
@@ -102,7 +113,7 @@ class Review(unittest.TestCase):
         with patch.object(auto, "installation_token", return_value="fixture"), patch.object(
                 auto, "Forge") as forge, patch.object(auto, "request") as send, patch.object(
                 auto, "offer", side_effect=OSError) as offer:
-            forge.return_value._request.side_effect = [[self.pull], payload, [], payload, []]
+            forge.return_value._request.side_effect = [payload, [self.pull], payload, [], []]
             auto.follow(config)
             offer.assert_called_once()
             send.assert_called_once()
@@ -121,7 +132,7 @@ class Review(unittest.TestCase):
             self.assertIn("engineer/", send.call_args.args[0])
             config["fleet"] = "green"
             auto.daily(config)
-            self.assertIn("Do not publish", send.call_args.args[0])
+            self.assertEqual(send.call_count, 2)
 
 
 if __name__ == "__main__":

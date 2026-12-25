@@ -342,7 +342,7 @@ on the same UTC day reuses its number.
 
 For a shared deployment repository, configure its URL and the same Engineer
 App on each fleet. Set `engineer.update.publicationFleet` to one fleet. It
-proposes changes on an `engineer/` branch. Other fleets follow merged pins.
+proposes changes on an `engineer/` branch. All fleets follow merged pins on the default branch.
 Give the App permission to read contents and write pull requests. Publication
 also needs permission to push the proposed branch.
 
@@ -351,9 +351,9 @@ changed pins. Only an available captain whose installed merge policy trusts
 the author on that repository and branch can take a review. The first
 Engineer assignment comment for the head wins for 30 minutes. If a PR stays
 open another eligible captain can take over, including on another fleet.
-The previous captain can retry after ten more minutes. Each captain gets at most two attempts per head.
-A changed head starts
-a fresh review. Check the current assignment, reviews, CI and exact head
+The previous captain can retry after ten more minutes.
+Each captain gets up to two attempts per head in 24 hours, including failed
+deliveries. A changed head starts a fresh review. Check the current assignment, reviews, CI and exact head
 before merging.
 
 Sites with their own publisher can replace the daily service's
