@@ -3689,8 +3689,14 @@ Starbase, but it never confirms that a reader has nothing to do. Existing
 requests keep their IDs. An unchanged outcome creates no new revision.
 
 The scheduled Starbase roll-up uses the shared ship briefings available at
-its cut-off and preserves valid admiral prose. A generated Starbase briefing
-links to the authorised fleet channel list through `detailsHref`. If the
+its cut-off. The most recent unseen ship update supplies the headline and
+next step. Ties use ship ID. The previous lead stays first if no new
+updates arrive. When a ship update supersedes an admiral’s note, readers
+see a generated briefing. The earlier note appears as historical context
+only if it fits in full. The admiral can still edit the original note.
+
+A generated Starbase briefing links to the authorised fleet channel list
+through `detailsHref`. If the
 headlines and lead next step exceed 60 words, 480 characters or 128 source
 bindings, Starbase drops whole entries and marks the result `condensed`.
 If the lead and omission notice cannot fit, Starbase uses checked tracker

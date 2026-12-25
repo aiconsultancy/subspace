@@ -57,6 +57,7 @@ export type Maintenance = Bindings & {
   batch?: {
     through: number;
     summary: string;
+    generated?: { headline: string; body: string; nextStep: string };
     bindings?: Bindings;
     revisions?: readonly string[];
     tracker?: boolean;
