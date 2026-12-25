@@ -81,7 +81,127 @@ function wouldWarnOnUnload() {
   return event.defaultPrevented;
 }
 
+function uploadId(entries: readonly { id: number }[], index: number) {
+  const entry = entries[index];
+
+  if (!entry) throw new Error("Missing upload");
+
+  return entry.id;
+}
+
 describe("issue uploads", () => {
+  it("shares two slots, cancels waiting and active files and advances without waiting for a reply", async () => {
+    const services = createTestServices();
+
+    await signInAs(services, "admin");
+    const uploads = issueUploadsFor(services);
+    const project = { kind: "project", key: "PLAT" } as const;
+    const response = Promise.withResolvers<void>();
+    let started = 0;
+
+    onTestFinished(() => {
+      response.resolve();
+      services.sessionResets.run();
+    });
+
+    async function hold() {
+      started += 1;
+      await response.promise;
+
+      return HttpResponse.json({}, { status: 201 });
+    }
+
+    server.use(
+      http.post("*/api/v1/issues/PLAT-4/attachments", async () => hold()),
+      http.post("*/api/v1/projects/PLAT/attachments", async () => hold()),
+    );
+    uploads.send(attachment, [notes, notes]);
+    uploads.send(project, [notes, notes]);
+    await expect.poll(() => started).toBe(2);
+    expect(uploads.entries(project).map((entry) => entry.state)).toStrictEqual([
+      "queued",
+      "queued",
+    ]);
+
+    const next = uploadId(uploads.entries(project), 1);
+
+    uploads.dismiss(project, uploadId(uploads.entries(project), 0));
+    uploads.dismiss(attachment, uploadId(uploads.entries(attachment), 0));
+    await expect.poll(() => started).toBe(3);
+    expect(uploads.entries(project)).toMatchObject([
+      { id: next, state: "sending" },
+    ]);
+
+    for (const entry of uploads.entries(attachment))
+      uploads.dismiss(attachment, entry.id);
+
+    expect(wouldWarnOnUnload()).toBe(true);
+    uploads.dismiss(project, next);
+    expect(wouldWarnOnUnload()).toBe(false);
+  });
+
+  it("releases a slot on failure and queues a retry behind waiting files", async () => {
+    const services = createTestServices();
+
+    await signInAs(services, "admin");
+    const uploads = issueUploadsFor(services);
+    const response = Promise.withResolvers<void>();
+    let started = 0;
+
+    onTestFinished(() => {
+      response.resolve();
+      services.sessionResets.run();
+    });
+    server.use(
+      http.post(
+        "*/api/v1/issues/PLAT-4/attachments",
+        () => {
+          started += 1;
+
+          return HttpResponse.error();
+        },
+        { once: true },
+      ),
+      http.post("*/api/v1/issues/PLAT-4/attachments", async () => {
+        started += 1;
+        await response.promise;
+
+        return HttpResponse.json({}, { status: 201 });
+      }),
+    );
+    uploads.send(attachment, [notes, notes, notes, notes]);
+
+    const states = () =>
+      uploads.entries(attachment).map((entry) => entry.state);
+
+    await expect
+      .poll(states)
+      .toStrictEqual(["failed", "sending", "sending", "queued"]);
+    await expect.poll(() => started).toBe(3);
+    uploads.retry(attachment, uploadId(uploads.entries(attachment), 0));
+    uploads.dismiss(attachment, uploadId(uploads.entries(attachment), 1));
+    await expect.poll(states).toStrictEqual(["queued", "sending", "sending"]);
+    response.resolve();
+    await expect.poll(states).toStrictEqual([]);
+    expect(started).toBe(5);
+  });
+
+  it("drops queued files when the session ends", async () => {
+    const services = createTestServices();
+    await signInAs(services, "admin");
+    const uploads = issueUploadsFor(services);
+    server.use(
+      http.post("*/api/v1/issues/PLAT-4/attachments", () =>
+        HttpResponse.error(),
+      ),
+    );
+    uploads.send(attachment, [notes, notes, notes]);
+    expect(uploads.entries(attachment)).toHaveLength(3);
+    services.sessionResets.run();
+    expect(uploads.entries(attachment)).toHaveLength(0);
+    expect(wouldWarnOnUnload()).toBe(false);
+  });
+
   it("warns until the last issue transfer ends, including a retry", async () => {
     const { services, uploads } = await failedUpload();
 
