@@ -221,6 +221,21 @@ function captainNotes(
   );
 }
 
+function retainedNote(
+  head: Stored | undefined,
+  note: Stored | undefined,
+  officer: string | null,
+  facts: Facts,
+) {
+  return head?.authorId === officer &&
+    head.audienceVersion === facts.audienceVersion &&
+    note?.authorId === officer &&
+    meta(note)?.authored &&
+    valid(note, facts)
+    ? note
+    : undefined;
+}
+
 type Facts = {
   audienceVersion: string;
   fingerprint: string;
@@ -451,15 +466,8 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
           ? publishedStarbase(current, facts, rollup, info)
           : recover(current, facts, rollup);
       }
-      const note = notes.get(keyOf(shipId));
-      if (
-        visible &&
-        note &&
-        note.authorId === officer &&
-        meta(note)?.authored &&
-        valid(note, facts)
-      )
-        display = note;
+      const note = retainedNote(current, notes.get(keyOf(shipId)), officer, facts);
+      if (note) display = note;
       const state = writeState(current, !!visible, saved.get(keyOf(shipId)));
       const coverage = !current
         ? "empty"
@@ -467,11 +475,12 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
             !uncertain.has(shipId) &&
             !facts.pulls.some((p) => p.failure) &&
             facts.phase !== "unavailable"
-          ? freshness(current, facts.fingerprint, now)
+          ? note && !visible && !leaseExpired(current, now)
+            ? "pending"
+            : freshness(current, facts.fingerprint, now)
           : "unverified";
       // Fleet scheduling follows the live observation, not the age of the prose.
       if (shipId !== null && coverage === "pending") pending = true;
-      const retained = note && display === note;
       return {
         shipId,
         confirmed: !!(
@@ -489,10 +498,10 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
               baseRevision: state.base,
             }
           : { baseRevision: null }),
-        issueReferences: (retained ? meta(note) : info)?.issueReferences ?? [],
+        issueReferences: (note ? meta(note) : info)?.issueReferences ?? [],
         enabled: !!display && !!current && now - Number(current.checkedAt) < 10 * minute,
         current: display ? briefing(display, facts, fleet, member.id === officer) : null,
-        freshness: retained && coverage === "current" ? "pending" : coverage,
+        freshness: note && coverage === "current" ? "pending" : coverage,
         actions: [
           ...facts.actions,
           ...actions.filter((a) => a.shipId === shipId || shipId === null),
@@ -875,10 +884,20 @@ export function reconcile(
     if (changed) {
       const preserve = visible && metadata?.authored && !write && ship === null;
       const text = write ? write : preserve ? prior : fitBriefing(rollup ?? source);
+      // A removed tracker-only dependency must not withdraw the officer's note.
+      const retain =
+        !visible && prior && !write && ship !== null && meta(prior)?.trackerReplacement
+          ? retainedNote(
+              prior,
+              (yield* captainNotes(tx, org, fleet, new Map([[key, prior]]), now)).get(key),
+              member.id,
+              source,
+            )
+          : undefined;
       const state: Maintenance = next ?? {
         retry,
         authored: !!preserve,
-        trackerReplacement: replace || metadata?.trackerReplacement,
+        trackerReplacement: replace || metadata?.trackerReplacement || !!retain,
         request: "",
         issueReferences: preserve ? metadata.issueReferences : [],
         confirmedAt: null,

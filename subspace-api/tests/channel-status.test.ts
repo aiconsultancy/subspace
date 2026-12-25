@@ -1195,6 +1195,16 @@ function verifyIdleShip(
     });
     expect(yield* batch()).toEqual({ ...included, changed: false });
 
+    const [tracker] = yield* alter<{ maintenance: string; revision: number }>(
+      sql`select maintenance, revision from channel_statuses where channel_key=${shipId} order by revision desc limit 1`,
+    );
+    const changed = { ...JSON.parse(tracker!.maintenance), dependencies: ["departed"] };
+    yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(changed)}
+      where channel_key=${shipId} and revision=${tracker!.revision} returning revision`);
+    expect((yield* view()).current).toEqual(before.current);
+    yield* renew();
+    expect((yield* view()).current).toEqual(before.current);
+
     // A withdrawn audience must invalidate the retained note independently of the tracker.
     yield* alter(sql`update channel_statuses set audience_version='revoked'
       where channel_key=${shipId} and revision=${before.current!.revision} returning revision`);
