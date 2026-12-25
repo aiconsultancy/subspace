@@ -23,6 +23,16 @@ export const typeLabels = {
   decisionAnswerChanged: "Decision answers",
 } satisfies Record<NotificationType, string>;
 
+// Shared links can group several notification types under one name.
+const sharedGroup: Record<NotificationType, string> = {
+  mentioned: "mentions",
+  issueAssigned: "mentions",
+  issueCommentAdded: "comments",
+  issueStateChanged: "states",
+  decisionCommentAdded: "decisions",
+  decisionAnswerChanged: "decisions",
+};
+
 function isNotificationType(type: string): type is NotificationType {
   return Object.hasOwn(typeLabels, type);
 }
@@ -59,8 +69,16 @@ export function readInboxSearch(
 ): InboxSearch {
   const { from, types, view, important } = search;
   const override = readBoolean(important);
-  const rawTypes = typeof types === "string" ? types.split(",") : [];
-  const selected = notificationTypes.filter((type) => rawTypes.includes(type));
+
+  const requested = new Set(
+    typeof types === "string"
+      ? types.split(",").map((part) => part.trim())
+      : [],
+  );
+
+  const selected = notificationTypes.filter(
+    (type) => requested.has(type) || requested.has(sharedGroup[type]),
+  );
 
   return {
     ...(view === "all" && { view }),
