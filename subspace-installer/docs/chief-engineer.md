@@ -331,7 +331,40 @@ Stargate needs nothing more than the settings above for the private one.
 Never put credentials in the repository URL. An anonymous fetch cannot
 verify a private remote. Treat an inaccessible revision as unknown.
 
-## Preparing updates
+## Automatic updates
+
+After the daily health check the Engineer queues a job with its local repair
+worker. It checks stable releases of Subspace and Stargate, preserves local
+changes, tests before upgrading and checks the fleet afterwards. The worker
+needs a working model and repository access. Use the job number in the daily
+journal with `engineer_requests.py request-status NUMBER`. Repeating a job
+on the same UTC day reuses its number.
+
+For a shared deployment repository, configure its URL and the same Engineer
+App on each fleet. Set `engineer.update.publicationFleet` to one fleet. It
+proposes changes on an `engineer/` branch. All fleets follow merged pins on the default branch.
+Give the App permission to read contents and write pull requests. Publication
+also needs permission to push the proposed branch.
+
+Every five minutes the follow timer checks for open deployment PRs and
+changed pins. Only an available captain whose installed merge policy trusts
+the author on that repository and branch can take a review. The first
+Engineer assignment comment for the head wins for 30 minutes. If a PR stays
+open another eligible captain can take over, including on another fleet.
+The previous captain can retry after ten more minutes.
+Each captain gets up to two attempts per head in 24 hours, including failed
+deliveries. A changed head starts a fresh review. Check the current assignment, reviews, CI and exact head
+before merging.
+
+Sites with their own publisher can replace the daily service's
+`ExecStartPost` in a systemd drop-in. Sites already following merged pins
+can clear `ExecStart=` and restate the follow command with
+`--site-updater` appended so it only
+assigns reviews. Inspect both with
+`systemctl list-timers 'subspace-fleet-engineer-*'`. Disabling the
+Engineer retires both timers.
+
+## Separate update planner
 
 This build installs update preparation groundwork, but does not schedule or
 start the update unit. A leftover runner file does not enable it. The update

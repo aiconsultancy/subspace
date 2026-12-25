@@ -5190,7 +5190,7 @@ class PayloadInstallTests(unittest.TestCase):
             files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                         Path("/etc/subspace-fleet/engineer.json"),
                                                         Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")
-        service, worker, daily, timer, survey, update, mount = units = list(files)
+        service, worker, daily, timer, follow, retry, survey, update, mount = units = list(files)
         self.maxDiff = None
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
@@ -5235,26 +5235,26 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
 }
 """ + '{functions}\nload_engineer_units "$installer_lib"\n' + activate + '\n'
         active = [f"{unit} loaded active running" for unit in units]
-        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {survey} {update} {mount}", "daemon-reload"]
-        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {survey} {update} {service} {mount}", *disable_all]
+        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {follow} {retry} {survey} {update} {mount}", "daemon-reload"]
+        retire_all = [f"stop -- {timer} {retry}", f"stop -- {daily} {follow} {worker} {survey} {update} {service} {mount}", *disable_all]
         retire_fired = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}", *disable_all]
         scenarios = {
             "on: enabled and restarted": dict(
                 on=True, loaded=active,
-                expected=["render", f"enable --no-reload -- {service} {worker} {timer}", "daemon-reload",
-                          f"restart -- {service} {worker} {timer}", "fleet-check"]),
+                expected=["render", f"enable --no-reload -- {service} {worker} {timer} {retry}", "daemon-reload",
+                          f"restart -- {service} {worker} {timer} {retry}", "fleet-check"]),
             "on: a dormant render retires only an earlier update mount": dict(
                 on=True, omit_mount=True, loaded=active, gone_after=[mount],
                 expected=["render", f"stop -- {mount}", f"disable --no-reload -- {mount}",
-                          f"enable --no-reload -- {service} {worker} {timer}", "daemon-reload",
-                          f"restart -- {service} {worker} {timer}", "fleet-check"]),
+                          f"enable --no-reload -- {service} {worker} {timer} {retry}", "daemon-reload",
+                          f"restart -- {service} {worker} {timer} {retry}", "fleet-check"]),
             "on: a failed render changes nothing": dict(on=True, render_status=74, expected=["render"], code=74),
             "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"], marker=True),
             # An upgrade from a pending install that failed before the marker existed, its units already on disk.
             "on: a pre-marker pending install still reloads": dict(
                 on=True, loaded=active, pre_marker=True,
-                expected=["render", f"enable --no-reload -- {service} {worker} {timer}", "daemon-reload",
-                          f"restart -- {service} {worker} {timer}", "fleet-check"]),
+                expected=["render", f"enable --no-reload -- {service} {worker} {timer} {retry}", "daemon-reload",
+                          f"restart -- {service} {worker} {timer} {retry}", "fleet-check"]),
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
             "off, --no-systemd offline: retirement waits for systemd": dict(
@@ -5263,7 +5263,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:3], f"{timer} not-found inactive dead"],
                 expected=["render", f"stop -- {daily} {worker} {service}",
-                          f"disable --no-reload -- {service} {worker} {daily} {survey} {update} {mount}",
+                          f"disable --no-reload -- {service} {worker} {daily} {follow} {retry} {survey} {update} {mount}",
                           "daemon-reload", "fleet-check"], gone_after=units),
             # A VM that never had the Engineer, with a changed fleet unit (the install is pending) and a failing fleet
             # check: nothing reloads before the check, so the fleet's change is loaded only by start_services.

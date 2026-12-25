@@ -71,6 +71,7 @@ lib/engineer_deploy_repo.py lib/engineer_deploy_repo.py 0644
 lib/engineer_updates.py lib/engineer_updates.py 0755
 lib/engineer_compare.py lib/engineer_compare.py 0644
 lib/engineer_releases.py lib/engineer_releases.py 0644
+lib/engineer_auto.py lib/engineer_auto.py 0644
 lib/engineer_update_policy.py lib/engineer_update_policy.py 0644
 lib/engineer_decisions.py lib/engineer_decisions.py 0644
 lib/engineer_checks.py lib/engineer_checks.py 0644

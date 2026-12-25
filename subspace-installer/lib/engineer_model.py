@@ -36,6 +36,8 @@ REAPPLY = "subspace-fleet-engineer-reapply"
 REAPPLY_UNIT = re.compile(rf"{REAPPLY}-[1-9][0-9]*-[0-9]+\.service")
 # The Engineer's own service, which it never repairs. Its reapply units are transient and never listed.
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
+FOLLOW = "subspace-fleet-engineer-follow.service"
+FOLLOW_TIMER = "subspace-fleet-engineer-follow.timer"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 STATE = Path("/var/lib/subspace-fleet")
@@ -68,12 +70,12 @@ def mount_unit_name(path):
 
 ENGINEER_PAIR_MOUNT = mount_unit_name(UPDATE_SCRATCH)
 BAD_INPUT = (KeyError, TypeError, ValueError)
-UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY, UPDATE)
+UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, FOLLOW, FOLLOW_TIMER, SURVEY, UPDATE)
 MOUNTS = (ENGINEER_PAIR_MOUNT,)
 INSTALLED_UNITS = (*UNITS, *MOUNTS)
 PAIR_MEMORY_CEILING_MIB = 8192
 RUNUSER = "/usr/sbin/runuser"
-SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY, UPDATE}
+SELF = {ENGINEER_SERVICE, DAILY_CHECK, FOLLOW, REAPPLY, SURVEY, UPDATE}
 INSTALLER_CHECK = "installer lock check"
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
