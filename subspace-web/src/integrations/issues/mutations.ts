@@ -39,8 +39,8 @@ import { refreshAfterIssueWrite, refreshIssueLists } from "./post-write.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
 
-import type { Thread } from "./api.ts";
-import type { QueryClient } from "@tanstack/react-query";
+import type { ThreadPage } from "./api.ts";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type {
   AddIssueEvidence,
   Comment,
@@ -355,10 +355,19 @@ export function useSetThreadArchive(issue: EvidenceIssue) {
         ? issueKeys.threads(key)
         : issueKeys.archivedThreads(key);
 
-      queryClient.setQueryData<readonly Thread[]>(from, (threads) =>
-        threads?.filter(
-          ({ root }) => root.id !== saved.id || root.version > saved.version,
-        ),
+      queryClient.setQueryData<InfiniteData<ThreadPage>>(
+        from,
+        (data) =>
+          data && {
+            ...data,
+            pages: data.pages.map((page) => ({
+              ...page,
+              items: page.items.filter(
+                ({ root }) =>
+                  root.id !== saved.id || root.version > saved.version,
+              ),
+            })),
+          },
       );
       await refreshConversation(queryClient, issue);
     },

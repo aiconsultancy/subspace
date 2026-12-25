@@ -1,3 +1,4 @@
+import { ArchivePaging } from "./ArchivePaging.tsx";
 import { StatusSummary } from "./StatusSummary.tsx";
 import { CommentArticle } from "./CommentArticle.tsx";
 import { CommentForm } from "./CommentForm.tsx";
@@ -62,6 +63,13 @@ export function CommentThread({
         <p className="text-[13px] text-muted-foreground">
           Only part of this thread is shown.
         </p>
+      ) : null}
+      {conversation.archive.archived ? (
+        <ArchivePaging
+          paging={conversation.archive.paging(thread)}
+          what="replies"
+          latest={replies.at(-1)?.id}
+        />
       ) : null}
       {canDiscuss &&
       !conversation.archive.archived &&

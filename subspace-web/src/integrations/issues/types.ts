@@ -127,3 +127,9 @@ export type MoveIssueBody =
 export type IssueChange = Omit<EditIssueBody, "version">;
 
 export type EstimateScale = components["schemas"]["Project"]["estimateScale"];
+
+export interface Thread {
+  readonly root: Comment;
+  readonly replies: readonly Comment[];
+  readonly nextReplyCursor: string | null;
+}

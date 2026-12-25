@@ -64,7 +64,7 @@ export function useConversation(
   const key = issue.identifier;
   const { queryClient } = useServices();
   const threads = useThreads(key, true);
-  const archive = useThreadArchive(issue, threads.data);
+  const archive = useThreadArchive(issue, threads.data?.items);
   const activity = useActivity(issue, true);
   const entries = activity.data?.items ?? [];
   const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
@@ -117,7 +117,7 @@ export function useConversation(
   // newer comment, which is shown above the person's kept text.
   const rebaseEdit = async (id: string) => {
     const { data } = await threads.refetch();
-    const latest = findComment(data, id);
+    const latest = findComment(data?.items, id);
 
     if (latest)
       setEditing((current) =>

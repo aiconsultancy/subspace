@@ -425,6 +425,9 @@ its first comment. In **Archived**, use **Restore thread** to bring it
 back with its replies and resolution status. See
 [archiving issue conversations](docs/changes/archive-conversations/README.md).
 
+For long archives, choose **Load more archived threads** or **Load more replies**.
+See [browsing longer conversations](docs/changes/conversation-pages/README.md).
+
 ## Decision outcomes
 
 Open a decision to see its **Outcome**, including the selected option or

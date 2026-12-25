@@ -225,11 +225,18 @@ export function useActivity({ id }: EvidenceIssue, enabled: boolean) {
 export function useThreads(key: string, enabled: boolean, archived = false) {
   const { api } = useServices();
 
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: archived
       ? issueKeys.archivedThreads(key)
       : issueKeys.threads(key),
-    queryFn: async () => fetchThreads(api, key, archived),
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) =>
+      fetchThreads(api, key, archived, pageParam),
+    getNextPageParam: (page) => (archived ? page.nextCursor : null),
+    select: ({ pages }) => ({
+      items: pages.flatMap((page) => page.items),
+      extended: pages.length > 1,
+    }),
     enabled,
   });
 }
@@ -252,7 +259,9 @@ export function useCommentLocation(
         }),
       );
 
-      return location.issueId === issue.id ? location : null;
+      return location.issueId === issue.id
+        ? { ...location, nextReplyCursor: null }
+        : null;
     },
   });
 }

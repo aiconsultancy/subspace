@@ -14,8 +14,14 @@ import {
   useTargetComment,
 } from "@/lib/hooks/use-comment-anchor.ts";
 
-import type { Thread } from "@/integrations/issues/api.ts";
-import type { Comment, EvidenceIssue } from "@/integrations/issues/types.ts";
+import type { Paging } from "./use-archive-replies.ts";
+import { useArchiveReplies } from "./use-archive-replies.ts";
+
+import type {
+  Comment,
+  EvidenceIssue,
+  Thread,
+} from "@/integrations/issues/types.ts";
 
 type View = "active" | "archived";
 
@@ -52,13 +58,24 @@ export function useThreadArchive(
     active !== undefined &&
     !findComment(active, target);
 
-  const query = useThreads(
-    issue.identifier,
-    supported && (selection === "archived" || lookup),
-    true,
-  );
+  const enabled = supported && (selection === "archived" || lookup);
+  const query = useThreads(issue.identifier, enabled, true);
 
-  const loaded = unlessGone(query.data, query.error);
+  const threadPaging: Paging = {
+    more: query.hasNextPage,
+    busy: query.isFetchingNextPage,
+    failed: query.isFetchNextPageError,
+    extended: query.data?.extended ?? false,
+    load: () => {
+      void query.fetchNextPage();
+    },
+  };
+
+  const { expanded: loaded, paging } = useArchiveReplies(
+    issue.identifier,
+    unlessGone(query.data?.items, query.error),
+    enabled,
+  );
 
   const missing =
     lookup &&
@@ -92,6 +109,8 @@ export function useThreadArchive(
         ? includeLinked(active, linked)
         : active,
     threads,
+    paging,
+    threadPaging,
     query,
     canChange: supported && me.kind === "human",
     busy: mutation.isPending,
@@ -133,6 +152,6 @@ function includeLinked(threads: readonly Thread[] | undefined, linked: Thread) {
   ];
 
   return threads?.map((thread) =>
-    thread === prior ? { root: linked.root, replies } : thread,
+    thread === prior ? { ...prior, root: linked.root, replies } : thread,
   );
 }
