@@ -9,7 +9,13 @@ import {
 } from "@/mocks/scope.ts";
 
 import { allRecords, canReadKey } from "./decisions-store.ts";
-import { canRead, issueStore, keyOf, projectOf } from "./issues-store.ts";
+import {
+  canRead,
+  issueStore,
+  keyOf,
+  projectOf,
+  stateOf,
+} from "./issues-store.ts";
 
 import type { SearchResults } from "@/integrations/search/types.ts";
 
@@ -78,12 +84,19 @@ export const handlers = [
                 right.updatedAt.localeCompare(left.updatedAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map((issue) => ({
-              id: issue.id,
-              identifier: keyOf(issue),
-              title: issue.title,
-              projectKey: issue.projectKey,
-            }))
+            .map((issue) => {
+              const state = stateOf(issue);
+
+              return {
+                type: issue.type,
+                stateName: state.name,
+                stateType: state.type,
+                id: issue.id,
+                identifier: keyOf(issue),
+                title: issue.title,
+                projectKey: issue.projectKey,
+              };
+            })
         : [];
 
       const decisions = wants("decisions")
@@ -103,12 +116,16 @@ export const handlers = [
                 right.createdAt.localeCompare(left.createdAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map(({ id, identifier, title, projectKey }) => ({
-              id,
-              identifier,
-              title,
-              projectKey,
-            }))
+            .map(
+              ({ id, identifier, title, projectKey, status, decidedOn }) => ({
+                status,
+                decidedOn,
+                id,
+                identifier,
+                title,
+                projectKey,
+              }),
+            )
         : [];
 
       const projects = wants("projects")

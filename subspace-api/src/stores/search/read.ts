@@ -8,6 +8,7 @@ import { waitingForInitiative } from "../../initiative-policy";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import type { decisionStatuses, issueTypes, stateTypes } from "../../schema";
 import { searchQueries } from "./queries";
 
 export const searchKinds: ReadonlySet<string> = new Set(["issues", "decisions", "projects"]);
@@ -24,6 +25,17 @@ interface RecordHit {
   readonly identifier: string;
   readonly title: string;
   readonly projectKey: string;
+}
+
+interface IssueHit extends RecordHit {
+  readonly type: (typeof issueTypes)[number];
+  readonly stateName: string;
+  readonly stateType: (typeof stateTypes)[number];
+}
+
+interface DecisionHit extends RecordHit {
+  readonly status: (typeof decisionStatuses)[number];
+  readonly decidedOn: string;
 }
 
 interface ProjectHit {
@@ -56,8 +68,10 @@ function searchSnapshot<E>(
         )
       : searchKinds;
     const statements = searchQueries(backend, member.organisationId, policy, { ...query, limit });
-    const issueRows = kinds.has("issues") ? yield* read<RecordHit>(statements.issues) : [];
-    const decisionRows = kinds.has("decisions") ? yield* read<RecordHit>(statements.decisions) : [];
+    const issueRows = kinds.has("issues") ? yield* read<IssueHit>(statements.issues) : [];
+    const decisionRows = kinds.has("decisions")
+      ? yield* read<DecisionHit>(statements.decisions)
+      : [];
     const projectRows = kinds.has("projects") ? yield* read<ProjectHit>(statements.projects) : [];
     const group = <Row>(rows: readonly Row[]) => ({
       items: rows.slice(0, limit),

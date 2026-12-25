@@ -85,8 +85,15 @@ export function SearchRows({
                   position === active && "bg-foreground/8",
                 )}
               >
-                <span className="min-w-0 flex-1 truncate">
-                  {highlightedText(rowTitle(row), text)}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">
+                    {highlightedText(rowTitle(row), text)}
+                  </span>
+                  {row.type === "record" && row.context ? (
+                    <span className="block text-xs text-foreground">
+                      {row.context}
+                    </span>
+                  ) : null}
                 </span>
                 {row.type === "record" ? (
                   <span className="shrink-0 font-mono text-xs text-foreground">

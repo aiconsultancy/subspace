@@ -17155,6 +17155,11 @@ export interface operations {
                                 identifier: string;
                                 title: string;
                                 projectKey: string;
+                                /** @enum {string} */
+                                type: "issue" | "tracker";
+                                stateName: string;
+                                /** @enum {string} */
+                                stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
                             }[];
                             hasMore: boolean;
                         };
@@ -17165,6 +17170,9 @@ export interface operations {
                                 identifier: string;
                                 title: string;
                                 projectKey: string;
+                                /** @enum {string} */
+                                status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
+                                decidedOn: string;
                             }[];
                             hasMore: boolean;
                         };

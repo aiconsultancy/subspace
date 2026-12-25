@@ -318,6 +318,10 @@ projects you can read. Filter by type or project, or type the full key to
 open an issue or decision. Use the arrow keys to select a result, Enter to
 open it, and Escape to return to the page.
 
+Issue results show the issue type and workflow state. Decisions show their
+status and date. Older servers return just the title and key. Type **Inbox**
+in the **All** tab to jump to your notifications.
+
 With no search text, the palette offers page shortcuts and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
 reloading the app clear recent records. The palette appears when the signed-in
