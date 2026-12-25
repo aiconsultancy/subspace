@@ -191,6 +191,36 @@ function currentHeads(tx: SourceTx, org: string, fleet: string, through?: number
   });
 }
 
+// Stop at the first non-tracker revision, even if it is now invalid.
+// Searching further back could restore a withdrawn instruction.
+function captainNotes(
+  tx: SourceTx,
+  org: string,
+  fleet: string,
+  heads: Map<string, Stored>,
+  now: number,
+) {
+  const keys = [...heads]
+    .filter(([key, row]) => key !== "starbase" && meta(row)?.trackerReplacement)
+    .map(([key]) => sql`(${key})`);
+  if (!keys.length) return Effect.succeed(new Map<string, Stored>());
+  const tracker =
+    tx.backend === "postgres"
+      ? sql`(h.maintenance::json ->> 'trackerReplacement')::boolean`
+      : sql`json_extract(h.maintenance, '$.trackerReplacement')`;
+  return Effect.map(
+    rows(tx)<Stored & { key: string }>(sql`
+    with channels(key) as (values ${sql.join(keys, sql`, `)})
+    select c.key, ${columns} from channels c join channel_statuses s
+    on s.organisation_id = ${org} and s.fleet_id = ${fleet}
+    and s.channel_key = c.key and s.published_at > ${now - retention}
+    and s.revision = (select max(h.revision) from channel_statuses h
+      where h.organisation_id = ${org} and h.fleet_id = ${fleet}
+      and h.channel_key = c.key and not coalesce(${tracker}, false))`),
+    (rows) => new Map(rows.map((row) => [row.key, row])),
+  );
+}
+
 type Facts = {
   audienceVersion: string;
   fingerprint: string;
@@ -406,6 +436,8 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
         }),
       );
     const rollup = aggregate(heads, officers, source.forShip);
+    const notes = yield* captainNotes(tx, org, fleet, heads, now);
+    let pending = false;
     const items = Array.from(officers, ([shipId, officer]) => {
       const raw = heads.get(keyOf(shipId));
       const facts =
@@ -419,6 +451,15 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
           ? publishedStarbase(current, facts, rollup, info)
           : recover(current, facts, rollup);
       }
+      const note = notes.get(keyOf(shipId));
+      if (
+        visible &&
+        note &&
+        note.authorId === officer &&
+        meta(note)?.authored &&
+        valid(note, facts)
+      )
+        display = note;
       const state = writeState(current, !!visible, saved.get(keyOf(shipId)));
       const coverage = !current
         ? "empty"
@@ -428,6 +469,9 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
             facts.phase !== "unavailable"
           ? freshness(current, facts.fingerprint, now)
           : "unverified";
+      // Fleet scheduling follows the live observation, not the age of the prose.
+      if (shipId !== null && coverage === "pending") pending = true;
+      const retained = note && display === note;
       return {
         shipId,
         confirmed: !!(
@@ -445,10 +489,10 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
               baseRevision: state.base,
             }
           : { baseRevision: null }),
-        issueReferences: info?.issueReferences ?? [],
-        enabled: !!display && now - Number(display.checkedAt) < 10 * minute,
+        issueReferences: (retained ? meta(note) : info)?.issueReferences ?? [],
+        enabled: !!display && !!current && now - Number(current.checkedAt) < 10 * minute,
         current: display ? briefing(display, facts, fleet, member.id === officer) : null,
-        freshness: coverage,
+        freshness: retained && coverage === "current" ? "pending" : coverage,
         actions: [
           ...facts.actions,
           ...actions.filter((a) => a.shipId === shipId || shipId === null),
@@ -462,7 +506,6 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
     });
     const complete = items.every((item) => item.shipId === null || item.confirmed);
     const gap = fleetLeaseGap(officers, heads, now);
-    const pending = items.some((item) => item.shipId !== null && item.freshness === "pending");
     return {
       items: items.map((item) => {
         if (item.shipId !== null) return item;
