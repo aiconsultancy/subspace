@@ -9,8 +9,12 @@ import subprocess
 import sys
 import time
 import uuid
+from urllib.parse import quote
+from typing import NamedTuple
 
+from engineer_deploy_repo import read_pins
 from engineer_forge import Forge
+from fleet_checkout import local_work_idle
 from engineer_model import ETC, FORGE_CREDENTIAL
 from github_app import installation_token
 from github_policy import github_repository
@@ -24,6 +28,8 @@ def read(path):
 
 
 def request(text):
+    text += (" Run the upgrade and verification in a detached sudo -n systemd-run unit outside this "
+             "worker, never directly. Record the result durably and check it after restart.")
     day = datetime.now(timezone.utc).date()
     key = uuid.uuid5(uuid.NAMESPACE_URL, f"fleet-update/{day}/{text}")
     subprocess.run([sys.executable, "-B", Path(__file__).with_name("engineer_requests.py"),
@@ -32,7 +38,7 @@ def request(text):
 
 def daily(config):
     """The normal Engineer worker has the site's settings, sudo and recovery tools."""
-    publisher = config.get("publication", {}).get("fleet", config["fleet"])
+    publisher = config.get("publication", {}).get("fleet")
     task = ("Check both Subspace and Stargate for newer published stable releases. Verify upstream "
             "ancestry and compatibility, skip drafts, prereleases and changes already included. ")
     if config.get("deploymentRepositoryUrl"):
@@ -42,6 +48,8 @@ def daily(config):
                      "own PR. The fleet review timer assigns eligible captains. ")
         else:
             task = "Only follow merged pins from the configured deployment repository. Do not publish. "
+            if not publisher:
+                task += "Ask the administrator to name a publication fleet for upstream PRs. "
         task += "Apply only merged, forward pins. "
     request(task + "Install compatible updates on this VM, including any outstanding merged changes. "
             "Dry-run first. Coordinate a quiet window with busy officers, preserve local settings, "
@@ -70,10 +78,16 @@ def available(name):
     engine = read(ETC / f"engine-{name}.json")
     client = sessions.OpenCode(f"http://127.0.0.1:{engine['port']}", engine["environment"]["OPENCODE_PASSWORD"], timeout=3)
     sid = record["sessionID"]
-    if not client.request("GET", "/api/session/active"):
+    if local_work_idle(None, [engine]):
         sessions.verify(client.get(sid), record, record)
         return client, sid
     return None
+
+
+class Claim(NamedTuple):
+    start: float
+    login: str
+    id: int
 
 
 def assignments(api, pull):
@@ -85,8 +99,8 @@ def assignments(api, pull):
     for row in rows:
         if row["user"]["id"] == pull["user"]["id"] and row["body"].startswith(prefix):
             stamp = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
-            if not history or stamp >= history[-1][0] + REVIEW_SECONDS:
-                history.append((stamp, row["body"][len(prefix):], row["id"]))
+            if not history or stamp >= history[-1].start + REVIEW_SECONDS:
+                history.append(Claim(stamp, row["body"][len(prefix):], row["id"]))
     return path, prefix, history
 
 
@@ -100,7 +114,7 @@ def offer(api, repo, pull, registry):
         return
     path, prefix, history = assignments(api, pull)
     now = time.time()
-    if history and now < history[-1][0] + REVIEW_SECONDS:
+    if history and now < history[-1].start + REVIEW_SECONDS:
         return
     last = {login: stamp for stamp, login, _ in history}
 
@@ -109,7 +123,10 @@ def offer(api, repo, pull, registry):
         return last.get(login, 0), hashlib.sha256((head["sha"] + login).encode()).digest()
 
     for name, login in sorted(candidates, key=priority):
-        if history and login == history[-1][1] and now < history[-1][0] + REVIEW_SECONDS + 600:
+        # Give another captain first refusal. Bound repeated offers on a blocked head.
+        if sum(c.login == login for c in history) >= 2:
+            continue
+        if history and login == history[-1].login and now < history[-1].start + REVIEW_SECONDS + 600:
             continue
         try:
             ready = available(name)
@@ -121,7 +138,7 @@ def offer(api, repo, pull, registry):
         client, sid = ready
         claim = api("POST", path, data={"body": prefix + login})
         winner = assignments(api, pull)[2]
-        if not winner or winner[-1][2] != claim["id"]:
+        if not winner or winner[-1].id != claim["id"]:
             return
         sha = head["sha"]
         text = (f"Chief Engineer requests independent review of https://github.com/{repo}/pull/{number} "
@@ -131,7 +148,7 @@ def offer(api, repo, pull, registry):
                 "migrations. Reuse valid reviews, obtain required independent reviews, record findings, "
                 "and merge only this head with your own captain App after CI and review clearance. "
                 "Report any blocker on the PR. Never merge your own change.")
-        client.request("POST", f"/api/session/{sid}/synthetic", {
+        client.request("POST", f"/api/session/{quote(sid, safe='')}/synthetic", {
             "id": "msg_" + hashlib.sha256(f"{sid}:{claim['id']}:{sha}".encode()).hexdigest(),
             "description": "Chief Engineer release review", "text": text, "delivery": "queue", "resume": True,
         }, empty=True)
@@ -139,7 +156,7 @@ def offer(api, repo, pull, registry):
         return
 
 
-def follow(config):
+def follow(config, *, site_updater=False):
     repo = github_repository(config.get("deploymentRepositoryUrl") or "")
     publication = config.get("publication", {})
     if not repo or repo.lower() not in {r.lower() for r in publication.get("repositories", [])}:
@@ -152,16 +169,37 @@ def follow(config):
         token = (ETC / "engineer" / FORGE_CREDENTIAL).read_text().strip()
     api = Forge(repo, token)._request
     registry = read(ETC / "officer-github.json") if (ETC / "officer-github.json").exists() else {}
-    for pull in api("GET", "/pulls", query={"state": "open", "per_page": 100}):
-        offer(api, repo, pull, registry)
-    if "--site-updater" not in sys.argv:
-        data = api("GET", "/contents/pins.json")
-        pins = json.loads(base64.b64decode(data["content"]))
-        if any(pins[key]["commit"] != config["components"][key]["ref"] for key in ("subspace", "stargate")):
-            request("Check merged pins.json blob " + data["sha"] + " on the configured deployment branch. "
-                    "Recheck the tip, dry-run and install only forward updates on this VM. Coordinate with busy "
-                    "officers, preserve local changes, verify each officer and roll back on failure.")
+    if publication["mode"] == "app":
+        try:
+            pulls = api("GET", "/pulls", query={"state": "open", "per_page": 100})
+        except Exception as error:
+            print("Review list unavailable", type(error).__name__, flush=True)
+            pulls = []
+        for pull in pulls:
+            try:
+                offer(api, repo, pull, registry)
+            except Exception as error:
+                print("Review unavailable", pull.get("number"), type(error).__name__, flush=True)
+    if site_updater:
+        return
+    targets = {row["mergeTarget"]["base"] for officer in registry.values()
+               for row in officer["repos"].values() if row.get("mergeTarget")
+               and f"{row['owner']}/{row['name']}".lower() == repo.lower()}
+    if len(targets) > 1:
+        raise ValueError("Deployment captains disagree on the deployment branch")
+    data = api("GET", "/contents/pins.json", query={"ref": targets.pop()} if targets else None)
+    pins = read_pins(base64.b64decode(data["content"]))
+    if any(config["components"][key]["ref"] not in (None, value.pin.commit) for key, value in pins.items()):
+        request("Check merged pins.json blob " + data["sha"] + " on the configured deployment branch. "
+                "Recheck the tip, dry-run and install only forward updates on this VM. Coordinate with busy "
+                "officers, preserve local changes, verify each officer and roll back on failure.")
 
 
 if __name__ == "__main__":
-    {"daily": daily, "follow": follow}[sys.argv[1]](read(ETC / "engineer.json"))
+    settings = read(ETC / "engineer.json")
+    if sys.argv[1:] == ["daily"]:
+        daily(settings)
+    elif sys.argv[1:] in (["follow"], ["follow", "--site-updater"]):
+        follow(settings, site_updater="--site-updater" in sys.argv)
+    else:
+        sys.exit("Expected daily or follow [--site-updater]")

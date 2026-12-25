@@ -351,13 +351,15 @@ changed pins. Only an available captain whose installed merge policy trusts
 the author on that repository and branch can take a review. The first
 Engineer assignment comment for the head wins for 30 minutes. If a PR stays
 open another eligible captain can take over, including on another fleet.
-The previous captain can retry after ten more minutes. A changed head starts
+The previous captain can retry after ten more minutes. Each captain gets at most two attempts per head.
+A changed head starts
 a fresh review. Check the current assignment, reviews, CI and exact head
 before merging.
 
 Sites with their own publisher can replace the daily service's
 `ExecStartPost` in a systemd drop-in. Sites already following merged pins
-can append `--site-updater` to the follow service's command so it only
+can clear `ExecStart=` and restate the follow command with
+`--site-updater` appended so it only
 assigns reviews. Inspect both with
 `systemctl list-timers 'subspace-fleet-engineer-*'`. Disabling the
 Engineer retires both timers.

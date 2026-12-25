@@ -63,6 +63,14 @@ class Review(unittest.TestCase):
         self.offer(fleet("absent", "elm"))
         self.clients["elm"].request.assert_called_once()
 
+    def test_blocked_head_does_not_keep_waking_captains(self):
+        for _ in range(10):
+            self.offer(fleet("oak"))
+            self.now += 3600
+        self.assertEqual(len(self.comments), 2)
+        self.offer(fleet("elm"))
+        self.clients["elm"].request.assert_called_once()
+
     def test_simultaneous_offers_obey_first_comment(self):
         original = self.api
         def race(method, path, **kwargs):
@@ -88,20 +96,19 @@ class Review(unittest.TestCase):
     def test_merged_pins_and_site_updater(self):
         config = {"deploymentRepositoryUrl": "https://github.com/" + self.repo,
                   "publication": {"mode": "app", "repositories": [self.repo]},
-                  "components": {"subspace": {"ref": "a"}, "stargate": {"ref": "b"}}}
-        pins = {"subspace": {"commit": "a"}, "stargate": {"commit": "c"}}
+                  "components": {"subspace": {"ref": "a" * 40}, "stargate": {"ref": "b" * 40}}}
+        pins = {"subspace": {"commit": "a" * 40, "repository": "example/subspace"}, "stargate": {"commit": "c" * 40, "repository": "example/stargate"}}
         payload = {"content": base64.b64encode(json.dumps(pins).encode()), "sha": "a" * 40}
         with patch.object(auto, "installation_token", return_value="fixture"), patch.object(
                 auto, "Forge") as forge, patch.object(auto, "request") as send, patch.object(
-                auto, "offer") as offer, patch.object(sys, "argv", ["follow"]):
+                auto, "offer", side_effect=OSError) as offer:
             forge.return_value._request.side_effect = [[self.pull], payload, [], payload, []]
             auto.follow(config)
             offer.assert_called_once()
             send.assert_called_once()
-            config["components"]["stargate"]["ref"] = "c"
+            config["components"]["stargate"]["ref"] = "c" * 40
             auto.follow(config)
-            sys.argv.append("--site-updater")
-            auto.follow(config)
+            auto.follow(config, site_updater=True)
             send.assert_called_once()
 
     def test_daily_standalone_publisher_and_follower(self):
