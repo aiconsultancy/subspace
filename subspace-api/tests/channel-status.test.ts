@@ -1067,7 +1067,13 @@ function secondShip(f: ReturnType<typeof fixture>) {
   };
 }
 
-function verifyCondensed(owner: Member, admiral: Member, captain: Member, other: Member) {
+function verifyCondensed(
+  owner: Member,
+  admiral: Member,
+  captain: Member,
+  other: Member,
+  f: ReturnType<typeof fixture>,
+) {
   return Effect.gen(function* () {
     const fleet = admiral.agentFleetId!;
     const ships = `/api/v1/fleets/${fleet}/channel-statuses`;
@@ -1139,6 +1145,30 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
     expect((yield* scheduled()).nextDueAt).toBe(edited.nextDueAt);
     yield* reconcileChannelStatus(signed(captain), fleet, {});
     expect((yield* scheduled()).nextDueAt).toBe(new Date(latestTick + 240 * minute).toISOString());
+    yield* alter(sql`delete from channel_requests returning channel_key`);
+    yield* alter(sql`delete from channel_statuses returning revision`);
+
+    yield* publish(captain, "Working.");
+    yield* refresh();
+    yield* alter(
+      sql`update issues set state_id=${f.completed} where id=${f.issue.id} returning id`,
+    );
+    yield* publish(captain, "Busy ".repeat(60).trim());
+    const deferred = yield* refresh();
+    expect((yield* read()).current).toMatchObject({
+      phase: "condensed",
+      body: "More updates in Issues.",
+      detailsHref: "/api/v1/issues",
+      shipDetailsHref: ships,
+    });
+    expect(yield* refresh()).toEqual({ ...deferred, changed: false });
+    yield* publish(captain, "Ready.");
+    const displayed = yield* refresh();
+    expect((yield* read()).current?.body).toBe("Completed WEB-1.");
+    expect(yield* refresh()).toEqual({ ...displayed, changed: false });
+    yield* alter(
+      sql`update issues set state_id=${f.issue.stateId} where id=${f.issue.id} returning id`,
+    );
     yield* alter(sql`delete from channel_requests returning channel_key`);
     yield* alter(sql`delete from channel_statuses returning revision`);
 
@@ -1513,7 +1543,7 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
       const [secondCaptain] = yield* db.insert(sqlite.users).values(second.officer).returning();
       yield* db.insert(sqlite.agentCredentials).values(credential(secondCaptain!));
       yield* db.insert(sqlite.initiativeMemberships).values(second.membership);
-      yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!).pipe(
+      yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!, f).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -1847,7 +1877,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
             .returning();
           yield* db.insert(postgres.agentCredentials).values(credential(secondCaptain!));
           yield* db.insert(postgres.initiativeMemberships).values(second.membership);
-          yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!);
+          yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!, f);
           yield* db
             .delete(postgres.initiativeMemberships)
             .where(eq(postgres.initiativeMemberships.userId, secondCaptain!.id));
