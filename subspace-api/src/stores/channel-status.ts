@@ -13,6 +13,7 @@ import {
   type Publication,
 } from "./channel-maintenance";
 import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
+import type { Cutoff, Observations } from "./briefing-cutoff";
 import { orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
 import type { Reconciliation } from "../channel-status";
@@ -258,6 +259,56 @@ function aggregate(
     });
   }
   return result.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+// Only the latest eligible observation of an issue can supply its earlier
+// workflow state. A captain can update that evidence between fleet checks.
+function observationsAt(
+  heads: ReadonlyMap<string, Stored>,
+  officers: ReturnType<typeof officerMap>,
+  audience: string,
+) {
+  const prior: Observations = {};
+  for (const [key, row] of [...heads].sort(
+    (a, b) => Number(a[1].publishedAt) - Number(b[1].publishedAt),
+  )) {
+    if (
+      row.audienceVersion !== audience ||
+      row.authorId !== officers.get(key === "starbase" ? null : key)
+    )
+      continue;
+    Object.assign(prior, meta(row)?.observations);
+  }
+  return prior;
+}
+
+// A scheduled check and its retry checks share a single observation per
+// ship. Compute the live view only when the officer needs a fresh write token.
+function snapshots(
+  sources: Effect.Success<ReturnType<typeof channelStatusSources>>,
+  ship: string | null,
+  prior: Stored | undefined,
+  boundary: Cutoff | undefined,
+) {
+  const previousPublication = prior ? Number(prior.publishedAt) : undefined;
+  const facts = {
+    ...sources.forShip(ship, previousPublication, boundary),
+    previousOutcomes: prior && ship === null ? meta(prior)?.batch?.outcomes : undefined,
+  };
+  const checked = new Map<string, Facts>();
+  const atTick = (id: string) => {
+    const known = checked.get(id);
+    if (known) return known;
+    const snapshot = sources.forShip(id, undefined, boundary);
+    checked.set(id, snapshot);
+    return snapshot;
+  };
+  const liveSnapshot = (heads: Map<string, Stored>, officers: ReturnType<typeof officerMap>) =>
+    withShips(
+      sources.forShip(ship, previousPublication),
+      aggregate(heads, officers, sources.forShip),
+    );
+  return { facts, atTick, liveSnapshot };
 }
 
 // Only a previously incomplete ship can replace its publication after the cut-off.
@@ -640,10 +691,6 @@ export function reconcile(
       fleet,
       requestIssues(ledger ? [ledger] : []),
     );
-    const facts = {
-      ...sources.forShip(ship, prior ? Number(prior.publishedAt) : undefined),
-      previousOutcomes: prior && ship === null ? meta(prior)?.batch?.outcomes : undefined,
-    };
     const due = refresh || oldDue === null || now >= oldDue;
     // A delayed tick cannot consume a ship publication after its cut-off.
     // The officer's own turn and explicit refresh always use the live view.
@@ -653,18 +700,26 @@ export function reconcile(
         : undefined;
     const heads =
       ship === null ? yield* currentHeads(tx, org, fleet, cutoff) : new Map<string, Stored>();
+    const boundary =
+      cutoff === undefined
+        ? undefined
+        : {
+            ...(yield* sources.changesAfter(cutoff)),
+            prior: observationsAt(heads, officers, sources.audienceVersion),
+          };
+    const { facts, atTick, liveSnapshot } = snapshots(sources, ship, prior, boundary);
     // A scheduled check needs both the boundary and live publications to
     // distinguish a missed renewal from a later, unrelated update.
     const liveHeads = cutoff === undefined ? heads : yield* currentHeads(tx, org, fleet);
     const scheduled =
       cutoff === undefined
         ? undefined
-        : scheduledHeads(heads, liveHeads, officers, sources.forShip, {
+        : scheduledHeads(heads, liveHeads, officers, atTick, {
             tick: cutoff,
             now,
             prior: prior?.authorId === member.id ? meta(prior)?.retry : undefined,
           });
-    const ships = aggregate(scheduled?.heads ?? heads, officers, sources.forShip);
+    const ships = aggregate(scheduled?.heads ?? heads, officers, atTick);
     const source = withShips(facts, ships);
     const visible = prior && prior.authorId === member.id && valid(prior, source);
     const metadata = visible ? meta(prior) : null;
@@ -807,10 +862,7 @@ export function reconcile(
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
     // A scheduled batch can cover an older cut-off than the work visible
     // to the next officer edit. Issue the same write tokens as a live GET.
-    const live =
-      conditioned && cutoff !== undefined
-        ? withShips(facts, aggregate(liveHeads, officers, sources.forShip))
-        : source;
+    const live = conditioned && cutoff !== undefined ? liveSnapshot(liveHeads, officers) : source;
     const receipt = {
       changed,
       revision,
@@ -824,6 +876,7 @@ export function reconcile(
         : {}),
     };
     if (next) {
+      next.observations = source.observations;
       next.receipt = receipt;
       next.retry = retry;
       next.batch =
@@ -835,6 +888,7 @@ export function reconcile(
       const state: Maintenance = next ?? {
         retry,
         authored: !!preserve,
+        observations: source.observations,
         trackerReplacement: replace || metadata?.trackerReplacement,
         request: "",
         issueReferences: preserve ? metadata.issueReferences : [],
