@@ -13,6 +13,8 @@ import {
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
+const repositoryLimit = 50;
+
 interface ProjectRepositoriesProps {
   readonly initiativeId: string;
   readonly projectKey: string;
@@ -61,12 +63,47 @@ export function ProjectRepositories({
 
   const error = write.error && toApiError(write.error);
 
-  const stale = draft !== null && project.data?.version !== draft.version;
+  const loaded = catalogue.data !== undefined && project.data !== undefined;
+  const failed = catalogue.isError || project.isError;
+  const reading = catalogue.isFetching || project.isFetching;
+
+  const stale =
+    draft !== null &&
+    loaded &&
+    (project.data.version !== draft.version ||
+      draft.names.some((name) => !options.includes(name)));
+
+  const canSave =
+    draft !== null &&
+    loaded &&
+    !failed &&
+    !reading &&
+    !stale &&
+    !write.isPending &&
+    selected.length <= repositoryLimit;
 
   return (
     <Panel title="GitHub repositories" className="mt-4">
-      <RefreshNotice failed={catalogue.isError || project.isError} />
-      {catalogue.data && project.data && options.length === 0 ? (
+      <RefreshNotice failed={failed && loaded} />
+      <output className="text-sm text-muted-foreground empty:hidden">
+        {failed && !loaded ? "Repository choices did not load." : null}
+      </output>
+      {failed ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start"
+          disabled={reading}
+          onClick={() => {
+            void catalogue.refetch();
+            void project.refetch();
+          }}
+        >
+          Retry
+        </Button>
+      ) : null}
+      {loaded && options.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           This initiative has no repositories.
         </p>
@@ -79,7 +116,12 @@ export function ProjectRepositories({
                 <input
                   type="checkbox"
                   checked={selected.includes(name)}
-                  disabled={write.isPending || project.data === undefined}
+                  disabled={
+                    write.isPending ||
+                    !loaded ||
+                    (selected.length >= repositoryLimit &&
+                      !selected.includes(name))
+                  }
                   onChange={(event) => {
                     if (project.data === undefined) return;
 
@@ -87,10 +129,18 @@ export function ProjectRepositories({
                       ? [...selected, name]
                       : selected.filter((item) => item !== name);
 
-                    setDraft({
-                      version: draft?.version ?? project.data.version,
-                      names,
-                    });
+                    const unchanged =
+                      names.length === current.length &&
+                      current.every((item) => names.includes(item));
+
+                    setDraft(
+                      unchanged
+                        ? null
+                        : {
+                            version: draft?.version ?? project.data.version,
+                            names,
+                          },
+                    );
                   }}
                 />
                 {name}
@@ -101,15 +151,21 @@ export function ProjectRepositories({
           </li>
         ))}
       </ul>
+      {editable && selected.length >= repositoryLimit ? (
+        <output className="text-sm text-muted-foreground">
+          You can link up to {repositoryLimit} repositories. Clear a selection
+          to choose another.
+        </output>
+      ) : null}
       {editable && options.length > 0 ? (
         <Button
           type="button"
           size="sm"
           variant="outline"
           className="self-start"
-          disabled={!draft || write.isPending || stale}
+          disabled={!canSave}
           onClick={() => {
-            if (draft) write.mutate(draft);
+            if (canSave) write.mutate(draft);
           }}
         >
           Save repositories
@@ -120,12 +176,12 @@ export function ProjectRepositories({
           {writeProblem(error, "save repositories")}
         </p>
       ) : null}
-      {stale && project.data ? (
+      {stale ? (
         <output className="text-sm">
-          This project changed while you were editing its repositories.
+          Repository choices changed while you were editing.
         </output>
       ) : null}
-      {stale && project.data ? (
+      {stale ? (
         <Button
           type="button"
           size="sm"
