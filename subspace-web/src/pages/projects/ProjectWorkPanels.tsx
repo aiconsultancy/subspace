@@ -23,13 +23,7 @@ export function ProjectWorkPanels({
           editable={overview.canManageRepositories}
         />
       ) : null}
-      <TrackersPanel
-        projectName={project.name}
-        trackers={overview.trackers.data}
-        failed={
-          overview.trackers.data === undefined && overview.trackers.isError
-        }
-      />
+      <TrackersPanel projectName={project.name} query={overview.trackers} />
       <DocumentsPanel
         projectKey={project.key}
         documents={overview.documents.data}

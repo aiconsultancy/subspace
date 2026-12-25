@@ -41,14 +41,7 @@ export function OverviewContent({ project, overview }: OverviewContentProps) {
             <StatusSteps status={project.status} />
           </div>
           <DescriptionPanel description={description} />
-          <TimelinePanel
-            project={project}
-            milestones={overview.milestones.data}
-            failed={
-              overview.milestones.data === undefined &&
-              overview.milestones.isError
-            }
-          />
+          <TimelinePanel project={project} query={overview.milestones} />
           <ProjectWorkPanels project={project} overview={overview} />
         </div>
         <PropertiesAside

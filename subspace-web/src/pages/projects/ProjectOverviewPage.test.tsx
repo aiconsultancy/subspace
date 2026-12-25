@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, delay, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
+import { milestoneKeys } from "@/integrations/milestones/keys.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -179,18 +180,121 @@ describe("a project's overview", () => {
     await renderApp("/projects/PLAT");
 
     await expect(
-      screen.findByText(
-        "The milestones did not load. Reload the page to try again.",
-      ),
+      screen.findByText("The milestones did not load."),
     ).resolves.toBeVisible();
     await expect(
       screen.findByText("The latest update did not load."),
     ).resolves.toBeVisible();
     await expect(
-      screen.findByText(
-        "The trackers did not load. Reload the page to try again.",
-      ),
+      screen.findByText("The trackers did not load."),
     ).resolves.toBeVisible();
+  });
+
+  it("retries one section at a time without discarding a repository draft", async () => {
+    const user = userEvent.setup();
+
+    server.use(
+      http.get("*/api/v1/projects/:project/milestones", failingTimes(3, 500)),
+      http.get("*/api/v1/issues", failingTimes(3, 500)),
+    );
+    await renderApp("/projects/PLAT", { persona: "admin" });
+
+    const repository = await screen.findByRole("checkbox", {
+      name: "example/platform-api",
+    });
+
+    await user.click(repository);
+    await screen.findByText("The trackers did not load.");
+    await user.click(
+      await screen.findByRole("button", { name: "Retry milestones" }),
+    );
+    const timeline = screen.getByRole("region", { name: /^Timeline/u });
+    await within(timeline).findByText("Hardening");
+    expect(screen.getByText("The trackers did not load.")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Retry trackers" }));
+    const trackers = await screen.findByRole("region", { name: "Trackers" });
+    await waitFor(() => {
+      expect(within(trackers).getAllByRole("link")).toHaveLength(3);
+    });
+    expect(within(timeline).getByText("Hardening")).toBeVisible();
+    expect(
+      screen.getByRole("checkbox", { name: "example/platform-api" }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByRole("button", { name: "Save repositories" }),
+    ).toBeEnabled();
+  });
+
+  it.each([
+    {
+      subject: "milestones",
+      heading: /^Timeline/u,
+      loading: "Loading the timeline",
+      path: "*/api/v1/projects/:project/milestones",
+    },
+    {
+      subject: "trackers",
+      heading: /^Trackers$/u,
+      loading: "Loading trackers",
+      path: "*/api/v1/issues",
+    },
+  ])(
+    "keeps focus on the $subject heading throughout a keyboard retry",
+    async ({ subject, heading, loading, path }) => {
+      const user = userEvent.setup();
+      const held = Promise.withResolvers<void>();
+
+      onTestFinished(() => {
+        held.resolve();
+      });
+      server.use(http.get(path, failWith(500)));
+      await renderApp("/projects/PLAT");
+
+      const retry = await screen.findByRole("button", {
+        name: `Retry ${subject}`,
+      });
+
+      const panel = screen.getByRole("region", { name: heading });
+      const title = within(panel).getByRole("heading", { name: heading });
+
+      server.resetHandlers();
+      server.use(http.get(path, () => held.promise));
+      retry.focus();
+      await user.keyboard("{Enter}");
+      await within(panel).findByText(loading);
+      expect(title).toHaveFocus();
+      held.resolve();
+      await within(panel).findByRole("list");
+      expect(title).toHaveFocus();
+    },
+  );
+
+  it("keeps the previous milestones visible during a failed refresh and retries in place", async () => {
+    const user = userEvent.setup();
+    const { services } = await renderApp("/projects/PLAT");
+    const timeline = await screen.findByRole("region", { name: /^Timeline/u });
+
+    await within(timeline).findByText("Hardening");
+    server.use(
+      http.get("*/api/v1/projects/:project/milestones", failingTimes(3, 500)),
+    );
+    await act(async () => {
+      await services.queryClient.invalidateQueries({
+        queryKey: milestoneKeys.list("PLAT"),
+      });
+    });
+
+    const retry = await within(timeline).findByRole("button", {
+      name: "Retry milestones",
+    });
+
+    expect(within(timeline).getByText("Hardening")).toBeVisible();
+    await user.click(retry);
+    await waitFor(() => {
+      expect(retry).not.toBeInTheDocument();
+    });
+    expect(within(timeline).getByText("Hardening")).toBeVisible();
   });
 
   it("says when the documents did not load, and tries again", async () => {

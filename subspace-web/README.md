@@ -372,6 +372,10 @@ Use **New tracker** to create a tracker in a project where you can edit.
 Project, view and filter choices in the address are restored when you
 return with the browser's Back button.
 
+If the timeline or trackers fail to load on a project overview, choose
+**Retry milestones** or **Retry trackers**. Only that section reloads.
+Unsaved repository choices stay in place. See the [overview example](docs/changes/overview-retry/README.md).
+
 ## Issue relations
 
 The issue page groups links by relation kind and loads the first two
