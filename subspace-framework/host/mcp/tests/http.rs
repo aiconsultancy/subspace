@@ -171,6 +171,30 @@ async fn http_refuses_foreign_origins_and_hosts_but_accepts_local_ones() {
 }
 
 #[tokio::test]
+async fn http_refuses_a_repeated_origin_or_host_header() {
+    let server = Http::start(&[], None).await;
+    let local = server.address.to_string();
+    for (name, values) in [
+        ("origin", ["http://localhost:6274", "https://other.example"]),
+        ("origin", ["http://localhost:6274", "http://localhost:6274"]),
+        // The client already sends one local Host.
+        ("host", ["other.example", ""]),
+        ("host", [local.as_str(), ""]),
+    ] {
+        let mut headers = modern_headers("tools/list", None);
+        headers.extend(
+            values
+                .iter()
+                .filter(|value| !value.is_empty())
+                .map(|value| (name, (*value).to_owned())),
+        );
+        let list = request(1, "tools/list", json!({"_meta": meta(json!({}))}));
+        let reply = send(&server, http::Method::POST, &headers, Some(list)).await;
+        assert_eq!(reply.status, 400, "{name} {values:?}: {}", reply.body());
+    }
+}
+
+#[tokio::test]
 async fn http_needs_the_bearer_token_when_one_is_set() {
     let server = Http::start(&[], Some("http-secret")).await;
     let list = || Some(request(1, "tools/list", json!({"_meta": meta(json!({}))})));
