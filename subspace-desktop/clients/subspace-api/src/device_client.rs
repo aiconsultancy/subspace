@@ -17,7 +17,7 @@ use crate::{
 const ACCOUNT_HEX_DIGITS: usize = 16;
 const HEX_RADIX: u32 = 16;
 
-struct DeviceAuth {
+pub(crate) struct DeviceAuth {
     signer: Arc<dyn DeviceSigner + Send + Sync>,
     fingerprint: String,
     audience: String,
@@ -63,12 +63,13 @@ impl Client {
             audience: audience.to_owned(),
             origin: base.origin(),
         });
+        let middleware = Arc::clone(&auth);
         let builder = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .max_redirects_will_error(false)
             .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
-                auth.send(request, next)
+                middleware.send(request, next)
             });
         let agent = native::routed(builder, &route, false)?;
         Ok(Self {
@@ -76,6 +77,7 @@ impl Client {
             agent,
             access_jwt: None,
             device_account: Some(account),
+            device: Some(auth),
             live: false,
             native_lease: None,
             backend: Backend::Subspace,
@@ -86,6 +88,17 @@ impl Client {
 }
 
 impl DeviceAuth {
+    /// A fresh signed bearer for one request.
+    pub(crate) fn bearer(&self) -> Result<HeaderValue, Error> {
+        let token = device_token::token(self.signer.as_ref(), &self.fingerprint, &self.audience)
+            .map_err(|_| Error::SigningFailed)?;
+        let mut value: HeaderValue = format!("Bearer {}", token.expose())
+            .parse()
+            .map_err(|_| Error::SigningFailed)?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+
     fn send(
         &self,
         mut request: Request<SendBody>,
@@ -100,12 +113,7 @@ impl DeviceAuth {
         if !valid_target {
             return Err(failed(Error::InvalidRequest));
         }
-        let token = device_token::token(self.signer.as_ref(), &self.fingerprint, &self.audience)
-            .map_err(|_| failed(Error::SigningFailed))?;
-        let mut value: HeaderValue = format!("Bearer {}", token.expose())
-            .parse()
-            .map_err(|_| failed(Error::SigningFailed))?;
-        value.set_sensitive(true);
+        let value = self.bearer().map_err(failed)?;
         request
             .headers_mut()
             .insert(ureq::http::header::AUTHORIZATION, value);
@@ -139,6 +147,7 @@ struct Problem {
 #[cfg(test)]
 mod tests {
     use super::{Client, DeviceAuth, DeviceSigner, Error, device_token};
+    use crate::IssueUpdate;
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
     use std::{
@@ -442,5 +451,64 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(result, Err(Error::SignInNeeded)));
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_write_is_reported_as_revoked() {
+        let body = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}";
+        let server =
+            subspace_proxy_fixture::tls_destination_with_root("127.0.0.1", Some(body)).await;
+        let ca =
+            subspace_client_route::PrivateCa::from_fingerprint(&server.ca_fingerprint).unwrap();
+        let key = Arc::new(Key(SigningKey::from_slice(&[7; 32]).unwrap()));
+        let certificate = device_token::certificate(key.as_ref()).unwrap();
+        let client = Client::with_device(
+            &format!("https://{}", server.address),
+            key,
+            &certificate,
+            "https://api.example.test",
+            Route::DirectVerified { ca: Some(ca) },
+        )
+        .unwrap();
+        let mut changes = crate::issue_writes::IssueChanges::default();
+        changes.set(crate::issue_writes::IssueProperty::Title("Ship it".into()));
+        let result = tokio::task::spawn_blocking(move || client.update_issue("SUB-1", 1, &changes))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            Err(crate::issue_writes::IssueSaveError::DeviceRevoked)
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_update_stream_is_signed_and_reads_hints() {
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: ready\r\ndata: {}\r\n\r\nevent: issueChanged\r\ndata: {\"projectKey\":\"SUB\",\"issueId\":\"issue-1\",\"identifier\":\"SUB-1\",\"version\":2}\r\n\r\n";
+        let server =
+            subspace_proxy_fixture::tls_destination_stalling_with_root("127.0.0.1", reply).await;
+        let client = pinned_device(&server);
+        let mut updates = client.issue_updates(&["SUB".to_owned()]).await.unwrap();
+        let IssueUpdate::Changed(hint) = updates.next().await.unwrap() else {
+            panic!("expected an issue hint");
+        };
+        assert_eq!(hint.identifier, "SUB-1");
+        assert_eq!(hint.version, 2);
+        let requests = server.requests.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]).to_ascii_lowercase();
+        assert!(request.starts_with("get /api/v1/updates?project=sub "));
+        assert!(request.contains("\r\nauthorization: bearer "));
+    }
+
+    #[tokio::test]
+    async fn a_refused_stream_names_revocation_only_from_a_problem_document() {
+        for (body, expected) in [
+            (b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}".as_slice(), Error::DeviceRevoked),
+            (b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"about:blank\"}".as_slice(), Error::SignInNeeded),
+        ] {
+            let server = subspace_proxy_fixture::tls_destination_with_root("127.0.0.1", Some(body)).await;
+            let client = pinned_device(&server);
+            let result = client.issue_updates(&["SUB".to_owned()]).await;
+            assert!(matches!(result, Err(error) if error == expected));
+        }
     }
 }

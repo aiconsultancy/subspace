@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use summary::{summary_length, valid_summary};
 
 pub const SUMMARY_LIMIT: usize = 300;
-const TITLE_LIMIT: usize = 200;
-const DESCRIPTION_LIMIT: usize = 50_000;
+/// Title and description lengths, in UTF-16 code units, as the API counts them.
+pub const TITLE_LIMIT: usize = 200;
+pub const DESCRIPTION_LIMIT: usize = 50_000;
 static NEXT_EDITOR: AtomicU64 = AtomicU64::new(1);
 
 /// Local identity for async results and recovery. Never sent to the service.
@@ -76,6 +77,8 @@ pub enum IssueSaveError {
     SeveralMatches,
     #[error("Sign in under Settings › Account, then reload Issues. Your draft is still here.")]
     SignIn,
+    #[error("This device has been revoked. Pair it again. Your draft is still here.")]
+    DeviceRevoked,
     #[error("You don't have permission to save this issue. Your draft is still here.")]
     Forbidden,
     #[error("This project or issue is no longer available. Your draft is still here.")]

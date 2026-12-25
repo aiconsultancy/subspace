@@ -1,10 +1,12 @@
 //! A cancellable HTTP stream for project-scoped issue and decision hints.
 mod backoff;
 mod protocol;
+mod updates;
 
 pub(crate) use backoff::{Backoff, STABLE};
 pub(crate) use protocol::Record;
 pub use protocol::{DecisionAction, DecisionChanged, IssueChanged};
+pub use updates::{IssueUpdate, IssueUpdates};
 
 use crate::{Client, Error, NativeLease, fixture, native, pacing, transport};
 use protocol::Records;
@@ -43,6 +45,11 @@ pub(crate) enum LiveError {
     /// destination its rules forbid; it stops, and the route stays usable.
     #[error("The private network does not carry the issue update stream.")]
     NotCarried,
+    /// The paired device was revoked; the stream stops for good.
+    #[error("This device has been revoked.")]
+    Revoked,
+    #[error("The device key could not sign the issue update stream.")]
+    Signing,
     #[error("The issue update stream sent an invalid message.")]
     Protocol,
     #[error("The issue update stream closed.")]
@@ -190,8 +197,37 @@ pub(crate) async fn connect(
     let url =
         transport::endpoint(&client.base, &["updates"], &query).map_err(|_| LiveError::Refused)?;
     pacing::wait_async(&url).await;
+    let headers = request_headers(client, &url).await?;
+    let mut response = http.get(url, headers).await?;
+    if client.account_changed() {
+        return Err(LiveError::Refused);
+    }
+    if client.device.is_some() && response.status() == StatusCode::UNAUTHORIZED {
+        return Err(updates::device_refusal(&mut response).await);
+    }
+    check_response(&response, client.backend == crate::Backend::Nett)?;
+    Ok(EventStream {
+        response,
+        records: Records::default(),
+    })
+}
+
+/// Opens the stream on the client's route, for `projects` (every project when empty).
+pub(crate) async fn open(client: &Client, projects: &[String]) -> Result<EventStream, LiveError> {
+    let projects = projects.iter().cloned().collect();
+    let http = http_client(client)?;
+    connect(&http, client, &projects).await
+}
+
+async fn request_headers(client: &Client, url: &Url) -> Result<HeaderMap, LiveError> {
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static(MEDIA_TYPE));
+    if let Some(device) = &client.device {
+        headers.insert(
+            AUTHORIZATION,
+            device.bearer().map_err(|_| LiveError::Signing)?,
+        );
+    }
     if client.backend == crate::Backend::Nett {
         // NETT serves the same stream; project keys are its team keys, which
         // are unique only inside the organisation the header names.
@@ -213,15 +249,7 @@ pub(crate) async fn connect(
         value.set_sensitive(true);
         headers.insert(AUTHORIZATION, value);
     }
-    let response = http.get(url, headers).await?;
-    if client.account_changed() {
-        return Err(LiveError::Refused);
-    }
-    check_response(&response, client.backend == crate::Backend::Nett)?;
-    Ok(EventStream {
-        response,
-        records: Records::default(),
-    })
+    Ok(headers)
 }
 
 async fn private_bearer(url: url::Url, lease: Option<u64>) -> Result<HeaderValue, LiveError> {
