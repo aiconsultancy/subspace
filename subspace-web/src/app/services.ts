@@ -9,8 +9,8 @@ import {
   browserSessionTabs,
   createAdapter,
 } from "@/lib/auth/session.ts";
+import { lazyTransport } from "@/lib/live/lazy-transport.ts";
 import { LiveUpdates } from "@/lib/live/live-updates.ts";
-import { createFetchTransport } from "@/lib/live/transport.ts";
 import { createQueryClient } from "@/lib/query-client.ts";
 import { loadRuntimeConfig } from "@/lib/runtime-config.ts";
 import { noteAccessRequired } from "@/integrations/identity/queries.ts";
@@ -22,7 +22,6 @@ import { liveCacheOptions, watchStreamScope } from "./live-cache.ts";
 import type { AccessResets } from "./access-resets.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { AuthSessionOptions } from "@/lib/auth/session.ts";
-import type { UpdateTransport } from "@/lib/live/transport.ts";
 
 type QueryClient = ReturnType<typeof createQueryClient>;
 
@@ -49,7 +48,7 @@ export interface ServicesOptions {
   readonly configRetryDelayMs?: AuthSessionOptions["retryDelayMs"];
   /** The other tabs of this browser; the browser's own by default. */
   readonly tabs?: AuthSessionOptions["tabs"];
-  readonly transport?: UpdateTransport;
+  readonly transport?: ReturnType<typeof lazyTransport>;
 }
 
 export function createServices(options: ServicesOptions = {}): Services {
@@ -82,7 +81,7 @@ export function createServices(options: ServicesOptions = {}): Services {
   const cache = liveCacheOptions(queryClient, api);
 
   const live = new LiveUpdates({
-    transport: options.transport ?? createFetchTransport(getAccessToken),
+    transport: options.transport ?? lazyTransport(getAccessToken),
     ...cache,
     onUnauthorised: () => {
       auth.noteUnauthorised();
