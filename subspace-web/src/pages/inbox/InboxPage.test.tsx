@@ -46,7 +46,9 @@ describe("Inbox", () => {
     });
     await user.click(mark);
 
-    await main().findByRole("heading", { name: "No unread notifications" });
+    await main().findByRole("heading", {
+      name: "No notifications match these filters",
+    });
     await screen.findByRole("link", { name: /^Inbox\s*5\s*unread$/u });
     expect(
       main().getByRole("button", { name: /^Mentions/u, pressed: true }),
@@ -86,25 +88,102 @@ describe("Inbox", () => {
     await screen.findByRole("link", { name: /^Inbox\s*6\s*unread$/u });
   });
 
-  it("appends the next API page", async () => {
-    server.use(
-      http.get(
-        listEndpoint,
-        () =>
-          HttpResponse.json({ items: [notificationSeeds[0]], nextCursor: "1" }),
-        { once: true },
-      ),
-    );
-
+  it("moves focus to the first appended title when Show more disappears", async () => {
+    mockFirstPage();
     await renderApp("/inbox", { persona: "contributor" });
-    await screen.findByRole("main");
     const user = userEvent.setup();
 
-    await main().findByRole("link", { name: mention });
-    expect(main().queryByRole("link", { name: reply })).toBeNull();
-    await user.click(main().getByRole("button", { name: "Show more" }));
-    await main().findByRole("link", { name: reply });
+    const more = await screen.findByRole("button", { name: "Show more" });
+    const status = main().getByRole("status", { name: "Inbox results" });
+
+    expect(status).toHaveTextContent("Unread. 1 notification shown.");
+    more.focus();
+    await user.keyboard("{Enter}");
+
+    const firstNew = await main().findByRole("link", { name: reply });
+
+    expect(firstNew).toHaveFocus();
+    expect(more).not.toBeInTheDocument();
     expect(main().getByRole("link", { name: mention })).toBeVisible();
+    expect(status).toHaveTextContent("Unread. 6 notifications shown.");
+  });
+
+  it("keeps the button focused through another page and focuses a plain title at the end", async () => {
+    mockFirstPage();
+    await renderApp("/inbox", { persona: "contributor" });
+    const user = userEvent.setup();
+
+    const more = await screen.findByRole("button", { name: "Show more" });
+
+    mockRemainingPages();
+
+    more.focus();
+    await user.keyboard("{Enter}");
+    await main().findByRole("link", { name: reply });
+    expect(more).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await expect(main().findByText("Record removed")).resolves.toHaveFocus();
+  });
+
+  it("leaves focus where the user moved it during loading", async () => {
+    mockFirstPage();
+    await renderApp("/inbox", { persona: "contributor" });
+    const user = userEvent.setup();
+
+    const more = await screen.findByRole("button", { name: "Show more" });
+    const held = Promise.withResolvers<void>();
+
+    server.use(
+      http.get(listEndpoint, async () => {
+        await held.promise;
+
+        return HttpResponse.json({
+          items: [notificationSeeds[1]],
+          nextCursor: null,
+        });
+      }),
+    );
+
+    await user.click(more);
+    expect(more).toHaveFocus();
+    expect(more).toHaveAttribute("aria-disabled", "true");
+    const original = main().getByRole("link", { name: mention });
+
+    original.focus();
+    held.resolve();
+    await main().findByRole("link", { name: reply });
+    expect(original).toHaveFocus();
+  });
+
+  it("announces active filters and distinguishes no matches from an empty Inbox", async () => {
+    await renderApp(
+      "/inbox?view=all&from=agents&important=true&types=mentioned",
+      { persona: "contributor" },
+    );
+
+    await screen.findByRole("heading", {
+      name: "No notifications match these filters",
+    });
+    expect(
+      main().getByRole("status", { name: "Inbox results" }),
+    ).toHaveTextContent(
+      "All, Agents, Important, Mentions. 0 notifications shown.",
+    );
+    expect(main().getByText(/Change or clear the filters/u)).toBeVisible();
+  });
+
+  it("explains an empty unfiltered Inbox", async () => {
+    server.use(
+      http.get(listEndpoint, () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await renderApp("/inbox", { persona: "contributor" });
+    await screen.findByRole("heading", { name: "No unread notifications" });
+    expect(main().getByText(/Choose All/u)).toBeVisible();
+    await userEvent.setup().click(main().getByRole("button", { name: "All" }));
+    await screen.findByRole("heading", { name: "No notifications" });
+    expect(main().getByText(/New notifications/u)).toBeVisible();
   });
 
   it("opens a decision and focuses the reply inside its expanded thread", async () => {
@@ -168,3 +247,40 @@ describe("Inbox", () => {
     });
   });
 });
+
+function mockFirstPage() {
+  server.use(
+    http.get(
+      listEndpoint,
+      () =>
+        HttpResponse.json({ items: [notificationSeeds[0]], nextCursor: "1" }),
+      { once: true },
+    ),
+  );
+}
+
+function mockRemainingPages() {
+  server.use(
+    http.get(listEndpoint, ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+
+      if (cursor === "1")
+        return HttpResponse.json({
+          items: [notificationSeeds[1]],
+          nextCursor: "2",
+        });
+
+      return HttpResponse.json({
+        items: [
+          {
+            ...notificationSeeds[2],
+            title: "Record removed",
+            issueId: null,
+            decisionId: null,
+          },
+        ],
+        nextCursor: null,
+      });
+    }),
+  );
+}

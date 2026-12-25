@@ -1,7 +1,12 @@
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-import { notificationTypes, typeLabels, unreadCount } from "./filters.ts";
+import {
+  filterLabels,
+  notificationTypes,
+  typeLabels,
+  unreadCount,
+} from "./filters.ts";
 
 import type { InboxSearch } from "./filters.ts";
 import type {
@@ -10,14 +15,14 @@ import type {
 } from "@/integrations/notifications/types.ts";
 
 const views = [
-  { id: "unread", label: "Unread" },
-  { id: "all", label: "All" },
+  { id: "unread", label: filterLabels.unread },
+  { id: "all", label: filterLabels.all },
 ] as const;
 
 const sources = [
   { id: "all", label: "Everyone" },
-  { id: "people", label: "People" },
-  { id: "agents", label: "Agents" },
+  { id: "people", label: filterLabels.people },
+  { id: "agents", label: filterLabels.agents },
 ] as const;
 
 export function InboxFilters({
@@ -93,7 +98,7 @@ export function InboxFilters({
             onChange({ ...search, important: !search.important });
           }}
         >
-          Important {importantCount}
+          {filterLabels.important} {importantCount}
         </Button>
         <Button
           type="button"

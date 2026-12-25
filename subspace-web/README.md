@@ -50,7 +50,10 @@ The page focuses the linked comment when available. Use **Mark read** or
 the filters to every matching unread notification, including further pages.
 The action shows the count and [asks for confirmation](docs/changes/inbox-read-confirmation/README.md)
 when more than 50 notifications match.
-Use **Show more** to load the next page. Select several notifications to
+Use [**Show more**](docs/changes/inbox-pagination/README.md) to load the
+next page. If the button has focus when the final page loads, focus moves
+to the first new title. Screen readers announce the active filters and
+the number of notifications shown. Select several notifications to
 mark them read or unread together. See [Inbox triage](docs/changes/inbox-triage/README.md)
 for selecting across pages, retrying failed updates and saving the Important filter.
 
