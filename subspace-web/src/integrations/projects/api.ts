@@ -78,9 +78,11 @@ export async function uploadProjectAttachment(
   projectKey: string,
   upload: CheckedFile,
   onProgress?: UploadProgress,
+  signal?: AbortSignal,
 ) {
   return api.unwrap(
     api.client.POST("/api/v1/projects/{reference}/attachments", {
+      ...(signal && { signal }),
       ...fileUploadOptions(upload, onProgress),
       params: { path: { reference: projectKey } },
     }),

@@ -51,6 +51,7 @@ export function FileDropArea({
         <>
           <UploadList
             label="Files being added"
+            cancellable
             entries={uploads.entries}
             onDismiss={uploads.handleDismiss}
             onRetry={uploads.handleRetry}

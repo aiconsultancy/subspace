@@ -82,11 +82,17 @@ made by someone else, then choose **Save** or **Discard**. If the property
 becomes read-only, the editor closes and drops queued changes.
 See the [property editor change record](docs/changes/property-autosave/README.md).
 
-## Issue uploads
+## Attachment uploads
 
-Issue attachments and evidence images keep uploading when you move to
-another page in Subspace. If you reload or close the tab during an upload,
-your browser may ask you to stay. Stay until the transfer finishes.
+Issue and project attachments share two upload slots in this tab. Extra files
+wait in [the queue](docs/changes/attachment-queue/README.md) in selection order.
+Choose **Cancel** to remove a waiting file or stop an active transfer.
+Cancelling cannot remove a file the server has already saved.
+If the file has arrived, use its delete action.
+
+Uploads, including evidence images, continue as you move between pages.
+If you reload or close the tab during an upload, your browser may ask you
+to stay. Stay until the transfer finishes.
 Reloading or closing the tab clears the upload queue.
 
 ## Issue evidence

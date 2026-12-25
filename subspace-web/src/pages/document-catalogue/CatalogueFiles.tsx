@@ -12,11 +12,12 @@ import type { Project } from "@/integrations/projects/types.ts";
 export function CatalogueFiles({ project }: { readonly project: Project }) {
   const identity = useIdentity();
   const { entries } = useIssueUploadList({ kind: "project", key: project.key });
-  const sending = entries.some(({ state }) => state === "sending");
+  const sending = entries.some(({ state }) => state !== "failed");
 
   const blocker = useBlocker({
     withResolver: true,
-    enableBeforeUnload: sending,
+    // The session queue owns the tab-wide unload warning.
+    enableBeforeUnload: false,
     shouldBlockFn: ({ current, next }) =>
       sending &&
       (current.routeId !== "/_shell/documents/" ||

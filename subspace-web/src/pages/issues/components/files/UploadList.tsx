@@ -9,7 +9,9 @@ export interface UploadListProps {
   readonly entries: readonly UploadEntry[];
   /** The list's accessible name, such as "Files being added". */
   readonly label: string;
-  /** Takes a chosen, refused or failed file off the list. */
+  /** Allow cancelling active transfers. Waiting files are always removable. */
+  readonly cancellable?: boolean;
+  /** Cancels an attachment or removes a chosen, refused or failed file. */
   readonly onDismiss: (id: number) => void;
   /** Sends a failed file again, where that may work. */
   readonly onRetry?: ((id: number) => void) | undefined;
@@ -35,6 +37,7 @@ export function UploadList({
   onDismiss,
   onRetry,
   disabled = false,
+  cancellable = false,
 }: UploadListProps) {
   if (entries.length === 0) return null;
 
@@ -42,6 +45,9 @@ export function UploadList({
     <ul aria-label={label} aria-live="polite" className="flex flex-col">
       {entries.map((entry) => {
         const problem = problemOf(entry);
+        const pending = entry.state === "queued" || entry.state === "sending";
+        const removeLabel = entry.state === "chosen" ? "Remove" : "Dismiss";
+        const action = pending ? "Cancel" : removeLabel;
 
         return (
           <li
@@ -54,6 +60,9 @@ export function UploadList({
             <span className="text-xs text-muted-foreground">
               {formatFileSize(entry.size)}
             </span>
+            {entry.state === "queued" ? (
+              <span className="text-xs text-muted-foreground">Queued</span>
+            ) : null}
             {entry.state === "sending" ? (
               <ProgressBar
                 done={entry.percent}
@@ -78,18 +87,18 @@ export function UploadList({
                 Retry
               </Button>
             ) : null}
-            {entry.state === "sending" ? null : (
+            {entry.state === "sending" && !cancellable ? null : (
               <Button
                 type="button"
                 disabled={disabled}
                 variant="ghost"
                 size="xs"
-                aria-label={`${entry.state === "chosen" ? "Remove" : "Dismiss"} ${entry.name}`}
+                aria-label={`${action} ${entry.name}`}
                 onClick={() => {
                   onDismiss(entry.id);
                 }}
               >
-                {entry.state === "chosen" ? "Remove" : "Dismiss"}
+                {action}
               </Button>
             )}
             {problem === null ? null : (
