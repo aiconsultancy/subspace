@@ -27,6 +27,7 @@ import {
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
+import { verifyTerminalTransitions } from "./channel-terminal-transitions";
 
 const minute = 60_000;
 test("schedule preserves the anchor and skips missed intervals in one check", () => {
@@ -83,6 +84,8 @@ function fixture() {
   const projectId = crypto.randomUUID();
   const started = crypto.randomUUID();
   const completed = crypto.randomUUID();
+  const canceled = crypto.randomUUID();
+  const duplicate = crypto.randomUUID();
   const issueId = crypto.randomUUID();
   return {
     project: {
@@ -112,7 +115,25 @@ function fixture() {
         type: "completed" as const,
         position: 1,
       },
+      {
+        id: canceled,
+        organisationId,
+        projectId,
+        name: "Cancelled",
+        type: "canceled" as const,
+        position: 2,
+      },
+      {
+        id: duplicate,
+        organisationId,
+        projectId,
+        name: "Duplicate",
+        type: "duplicate" as const,
+        position: 3,
+      },
     ],
+    canceled,
+    duplicate,
     completed,
     issue: {
       id: issueId,
@@ -1215,6 +1236,7 @@ function verify(
   owner: Member,
   admiral: Member,
   captain: Member,
+  f: ReturnType<typeof fixture>,
   complete: Effect.Effect<unknown, unknown>,
   resolve: Effect.Effect<unknown, unknown>,
   revoke: Effect.Effect<unknown, unknown>,
@@ -1273,6 +1295,11 @@ function verify(
     expect(current.current).toMatchObject({ revision: 2, author: "osprey", generated: true });
     expect(current.history.map((row) => row.revision)).toEqual([1]);
     expect((yield* channelStatus(owner, fleet, { before: 1 })).history).toHaveLength(0);
+    yield* onBackend({
+      postgres: (db) => verifyTerminalTransitions({ backend: "postgres", db }, owner, f),
+      sqlite: ({ db }) =>
+        db.transaction((tx) => verifyTerminalTransitions({ backend: "sqlite", db: tx }, owner, f)),
+    });
     yield* revoke;
     expect(yield* Effect.flip(reconcileChannelStatus(signed(captain), fleet, {}))).toMatchObject({
       status: 403,
@@ -1364,6 +1391,7 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         owner!,
         ra!,
         captain!,
+        f,
         db
           .update(sqlite.issues)
           .set({ stateId: f.completed })
@@ -1691,6 +1719,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
             owner!,
             ra!,
             captain!,
+            f,
             db
               .update(postgres.issues)
               .set({ stateId: f.completed })
