@@ -9,9 +9,11 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { people } from "@/mocks/fixtures/people.ts";
 import { issueByKey } from "@/mocks/handlers/issues-store.ts";
 import { loaded } from "@/test/issues.ts";
 import { renderLive } from "@/test/live-transport.ts";
+import { send } from "@/test/mock-requests.ts";
 
 import { PREVIEW_OPEN_DELAY_MS } from "./preview-store.ts";
 
@@ -119,7 +121,7 @@ describe("the issue preview", () => {
       /^PLAT-21(?:Backlog)+Index issue titles and summaries/u,
     );
     expect(preview).toHaveTextContent(
-      /TrackerPLAT-20 · Search across issues and decisions.*AgentsReady for agents.*AssigneePerseus \(agent\)OwnerAda Kim/u,
+      /TrackerPLAT-20 · Search across issues and decisions.*AgentsReady for agents.*AssigneePerseus \(Captain\)OwnerAda Kim/u,
     );
     expect(cardLink("PLAT-21")).toHaveAttribute("aria-describedby", preview.id);
 
@@ -128,6 +130,32 @@ describe("the issue preview", () => {
     await waitFor(() => {
       expect(screen.queryByRole("tooltip")).toBeNull();
     });
+  });
+
+  it("shows the same T-shirt estimate and agent ranks on a card and its issue", async () => {
+    await send("PUT", "/projects/PLAT/estimate-scale", {
+      version: 1,
+      scale: "tShirt",
+    });
+    const issue = issueRecord("PLAT-21");
+    issue.estimate = 5;
+    issue.ownerId = people.lynx.id;
+    const { user } = await openBoard();
+    await focusCard(user, "PLAT-21");
+    const preview = await screen.findByRole("tooltip");
+    expect(preview).toHaveTextContent("EstimateL");
+    expect(preview).toHaveTextContent(
+      "AssigneePerseus (Captain)OwnerLynx (Crew)",
+    );
+    await user.click(cardLink("PLAT-21"));
+
+    const properties = await screen.findByRole("complementary", {
+      name: "Properties",
+    });
+
+    expect(within(properties).getByText("L")).toBeVisible();
+    expect(within(properties).getByText("Captain")).toBeVisible();
+    expect(within(properties).getByText("Crew")).toBeVisible();
   });
 
   it("closes when the pointer crosses another card and leaves it during the delay", async () => {

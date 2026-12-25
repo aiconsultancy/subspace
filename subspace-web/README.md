@@ -371,6 +371,9 @@ Resting the pointer on a card or row, or focusing it from the keyboard,
 shows a preview of the issue. My issues is always a list. Details:
 [the change record](docs/changes/issue-board/README.md).
 
+The [issue preview](docs/changes/preview-facts/README.md) uses the same
+estimate scale and agent ranks as the issue’s **Properties** panel.
+
 After following issue links, choose **Issues** or **Trackers** in the
 breadcrumb to [return to your filtered list or board](docs/changes/issue-return-view/README.md).
 The tab also remembers the [last issue view for each project](docs/changes/project-issue-views/README.md).
