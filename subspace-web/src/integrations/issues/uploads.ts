@@ -18,6 +18,7 @@ import {
   onEvidenceListChange,
   refreshIssueEvidence,
 } from "./evidence-cache.ts";
+import { createAttachmentQueue } from "./attachment-queue.ts";
 import { destinationFor } from "./upload-destinations.ts";
 
 import type { IssueUploadTarget } from "./types.ts";
@@ -32,6 +33,7 @@ export type IssueUpload = {
   readonly size: number;
   readonly idempotencyKey?: string | undefined;
 } & (
+  | { readonly state: "queued" }
   | {
       readonly state: "sending";
       /** 0 to 100. */
@@ -56,7 +58,7 @@ export interface IssueUploads {
   ) => void;
   /** Sends a failed file again. */
   readonly retry: (target: IssueUploadTarget, id: number) => void;
-  /** Takes a failed file off the list. */
+  /** Cancels a pending attachment or takes a failed file off the list. */
   readonly dismiss: (target: IssueUploadTarget, id: number) => void;
   /** Forgets the uploads for a removed evidence entry. */
   readonly clearTarget: (target: IssueUploadTarget) => void;
@@ -111,6 +113,12 @@ function warnOnUnload(event: BeforeUnloadEvent) {
   event.preventDefault();
 }
 
+function initialEntry(job: UploadJob, id: number): IssueUpload {
+  return job.kind === "evidence"
+    ? sending(job, id)
+    : { ...uploadIdentity(job, id), state: "queued" };
+}
+
 function createIssueUploads(services: Services) {
   let lists: ReadonlyMap<string, readonly IssueUpload[]> = new Map();
   const listeners = new Set<() => void>();
@@ -118,17 +126,14 @@ function createIssueUploads(services: Services) {
   const files = new Map<number, UploadJob>();
   // Uploads already seen published whose own reply has yet to arrive, to refresh after it.
   const published = new Set<number>();
+  const attachments = createAttachmentQueue();
 
   const notify = () => {
-    const sendingIssueFiles = Array.from(lists.values()).some((list) =>
-      list.some(
-        (entry) =>
-          entry.state === "sending" && files.get(entry.id)?.kind !== "project",
-      ),
+    const sendingFiles = Array.from(lists.values()).some((list) =>
+      list.some((entry) => entry.state !== "failed"),
     );
 
-    if (sendingIssueFiles)
-      globalThis.addEventListener("beforeunload", warnOnUnload);
+    if (sendingFiles) globalThis.addEventListener("beforeunload", warnOnUnload);
     else globalThis.removeEventListener("beforeunload", warnOnUnload);
 
     for (const listener of listeners) listener();
@@ -155,9 +160,10 @@ function createIssueUploads(services: Services) {
     update(key, (list) => list.map((each) => (each.id === id ? entry : each)));
   };
 
-  const dismiss = (key: string, id: number) => {
+  const dismiss = (key: string, id: number, cancel = false) => {
     if (!lists.get(key)?.some((entry) => entry.id === id)) return;
 
+    if (cancel) attachments.cancel(id);
     files.delete(id);
     update(key, (list) => list.filter((entry) => entry.id !== id));
   };
@@ -191,7 +197,7 @@ function createIssueUploads(services: Services) {
     if (files.size > 0) settlePublished();
   });
 
-  const transmit = async (id: number, job: UploadJob) => {
+  const transmit = async (id: number, job: UploadJob, signal?: AbortSignal) => {
     if (!files.has(id)) return;
 
     const key = targetKey(job);
@@ -200,7 +206,7 @@ function createIssueUploads(services: Services) {
     try {
       const settle = await destination((sent, total) => {
         replace(key, id, sending(job, id, Math.round((sent / total) * 100)));
-      });
+      }, signal);
 
       const seen = published.delete(id);
 
@@ -210,6 +216,8 @@ function createIssueUploads(services: Services) {
       dismiss(key, id);
     } catch (error_) {
       published.delete(id);
+
+      if (signal?.aborted) return;
 
       const error = toApiError(error_);
 
@@ -230,6 +238,20 @@ function createIssueUploads(services: Services) {
     }
   };
 
+  function enqueue(id: number, job: UploadJob) {
+    if (job.kind === "evidence") {
+      void transmit(id, job);
+
+      return;
+    }
+
+    attachments.add(id, async (signal) => {
+      replace(targetKey(job), id, sending(job, id));
+
+      return transmit(id, job, signal);
+    });
+  }
+
   const uploads: IssueUploads = {
     subscribe: (listener) => {
       listeners.add(listener);
@@ -248,7 +270,7 @@ function createIssueUploads(services: Services) {
             ? { ...target, file, idempotencyKey: crypto.randomUUID() }
             : { ...target, file };
 
-        return { queued, entry: sending(queued, nextUploadId()) };
+        return { queued, entry: initialEntry(queued, nextUploadId()) };
       });
 
       for (const { queued, entry } of started) files.set(entry.id, queued);
@@ -258,7 +280,7 @@ function createIssueUploads(services: Services) {
         ...started.map(({ entry }) => entry),
       ]);
 
-      for (const { queued, entry } of started) void transmit(entry.id, queued);
+      for (const { queued, entry } of started) enqueue(entry.id, queued);
     },
     retry: (target, id) => {
       const key = targetKey(target);
@@ -268,14 +290,17 @@ function createIssueUploads(services: Services) {
       if (queued === undefined || entry?.state !== "failed" || !entry.canRetry)
         return;
 
-      replace(key, id, sending(queued, id));
-      void transmit(id, queued);
+      replace(key, id, initialEntry(queued, id));
+      enqueue(id, queued);
     },
     dismiss: (target, id) => {
-      dismiss(targetKey(target), id);
+      dismiss(targetKey(target), id, true);
     },
     clearTarget: (target) => {
-      for (const entry of uploads.entries(target)) files.delete(entry.id);
+      for (const entry of uploads.entries(target)) {
+        attachments.cancel(entry.id);
+        files.delete(entry.id);
+      }
 
       update(targetKey(target), () => none);
     },
@@ -284,6 +309,7 @@ function createIssueUploads(services: Services) {
   return {
     uploads,
     clear: () => {
+      attachments.clear();
       files.clear();
       published.clear();
       lists = new Map();

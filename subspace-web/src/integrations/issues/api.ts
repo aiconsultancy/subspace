@@ -199,9 +199,11 @@ export async function uploadAttachment(
   reference: string,
   upload: CheckedFile,
   onProgress?: UploadProgress,
+  signal?: AbortSignal,
 ) {
   return api.unwrap(
     api.client.POST("/api/v1/issues/{reference}/attachments", {
+      ...(signal && { signal }),
       ...fileUploadOptions(upload, onProgress),
       params: { path: { reference } },
     }),

@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect";
 import { digest, pullBinding, type SourceTx } from "../channel-status-sources";
 import { problem } from "../problems";
 import { Line, Paragraph, Uuid } from "../validation";
+import type { Observations } from "./briefing-cutoff";
 import { postgresRows, sqliteRows } from "./fleet-reads/queries";
 
 const limit = Schema.isMaxLength(32);
@@ -51,7 +52,8 @@ export type Maintenance = Bindings & {
   confirmedAt: number | null;
   issueReferences: readonly string[];
   observed: string;
-  // Private renewal evidence. Neither field grants officer confirmation.
+  // Private renewal evidence cannot grant officer confirmation.
+  observations?: Observations;
   pendingOutcome?: string;
   trackerReplacement?: boolean;
   retry?: { tick: number; ships: readonly string[] };

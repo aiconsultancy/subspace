@@ -1,0 +1,5 @@
+{
+  "title": "Cancel active and queued uploads",
+  "crop": [238, 763, 1012, 954],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}
