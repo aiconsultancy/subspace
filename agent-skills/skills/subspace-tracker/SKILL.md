@@ -37,6 +37,14 @@ agent.
 Do not reach the tracker another way in its place, such as `curl` with the
 helper's token: this skill's rules are written for the MCP tools.
 
+There is one exception. A person's local agent may also use the Subspace
+abilities of [Suco](https://github.com/aiconsultancy/suco), such as
+`find-subspace-issues` and `update-subspace-issue`, when they are available
+in this session. They sign in as the same person, and the rules in this skill
+apply to them too. Give your exact model and version as `agent`: Suco then
+starts the text with the on-behalf line, so do not write that line yourself.
+Use the MCP tools for everything that Suco has no ability for.
+
 Use the evidence helper to publish a local screenshot or Capn card as
 evidence. For ordinary local files and images, see Issue files and images.
 The evidence helper signs in as the token helper does:
