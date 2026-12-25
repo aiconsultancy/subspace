@@ -412,6 +412,7 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"), **UNIT_FIXTURE)
         self.assertIn("engineer_auto.py daily", files[engineer_install.DAILY_CHECK])
+        self.assertIn("TimeoutStartSec=10min", files[engineer_install.FOLLOW])
         self.assertIn("engineer_auto.py follow", files[engineer_install.FOLLOW])
         self.assertEqual(set(files), {engineer_install.FOLLOW, engineer_install.FOLLOW_TIMER, "subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
                                       "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",

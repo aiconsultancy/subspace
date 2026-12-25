@@ -544,6 +544,7 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_
                                 "[Install]", "WantedBy=timers.target", ""]),
         FOLLOW: "\n".join(["[Unit]", "Description=Check fleet update reviews and merged pins", "",
                            "[Service]", "Type=oneshot", "UMask=0077",
+                           "TimeoutStartSec=10min",
                            f"ExecStart=/usr/bin/python3 -EsB {app}/lib/engineer_auto.py follow", ""]),
         FOLLOW_TIMER: "\n".join(["[Unit]", "Description=Follow fleet deployment pull requests", "",
                                  "[Timer]", "OnActiveSec=5min", "OnUnitInactiveSec=5min", "RandomizedDelaySec=30s",

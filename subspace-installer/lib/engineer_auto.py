@@ -17,7 +17,7 @@ from engineer_forge import Forge
 from fleet_checkout import local_work_idle
 from engineer_model import ETC, FORGE_CREDENTIAL
 from github_app import installation_token
-from github_policy import github_repository
+from github_policy import github_repository_key
 import sessions
 
 REVIEW_SECONDS = 1800
@@ -33,7 +33,7 @@ def request(text, *, upgrade=False):
                  "worker, never directly. Record the result durably and check it after restart.")
     day = datetime.now(timezone.utc).date()
     key = uuid.uuid5(uuid.NAMESPACE_URL, f"fleet-update/{day}/{text}")
-    subprocess.run([sys.executable, "-B", Path(__file__).with_name("engineer_requests.py"),
+    subprocess.run([sys.executable, "-EsB", Path(__file__).with_name("engineer_requests.py"),
                     "request", "--request-id", str(key), text], check=True, timeout=60)
 
 
@@ -58,6 +58,7 @@ def daily(config):
 
 
 def eligible(registry, repo, pull):
+    """Pre-filter only. Stargate still enforces the actual merge policy."""
     for user, officer in registry.items():
         if officer["role"] != "captain" or officer["contents"] != "write" or officer["login"] == pull["user"]["login"]:
             continue
@@ -167,9 +168,12 @@ def offer(api, repo, pull, registry):
 
 
 def follow(config, *, site_updater=False):
-    repo = github_repository(config.get("deploymentRepositoryUrl") or "")
+    repo = github_repository_key(config.get("deploymentRepositoryUrl") or "")
     publication = config.get("publication", {})
-    if not repo or repo.lower() not in {r.lower() for r in publication.get("repositories", [])}:
+    if not repo:
+        return
+    if repo not in {r.lower() for r in publication.get("repositories", [])}:
+        print("Deployment repository outside publication scope", flush=True)
         return
     owner, name = repo.split("/")
 

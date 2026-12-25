@@ -105,7 +105,7 @@ class Review(unittest.TestCase):
         self.assertFalse(self.comments)
 
     def test_merged_pins_and_site_updater(self):
-        config = {"deploymentRepositoryUrl": "https://github.com/" + self.repo,
+        config = {"deploymentRepositoryUrl": "https://github.com/" + self.repo.upper(),
                   "publication": {"mode": "app", "repositories": [self.repo]},
                   "components": {"subspace": {"ref": "a" * 40}, "stargate": {"ref": "b" * 40}}}
         pins = {"subspace": {"commit": "a" * 40, "repository": "example/subspace"}, "stargate": {"commit": "c" * 40, "repository": "example/stargate"}}
@@ -116,6 +116,7 @@ class Review(unittest.TestCase):
             forge.return_value._request.side_effect = [payload, [self.pull], payload, [], []]
             auto.follow(config)
             offer.assert_called_once()
+            self.assertEqual(offer.call_args.args[1], self.repo)
             send.assert_called_once()
             config["components"]["stargate"]["ref"] = "c" * 40
             auto.follow(config)
