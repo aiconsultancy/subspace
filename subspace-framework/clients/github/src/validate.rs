@@ -1,7 +1,7 @@
 //! Input checks (GH-09, DF-07). A failed check is an
 //! [`Error::Status`] with status 400.
 
-use subspace_core::http::Error;
+use subspace_core::{config::is_repo, http::Error};
 
 use crate::model::{ReviewEvent, SECTIONS, SectionDef};
 
@@ -59,19 +59,10 @@ pub fn check_section(id: &str) -> Result<&'static SectionDef, Error> {
         })
 }
 
-fn is_repo_part(part: &str) -> bool {
-    !part.is_empty()
-        && part
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
-/// `owner/name`.
+/// `owner/name`, by the rule of [`is_repo`].
 pub fn check_repo(value: &str) -> Result<(String, String), Error> {
     match value.split_once('/') {
-        Some((owner, name)) if is_repo_part(owner) && is_repo_part(name) => {
-            Ok((owner.to_owned(), name.to_owned()))
-        }
+        Some((owner, name)) if is_repo(value) => Ok((owner.to_owned(), name.to_owned())),
         _ => Err(invalid("repo must be owner/name.")),
     }
 }
@@ -197,6 +188,10 @@ mod tests {
             assert!(check_key(bad).is_err(), "{bad}");
         }
         assert!(check_repo("o/r x").is_err());
+        assert!(check_repo("o/.github").is_ok());
+        for bad in ["../..", "o/..", "o/.", "./r"] {
+            assert!(check_repo(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
