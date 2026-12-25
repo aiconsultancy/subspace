@@ -59,7 +59,7 @@ pub fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
 }
 
 /// The text of `file`, or `None` when there is no such file.
-fn read_optional(file: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read_optional(file: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
