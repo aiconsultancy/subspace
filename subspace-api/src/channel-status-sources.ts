@@ -6,6 +6,7 @@ import type { SqliteDatabase } from "./db/sqlite";
 import { isAdministrator, type Member } from "./identity";
 import { directFleetIds, initiativeLineage } from "./initiative-access";
 import { problem } from "./problems";
+import { atCutoff, changesAfter, observeWork, type Cutoff } from "./stores/briefing-cutoff";
 import { readAuthority } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
@@ -163,8 +164,10 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
 function work(tx: SourceTx, org: string, fleet: string, projects: readonly Project[]) {
   const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
   const scope = ids(projects.map((p) => p.id));
-  return read<Outcome & { projectId: string; version: number }>(sql`
-    select i.project_id as "projectId", i.id, i.version, i.identifier as reference, u.agent_ship_id as "shipId", w.type as phase,
+  const sortAt = sql`coalesce(i.completed_at, i.canceled_at, i.created_at)`;
+  return read<Outcome & { projectId: string; version: number; sortAt: number | string }>(sql`
+    select ${tx.backend === "postgres" ? sql`extract(epoch from ${sortAt}) * 1000` : sortAt} as "sortAt",
+      i.project_id as "projectId", i.id, i.version, i.identifier as reference, u.agent_ship_id as "shipId", w.type as phase,
       reopened.id as "lastClosure",
       ${tx.backend === "postgres" ? sql`floor(extract(epoch from reopened.created_at) * 1000)` : sql`reopened.created_at`} as "reopenedAt",
       case when w.type in ('started','unstarted','backlog','triage') and exists (
@@ -186,7 +189,7 @@ function work(tx: SourceTx, org: string, fleet: string, projects: readonly Proje
        order by event.created_at desc, event.id desc limit 1)
     where i.organisation_id=${org} and i.archived_at is null and i.type='issue'
       and i.project_id in (${scope}) and u.agent_fleet_id=${fleet}
-    order by coalesce(i.completed_at, i.canceled_at, i.created_at), i.id`);
+    order by "sortAt", i.id`);
 }
 
 // Keep signed evidence independent of PR ingestion order. Only an active
@@ -410,10 +413,19 @@ export function channelStatusSources(
       transfers.map((a) => a.identifier),
     ]);
     const outcomes = shared.length ? yield* work(tx, actor.organisationId, fleet, shared) : [];
-    const authorised =
+    const timed = outcomes.map(({ sortAt, ...item }) => ({
+      ...item,
+      lastClosure: item.lastClosure ?? null,
+      reopenedAt: item.reopenedAt ?? null,
+      sortAt: Number(sortAt),
+      key: digest([item.id, item.shipId, item.reference]),
+    }));
+    const visibleWork =
       visible.length === shared.length
         ? outcomes
         : yield* work(tx, actor.organisationId, fleet, visible);
+    // Keep scheduling metadata out of live officer write tokens.
+    const authorised = visibleWork.map(({ sortAt: _sortAt, ...row }) => row);
     const bindings =
       savedIds.length && visible.length
         ? yield* read<{ id: string; reference: string }>(
@@ -459,11 +471,22 @@ export function channelStatusSources(
         actor.agentShipId,
         ...(readers ? [...readers].map(([id, set]) => [id, [...set].sort()]).sort() : []),
       ]),
-      forShip(shipId: string | null, previousPublication?: number) {
+      audienceVersion,
+      changesAfter: (tick: number) =>
+        changesAfter(
+          tx,
+          actor.organisationId,
+          shared.map((p) => p.id),
+          tick,
+        ),
+      forShip(shipId: string | null, previousPublication?: number, cutoff?: Cutoff) {
         const inChannel = (item: { shipId: string | null }) =>
           shipId === null || item.shipId === shipId;
         const currentDecisions = decisions.filter(inChannel);
-        const sharedItems = outcomes.filter(inChannel);
+        const current = timed.filter(inChannel);
+        const sharedItems = cutoff ? atCutoff(current, cutoff) : current;
+        const historyUnavailable = current.length > 0 && !sharedItems.length;
+        const unavailable = historyUnavailable || (!shared.length && policy.mode === "scoped");
         const work = authorised.filter(inChannel);
         const assigned = new Set(work.map((i) => i.reference));
         const pulls = linked.filter((p) => inChannel(p) && assigned.has(p.issue));
@@ -477,8 +500,8 @@ export function channelStatusSources(
         );
         for (const pull of sharedPulls)
           versioned.set(pullBinding(pull), digest([pull.state, pull.head]));
-        const outcomeItems = sharedItems.map(({ id, shipId, reference, phase, lastClosure }) => ({
-          key: digest([id, shipId, reference]),
+        const outcomeItems = sharedItems.map(({ key, reference, phase, lastClosure }) => ({
+          key,
           reference,
           phase,
           lastClosure,
@@ -507,6 +530,7 @@ export function channelStatusSources(
           dependencies,
           trackerDependencies,
           outcomeItems,
+          observations: observeWork(sharedItems),
           authoredDependencies: (issueReferences: readonly string[]) => [
             ...sharedDependencies,
             ...pullDependencies
@@ -516,9 +540,10 @@ export function channelStatusSources(
           versioned,
           sourceVersion: digest([work, pulls, currentDecisions]),
           decisions: currentDecisions,
-          ...(!shared.length && policy.mode === "scoped"
+          ...(unavailable
             ? {
                 headline: "No shared briefing is available.",
+                ...(historyUnavailable ? { fingerprint: digest(["unavailable"]) } : {}),
                 nextStep: "Open your projects for details.",
                 phase: "unavailable",
               }

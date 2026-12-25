@@ -3693,7 +3693,17 @@ requests keep their IDs. An unchanged outcome creates no new revision.
 The scheduled Starbase roll-up uses the shared ship briefings available at
 its cut-off. The most recent unseen ship update supplies the headline and
 next step. Ties use ship ID. The previous lead stays first if no new
-updates arrive. When a ship update supersedes an admiral’s note, readers
+updates arrive. A delayed check also uses the last known workflow state
+and blocker status for an issue affected by a later edit. Each publication
+retains observations for up to 128 issues, prioritising open work and
+then recent closures. Only currently shared issues
+with the same ship and reference can use those observations. When earlier
+evidence is missing, the check leaves the affected issue out. If that
+leaves no reliable work, the briefing reports unavailable. The next
+scheduled check can include the change. Explicit refreshes and officer
+edits use live work.
+
+When a ship update supersedes an admiral’s note, readers
 see a generated briefing. The earlier note appears as historical context
 only if it fits in full. The admiral can still edit the original note.
 

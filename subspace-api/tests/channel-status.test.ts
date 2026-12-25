@@ -196,6 +196,140 @@ function alter<Row extends Record<string, unknown> = Record<string, unknown>>(st
     sqlite: ({ db }) => sqliteRows(db)<Row>(statement),
   });
 }
+function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Member) {
+  return Effect.gen(function* () {
+    const fleet = f.fleet.id;
+    const officer = signed(admiral);
+    const check = (refresh = false) =>
+      reconcileChannelStatus(officer, fleet, {
+        intervalMinutes: 240,
+        refresh,
+        expectedFleetId: fleet,
+        expectedOfficerId: officer.id,
+        expectedShipId: null,
+      });
+    const read = () => channelStatus(owner, fleet, {});
+    const project = {
+      ...f.project,
+      id: crypto.randomUUID(),
+      key: "LIB",
+      defaultStateId: crypto.randomUUID(),
+    };
+    const started = { ...f.states[0]!, projectId: project.id, id: project.defaultStateId };
+    const done = { ...f.states[1]!, projectId: project.id, id: crypto.randomUUID() };
+    const prerequisite = {
+      ...f.issue,
+      id: crypto.randomUUID(),
+      projectId: project.id,
+      stateId: started.id,
+      identifier: "LIB-1",
+      assigneeId: null,
+    };
+    const change = (id: string, stateId: string, updatedAt: Date) =>
+      onBackend({
+        postgres: (db) =>
+          db.update(postgres.issues).set({ stateId, updatedAt }).where(eq(postgres.issues.id, id)),
+        sqlite: ({ db }) =>
+          db.update(sqlite.issues).set({ stateId, updatedAt }).where(eq(sqlite.issues.id, id)),
+      });
+    try {
+      yield* onBackend({
+        postgres: (db) => db.insert(postgres.projects).values(project),
+        sqlite: ({ db }) => db.insert(sqlite.projects).values(project),
+      });
+      yield* onBackend({
+        postgres: (db) => db.insert(postgres.states).values([started, done]),
+        sqlite: ({ db }) =>
+          db
+            .insert(sqlite.states)
+            .values(
+              [started, done].map((state) => ({ ...state, ...workflowStateNameValues(state) })),
+            ),
+      });
+      yield* onBackend({
+        postgres: (db) => db.insert(postgres.issues).values(prerequisite),
+        sqlite: ({ db }) =>
+          db.insert(sqlite.issues).values({ ...prerequisite, ...issueTextValues(prerequisite) }),
+      });
+      yield* alter(sql`insert into issue_relations (organisation_id, source_id, target_id, kind)
+        values (${owner.organisationId}, ${prerequisite.id}, ${f.issue.id}, 'blocks') returning source_id`);
+      const initial = yield* check();
+      const tick = Date.parse(initial.nextDueAt!);
+      expect((yield* read()).current?.phase).toBe("blocked");
+      // The unassigned prerequisite belongs to a different shared project.
+      // Its late completion must not release WEB-1 at the earlier boundary.
+      setSystemTime(tick + minute);
+      yield* change(prerequisite.id, done.id, new Date());
+      const malformed = {
+        organisationId: owner.organisationId,
+        issueId: prerequisite.id,
+        kind: "issue.changed",
+        data: { removedIssueIds: "unexpected text" },
+        createdAt: new Date(),
+      };
+      yield* onBackend({
+        postgres: (db) => db.insert(postgres.issueActivity).values(malformed),
+        sqlite: ({ db }) => db.insert(sqlite.issueActivity).values(malformed),
+      });
+      const delayed = yield* check();
+      expect(delayed.changed).toBe(false);
+      expect((yield* read()).current?.phase).toBe("blocked");
+      expect(delayed.workVersion).toBe(fence(yield* channelStatus(officer, fleet, {})).workVersion);
+      setSystemTime(tick + 240 * minute);
+      const next = yield* check();
+      expect(next.changed).toBe(true);
+      expect((yield* read()).current?.phase).toBe("started");
+
+      // A late issue change stays out of the scheduled summary but is
+      // eligible for the admiral's immediate refresh.
+      setSystemTime(Date.parse(next.nextDueAt!) + minute);
+      yield* change(f.issue.id, f.completed, new Date());
+      expect((yield* check()).changed).toBe(false);
+      expect((yield* read()).current?.phase).toBe("started");
+      expect((yield* check(true)).changed).toBe(true);
+      expect((yield* read()).current?.body).toContain("Completed WEB-1.");
+
+      // Older publications have no per-issue observations. Withhold an
+      // uncertain start until the next boundary instead of declaring it ready.
+      const [stored] = yield* alter<{ maintenance: string }>(
+        sql`select maintenance from channel_statuses where channel_key='starbase' order by revision desc limit 1`,
+      );
+      const legacy: Maintenance = JSON.parse(stored!.maintenance);
+      delete legacy.observations;
+      yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(legacy)}
+        where channel_key='starbase' returning revision`);
+      setSystemTime(tick + 721 * minute);
+      yield* change(f.issue.id, f.issue.stateId, new Date());
+      const unknown = yield* check();
+      expect((yield* read()).current?.phase).toBe("unavailable");
+      setSystemTime(Date.parse(unknown.nextDueAt!));
+      yield* check();
+      expect((yield* read()).current?.phase).toBe("started");
+
+      // Moving the prerequisite project outside the shared audience retires
+      // the old blocker observation even if the target is edited late.
+      yield* change(prerequisite.id, started.id, new Date());
+      const blocked = yield* check(true);
+      expect((yield* read()).current?.phase).toBe("blocked");
+      setSystemTime(Date.parse(blocked.nextDueAt!) + minute);
+      yield* alter(sql`update projects set initiative_id=null where id=${project.id} returning id`);
+      yield* change(f.issue.id, f.issue.stateId, new Date());
+      yield* check();
+      expect((yield* read()).current?.phase).toBe("unavailable");
+      yield* check(true);
+      expect((yield* read()).current?.phase).toBe("started");
+    } finally {
+      setSystemTime();
+      yield* change(f.issue.id, f.issue.stateId, new Date());
+      yield* alter(sql`delete from issues where id=${prerequisite.id} returning id`);
+      yield* alter(sql`delete from workflow_states where project_id=${project.id} returning id`);
+      yield* alter(sql`delete from projects where id=${project.id} returning id`);
+      yield* alter(sql`delete from channel_statuses returning revision`);
+      yield* alter(sql`delete from channel_requests returning channel_key`);
+    }
+  });
+}
+
 function verifyBatch(owner: Member, admiral: Member) {
   return Effect.gen(function* () {
     const fleet = admiral.agentFleetId!;
@@ -1321,6 +1455,12 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         projectId: f.project.id,
         repository: "example/app",
       });
+      yield* verifyCutoff(f, owner!, ra!).pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      );
       yield* verifyOfficer(owner!, ra!, captain!).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
@@ -1664,6 +1804,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
             projectId: f.project.id,
             repository: "example/app",
           });
+          yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
