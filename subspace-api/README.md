@@ -268,7 +268,10 @@ accept the same new filters.
 - `GET /api/v1/issue-cycles` accepts a positive `number` and
   `state=current|upcoming|closed` (`finished` also means closed). Without a
   state, cycles keep start-date order. Upcoming cycles use ascending
-  numbers and the other states use descending numbers.
+  numbers and the other states use descending numbers. Every page includes
+  `total`, the number of cycles you can read that match the filters before
+  applying the cursor or limit. The `subspace_list_cycles` tool returns the
+  same total.
 - For project milestones, `sort=order` keeps manual order. Use `sort=date`
   for ascending dates with undated work last. Supply `from` and `through`
   together as inclusive calendar dates in `YYYY-MM-DD` form. Totals and

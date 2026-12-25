@@ -11310,6 +11310,7 @@ export interface operations {
                     "application/json": {
                         items: components["schemas"]["Cycle"][];
                         nextCursor: string | null;
+                        total: number;
                     };
                 };
             };

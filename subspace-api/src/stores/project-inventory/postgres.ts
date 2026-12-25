@@ -1,9 +1,9 @@
 import { directorySearch, postgresLiteralSearch } from "../../db/literal-search";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { cycles, states, users } from "../../schema";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
-import { cycleQuery } from "./cycles";
+import { cycleMatches, cycleQuery } from "./cycles";
 import type { InventoryFilters, ProjectInventory } from "./policy";
 
 export function projectInventoryPostgres(
@@ -28,6 +28,11 @@ export function projectInventoryPostgres(
             directorySearch(users, postgresLiteralSearch, q),
           ),
         ),
+    cycleCount: (org, scope) =>
+      db
+        .select({ total: count() })
+        .from(cycles)
+        .where(cycleMatches(cycles, org, filters.cycle, scope)),
     cycles: (org, filter) => {
       const query = cycleQuery(cycles, org, filters.cycle, filter);
       return db

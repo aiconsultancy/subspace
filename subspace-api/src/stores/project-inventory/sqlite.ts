@@ -1,9 +1,9 @@
 import { directorySearch, sqliteRawLiteralSearch } from "../../db/literal-search";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { cycles, states, users } from "../../db/sqlite-schema";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
-import { cycleQuery } from "./cycles";
+import { cycleMatches, cycleQuery } from "./cycles";
 import type { InventoryFilters, ProjectInventory } from "./policy";
 
 export function projectInventorySqlite(
@@ -36,6 +36,11 @@ export function projectInventorySqlite(
             directorySearch(users, sqliteRawLiteralSearch, q),
           ),
         ),
+    cycleCount: (org, scope) =>
+      db
+        .select({ total: count() })
+        .from(cycles)
+        .where(cycleMatches(cycles, org, filters.cycle, scope)),
     cycles: (org, filter) => {
       const query = cycleQuery(cycles, org, filters.cycle, filter);
       return db

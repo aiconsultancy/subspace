@@ -12,7 +12,7 @@ import {
   waitingForInitiative,
 } from "../initiative-access/policy";
 import { planningAnchor, planningPage } from "../planning-page";
-import type { CycleFilter } from "./cycles";
+import type { CycleFilter, CycleScope } from "./cycles";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
 type StateRow = typeof states.$inferSelect;
@@ -36,6 +36,7 @@ export type ProjectInventory = {
   readonly project: (org: string, reference: string) => Query<ProjectLookup | null>;
   readonly states: (org: string, projectId: string) => Query<readonly StateRow[]>;
   readonly users: (org: string, q?: string) => Query<readonly UserRow[]>;
+  readonly cycleCount: (org: string, scope: CycleScope) => Query<readonly { total: number }[]>;
   readonly cycles: (org: string, filter: CycleFilter) => Query<readonly CycleRow[]>;
 };
 
@@ -161,13 +162,14 @@ export function listCyclesWith(inventory: ProjectInventory, org: string, query: 
     const scope = { org, cycles: id, state, number: query.number };
     const after = yield* planningAnchor(scope, query.cursor, state ? "number" : "date");
     const limit = query.limit ?? 50;
-    const rows = yield* inventory.cycles(org, {
-      projectId: id,
-      state,
-      number: query.number,
-      after,
-      limit,
-    });
-    return planningPage(rows, limit, scope, (row) => (state ? row.number : row.startDate));
+    const filters = { projectId: id, state, number: query.number };
+    const rows = yield* inventory.cycles(org, { ...filters, after, limit });
+    const page = planningPage(rows, limit, scope, (row) => (state ? row.number : row.startDate));
+    // A complete first page already contains every match.
+    const total =
+      !after && !page.nextCursor
+        ? rows.length
+        : (yield* inventory.cycleCount(org, filters))[0]!.total;
+    return { ...page, total };
   });
 }

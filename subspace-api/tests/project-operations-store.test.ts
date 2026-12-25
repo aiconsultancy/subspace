@@ -322,16 +322,25 @@ function verifySupportLists(
     );
     expect(next.items.map(({ id }) => id)).toEqual([ids.ada]);
     const cycles = yield* listCyclesWith(inventory, ids.org, {});
+    expect(cycles.total).toBe(6);
     expect(cycles.items.map(({ projectId }) => projectId)).toEqual([
       ids.BET,
       ...Array(5).fill(ids.ALP),
     ]);
     const filtered = yield* listCyclesWith(inventory, ids.org, { project: "alp", number: 1 });
+    expect(filtered.total).toBe(1);
+    const numbered = yield* listCyclesWith(inventory, ids.org, { number: 1, limit: 1 });
+    expect(numbered.total).toBe(2);
+    const projectPage = yield* listCyclesWith(inventory, ids.org, { project: "alp", limit: 1 });
+    expect(projectPage.total).toBe(5);
     const recent = yield* listCyclesWith(inventory, ids.org, { state: "finished", limit: 1 });
     expect(recent.items.map((row) => row.number)).toEqual([3]);
+    expect(recent.total).toBe(2);
     const cursor = recent.nextCursor!;
     const older = yield* listCyclesWith(inventory, ids.org, { state: "closed", cursor });
     expect(older.items.map((row) => row.number)).toEqual([2]);
+    expect(older.total).toBe(recent.total);
+    expect(older.nextCursor).toBeNull();
     for (const filters of [
       { state: "upcoming" as const },
       { state: "closed" as const, number: 2 },

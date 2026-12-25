@@ -28,7 +28,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           enabled: true,
           startDay: "monday",
           lengthWeeks: 2,
-          cyclesAhead: 1,
+          cyclesAhead: 2,
           carryOver: true,
         };
         await request(admin, "PUT", base + "/cycle-settings", { ...settings, relayedCrew }, 400);
@@ -47,11 +47,20 @@ for (const engine of ["sqlite", "postgres"] as const) {
           400,
         );
         await request(admin, "PUT", base + "/cycle-settings", settings);
-        const cycles = await request<{ items: RecordId[] }>(
+        const cycles = await request<{ items: RecordId[]; nextCursor: string; total: number }>(
           admin,
           "GET",
-          "/api/v1/issue-cycles?project=" + project,
+          "/api/v1/issue-cycles?limit=1&state=upcoming&project=" + project,
         );
+        expect(cycles.total).toBe(2);
+        expect(typeof cycles.nextCursor).toBe("string");
+        const next = await tool(admin, "list_cycles", {
+          project,
+          limit: 1,
+          state: "upcoming",
+          cursor: cycles.nextCursor,
+        });
+        expect(next).toMatchObject({ total: 2, nextCursor: null, items: [{ state: "upcoming" }] });
         const { id: issue } = await request<RecordId>(
           admin,
           "POST",

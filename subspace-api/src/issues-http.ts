@@ -164,7 +164,7 @@ export const projectGroup = HttpApiGroup.make("projects")
     }),
     HttpApiEndpoint.get("cycles", "/issue-cycles", {
       query: CycleQuery,
-      success: pageOf(Cycle),
+      success: Schema.Struct({ ...pageOf(Cycle).fields, total: Schema.Int }),
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("users", "/users", {

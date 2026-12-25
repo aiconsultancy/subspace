@@ -623,8 +623,11 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
         )
       ).items[0]?.id,
     ).toBe(milestone.id);
-    expect(await json<Page<Item>>(200, `/issue-cycles?project=${key}`, admin)).toEqual({
+    expect(
+      await json<Page<Item> & { total: number }>(200, `/issue-cycles?project=${key}`, admin),
+    ).toEqual({
       items: [],
+      total: 0,
       nextCursor: null,
     });
   });
