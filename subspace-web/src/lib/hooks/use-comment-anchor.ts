@@ -10,6 +10,11 @@ export function useTargetComment() {
   });
 }
 
+/** An already linked target will not remount on a second click. */
+export function focusComment(id: string) {
+  document.querySelector<HTMLElement>(`#comment-${id}`)?.focus();
+}
+
 /** Focus the linked comment as soon as its asynchronously loaded row mounts. */
 export function useCommentAnchor(id: string) {
   const target = useTargetComment();

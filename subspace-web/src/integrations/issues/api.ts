@@ -23,6 +23,7 @@ import type {
   IssueTodo,
   Label,
   MoveIssueBody,
+  Thread,
   TodoChange,
   WorkflowState,
 } from "./types.ts";
@@ -361,10 +362,9 @@ export async function fetchActivity(
   );
 }
 
-export interface Thread {
-  readonly root: Comment;
-  readonly replies: readonly Comment[];
-}
+export type { Thread } from "./types.ts";
+
+export type ThreadPage = Awaited<ReturnType<typeof fetchThreads>>;
 
 /** Maximum simultaneous reply-thread requests in flight per issue. */
 export const MAX_THREAD_REPLY_CONCURRENCY = 4;
@@ -418,46 +418,53 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function fetchReplies(
+export async function fetchReplies(
   api: ApiClient,
   reference: string,
   root: string,
   signal: AbortSignal,
+  cursor: string | null = null,
 ) {
-  const { items } = await collectPages(async (page) => {
-    if (signal.aborted) {
-      throw new DOMException("Aborted", "AbortError");
-    }
+  const { items, last } = await collectPages(
+    async (page) => {
+      if (signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
 
-    return api.unwrap(
-      api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
-        params: {
-          path: { reference, root },
-          query: page,
-        },
-        signal,
-      }),
-    );
-  });
+      return api.unwrap(
+        api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
+          params: {
+            path: { reference, root },
+            query: page,
+          },
+          signal,
+        }),
+      );
+    },
+    cursor === null ? {} : { cursor },
+  );
 
-  return items;
+  return { replies: items, nextReplyCursor: last.nextCursor };
 }
 
-/** Every comment thread: root comments with their replies, oldest first. */
+/** A bounded batch of root comments and their replies, oldest first. */
 export async function fetchThreads(
   api: ApiClient,
   reference: string,
   archived = false,
-): Promise<readonly Thread[]> {
-  const { items: roots } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/issues/{reference}/comments", {
-        params: {
-          path: { reference },
-          query: archived ? { ...page, archived: "true" } : page,
-        },
-      }),
-    ),
+  cursor: string | null = null,
+) {
+  const { items: roots, last } = await collectPages(
+    async (page) =>
+      api.unwrap(
+        api.client.GET("/api/v1/issues/{reference}/comments", {
+          params: {
+            path: { reference },
+            query: archived ? { ...page, archived: "true" } : page,
+          },
+        }),
+      ),
+    cursor === null ? {} : { cursor },
   );
 
   const rootComments = roots.filter(
@@ -467,17 +474,20 @@ export async function fetchThreads(
   const threads = await mapWithConcurrency(
     rootComments,
     MAX_THREAD_REPLY_CONCURRENCY,
-    async (root, signal) => ({
+    async (root, signal): Promise<Thread> => ({
       root,
-      replies: root.hasReplies
+      ...(root.hasReplies
         ? await fetchReplies(api, reference, root.id, signal)
-        : [],
+        : { replies: [], nextReplyCursor: null }),
     }),
   );
 
-  return threads.toSorted((a, b) =>
-    a.root.createdAt.localeCompare(b.root.createdAt),
-  );
+  return {
+    items: threads.toSorted((a, b) =>
+      a.root.createdAt.localeCompare(b.root.createdAt),
+    ),
+    nextCursor: last.nextCursor,
+  };
 }
 
 export async function setFollowing(

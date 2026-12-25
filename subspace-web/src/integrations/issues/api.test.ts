@@ -74,7 +74,7 @@ describe("fetchThreads", () => {
 
     await signInAs(services, "admin");
 
-    const threads = await fetchThreads(services.api, "PLAT-99");
+    const { items: threads } = await fetchThreads(services.api, "PLAT-99");
 
     expect(threads).toHaveLength(rootCount);
     expect(peakInFlight).toBeGreaterThan(1);
@@ -170,7 +170,11 @@ describe("fetchThreads", () => {
       ),
     );
 
-    const threads = await fetchThreads(services.api, "PLAT-99", true);
+    const { items: threads } = await fetchThreads(
+      services.api,
+      "PLAT-99",
+      true,
+    );
 
     expect(queries).toStrictEqual([
       ["true", null],

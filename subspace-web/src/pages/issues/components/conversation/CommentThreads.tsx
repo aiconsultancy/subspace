@@ -1,16 +1,17 @@
 import { CommentRuns } from "@/components/patterns/CommentRuns.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
+import { ArchivePaging } from "./ArchivePaging.tsx";
 import { CommentThread } from "./CommentThread.tsx";
 import { CommentWriter } from "./CommentWriter.tsx";
 import { ThreadNotice } from "./ThreadNotice.tsx";
 
 import { filterChoices, filterThreads, isStatus } from "./comment-filter.ts";
+import type { CommentOrder } from "./thread-order.ts";
 import { commentOrders, orderThreads } from "./thread-order.ts";
 
 import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
-import type { CommentOrder } from "@/lib/comment-order.ts";
 
 type CommentFilter = ReturnType<typeof filterChoices>[number]["id"];
 
@@ -152,6 +153,13 @@ export function CommentThreads({
         visible={(thread) => shown.has(thread) && !isStatus(thread)}
         renderThread={renderThread}
       />
+      {archived && archive.threads ? (
+        <ArchivePaging
+          latest={Array.from(shown).at(-1)?.root.id}
+          what="archived threads"
+          paging={archive.threadPaging}
+        />
+      ) : null}
       {order === "oldest" ? writer : null}
     </div>
   );
