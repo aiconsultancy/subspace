@@ -4,7 +4,12 @@ use super::pi_process;
 #[tokio::test]
 async fn spawned_pi_filters_service_credentials_but_keeps_provider_authentication() {
     const MARKER: &str = "SUBSPACE_TEST_PI_ENV_CHILD";
-    const SERVICES: [&str; 3] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+    const SERVICES: [&str; 4] = [
+        "COPILOT_GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "SUBSPACE_MCP_TOKEN",
+    ];
     if std::env::var_os(MARKER).is_some() {
         let mut command = pi_process(std::path::Path::new("/bin/sh"));
         let checks = SERVICES
