@@ -45,10 +45,10 @@ enum List {
 }
 
 impl List {
-    fn read(&self) -> Vec<SignedInAccount> {
+    fn read(&self) -> Result<Vec<SignedInAccount>, StoreError> {
         match self {
-            Self::File(file) => read_json(file.as_deref()),
-            Self::Memory(accounts) => lock(accounts).clone(),
+            Self::File(file) => Ok(read_json(file.as_deref())?),
+            Self::Memory(accounts) => Ok(lock(accounts).clone()),
         }
     }
 
@@ -113,8 +113,9 @@ impl SignedInAccounts {
         }
     }
 
+    /// The accounts; none when the list cannot be read.
     pub fn accounts(&self) -> Vec<SignedInAccount> {
-        self.list.read()
+        self.list.read().unwrap_or_default()
     }
 
     /// The signed-in account `login`, whatever its case.
@@ -137,12 +138,15 @@ impl SignedInAccounts {
         if !is_login(login) {
             return Err(StoreError);
         }
+        // A list that cannot be read fails before the vault changes.
+        self.list.read()?;
         self.vault.save(&key(login), token)?;
         self.update(|accounts| signed_in(accounts, login))
     }
 
     /// Forgets `login` and gives back its token, so it can be revoked.
     pub fn remove(&self, login: &str) -> Result<Option<Secret>, StoreError> {
+        self.list.read()?;
         let token = self.vault.load(&key(login))?;
         self.vault.delete(&key(login))?;
         self.update(|accounts| accounts.retain(|account| !same(&account.login, login)))?;
@@ -165,7 +169,7 @@ impl SignedInAccounts {
 
     fn update(&self, change: impl FnOnce(&mut Vec<SignedInAccount>)) -> Result<(), StoreError> {
         let _writing = lock(&WRITES);
-        let mut accounts = self.list.read();
+        let mut accounts = self.list.read()?;
         change(&mut accounts);
         self.list.write(accounts)
     }
@@ -290,5 +294,19 @@ mod tests {
         reopened.remove("octo-dev").unwrap();
         let tokens = std::fs::read_to_string(directory.path().join(TOKEN_FILE)).unwrap();
         assert!(!tokens.contains("fixture-value"));
+    }
+    #[test]
+    fn a_list_it_cannot_read_stays_as_it_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let accounts = SignedInAccounts::in_directory(directory.path());
+        accounts.save("octo-dev", &token("fixture-value")).unwrap();
+        let list = directory.path().join(LIST_FILE);
+        let cut = "[{\"login\": \"octo-dev\"";
+        std::fs::write(&list, cut).unwrap();
+        assert_eq!(accounts.save("mona", &token("other")), Err(StoreError));
+        assert_eq!(accounts.remove("octo-dev"), Err(StoreError));
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), cut);
+        let tokens = std::fs::read_to_string(directory.path().join(TOKEN_FILE)).unwrap();
+        assert!(tokens.contains("fixture-value") && !tokens.contains("other"));
     }
 }

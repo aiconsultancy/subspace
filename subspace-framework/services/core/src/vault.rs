@@ -7,7 +7,6 @@
 //! touch the real keychain either.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -76,20 +75,20 @@ struct FileVault(Option<PathBuf>);
 
 impl Vault for FileVault {
     fn load(&self, account: &str) -> Result<Option<Secret>, VaultError> {
-        let secrets: BTreeMap<String, String> = read_json(self.0.as_deref());
+        let secrets: BTreeMap<String, String> = read_json(self.0.as_deref())?;
         Ok(secrets.get(account).map(Secret::new))
     }
 
     fn save(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
         let _writing = lock(&WRITES);
-        let mut secrets: BTreeMap<String, String> = read_json(self.0.as_deref());
+        let mut secrets: BTreeMap<String, String> = read_json(self.0.as_deref())?;
         secrets.insert(account.to_owned(), secret.expose().to_owned());
         write_json(self.0.as_deref(), &secrets)
     }
 
     fn delete(&self, account: &str) -> Result<(), VaultError> {
         let _writing = lock(&WRITES);
-        let mut secrets: BTreeMap<String, String> = read_json(self.0.as_deref());
+        let mut secrets: BTreeMap<String, String> = read_json(self.0.as_deref())?;
         secrets.remove(account);
         write_json(self.0.as_deref(), &secrets)
     }
@@ -118,11 +117,18 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The JSON in `file`; a missing or unreadable file reads as the default.
-pub(crate) fn read_json<T: DeserializeOwned + Default>(file: Option<&Path>) -> T {
-    file.and_then(|file| fs::read(file).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// The JSON in `file`; a missing or blank file reads as the default. A file
+/// that cannot be read is an error, so a save never replaces what it holds.
+pub(crate) fn read_json<T: DeserializeOwned + Default>(
+    file: Option<&Path>,
+) -> Result<T, VaultError> {
+    let text = file.map(state::read_optional).transpose();
+    match text.map_err(|_| VaultError)?.flatten() {
+        Some(text) if !text.trim().is_empty() => {
+            serde_json::from_str(&text).map_err(|_| VaultError)
+        }
+        _ => Ok(T::default()),
+    }
 }
 
 /// Writes `value` to `file` atomically, readable by the owner only.
@@ -158,6 +164,26 @@ mod tests {
                 .unwrap()
                 .contains("fixture-value")
         );
+    }
+
+    #[test]
+    fn a_vault_file_it_cannot_read_is_an_error_and_stays_as_it_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("secrets.json");
+        for text in ["{\"other\": \"fixture-value\"", "[]", "{\"other\": 1}"] {
+            std::fs::write(&path, text).unwrap();
+            let vault = file(path.clone());
+            assert!(vault.load("other").is_err(), "{text}");
+            assert!(
+                vault.save("profile", &Secret::new("new")).is_err(),
+                "{text}"
+            );
+            assert!(vault.delete("profile").is_err(), "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::write(&path, "\n").unwrap();
+        assert_eq!(file(path.clone()).load("other").unwrap(), None);
+        file(path).save("profile", &Secret::new("new")).unwrap();
     }
 
     #[test]
