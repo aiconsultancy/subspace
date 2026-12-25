@@ -3,6 +3,7 @@ import type { DeploymentState, GithubIntegration, RepositoryChange } from "../..
 import { isAdministrator, type Member } from "../../identity";
 import { byKey, cursorAfter, cursorAnchor, decodeDescendingTimestamp, page } from "../../paging";
 import { problem } from "../../problems";
+import { repositoryItems } from "../../project-repositories";
 import { projectDto } from "../../projects";
 import { dateTime, dateTimeOrNull } from "../../validation";
 import {
@@ -88,13 +89,7 @@ function repositoryList(
     project,
     version,
     supportsFleetCheckout: true as const,
-    items: repositories.map(({ repository, fleetCheckoutEnabled }) => ({
-      repository,
-      githubRepositoryId: null,
-      url: fullUrl(repository),
-      archived: null,
-      fleetCheckoutEnabled,
-    })),
+    items: repositoryItems(repositories),
   };
 }
 

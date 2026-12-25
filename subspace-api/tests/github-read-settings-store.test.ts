@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq, sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import { Effect, Redacted, Result } from "effect";
+import { Effect, Redacted, Result, Schema } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
@@ -10,6 +10,9 @@ import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue
 import * as sqlite from "../src/db/sqlite-schema";
 import { GithubIntegration, repoList, repositoryProjects, setRepos } from "../src/github";
 import type { createGitHubClient } from "../src/github-app";
+import { groupIssues } from "../src/issues";
+import { changeProjectUpdate, listProjectUpdates } from "../src/planning";
+import { getProject, listProjects, ProjectDetail } from "../src/projects";
 import type { Member } from "../src/identity";
 import * as postgres from "../src/schema";
 import type { GithubReadStore } from "../src/stores/github-read-settings/contract";
@@ -47,6 +50,7 @@ function fixture() {
     pullRequests: { closing: id(), mentioning: id(), stale: id(), api: id(), foreign: id() },
   };
   const { org, foreignOrg, members, projects, states, issues, pullRequests } = ids;
+  const done = id();
   const user = (userId: string, organisationId: string, displayName: string, role?: "admin") => ({
     id: userId,
     organisationId,
@@ -109,6 +113,14 @@ function fixture() {
     ],
     states: [
       {
+        id: done,
+        organisationId: org,
+        projectId: projects.web,
+        name: "Done",
+        type: "completed" as const,
+        position: 0,
+      },
+      {
         id: states.web,
         organisationId: org,
         projectId: projects.web,
@@ -152,6 +164,16 @@ function fixture() {
         1,
         "Ship the web app",
       ),
+      {
+        ...issue(id(), org, projects.web, members.admin, states.web, "WEB-2", 2, "Old work"),
+        archivedById: members.admin,
+        archivedAt: at("2026-11-01T00:00:00.000Z"),
+      },
+      issue(id(), org, projects.web, members.admin, done, "WEB-3", 3, "Closed work"),
+      {
+        ...issue(id(), org, projects.web, members.admin, states.web, "WEB-4", 4, "Plan"),
+        type: "tracker" as const,
+      },
       issue(
         issues.other,
         org,
@@ -471,6 +493,48 @@ function integrationWith(client: AppClient | null, organisationId?: string): Int
 type Run = (use: (backend: Backend) => Effect.Effect<void, unknown>) => Promise<void>;
 
 function cases(run: Run) {
+  test("project detail agrees with separate visible reads and leaves list rows compact", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const { admin, editor, foreignAdmin } = b.members;
+        const initial = yield* getProject(editor, "WEB");
+        expect(initial.latestUpdateAt).toBeNull();
+        expect(initial.latestUpdateId).toBeNull();
+        expect(initial.repositories).toEqual((yield* repoList(editor, "WEB")).items);
+        const counts = yield* groupIssues(editor, {
+          project: "WEB",
+          groupBy: "stateType",
+          stateType: ["triage", "backlog", "unstarted", "started"],
+          limitPerGroup: 0,
+        });
+        expect(initial.openIssueCounts).toEqual({
+          triage: 0,
+          backlog: 0,
+          unstarted: 2,
+          started: 0,
+        });
+        for (const [type, count] of Object.entries(initial.openIssueCounts))
+          expect(counts.groups.find((group) => group.stateType === type)?.count).toBe(count);
+
+        for (const body of ["Initial plan", "Ready for review"])
+          yield* changeProjectUpdate(admin, "WEB", { create: { body, health: "onTrack" } });
+        const detail = Schema.encodeSync(ProjectDetail)(
+          yield* getProject(editor, b.ids.projects.web),
+        );
+        const [latest] = (yield* listProjectUpdates(editor, "WEB", { limit: 1 })).items;
+        expect(detail.latestUpdateId).toBe(latest!.id);
+        expect(detail.latestUpdateAt).toBe(latest!.createdAt);
+        expect((yield* getProject(editor, "API")).latestUpdateId).toBeNull();
+        const { items } = yield* listProjects(editor, {});
+        expect(items.find((project) => project.key === "WEB")).not.toHaveProperty(
+          "openIssueCounts",
+        );
+        expect(yield* Effect.flip(getProject(foreignAdmin, b.ids.projects.web))).toMatchObject({
+          status: 404,
+        });
+      }).pipe(Effect.provideService(SelectedDatabase, b.selected)),
+    ));
+
   test("repository mutations bind values, isolate the project and tenant, and preserve empty-input behaviour", () =>
     run((b) =>
       Effect.gen(function* () {
