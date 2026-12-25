@@ -173,7 +173,12 @@ See [Inspect project access in People](docs/changes/project-access/README.md).
 Open a project and choose **Project settings** for its details, issue
 workflow and estimates. Use the
 [section links and access summary](docs/changes/settings-context/README.md)
-to share a panel or open the project roster. To restore an archived project, open **Projects**,
+to share a panel or open the project roster.
+
+[Shared settings paths](docs/changes/settings-paths/README.md)
+such as `/projects/PLAT/settings/documents` open the matching section.
+
+To restore an archived project, open **Projects**,
 choose **Archived projects**, then select its name. See
 [project settings](docs/changes/project-settings/README.md) for permissions
 and how to handle concurrent edits.
