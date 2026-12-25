@@ -181,8 +181,11 @@ function work(tx: SourceTx, org: string, fleet: string, projects: readonly Proje
       select event.id from issue_activity event
        join workflow_states closed on closed.organisation_id = event.organisation_id
          and closed.project_id = i.project_id and cast(closed.id as text) = (event.data ->> 'previousStateId')
+       join workflow_states destination on destination.organisation_id = event.organisation_id
+         and destination.project_id = i.project_id and cast(destination.id as text) = (event.data ->> 'stateId')
        where event.organisation_id = i.organisation_id and event.issue_id = i.id
          and event.kind = 'issue.changed' and closed.type in ('completed','canceled','duplicate')
+         and destination.type not in ('completed','canceled','duplicate')
        order by event.created_at desc, event.id desc limit 1)
     where i.organisation_id=${org} and i.archived_at is null and i.type='issue'
       and i.project_id in (${scope}) and u.agent_fleet_id=${fleet}

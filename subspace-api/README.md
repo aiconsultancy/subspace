@@ -3723,6 +3723,8 @@ A later scheduled boundary covers any remaining missed checks.
 
 Starbase records a baseline on its first publication. Later briefings can
 report completed, cancelled, duplicate and reopened issues from any ship.
+Moving directly between closed states reports only the new outcome.
+A reopening requires a return to an open state.
 The headline keeps its place. Each outcome stays pending until the whole
 line fits within the shared briefing and its source limits. A close and
 reopen between checks appears together. A renewal does not repeat an
