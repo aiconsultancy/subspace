@@ -1,0 +1,5 @@
+{
+  "title": "Current status with People selected · dark",
+  "crop": [220, 400, 1030, 994],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

@@ -20,8 +20,10 @@ export function filterThreads(
   return threads.filter((thread) => shows(thread, filter));
 }
 
-export const isStatus = ({ root }: Thread) =>
-  root.kind === "status" && root.deletedAt === null;
+export const isStatus = ({ root, replies }: Thread) =>
+  root.kind === "status" &&
+  (root.deletedAt === null ||
+    replies.some((reply) => reply.deletedAt === null));
 
 export function filterChoices(threads: readonly Thread[]) {
   return commentFilters.map((choice) => ({

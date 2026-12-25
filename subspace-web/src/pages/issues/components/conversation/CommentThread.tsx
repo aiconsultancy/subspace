@@ -3,6 +3,8 @@ import { StatusSummary } from "./StatusSummary.tsx";
 import { CommentArticle } from "./CommentArticle.tsx";
 import { CommentForm } from "./CommentForm.tsx";
 
+import { isStatus } from "./comment-filter.ts";
+
 import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
 
@@ -23,7 +25,6 @@ export function CommentThread({
   userId,
 }: CommentThreadProps) {
   const { root, replies } = thread;
-  const status = root.kind === "status" && root.deletedAt === null;
   const resolver = root.resolvedBy?.displayName ?? null;
 
   return (
@@ -31,7 +32,7 @@ export function CommentThread({
       hidden={hidden}
       className="flex flex-col gap-2.5 border-b border-line py-3"
     >
-      {status ? <StatusSummary thread={thread} /> : null}
+      {isStatus(thread) ? <StatusSummary thread={thread} /> : null}
       <CommentArticle
         comment={root}
         thread={thread}
