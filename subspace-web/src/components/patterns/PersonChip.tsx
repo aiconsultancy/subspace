@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 export interface ChipPerson {
   readonly name: string;
   readonly kind?: "human" | "agent";
+  readonly agentRank?: string | undefined;
   /** No longer a member: shown with "(former member)". */
   readonly former?: boolean;
 }
@@ -19,7 +20,7 @@ export interface PersonChipProps {
 }
 
 /**
- * A person's avatar and name in a row. Agents carry a small "agent" note,
+ * A person's avatar and name in a row. Agents show their rank when known,
  * former members "(former member)".
  */
 export function PersonChip({
@@ -39,7 +40,10 @@ export function PersonChip({
         <span className="truncate">
           {person ? person.name : emptyLabel}
           {person?.kind === "agent" ? (
-            <span className="text-xs text-muted-foreground"> agent</span>
+            <span className="text-xs text-muted-foreground">
+              {" "}
+              {person.agentRank ?? "agent"}
+            </span>
           ) : null}
           {person?.former === true ? (
             <span className="text-xs text-muted-foreground">

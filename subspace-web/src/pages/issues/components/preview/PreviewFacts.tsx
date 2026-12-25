@@ -3,6 +3,13 @@ import { LabelTag } from "@/components/patterns/LabelTag.tsx";
 import { Priority } from "@/components/patterns/Priority.tsx";
 import { ProgressBar } from "@/components/patterns/ProgressBar.tsx";
 
+import {
+  projectByKey,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
+import { estimateLabel } from "@/pages/issues/choices.ts";
+import { agentRank } from "@/pages/issues/components/people.ts";
+
 import type { ReactNode } from "react";
 import type { IssueSummary, Person } from "@/integrations/issues/types.ts";
 import type { ParentRef } from "@/pages/issues/tree.ts";
@@ -21,7 +28,7 @@ function personText(person: Person | null, nobody: string) {
   if (!person) return nobody;
 
   return person.kind === "agent"
-    ? `${person.displayName} (agent)`
+    ? `${person.displayName} (${agentRank(person) ?? "agent"})`
     : person.displayName;
 }
 
@@ -48,6 +55,8 @@ export interface PreviewFactsProps {
 
 /** The preview's facts: parent, progress, priority, labels, dates, readiness, pull requests and people. */
 export function PreviewFacts({ issue, parent }: PreviewFactsProps) {
+  const directory = useProjectDirectory();
+  const project = projectByKey(directory.data ?? [], issue.projectKey);
   const pulls = issue.pullRequestSummary;
 
   return (
@@ -84,7 +93,10 @@ export function PreviewFacts({ issue, parent }: PreviewFactsProps) {
         : null}
       {issue.estimate === null
         ? null
-        : fact("Estimate", String(issue.estimate))}
+        : fact(
+            "Estimate",
+            estimateLabel(issue.estimate, project?.estimateScale),
+          )}
       {issue.dueDate === null
         ? null
         : fact("Due", <DateText value={issue.dueDate} />)}
