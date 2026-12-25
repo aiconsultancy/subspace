@@ -4,6 +4,7 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -16,6 +17,95 @@ function failWith(status: number) {
 }
 
 describe("an initiative's page", () => {
+  it("shows links to archived projects and protects their repositories", async () => {
+    server.use(
+      http.get("*/api/v1/projects/LEG/repositories", () =>
+        HttpResponse.json({
+          project: "LEG",
+          version: 1,
+          items: [{ repository: "example/platform-api" }],
+        }),
+      ),
+    );
+    await renderApp(`/admin/access?initiative=${initiativeIds.platform}`);
+
+    const list = await screen.findByRole("list", {
+      name: "Initiative repositories",
+    });
+
+    await expect(
+      within(list).findByRole("link", { name: "Legacy importer" }),
+    ).resolves.toHaveAttribute("href", "/projects/LEG");
+    const linked = within(list).getByRole("list", { name: "Linked projects" });
+    expect(linked).toHaveTextContent("Legacy importer (archived)");
+    expect(
+      within(list).getByRole("button", { name: "Remove example/platform-api" }),
+    ).toBeDisabled();
+  });
+
+  it("protects the repository during a failed check and shows the linked project on retry", async () => {
+    const user = userEvent.setup();
+    server.use(http.get("*/api/v1/projects/PLAT/repositories", failWith(503)));
+    await renderApp(`/admin/access?initiative=${initiativeIds.platform}`);
+
+    const retry = await screen.findByRole("button", {
+      name: "Retry project links",
+    });
+
+    const remove = screen.getByRole("button", {
+      name: "Remove example/platform-api",
+    });
+
+    expect(remove).toBeDisabled();
+    server.resetHandlers();
+    await user.click(retry);
+    await expect(
+      screen.findByRole("link", { name: "Platform API" }),
+    ).resolves.toBeVisible();
+    expect(retry).not.toBeInTheDocument();
+    expect(remove).toBeDisabled();
+    expect(screen.getByText("Unlink from projects to remove")).toBeVisible();
+  });
+
+  it("explains why a confirmation expired when the catalogue changed", async () => {
+    const user = userEvent.setup();
+    let version = 1;
+
+    server.use(
+      http.get("*/api/v1/initiatives/:id/repositories", () =>
+        HttpResponse.json({
+          version,
+          items: [{ repository: "example/tools", fleetCheckoutEnabled: false }],
+        }),
+      ),
+    );
+
+    const { services } = await renderApp(
+      `/admin/access?initiative=${initiativeIds.platform}`,
+    );
+
+    const remove = await screen.findByRole("button", {
+      name: "Remove example/tools",
+    });
+
+    await waitFor(() => expect(remove).toBeEnabled());
+    await user.click(remove);
+    const confirm = screen.getByRole("button", { name: "Remove repository" });
+    version += 1;
+    await act(async () =>
+      services.queryClient.invalidateQueries({ queryKey: initiativeKeys.all }),
+    );
+    await waitFor(() =>
+      expect(confirm).toHaveAttribute("aria-disabled", "true"),
+    );
+    await user.click(confirm);
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(
+      "Close and review the list.",
+    );
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(remove).toBeEnabled();
+  });
+
   it("allows removal from the catalogue once the project releases the repository", async () => {
     const user = userEvent.setup();
     const { router } = await renderApp("/projects/PLAT");
@@ -41,7 +131,9 @@ describe("an initiative's page", () => {
       name: "Remove example/platform-api",
     });
 
+    await waitFor(() => expect(remove).toBeEnabled());
     await user.click(remove);
+    await user.click(screen.getByRole("button", { name: "Remove repository" }));
     await waitFor(() => expect(remove).not.toBeInTheDocument());
   });
 

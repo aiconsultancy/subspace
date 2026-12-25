@@ -19,7 +19,7 @@ import type { Initiative } from "@/integrations/initiatives/types.ts";
 type Change =
   | { fleetIds: string[]; version: number }
   | { repository: string; enable: boolean }
-  | { repository: string; remove: true };
+  | { repository: string; remove: true; version: number };
 
 export function useInitiativeFleetSettings(initiative: Initiative) {
   const { api } = useServices();
@@ -54,7 +54,7 @@ export function useInitiativeFleetSettings(initiative: Initiative) {
         return removeInitiativeRepository(
           api,
           initiative.id,
-          version,
+          change.version,
           change.repository,
         );
 

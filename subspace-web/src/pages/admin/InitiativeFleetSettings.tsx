@@ -1,9 +1,14 @@
+import { useState } from "react";
+import { RemoveRepositoryDialog } from "./RemoveRepositoryDialog.tsx";
+import type { Removal } from "./RemoveRepositoryDialog.tsx";
+import { RepositoryRow } from "./RepositoryRow.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import type { Initiative } from "@/integrations/initiatives/types.ts";
 import { useInitiativeFleetSettings } from "./use-initiative-fleet-settings.ts";
+import { useRepositoryUsage } from "./use-repository-usage.ts";
 
 const repositoryPattern = /^[a-z\d-]{1,39}\/[a-z\d_.-]{1,100}$/u;
 
@@ -29,6 +34,16 @@ export function InitiativeFleetSettings({
     reviewFleetDraft,
     errorText,
   } = useInitiativeFleetSettings(initiative);
+
+  const usage = useRepositoryUsage(
+    initiative.id,
+    Boolean(catalogue.data?.items.length),
+  );
+
+  const [removal, setRemoval] = useState<Removal | null>(null);
+
+  const cannotRemove =
+    busy || usage.failed || usage.checking || catalogue.isError;
 
   return (
     <Panel title="Fleets and repositories">
@@ -117,49 +132,58 @@ export function InitiativeFleetSettings({
           Add repository
         </Button>
       </form>
+      {usage.failed ? (
+        <p role="alert" className="text-sm">
+          Could not check project links.{" "}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={usage.handleRetry}
+          >
+            Retry project links
+          </Button>
+        </p>
+      ) : null}
       {catalogue.data?.items.length ? (
         <ul
           aria-label="Initiative repositories"
           className="divide-y divide-line border-y border-line"
         >
           {catalogue.data.items.map((item) => (
-            <li
+            <RepositoryRow
               key={item.repository}
-              className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
-            >
-              <span className="break-all">{item.repository}</span>
-              <div className="flex items-center gap-3">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    aria-label={`Fleet checkout for ${item.repository}`}
-                    checked={item.fleetCheckoutEnabled}
-                    disabled={busy}
-                    onChange={(event) => {
-                      write.mutate({
-                        repository: item.repository,
-                        enable: event.target.checked,
-                      });
-                    }}
-                  />
-                  Fleet checkout
-                </label>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-label={`Remove ${item.repository}`}
-                  disabled={busy}
-                  onClick={() => {
-                    write.mutate({ repository: item.repository, remove: true });
-                  }}
-                >
-                  Remove
-                </Button>
-              </div>
-            </li>
+              item={item}
+              linked={usage.links.get(item.repository.toLowerCase())}
+              busy={busy}
+              cannotRemove={cannotRemove}
+              onCheckout={(enable) => {
+                write.mutate({ repository: item.repository, enable });
+              }}
+              onRemove={() => {
+                setRemoval({
+                  repository: item.repository,
+                  version: catalogue.data.version,
+                });
+              }}
+            />
           ))}
         </ul>
+      ) : null}
+      {removal ? (
+        <RemoveRepositoryDialog
+          removal={removal}
+          version={catalogue.data?.version}
+          linked={usage.links.has(removal.repository.toLowerCase())}
+          disabled={cannotRemove}
+          onCancel={() => {
+            setRemoval(null);
+          }}
+          onConfirm={() => {
+            write.mutate({ ...removal, remove: true });
+            setRemoval(null);
+          }}
+        />
       ) : null}
       {errorText ? (
         <p role="alert" className="text-sm">

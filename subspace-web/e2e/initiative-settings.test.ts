@@ -69,11 +69,15 @@ test("uses the initiative repository catalogue and protects linked repositories"
   await checkout.click();
   await expect(checkout).toBeChecked();
   await settings.getByRole("button", { name: "Remove example/tools" }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(checkout).toBeChecked();
+  await settings.getByRole("button", { name: "Remove example/tools" }).click();
+  await page.getByRole("button", { name: "Remove repository" }).click();
   await expect(checkout).toHaveCount(0);
-  await settings
-    .getByRole("button", { name: "Remove example/platform-api" })
-    .click();
-  await expect(settings.getByRole("alert")).toHaveText(
-    "Remove the repository from its projects first.",
-  );
+  await expect(
+    settings.getByRole("button", { name: "Remove example/platform-api" }),
+  ).toBeDisabled();
+  await expect(
+    settings.getByRole("link", { name: "Platform API" }),
+  ).toHaveAttribute("href", "/projects/PLAT");
 });
