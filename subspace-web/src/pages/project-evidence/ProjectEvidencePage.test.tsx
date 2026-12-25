@@ -38,7 +38,7 @@ function content() {
 function disclosure(title: string) {
   const summary = content()
     .getByText(title, { exact: true })
-    .closest("summary");
+    .closest("summary, button");
 
   if (summary === null) throw new Error("Missing group disclosure.");
 
@@ -84,6 +84,40 @@ describe("Project evidence", () => {
       await expect(axe(container)).resolves.toHaveNoViolations();
     },
   );
+
+  it("keeps the tracker evidence link available after folding with the keyboard", async () => {
+    const { router } = await openPage(`${page}&groupBy=tracker`);
+    const user = userEvent.setup();
+    const child = await content().findByRole("link", { name: streamIssue });
+
+    const fold = content().getByRole("button", {
+      name: /Live updates for the web app/u,
+    });
+
+    const link = content().getByRole("link", {
+      name: "Tracker evidence for PLAT-1",
+    });
+
+    expect(child).toHaveAttribute("href", "/issues/PLAT-31#issue-evidence");
+    fold.focus();
+    await user.keyboard(" ");
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(child).not.toBeInTheDocument();
+    await user.tab();
+    expect(link).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/issues/PLAT-1#issue-evidence");
+    });
+  });
+
+  it("omits the tracker action from milestone groups", async () => {
+    await openPage(`${page}&groupBy=milestone`);
+    await content().findByRole("link", { name: streamIssue });
+    expect(
+      content().queryByRole("link", { name: /^Tracker evidence/u }),
+    ).toBeNull();
+  });
 
   it("shows a single chronological list and totals without grouping, and passes axe", async () => {
     const { container } = await openPage(`${page}&groupBy=none`);

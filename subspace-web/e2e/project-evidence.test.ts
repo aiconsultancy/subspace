@@ -73,9 +73,9 @@ for (const theme of ["dark", "light"] as const) {
       menu.getByRole("link", { name: "Project evidence" }),
     ).toHaveAttribute("aria-current", "page");
 
-    const group = page
-      .locator("summary")
-      .filter({ hasText: "Live updates for the web app" });
+    const group = page.getByRole("button", {
+      name: /Live updates for the web app/u,
+    });
 
     const main = page.getByRole("main");
     const issue = main.getByRole("link", { name: /^PLAT-31 /u });
@@ -85,6 +85,19 @@ for (const theme of ["dark", "light"] as const) {
     await group.focus();
     await page.keyboard.press("Space");
     await expect(issue).toBeHidden();
+    await page.keyboard.press("Tab");
+
+    const tracker = main.getByRole("link", {
+      name: "Tracker evidence for PLAT-1",
+    });
+
+    await expect(tracker).toBeFocused();
+    await expect(tracker).toHaveAttribute(
+      "href",
+      "/issues/PLAT-1#issue-evidence",
+    );
+    await page.keyboard.press("Shift+Tab");
+    await expect(group).toBeFocused();
     await page.keyboard.press("Space");
     await expect(issue).toBeVisible();
 

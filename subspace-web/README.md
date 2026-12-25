@@ -211,6 +211,9 @@ The Issues and Project evidence pickers remember the same project in this
 browser. Filter evidence by state, author or search, and group by tracker
 or milestone. Choose **Newest first** to see a single list. Open a row to
 go to its issue or a tile to view that issue’s evidence screenshots.
+When grouped by tracker, choose [**Tracker evidence**](docs/changes/tracker-evidence/README.md)
+to open the tracker’s Evidence section. The group heading folds the child
+issues independently. The link stays available when the group is closed.
 
 When completed issues still need evidence, follow the summary link to
 **Done** in Issues. The **No evidence** chip narrows the list to those
