@@ -75,6 +75,19 @@ export function ProjectEvidenceResults({
     return results.groups.map(({ group, rows }) => (
       <FoldingGroup
         key={group.key}
+        action={
+          group.tracker ? (
+            <Link
+              to="/issues/$issueKey"
+              params={{ issueKey: group.tracker.identifier }}
+              hash="issue-evidence"
+              aria-label={`Tracker evidence for ${group.tracker.identifier}`}
+              className="mx-4 my-1 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+            >
+              Tracker evidence
+            </Link>
+          ) : null
+        }
         label={
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 wrap-anywhere">
             {group.tracker ? (
