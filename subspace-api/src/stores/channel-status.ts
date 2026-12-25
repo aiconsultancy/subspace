@@ -14,7 +14,7 @@ import {
 } from "./channel-maintenance";
 import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
 import type { Cutoff, Observations } from "./briefing-cutoff";
-import { orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
+import { briefingExcerpt, orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
 import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
@@ -116,7 +116,7 @@ function briefing(s: Stored, facts: Facts, fleet: string, own = false) {
   const ships = `/api/v1/fleets/${fleet}/channel-statuses`;
   const linked = batch && (!state?.authored || attached) && s.phase !== "unavailable";
   return {
-    ...(linked && batch.tracker && s.phase === "condensed"
+    ...(linked && (batch.tracker || batch.deferred) && s.phase === "condensed"
       ? { detailsHref: "/api/v1/issues", shipDetailsHref: ships }
       : linked
         ? { detailsHref: ships }
@@ -388,7 +388,10 @@ function recover(current: Stored, facts: Tracker, ships: ReturnType<typeof aggre
     // A surviving headline does not promote its ship’s plan to a fleet instruction.
     nextStep: "",
     phase: "condensed",
-    maintenance: JSON.stringify({ ...state, batch: { ...state.batch, tracker: false } }),
+    maintenance: JSON.stringify({
+      ...state,
+      batch: { ...state.batch, tracker: false, deferred: false },
+    }),
   };
 }
 
@@ -734,13 +737,11 @@ export function reconcile(
       ? {
           through: cutoff ?? now,
           outcomes: rollup.outcomes,
-          summary:
-            ships.length || rollup.reported
-              ? [rollup.headline, rollup.body].filter(Boolean).join(" ")
-              : "",
+          summary: briefingExcerpt(rollup, ships.length > 0),
           bindings: rollup.bindings,
           revisions: rollup.revisions,
           tracker: rollup.tracker,
+          deferred: rollup.deferred,
         }
       : undefined;
     const { previous, base, pending } = writeState(prior, !!visible, ledger);
@@ -826,6 +827,7 @@ export function reconcile(
     const material =
       source.fingerprint !== prior?.fingerprint ||
       rollup?.reported ||
+      (rollup?.deferred && !metadata?.batch?.deferred) ||
       (rollup?.phase === "condensed" && prior?.phase !== "condensed");
     // Give the captain a chance to publish first. Only two consecutive renewals
     // of the same changed tracker outcome can retire a confirmed ship briefing.

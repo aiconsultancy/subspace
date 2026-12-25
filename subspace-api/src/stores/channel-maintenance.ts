@@ -65,6 +65,7 @@ export type Maintenance = Bindings & {
     bindings?: Bindings;
     revisions?: readonly string[];
     tracker?: boolean;
+    deferred?: boolean;
   };
   receipt?: {
     baseRevision?: number;

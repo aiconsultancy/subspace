@@ -3735,8 +3735,11 @@ Starbase records a baseline on its first publication. Later briefings can
 report completed, cancelled, duplicate and reopened issues from any ship.
 Moving directly between closed states reports only the new outcome.
 A reopening requires a return to an open state.
-The headline keeps its place. Each outcome stays pending until the whole
-line fits within the shared briefing and its source limits. A close and
+Each outcome stays pending until the whole line fits within the shared
+briefing and its source limits. When an outcome is deferred, Starbase
+shows “More updates in Issues.” and links to both Issues and ship channels.
+If the headline and notice cannot fit together, a short summary replaces
+the ship text for that briefing. A close and
 reopen between checks appears together. A renewal does not repeat an
 outcome that the fleet has already seen. When a source is withdrawn,
 the temporary recovery view shows only surviving ship headlines. It

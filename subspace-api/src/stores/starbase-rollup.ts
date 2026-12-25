@@ -11,6 +11,7 @@ type Tracker = Text & {
 };
 type Ship = Text & Bindings & { key: string; revision: number };
 
+const issueNotice = "More updates in Issues.";
 const notice = "More updates in ship channels.";
 const neutral = {
   headline: "Updates available.",
@@ -42,7 +43,35 @@ export function orderShips(
 }
 
 export function starbaseRollup(facts: Tracker, ships: readonly Ship[]) {
-  return reportOutcomes(compose(facts, ships), facts.outcomeItems ?? [], facts.previousOutcomes);
+  const base = compose(facts, ships);
+  const report = (body: string) =>
+    reportOutcomes({ ...base, body }, facts.outcomeItems ?? [], facts.previousOutcomes);
+  const full = report(base.body);
+  if (!full.deferred) return full;
+
+  // Reserve the notice before choosing lines so displaced outcomes stay pending.
+  const condensed = report([issueNotice, base.body].filter(Boolean).join(" "));
+  if (fits(condensed)) return condensed;
+  // Even the lead plus notice exceeds the budget. No lines fit and no
+  // quoted sources should be attached to a link-only summary.
+  return {
+    phase: "condensed",
+    deferred: true,
+    reported: false,
+    revisions: condensed.revisions,
+    outcomes: condensed.outcomes,
+    ...neutral,
+    body: issueNotice,
+    tracker: false,
+    bindings: { dependencies: [] },
+  };
+}
+
+export function briefingExcerpt(rollup: ReturnType<typeof starbaseRollup>, hasShips: boolean) {
+  // A short excerpt alongside the admiral's note must start with the omission notice.
+  if (rollup.deferred) return [rollup.body, rollup.headline].join(" ");
+  if (!hasShips && !rollup.reported) return "";
+  return [rollup.headline, rollup.body].filter(Boolean).join(" ");
 }
 
 function compose(facts: Tracker, ships: readonly Ship[]) {

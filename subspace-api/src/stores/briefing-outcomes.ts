@@ -76,12 +76,14 @@ export function reportOutcomes<T extends Briefing>(
     }
     outcomes[key] = current;
   }
+  const omitted = deferred && briefing.phase !== "unavailable";
   return {
     ...briefing,
     body,
     outcomes,
     reported,
-    phase: deferred && briefing.phase !== "unavailable" ? "condensed" : briefing.phase,
+    deferred: omitted,
+    phase: omitted ? "condensed" : briefing.phase,
     bindings: { ...briefing.bindings, dependencies: [...dependencies] },
   };
 }

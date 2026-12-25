@@ -56,7 +56,12 @@ test("a close and reopen between checks survives condensation without repeating 
   const first = publish("started");
   const pending = publish("started", first.outcomes, "event", "Busy ".repeat(60).trim());
   expect(pending.phase).toBe("condensed");
-  expect(pending.body).toBe("");
+  expect(pending).toMatchObject({
+    body: "More updates in Issues.",
+    bindings: { dependencies: [] },
+    reported: false,
+    deferred: true,
+  });
   const displayed = publish("started", pending.outcomes, "event");
   expect(displayed.body).toBe("Closed and reopened WEB-2.");
   expect(publish("started", displayed.outcomes, "event").body).toBe("");
@@ -75,12 +80,15 @@ test("newly visible issues do not replay history and source overflow defers a tr
   const full = starbaseRollup(input, [
     { ...ship, dependencies: Array.from({ length: 128 }, (_, i) => String(i)) },
   ]);
-  expect(full.body).toBe("");
+  expect(full.body).toBe("More updates in Issues.");
+  expect(full.headline).toBe(ship.headline);
   const restored = publish("completed", full.outcomes);
   expect(restored.body).toBe("Completed WEB-2.");
   expect(publish("canceled", restored.outcomes).body).toBe("Cancelled WEB-2.");
   const outage = starbaseRollup({ ...input, phase: "unavailable" }, []);
   expect(outage.phase).toBe("unavailable");
+  expect(outage.deferred).toBe(false);
+  expect(outage.body).toBe(tracker.body);
   expect(outage.outcomes.two).toEqual(first.outcomes.two);
 });
 
@@ -90,4 +98,24 @@ test("a recovery read without a publication baseline cannot replay a withdrawn o
   expect(recovered.body).toBe("");
   expect(snapshot.body).toBe("Completed WEB-2.");
   expect(publish("completed", snapshot.outcomes).reported).toBe(false);
+});
+
+test("reserving the notice does not acknowledge a displaced line", () => {
+  const input = {
+    ...tracker,
+    previousOutcomes: publish("started").outcomes,
+    outcomeItems: [
+      { key: "one", reference: "WEB-1", phase: "completed" },
+      { key: "two", reference: "WEB-2", phase: "completed" },
+    ],
+  };
+  const pending = starbaseRollup(input, [{ ...ship, headline: "Busy ".repeat(58).trim() }]);
+  expect(pending.outcomes).toEqual(input.previousOutcomes);
+  expect(pending.headline).toBe("Updates available.");
+  expect(pending.tracker).toBe(false);
+  expect(pending.bindings).toEqual({ dependencies: [] });
+  expect(pending.body).toBe("More updates in Issues.");
+  const displayed = starbaseRollup({ ...input, previousOutcomes: pending.outcomes }, [ship]);
+  expect(displayed.body).toBe("Completed WEB-1. Completed WEB-2.");
+  expect(starbaseRollup({ ...input, previousOutcomes: displayed.outcomes }, [ship]).body).toBe("");
 });
