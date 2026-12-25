@@ -477,7 +477,13 @@ export function channelStatusSources(
         );
         for (const pull of sharedPulls)
           versioned.set(pullBinding(pull), digest([pull.state, pull.head]));
-        const trackerDependencies = sharedItems.map((i) => digest([i.id, i.shipId, i.reference]));
+        const outcomeItems = sharedItems.map(({ id, shipId, reference, phase, lastClosure }) => ({
+          key: digest([id, shipId, reference]),
+          reference,
+          phase,
+          lastClosure,
+        }));
+        const trackerDependencies = outcomeItems.map((item) => item.key);
         const sharedDependencies = [
           ...assignments.filter(inChannel).map((a) => assignment(a.id)),
           ...currentDecisions
@@ -500,6 +506,7 @@ export function channelStatusSources(
           pulls,
           dependencies,
           trackerDependencies,
+          outcomeItems,
           authoredDependencies: (issueReferences: readonly string[]) => [
             ...sharedDependencies,
             ...pullDependencies

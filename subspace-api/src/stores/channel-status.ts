@@ -640,7 +640,10 @@ export function reconcile(
       fleet,
       requestIssues(ledger ? [ledger] : []),
     );
-    const facts = sources.forShip(ship, prior ? Number(prior.publishedAt) : undefined);
+    const facts = {
+      ...sources.forShip(ship, prior ? Number(prior.publishedAt) : undefined),
+      previousOutcomes: prior && ship === null ? meta(prior)?.batch?.outcomes : undefined,
+    };
     const due = refresh || oldDue === null || now >= oldDue;
     // A delayed tick cannot consume a ship publication after its cut-off.
     // The officer's own turn and explicit refresh always use the live view.
@@ -675,7 +678,11 @@ export function reconcile(
     const batch = rollup
       ? {
           through: cutoff ?? now,
-          summary: ships.length ? [rollup.headline, rollup.body].filter(Boolean).join(" ") : "",
+          outcomes: rollup.outcomes,
+          summary:
+            ships.length || rollup.reported
+              ? [rollup.headline, rollup.body].filter(Boolean).join(" ")
+              : "",
           bindings: rollup.bindings,
           revisions: rollup.revisions,
           tracker: rollup.tracker,
@@ -763,6 +770,7 @@ export function reconcile(
     // Re-render a legacy overflow once even if the ship inputs are unchanged.
     const material =
       source.fingerprint !== prior?.fingerprint ||
+      rollup?.reported ||
       (rollup?.phase === "condensed" && prior?.phase !== "condensed");
     // Give the captain a chance to publish first. Only two consecutive renewals
     // of the same changed tracker outcome can retire a confirmed ship briefing.

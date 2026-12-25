@@ -3719,6 +3719,15 @@ include a repaired briefing for that ship. Other ships keep the original
 cut-off. Once repairs are complete, checks resume on the original schedule.
 A later scheduled boundary covers any remaining missed checks.
 
+Starbase records a baseline on its first publication. Later briefings can
+report completed, cancelled, duplicate and reopened issues from any ship.
+The headline keeps its place. Each outcome stays pending until the whole
+line fits within the shared briefing and its source limits. A close and
+reopen between checks appears together. A renewal does not repeat an
+outcome that the fleet has already seen. When a source is withdrawn,
+the temporary recovery view shows only surviving ship headlines. It
+does not copy potentially withdrawn outcomes or change the saved record.
+
 Requests bypass the schedule. The recipient retains access
 to unresolved requests during a vacancy. A replacement officer does not
 inherit the previous officer's personal requests. Historical text is

@@ -1269,6 +1269,7 @@ function verify(
     expect(yield* refresh()).toEqual({ ...initial, revision: 2, changed: false });
     const current = yield* read();
     expect(current.current?.phase).toBe("completed");
+    expect(current.current?.body).toContain("Completed WEB-1.");
     expect(current.current).toMatchObject({ revision: 2, author: "osprey", generated: true });
     expect(current.history.map((row) => row.revision)).toEqual([1]);
     expect((yield* channelStatus(owner, fleet, { before: 1 })).history).toHaveLength(0);
