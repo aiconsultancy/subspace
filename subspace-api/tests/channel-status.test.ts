@@ -1344,12 +1344,17 @@ function verifyIdleShip(
     expect(yield* batch()).toEqual({ ...caughtUp, changed: false });
     const automatic = yield* view();
     expect(automatic).toMatchObject({
-      freshness: "current",
+      freshness: "pending",
       confirmed: false,
-      current: { generated: true, phase: "completed" },
+      current: before.current,
     });
+    const listed = (yield* channelStatuses(owner, fleet)).items.find(
+      (item) => item.shipId === shipId,
+    );
+    expect(listed).toMatchObject({ current: before.current, freshness: "pending", enabled: true });
+    expect(automatic.issueReferences).toEqual(draft.issueReferences);
     expect(automatic.actions).toEqual(before.actions);
-    expect(automatic.history[0]).toEqual(before.current!);
+    expect(automatic.history).not.toContainEqual(before.current!);
     expect((yield* renew()).changed).toBe(false);
 
     // Skip a four-hour interval. One scheduled check catches up on the original cadence.
@@ -1374,6 +1379,21 @@ function verifyIdleShip(
       current: { generated: true, phase: "completed" },
     });
     expect(yield* batch()).toEqual({ ...included, changed: false });
+
+    const [tracker] = yield* alter<{ maintenance: string; revision: number }>(
+      sql`select maintenance, revision from channel_statuses where channel_key=${shipId} order by revision desc limit 1`,
+    );
+    const changed = { ...JSON.parse(tracker!.maintenance), dependencies: ["departed"] };
+    yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(changed)}
+      where channel_key=${shipId} and revision=${tracker!.revision} returning revision`);
+    expect((yield* view()).current).toEqual(before.current);
+    yield* renew();
+    expect((yield* view()).current).toEqual(before.current);
+
+    // A withdrawn audience must invalidate the retained note independently of the tracker.
+    yield* alter(sql`update channel_statuses set audience_version='revoked'
+      where channel_key=${shipId} and revision=${before.current!.revision} returning revision`);
+    expect((yield* view()).current?.generated).toBe(true);
 
     yield* reconcileChannelStatus(signed(captain), fleet, {
       briefing: { ...draft, ...(yield* officer()), headline: "Release complete." },
