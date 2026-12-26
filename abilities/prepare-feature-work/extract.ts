@@ -39,8 +39,8 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
           text,
         );
       if (heading) {
-        level = depth;
-
+        // A label without heading markers ends at the next heading.
+        level = depth || Number.POSITIVE_INFINITY;
         kind = /^(acceptance|definition)/iu.test(heading[1])
           ? "acceptance"
           : /^open/iu.test(heading[1])
@@ -55,10 +55,6 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
         }
         continue;
       }
-      if (extracts.length >= 60) {
-        truncated = true;
-        break;
-      }
       if (text.length > 500) truncated = true;
 
       const category =
@@ -67,6 +63,15 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
           : kind === "context" && /\b(must|shall|should)\b/iu.test(text)
             ? "requirement"
             : kind;
+      if (extracts.length >= 60) {
+        const index = category === "context" ? -1 : extracts.findIndex((e) => e.kind === "context");
+        if (index < 0) {
+          truncated = true;
+          continue;
+        }
+        const [omitted] = extracts.splice(index, 1);
+        gaps.push({ path: omitted.path, reason: "textLimit" });
+      }
       text = text.slice(0, 500);
       extracts.push({ path, text, kind: category });
       // Only exact positive vs negative modal pairs can be flagged mechanically.

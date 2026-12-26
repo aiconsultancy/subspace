@@ -8,6 +8,7 @@ import { briefText } from "../prepare-feature-work/extract.ts";
 test("feature extraction preserves contradictory sources, limits text and keeps questions separate", () => {
   const gaps = [];
   const brief = briefText(gaps);
+  brief.add("mixed","**Requirements:**\n## Rollout\nBackground note");
   brief.add("issue", "# Feature\nA boat must float.");
   brief.add(
     "spec",
