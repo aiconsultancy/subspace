@@ -37,6 +37,7 @@ export const Proposal = Schema.Struct({
   todos: Schema.Array(Todo),
   closeAs: Schema.NullOr(State),
   evidence: Schema.NullOr(Preview),
+  fixtureHashes: Schema.Array(Schema.String),
   warning: Schema.String,
 });
 export const Step = Schema.Struct({

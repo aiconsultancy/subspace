@@ -149,9 +149,10 @@ async function evidence(
     return { status: "published" as const, message };
   } catch (error) {
     if (error instanceof helper.ApiProblem)
-      fail(
-        "Evidence request refused (HTTP " + error.status + "). Inspect the entry before retrying.",
-      );
+      throw EvidenceError.make({
+        refused: error.status >= 400 && error.status < 500,
+        reason: "Evidence request failed (HTTP " + error.status + "). Inspect the entry before retrying.",
+      });
     if (error instanceof helper.UncertainError)
       fail("Write outcome unknown. Inspect the entry before previewing again.");
     if (error instanceof helper.CommandError) fail(error.message);
@@ -178,8 +179,10 @@ export const CollectDeliveryEvidenceLive = CollectDeliveryEvidence.live(
       const me = yield* account.me;
       const note = yield* signed(me, request.checks, request.agent);
       const { base } = yield* account.connect;
+      // Preserve a caller's pinned session when the helper asks for a fresh signature.
+      const runWithAccount = Effect.runPromiseWith(yield* Effect.context());
       const token = async () => {
-        const fresh = await Effect.runPromise(account.connect);
+        const fresh = await runWithAccount(account.connect);
         if (base.origin !== fresh.base.origin) fail("Subspace origin changed. Preview again.");
         return Redacted.value(fresh.token);
       };

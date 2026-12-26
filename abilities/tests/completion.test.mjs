@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
 import { Effect, Schema } from "effect";
 import { accountFor } from "../_subspace/client.ts";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { source, collection } from "./collection.mjs";
@@ -16,20 +17,27 @@ async function exercise(mode, check) {
   const todo = { id: crypto.randomUUID(), version: 1, text: "Verify", done: false };
   const todos = [todo, { ...todo, id: crypto.randomUUID(), text: "Publish" }];
   state.todos = todos;
-  let records = mode.startsWith("publish")
-    ? []
-    : [
-        {
-          id: "e1",
-          title: "Test",
-          mediaRevision: 0,
-          version: 2,
-          pullRequestUrl: url,
-          commitSha: head,
-          note: "Checks passed.",
-          media: [],
-        },
-      ];
+  const unchanged = mode.startsWith("publish-existing");
+  const profile = mode === "publish-profile";
+  const switched = join(home, "switched");
+  const foreign = [];
+  let records =
+    mode.startsWith("publish") && !unchanged
+      ? []
+      : [
+          {
+            id: "e1",
+            title: unchanged ? "Verification" : "Test",
+            mediaRevision: 0,
+            version: 2,
+            pullRequestUrl: url,
+            commitSha: head,
+            note: unchanged
+              ? "**On behalf of Example (Model 1):**\n\nTests passed"
+              : "Checks passed.",
+            media: [],
+          },
+        ];
   const log = [];
 
   const server = Bun.serve({
@@ -38,10 +46,15 @@ async function exercise(mode, check) {
     async fetch(req) {
       const { pathname } = new URL(req.url);
       const path = pathname.slice(7);
+      if (profile) {
+        if (req.headers.get("authorization") !== "Bearer first") foreign.push(path);
+        if (path === "/me") writeFileSync(switched, "yes");
+      }
       if (req.method !== "GET") {
         const body = await req.json();
         log.push([path, body]);
         if (path.endsWith("/evidence/for-pr")) {
+          if (unchanged) return Response.json({}, { status: mode.endsWith("deny") ? 409 : 504 });
           records = [{ ...body, id: "created", version: 1, mediaRevision: 0, media: [] }];
           return mode === "publish-lost"
             ? Response.json({}, { status: 504 })
@@ -135,6 +148,35 @@ async function exercise(mode, check) {
   });
   try {
     github(home);
+    if (profile) {
+      mkdirSync(join(home, ".subspace/bin"), { recursive: true });
+      writeFileSync(
+        join(home, ".subspace/bin/subspace_token.mjs"),
+        `
+        import {existsSync} from "node:fs";
+        export const loadSettings=()=>({apiUrl:${JSON.stringify(server.url.origin)}});
+        export const accessToken=()=>existsSync(${JSON.stringify(switched)}) ? "second" : "first";
+      `,
+      );
+    }
+    if (mode === "fixtures") {
+      const file = join(home, "pr");
+      const pr = JSON.parse(readFileSync(file, "utf8"));
+      pr.body_html =
+        '<img src="https://github.com/example/navigation/blob/' +
+        head +
+        '/docs/changes/nav/evidence/nav.png?raw=true">';
+      writeFileSync(file, JSON.stringify(pr));
+      records[0].media = [{ sha256: createHash("sha256").update("fixture").digest("hex") }];
+      const gh = join(home, "gh");
+      writeFileSync(
+        gh,
+        readFileSync(gh, "utf8").replace(
+          'case "$last" in',
+          'case "$last" in\n */contents/docs/changes/nav/evidence/nav.png*) printf fixture;;',
+        ),
+      );
+    }
     writeFileSync(join(home, "green-mode"), "yes");
     const { cli, revision } = collection(home);
     await cli({}, "add", revision);
@@ -142,8 +184,8 @@ async function exercise(mode, check) {
       cli(
         {
           SUBSPACE_EVIDENCE_BIN: join(source, "../agent-skills/bin"),
-          PATH: home + ":/bin:/usr/bin",
-          SUBSPACE_TOKEN: "fixture",
+          PATH: home + ":" + process.env.PATH,
+          ...(profile ? {} : { SUBSPACE_TOKEN: "fixture" }),
           SUBSPACE_API_URL: server.url.origin,
           MODE: "ok",
         },
@@ -211,13 +253,16 @@ async function exercise(mode, check) {
       closeBeforeMerge: true,
       acceptNonAtomicClose: true,
     };
-    const finish = (overrides = {}) =>
-      run("complete-issue", {
+    const finish = (overrides = {}) => {
+      if (profile) rmSync(switched, { force: true });
+      return run("complete-issue", {
         ...input,
         approval: { ...approval, fixturesVerified: true },
         ...overrides,
       });
+    };
     await check({ state, todos, log, finish, approval, done });
+    expect(foreign).toEqual([]);
   } finally {
     server.stop(true);
     rmSync(home, { recursive: true, force: true });
@@ -231,7 +276,8 @@ test("completion previews each unfinished item and refuses stale or missing appr
     const missingConsent = await finish({
       approval: { ...approval, fixturesVerified: true, acceptNonAtomicClose: undefined },
     });
-    expect(missingConsent.status).not.toBe("completed");
+    expect(JSON.stringify(missingConsent)).toContain("acceptNonAtomicClose");
+    expect(log).toHaveLength(0);
     state.humanApproval = { allMet: false };
     expect((await finish()).status).toBe("blocked");
     state.humanApproval = null;
@@ -262,7 +308,20 @@ test("existing evidence needs no fixture approval", async () => {
     expect((await finish({ approval })).status).toBe("completed");
   });
 }, 30000);
+test("existing fixture cards still need explicit inspection", async () => {
+  await exercise("fixtures", async ({ finish, approval, log }) => {
+    expect((await finish({ approval })).status).toBe("blocked");
+    expect(log).toEqual([]);
+  });
+}, 30000);
+test("nested tracker reads and evidence keep the authenticated session after a profile switch", async () => {
+  await exercise("publish-profile", async ({ finish }) => {
+    expect((await finish()).status).toBe("completed");
+  });
+}, 30000);
 for (const [mode, count, status] of [
+  ["publish-existing-deny", 1, "refused"],
+  ["publish-existing-lost", 1, "uncertain"],
   ["deny", 1, "refused"],
   ["lost", 1, "observed"],
   ["publish-lost", 1, "observed"],

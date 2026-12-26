@@ -20,13 +20,17 @@ export const CheckDeliveryReadinessLive = CheckDeliveryReadiness.live(
     ) {
       const review = yield* clearance(input);
       const blockers: Blocker[] = [];
-      const report = (pullDigest: string | null, entry?: typeof EvidencePin.Type) => ({
+      const report = (
+        pullDigest: string | null,
+        entry?: typeof EvidencePin.Type & { media: readonly { sha256: string }[] },
+      ) => ({
         pullDigest,
         ready: blockers.length === 0 && !!review.revision && !!review.reviews.length,
         review,
         issue,
         evidence: entry ? evidencePin(entry) : null,
         evidenceId: entry?.id ?? null,
+        fixtureHashes: entry?.media.map((card) => card.sha256).sort() ?? [],
         findings: blockers,
         blockers: blockers.map((b) => b.message),
       });

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Effect, Option, Redacted, Schema } from "effect";
+import { Context, Effect, Option, Redacted, Schema } from "effect";
 import {
   SubspaceAgentRequired,
   SubspaceNotConnected,
@@ -108,11 +108,27 @@ export function apiPath(path: string, query: Query = {}) {
   return "/api/v1" + path + (params.size ? "?" + params.toString() : "");
 }
 
+type Connection = {
+  base: URL;
+  loopback: boolean;
+  token: Redacted.Redacted;
+  device: string | null;
+};
+type Expected = { origin: string; actor: string };
+type Session = {
+  identity: Expected;
+  connect: Effect.Effect<Connection, SubspaceNotConnected>;
+};
+// A fibre-local binding travels through nested Suco calls, never through ability input or output.
+const Session = Context.Reference<Session | null>("subspace/CurrentAccount", {
+  defaultValue: () => null,
+});
+
 export function accountFor(
   token: Effect.Effect<Redacted.Redacted, { readonly _tag: "SecretMissing" }>,
   bin?: string,
 ) {
-  const connect = Effect.gen(function* () {
+  const signIn = Effect.gen(function* () {
     const connection = yield* Effect.option(token).pipe(
       Effect.flatMap(
         Option.match({
@@ -127,7 +143,7 @@ export function accountFor(
       ),
     );
     const base = URL.parse(connection.origin);
-    const loopback = base && /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/u.test(base.hostname);
+    const loopback = !!base && /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/u.test(base.hostname);
     if (!base || !(base.protocol === "https:" || (base.protocol === "http:" && loopback))) {
       return yield* SubspaceNotConnected.make({
         reason: "Set SUBSPACE_API_URL to an HTTPS or loopback address.",
@@ -135,8 +151,10 @@ export function accountFor(
     }
     return { base, loopback, token: connection.token, device: connection.device };
   });
-  type Connection = Effect.Success<typeof connect>;
-  type Expected = { origin: string; actor: string };
+  const connect = Effect.gen(function* () {
+    const session = yield* Session;
+    return yield* session ? session.connect : signIn;
+  });
   const request = Effect.fnUntraced(function* <A, I>(
     connection: Connection,
     method: "GET" | "POST" | "PATCH",
@@ -183,18 +201,30 @@ export function accountFor(
   });
   const get = <A, I>(path: string, answer: Schema.Codec<A, I>, query?: Query) =>
     connect.pipe(Effect.flatMap((c) => request(c, "GET", path, answer, query)));
-  const verifiedConnection = Effect.fnUntraced(function* (expected?: Expected) {
-    const c = yield* connect;
-    if (!expected) return c;
-    const changed = () =>
-      SubspaceNotConnected.make({ reason: "Account or origin changed. Preview again." });
-    if (c.base.origin !== expected.origin) return yield* changed();
+  const changed = () =>
+    SubspaceNotConnected.make({ reason: "Account or origin changed. Preview again." });
+  const session = Effect.gen(function* () {
+    const active = yield* Session;
+    if (active) return active;
+    const c = yield* signIn;
     const me = yield* request(c, "GET", "/me", Me);
-    if (me.userId !== expected.actor) return yield* changed();
-    if (!c.device) return c;
-    const fresh = yield* connect;
-    if (fresh.base.origin !== expected.origin || fresh.device !== c.device) return yield* changed();
-    return fresh;
+    const identity = { actor: me.userId, origin: c.base.origin };
+    // Reuse the authenticated bearer. Paired signatures are single-use, so require a
+    // fresh signature from the same device and origin for each subsequent request.
+    const fresh = c.device
+      ? signIn.pipe(Effect.filterOrFail(
+          (next) => next.base.origin === identity.origin && next.device === c.device,
+          changed,
+        ))
+      : Effect.succeed(c);
+    return { identity, connect: fresh };
+  });
+  const verifiedConnection = Effect.fnUntraced(function* (expected?: Expected) {
+    if (!expected) return yield* connect;
+    const active = yield* session;
+    if (active.identity.origin !== expected.origin || active.identity.actor !== expected.actor)
+      return yield* changed();
+    return yield* active.connect;
   });
   return {
     connect,
@@ -219,11 +249,11 @@ export function accountFor(
         Effect.flatMap((c) => request(c, method, path, answer, {}, data)),
       ),
     me: get("/me", Me),
-    identity: Effect.gen(function* () {
-      const connection = yield* connect;
-      const me = yield* request(connection, "GET", "/me", Me);
-      return { actor: me.userId, origin: connection.base.origin };
-    }),
+    identity: session.pipe(Effect.map((active) => active.identity)),
+    withSession: <A, E, R>(use: (identity: Expected) => Effect.Effect<A, E, R>) =>
+      session.pipe(Effect.flatMap((active) =>
+        use(active.identity).pipe(Effect.provideService(Session, active)),
+      )),
     projectId: (project: string) =>
       get("/projects/" + encodeURIComponent(project), Project).pipe(Effect.map(({ id }) => id)),
   };
