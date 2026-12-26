@@ -1,6 +1,12 @@
 import { sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
-import { digest, pullBinding, type SourceTx } from "../channel-status-sources";
+import {
+  channelAdmin,
+  channelRecipient,
+  digest,
+  pullBinding,
+  type SourceTx,
+} from "../channel-status-sources";
 import { problem } from "../problems";
 import { Line, Paragraph, Uuid } from "../validation";
 import type { Observations } from "./briefing-cutoff";
@@ -260,11 +266,11 @@ export function prepare(
       const users = yield* read<{
         id: string;
         admin: number;
-      }>(sql`select u.id,case when u.role='admin' and coalesce(u.token_role,'admin')='admin' then 1 else 0 end as admin from users u
+      }>(sql`select u.id,case when ${channelAdmin} then 1 else 0 end as admin from users u
      left join fleet_access f on f.fleet_id=${fleet}
      left join fleet_access_grants g on g.fleet_id=${fleet} and g.user_id=u.id and g.organisation_id=u.organisation_id
      where u.organisation_id=${org} and u.active and u.agent_rank is null
-       and (f.all_members_observer or g.role is not null)
+       and ${channelRecipient}
        and u.id in (${sql.join(
          recipients.map((id) => sql`${id}`),
          sql`,`,

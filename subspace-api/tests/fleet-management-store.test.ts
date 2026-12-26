@@ -25,6 +25,7 @@ function fixture() {
       subject: "admin",
       displayName: "Admin",
       role: "admin" as const,
+      tokenRole: "admin" as const,
     },
     { id: crypto.randomUUID(), organisationId: org, subject: "operator", displayName: "Operator" },
     {
