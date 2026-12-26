@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build outside the fleet, using local Git object stores. Basic mode uses its original pinned adapter.
+# Build outside the fleet, using local Git object stores. Basic and briefing modes use their original pinned adapters.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source_tree=${1:?Supply the path to the Suco checkout}

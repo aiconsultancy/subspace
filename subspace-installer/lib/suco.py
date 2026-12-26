@@ -48,7 +48,7 @@ WORKFLOWS = Catalogue(
     reads=BRIEFINGS.reads + ("prepare-feature-work", "check-project-health", "prepare-standup", "plan-initiative"),
     revisions=(SUCO_REVISION, "58749c6f9a0e09c3446173d10c13b8c654ba8dff"),
     digest="db38c8ac72cbdade60afc201485f7f4a49623b65ad94e1f3ea79b5c0cef94e9b",
-    timeout_ms=180_000,
+    timeout_ms=180_000,  # Bound nested health and feature reads.
 )
 BUILDS = {"basic": BASIC, "briefings": BRIEFINGS, "workflows": WORKFLOWS}
 

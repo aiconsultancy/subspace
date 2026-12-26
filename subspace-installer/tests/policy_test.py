@@ -1777,7 +1777,7 @@ class FleetPolicyTests(unittest.TestCase):
                 self.assertIn(f"SUBSPACE_REQUEST={runtime.SUBSPACE_REQUEST}", command)
                 self.assertIn("--no-install", command)
                 self.assertEqual(command[-1], str(directory_path / "fleet.mjs"))
-                self.assertEqual(servers["suco"]["timeout"], expected.timeout_ms)
+                self.assertEqual(servers["suco"]["timeout"], {True: 35_000, "briefings": 120_000, "workflows": 180_000}[mode])
                 for rules in (engine["permissions"], runtime.captain_permissions(cfg, source, captain)):
                     self.assertEqual(fixture.opencode_decision(rules, denied["action"], ["*"]), "deny")
                     self.assertEqual(fixture.opencode_decision(rules, "suco_find-subspace-issues", ["*"]), "allow")
