@@ -7,7 +7,7 @@ import { isAdministrator, type Member } from "./identity";
 import { directFleetIds, initiativeLineage } from "./initiative-access";
 import { problem } from "./problems";
 import { atCutoff, changesAfter, observeWork, type Cutoff } from "./stores/briefing-cutoff";
-import { readAuthority } from "./stores/fleet-access";
+import { effectiveFleetRole, readAuthority } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
@@ -105,7 +105,9 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
     const allowed = actor.agentRank
       ? actor.agentFleetId === fleet
-      : (yield* readAuthority(read, fleet, { user: actor.id }))?.role;
+      : yield* readAuthority(read, fleet, { user: actor.id }).pipe(
+          Effect.map((access) => access && effectiveFleetRole(actor, access)),
+        );
     if (!allowed) return yield* Effect.fail(problem(404, "Channel unavailable."));
     const routes = routedInitiatives(policy, fleet);
     const projects = routes.size

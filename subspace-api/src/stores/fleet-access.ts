@@ -179,26 +179,18 @@ export const fleetAuthority = (fleetId: string, actor: Actor) =>
     sqlite: ({ db }) => readAuthority(sqliteRows(db), fleetId, actor),
   });
 
-function canManage(
+/** Inherit only the role. Device and service opt-ins always come from the personal grant. */
+export function effectiveFleetRole(
   member: Member,
   access: NonNullable<Effect.Success<ReturnType<typeof readAuthority>>>,
-) {
-  return (
-    access.role === "fleetAdmin" ||
-    isAdministrator({
-      agentRank: member.agentRank,
-      role:
-        member.roleSource && member.tokenGrant !== undefined
-          ? requestRole(
-              { role: access.orgRole, tokenRole: access.tokenRole },
-              {
-                roleSource: member.roleSource,
-                tokenGrant: member.tokenGrant,
-              },
-            )
-          : member.role,
-    })
+): FleetRole | null {
+  if (member.agentRank || member.service || member.organisationId !== access.organisationId)
+    return null;
+  const role = requestRole(
+    { role: access.orgRole, tokenRole: access.tokenRole },
+    { roleSource: member.roleSource ?? "provisioned", tokenGrant: member.tokenGrant ?? null },
   );
+  return isAdministrator(member) && role === "admin" ? "fleetAdmin" : access.role;
 }
 
 function eligiblePeople(rows: Rows, organisationId: string) {
@@ -215,7 +207,8 @@ function readFleetAccess(rows: Rows, member: Member, fleetId: string) {
     const access = yield* readAuthority(rows, fleetId, { user: member.id });
     if (!access || access.organisationId !== member.organisationId || member.agentRank)
       return yield* Effect.fail(notFound());
-    const manager = canManage(member, access);
+    const role = effectiveFleetRole(member, access);
+    const manager = role === "fleetAdmin";
     const grants = manager
       ? (yield* rows<{
           subject: string;
@@ -243,7 +236,7 @@ function readFleetAccess(rows: Rows, member: Member, fleetId: string) {
       });
     return {
       version: access.version,
-      role: access.role,
+      role,
       pairing: access.pairing,
       providers: access.providers,
       officerCode: access.officerCode,
@@ -368,7 +361,7 @@ function update(store: WriteStore, actor: Member, rawFleetId: string, input: Gra
     const fleet = yield* lockFleet(store, fleetId, actor.organisationId);
     if (!fleet) return yield* Effect.fail(notFound());
     const access = yield* readAuthority(rows, fleetId, { user: actor.id });
-    if (!access || actor.agentRank || !canManage(actor, access))
+    if (!access || actor.agentRank || effectiveFleetRole(actor, access) !== "fleetAdmin")
       return yield* Effect.fail(
         problem(403, "Fleet access management requires a fleet or organisation administrator."),
       );

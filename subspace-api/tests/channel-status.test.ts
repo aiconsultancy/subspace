@@ -1629,11 +1629,16 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
       expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
       expect(
         yield* Effect.flip(
-          channelStatuses(owner!, f.fleet.id).pipe(
-            Effect.provideService(SelectedDatabase, selected),
-          ),
+          channelStatuses(
+            { ...owner!, roleSource: "token", tokenGrant: "member" },
+            f.fleet.id,
+          ).pipe(Effect.provideService(SelectedDatabase, selected)),
         ),
       ).toMatchObject({ status: 404 });
+      const inherited = yield* channelStatuses(owner!, f.fleet.id).pipe(
+        Effect.provideService(SelectedDatabase, selected),
+      );
+      expect(inherited.items.length).toBeGreaterThan(0);
       const observer = (userId: string) =>
         db.insert(sqlite.fleetAccessGrants).values({
           organisationId: f.organisation.id,

@@ -1130,12 +1130,32 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       [managedFleet, ownerId],
     );
 
-  test("fleet sessions use current fleet grants independently of the organisation role", async () => {
+  test("fleet reads follow organisation admin status while service opt-ins require grants", async () => {
     const { key, owner } = await pairDevice();
     await seedManagedFleet(owner.id);
     const path = `/api/v1/fleets/${managedFleet}/management-session`;
     expect((await api.call(path, undefined, "POST")).status).toBe(401);
     expect((await api.call(path, await deviceToken(key, deviceAudience), "POST")).status).toBe(403);
+    const inheritedPath = `/api/v1/fleets/${managedFleet}/service-read-session`;
+    const issueRead = async () =>
+      api.call(inheritedPath, await deviceToken(key, deviceAudience), "POST", {
+        service: "stargate",
+      });
+    const inherited = await issueRead();
+    expect(inherited.status).toBe(200);
+    const { session: inheritedSession } = (await inherited.json()) as { session: string };
+    const checkRead = () =>
+      api.call(`${inheritedPath}/check/stargate`, inheritedSession, "GET", undefined, {
+        "X-Subspace-Service-Origin": "https://stargate.example.com",
+      });
+    expect((await checkRead()).status).toBe(204);
+    await database.client.query("UPDATE users SET role = 'member' WHERE id = $1", [owner.id]);
+    try {
+      expect((await checkRead()).status).toBe(403);
+      expect((await issueRead()).status).toBe(403);
+    } finally {
+      await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [owner.id]);
+    }
     await grantFleetOperator(owner.id);
     const issued = await api.call(path, await deviceToken(key, deviceAudience), "POST");
     expect(issued.status).toBe(200);

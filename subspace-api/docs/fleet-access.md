@@ -21,8 +21,11 @@ Apply the database migration before starting the updated API. It sets
 their access. New grants default to false. Review migrated grants in Fleet
 access and turn off OfficerCode for anyone who does not need it.
 
-Organisation administrators can inspect and recover fleet access.
-Their organisation role gives them no access to the fleet services. A manager
+Active human organisation administrators inherit fleet administrator access to
+every fleet in their organisation, including channel status and registered service
+reads. No personal grant is written. Losing administrator status leaves only
+the access their existing grants provide. The individual opt-ins above still
+require an explicit grant. A manager
 cannot grant themselves a higher role or additional opt-ins, including granting
 all-members observer access when they would gain observer access themselves.
 
@@ -233,7 +236,8 @@ the receipt. Review the saved grants against the current member list.
   using the bearer session and the registered
   `X-Subspace-Service-Origin` for that gateway. Sessions expire after five
   minutes and are scoped to one fleet, service and origin. A workstation-issued
-  session also ends if that workstation credential is revoked.
+  session also ends if that workstation credential is revoked. For inherited
+  reads the gateway rechecks administrator status on every request.
 - Provider management and OfficerCode retain their session endpoints and
   response fields. Each check requires a current grant and an active paired device.
   Native OpenCode pairing checks the grant, device and roster at issue,
