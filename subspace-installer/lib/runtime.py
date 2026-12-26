@@ -133,8 +133,8 @@ OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.
 # dispatch on the rear admiral's gateway needs v0.43.0 or later. scripts/stargate-pin.py checks the two
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
 STARGATE_MAIN = stargate_source_tools.ENTRYPOINT
-STARGATE_RELEASE = "v0.57.0"
-STARGATE_REF = "9e99375e94ca858f136aaec3af888f2e39ede340"
+STARGATE_RELEASE = "v0.58.0"
+STARGATE_REF = "285c439bd97948526bcecdc73c878e65df4dca3a"
 SIGNED_CREW_PLUGIN = "plugins/opencode/github"
 # The first merged Stargate change to coordinate automatic offers across shared initiatives.
 SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
