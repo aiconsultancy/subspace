@@ -55,6 +55,12 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(restarted.status()["state"], "verified")
         self.assertFalse(restarted.path.exists())
 
+    def test_a_saved_browser_link_can_only_use_the_configured_verification_site(self):
+        pending = self.start()
+        pending["url"] = "https://foreign.example.com/device?user_code=ABCD-EFGH"
+        self.approval.save(pending)
+        self.assertEqual(self.approval.status()["url"], PROFILE.verification_origin + "/device")
+
     def test_device_timeout_backs_off_and_candidate_lifetime_follows_the_token(self):
         pending = self.start()
         now = pending["next"]

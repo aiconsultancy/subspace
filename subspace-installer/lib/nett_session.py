@@ -13,7 +13,7 @@ import re
 import stat
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
@@ -221,17 +221,14 @@ def begin(profile):
             or not 1 <= len(device) <= 4096 or type(lifetime) is not int or not 30 <= lifetime <= 900
             or type(interval) is not int or not 1 <= interval <= 60):
         raise SessionError("WorkOS returned an unexpected device authorisation.")
-    page = profile.verification_origin + "/device"
-    complete = response.get("verification_uri_complete")
-    if isinstance(complete, str) and complete.startswith(page + "?"):
-        try:
-            if parse_qsl(complete[len(page) + 1:], strict_parsing=True) in (
-                [("user_code", code)], [("code", code)]
-            ):
-                page = complete
-        except ValueError:
-            pass
+    page = verification_url(profile.verification_origin, code, response.get("verification_uri_complete"))
     return DeviceGrant(device, code, page, max(interval, 5), int(time.time()) + lifetime)
+
+
+def verification_url(verification_origin, code, supplied):
+    page = verification_origin + "/device"
+    prefilled = (page + "?" + urlencode({field: code}) for field in ("user_code", "code"))
+    return supplied if supplied in prefilled else page
 
 
 def exchange(profile, device_code):

@@ -13,7 +13,7 @@ import time
 from durable_file import open_regular, write_durable
 from nett_session import (
     Profile, RemoteError, ServiceUnavailable, SessionError, SignInRequired, Store, USER_CODE, api, begin,
-    bound_actor, checked_issue, exchange, identity,
+    bound_actor, checked_issue, exchange, identity, verification_url,
 )
 
 
@@ -32,6 +32,7 @@ class Approval:
     def __init__(self, store):
         self.store = store
         self.path = store.directory / "approval.json"
+        self.scope = [*store.profile.scope, store.profile.verification_origin]
         self.check_at = 0
         self.result = {"state": "checking"}
 
@@ -39,7 +40,7 @@ class Approval:
         try:
             with open_regular(self.path, "r") as source:
                 value = json.loads(source.read(65536))
-            if isinstance(value, dict) and value.get("scope") == self.store.profile.scope and self.valid(value):
+            if isinstance(value, dict) and value.get("scope") == self.scope and self.valid(value):
                 return value
         except (OSError, ValueError, RecursionError):
             pass
@@ -66,7 +67,7 @@ class Approval:
         previous = self.store.current_sid()
         grant = begin(self.store.profile)
         self.save({**asdict(grant), "previous": previous, "next": int(time.time()) + grant.interval,
-                   "scope": self.store.profile.scope})
+                   "scope": self.scope})
         return self.status()
 
     def status(self):
@@ -75,8 +76,9 @@ class Approval:
             return self.result
         if "candidate" in pending:
             return {"state": "verifying"}
-        return {"state": "approval", "code": pending["user_code"], "expires": pending["expires"],
-                "url": pending["url"]}
+        code = pending["user_code"]
+        return {"state": "approval", "code": code, "expires": pending["expires"],
+                "url": verification_url(self.store.profile.verification_origin, code, pending["url"])}
 
     def check(self):
         now = int(time.time())
