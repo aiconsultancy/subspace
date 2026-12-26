@@ -48,6 +48,7 @@ export const Preview = Schema.Struct({
 });
 export class EvidenceError extends Schema.TaggedError<EvidenceError>()("EvidenceError", {
   reason: Schema.String,
+  refused: Schema.optionalKey(Schema.Boolean),
 }) {}
 export class CollectDeliveryEvidence extends Ability("collect-delivery-evidence", {
   description:

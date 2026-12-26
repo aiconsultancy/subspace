@@ -13,12 +13,48 @@ export type Item = typeof Todo.Type;
 
 export const fingerprint = (data: unknown) =>
   createHash("sha256").update(JSON.stringify(data)).digest("hex");
-export const snapshot = ({
-  feature: { observedAt: _, ...feature },
-  review,
-  files,
-  checks,
-}: Packet) => fingerprint({ feature, review, files, checks });
+// Keep only the inputs that govern completion. Closing changes the state and
+// version, while the approved criteria, review and delivery revision must stand.
+function snapshot(packet: Packet, gate: Gate, closeAs?: typeof State.Type) {
+  const { issue, acceptanceCriteria, requirements, unansweredQuestions, documents, dependencies } =
+    packet.feature;
+  const { name, type } = closeAs ?? issue.state;
+  return {
+    issue: issue.identifier,
+    version: issue.version + Number(!!closeAs),
+    state: { name, type },
+    acceptanceCriteria,
+    requirements,
+    unansweredQuestions,
+    documents,
+    dependencies,
+    review: packet.review,
+    revision: gate.review.revision,
+    pullDigest: gate.pullDigest,
+    checks: packet.checks,
+    files: packet.files,
+  };
+}
+
+export function completionBlockers(
+  approved: Packet,
+  gate: Gate,
+  evidence: Gate["evidence"],
+  packet: Packet,
+  verified: Gate,
+  closeAs?: typeof State.Type,
+) {
+  const blockers = obstacles(packet);
+  const expected = closeAs
+    ? verified.findings.length === 1 && verified.findings[0].code === "issueCompleted"
+    : verified.ready;
+  if (!expected) blockers.push(...verified.blockers, "Check delivery readiness again.");
+  if (fingerprint(snapshot(packet, verified)) !== fingerprint(snapshot(approved, gate, closeAs)))
+    blockers.push("The review packet changed.");
+  if (!evidence || !sameEvidence(evidence, verified.evidence))
+    blockers.push("Evidence changed. Inspect the saved entry.");
+  return blockers;
+}
 
 export function obstacles(packet: Packet) {
   const blockers = packet.gaps.map((g) => g.path + " " + g.reason);
@@ -104,6 +140,7 @@ export function plan(
     todos,
     closeAs,
     evidence,
+    fixtureHashes: gate.fixtureHashes,
     warning:
       "The tracker locks only the issue version. A concurrent change to to-dos, reviews, evidence or GitHub can leave the issue closed with unmet requirements. Inspect stopped results and reconcile any saved changes. Set acceptNonAtomicClose only if you accept this risk.",
   };
@@ -111,13 +148,16 @@ export function plan(
     preview,
     delivery,
     detail.todos,
-    gate.pullDigest,
     packet.evidence,
     gate.evidence?.mediaRevision ?? null,
-    snapshot(packet),
+    snapshot(packet, gate),
     replacement?.digest,
   ]);
-  if (approval && (approval.digest !== digest || (draft && !approval.fixturesVerified)))
+  if (
+    approval &&
+    (approval.digest !== digest ||
+      ((draft || gate.fixtureHashes.length) && !approval.fixturesVerified))
+  )
     blockers.push("Inspect and approve the current preview and fixtures.");
   return { preview, digest, blockers };
 }

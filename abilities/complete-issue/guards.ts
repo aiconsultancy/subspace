@@ -107,7 +107,7 @@ export function closingChecks(
 }
 
 export type Outcome = typeof Step.Type;
-export function runStep<A, E extends { _tag: string }, F>(
+export function runStep<A, E extends { _tag: string; refused?: boolean }, F>(
   steps: Outcome[],
   action: Outcome["action"],
   write: Effect.Effect<A, E>,
@@ -120,15 +120,18 @@ export function runStep<A, E extends { _tag: string }, F>(
       steps.push({ action, status: "done" });
       return true;
     }
-    const index =
-      steps.push({
-        action,
-        status:
-          result._tag === "Failure" && result.failure._tag === "SubspaceRefused"
-            ? "refused"
-            : "uncertain",
-      }) - 1;
-    if (yield* observe) steps[index] = { action, status: "observed" };
+    if (
+      result._tag === "Failure" &&
+      (result.failure._tag === "SubspaceRefused" || result.failure.refused === true)
+    ) {
+      steps.push({ action, status: "refused" });
+      return false;
+    }
+    const observed = yield* Effect.result(observe);
+    steps.push({
+      action,
+      status: observed._tag === "Success" && observed.success ? "observed" : "uncertain",
+    });
     return false;
   });
 }
