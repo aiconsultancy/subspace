@@ -123,6 +123,7 @@ class Profile:
 
 
 def request(url, headers, method="GET", body=None, *, form=False):
+    headers = {**headers, "User-Agent": "Subspace-NETT-Access/1.0"}
     data = None
     if body is not None:
         data = (urlencode(body) if form else json.dumps(body)).encode()
