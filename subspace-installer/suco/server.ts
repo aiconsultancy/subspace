@@ -13,7 +13,15 @@ import { ReadSubspaceDecisionLive } from "./abilities/read-subspace-decision/liv
 import { PrepareIssueWorkLive } from "./abilities/prepare-issue-work/live.ts";
 import { PrepareFleetBriefingLive } from "./abilities/prepare-fleet-briefing/live.ts";
 
+import { PrepareFeatureWorkLive } from "./abilities/prepare-feature-work/live.ts";
+import { CheckProjectHealthLive } from "./abilities/check-project-health/live.ts";
+import { PrepareStandupLive } from "./abilities/prepare-standup/live.ts";
+import { PlanInitiativeLive } from "./abilities/plan-initiative/live.ts";
 const reads = [
+  PlanInitiativeLive,
+  PrepareStandupLive,
+  CheckProjectHealthLive,
+  PrepareFeatureWorkLive,
   PrepareIssueWorkLive,
   PrepareFleetBriefingLive,
   FindSubspaceIssuesLive,

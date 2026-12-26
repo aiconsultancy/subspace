@@ -12,6 +12,13 @@ a separate bundle. The longer calls have a two-minute MCP timeout.
 GitHub checks and delivery readiness stay on the operator machine because
 the signed proxy only serves Subspace.
 
+Set `sucoReads` to `"workflows"` for eleven reads. This adds
+`prepare-feature-work`, `check-project-health`, `prepare-standup` and
+`plan-initiative` to the seven briefing tools. These calls use the signed
+officer proxy and a three-minute timeout. Treat plans with gaps as provisional.
+Review packets need GitHub access. Keep those, issue completion and fleet
+coordination on the operator machine. No officer receives a write grant.
+
 ## Prepare once per revision
 
 On a build machine with Git, Python 3.12 and Bun 1.5.0, use a checkout of
@@ -38,8 +45,8 @@ Run the local pilot with the frozen dependencies installed in `../abilities`,
 TMPDIR=/tmp bun suco/pilot.mjs "$out/fleet.mjs" /path/to/stargate
 ```
 
-For the seven tools, append `briefings` to both commands and use a separate
-output directory. The pilot signs requests and uses an officer account in the
+For seven or eleven tools, append `briefings` or `workflows` respectively to both
+commands and use a separate output directory. The pilot signs requests and uses an officer account in the
 SQLite fixture to check fleet access and assigned work.
 
 It uses a temporary SQLite API, Stargate's test enrolment and real signing
@@ -61,7 +68,7 @@ sudo install -d -o root -g root -m 0755 "$target"
 sudo install -o root -g root -m 0644 "$out/fleet.mjs" "$out/revisions" "$target/"
 ```
 
-Set `"sucoReads": true` or `"sucoReads": "briefings"` in fleet.json and reapply. The installer checks
+Set `sucoReads` to `true`, `"briefings"` or `"workflows"` in fleet.json and reapply. The installer checks
 ownership, modes, revisions and digest. Its permission grants precede
 operator rules. Check the effective permissions and connected tools on the
 test officer before giving it work. Expect these actions and, in briefing mode, the two additional reads above.
@@ -80,6 +87,10 @@ verify that it records their captain's identity. The existing
 unavailable, fix the proxy. Do not supply a token.
 
 ## Upgrade, restore or disable
+
+To revert from eleven reads to seven, keep the previous bundle staged,
+restore `"sucoReads": "briefings"` and reapply. Confirm the seven tools and
+the native server before releasing work.
 
 Keep the directory named for the digest and both revisions with the matching installer backup. Stage each new
 reviewed bundle in its own directory before upgrading. Reapplying reuses

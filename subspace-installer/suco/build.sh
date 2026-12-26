@@ -6,8 +6,8 @@ source_tree=${1:?Supply the path to the Suco checkout}
 out=${2:?Supply an output directory}
 mode=${3:-basic}
 case "$mode" in
-  basic|briefings) ;;
-  *) echo "Choose basic or briefings" >&2; exit 1 ;;
+  basic|briefings|workflows) ;;
+  *) echo "Choose basic, briefings or workflows" >&2; exit 1 ;;
 esac
 [[ $(bun --version) == 1.5.0 ]] || { echo "Use Bun 1.5.0" >&2; exit 1; }
 stage=$(mktemp -d)
@@ -18,7 +18,7 @@ git -C "$source_tree" archive "$suco" | tar -xf - -C "$stage"
 git -C "$here/../.." archive "$collection" abilities | tar -xf - -C "$stage"
 head -n 2 "$stage/revisions" > "$stage/receipt"
 if [[ -n $legacy ]]; then
-  # The original five-tool adapter remains reproducible for existing installations.
+  # Each previous adapter remains reproducible for existing installations.
   git -C "$here" show "$legacy:subspace-installer/suco/client.ts" > "$stage/abilities/_subspace/client.ts"
   git -C "$here" show "$legacy:subspace-installer/suco/server.ts" > "$stage/server.ts"
 else
