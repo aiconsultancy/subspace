@@ -7,6 +7,10 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
   const extracts: Extract[] = [];
   const claims = new Map<string, boolean>();
   const add = (path: string, input: string, kind: Extract["kind"] = "requirement") => {
+    let fence = "";
+    let level = 0;
+    let skip = false;
+    const onlyQuestions = kind === "question";
     let truncated = input.length > 10_000;
     for (const raw of input.slice(0, 10_000).split(/\r?\n/u)) {
       let text = raw
@@ -14,11 +18,21 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
         .replace(/^(?:[-*+] |\d+[.)] )?(?:\[[xX ]\] )?/u, "")
         .trim();
       if (!text || text.startsWith("**On behalf of ")) continue;
+      const marker = /^(`{3,}|~{3,})/u.exec(text)?.[1];
+      if (marker) {
+        if (!fence) fence = marker;
+        else if (marker.startsWith(fence)) fence = "";
+        continue;
+      }
+      if (fence) continue;
+      const depth = /^(#+)\s/u.exec(text)?.[1].length ?? 0;
       const heading =
         /^(?:#+\s*)?\**(acceptance criteria|acceptance|definition of done|open questions?|requirements?|specification)\**\s*(?::\**\s*(.*))?$/iu.exec(
           text,
         );
       if (heading) {
+        level = depth;
+        skip = false;
         kind = /^(acceptance|definition)/iu.test(heading[1])
           ? "acceptance"
           : /^open/iu.test(heading[1])
@@ -27,16 +41,18 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
         text = heading[2]?.trim() ?? "";
         if (!text) continue;
       } else if (text.startsWith("#")) {
-        kind = "requirement";
+        if (!level || depth <= level || /^#+\s*(background|non[- ]goals|examples?)\b/iu.test(text))
+          skip = true;
         continue;
       }
+      if (skip) continue;
       if (extracts.length >= 60) {
         truncated = true;
         break;
       }
       if (text.length > 500) truncated = true;
       text = text.slice(0, 500);
-      const category = text.endsWith("?") ? "question" : kind;
+      const category = onlyQuestions || text.endsWith("?") ? "question" : kind;
       extracts.push({ path, text, kind: category });
       // Only exact positive vs negative modal pairs can be flagged mechanically.
       const claim = /^(.*?\b(?:must|shall|should))\s+(not\s+)?(.+)$/u.exec(text.toLowerCase());

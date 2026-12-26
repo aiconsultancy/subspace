@@ -37,7 +37,7 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
       );
       const docs = list.value?.items ?? [];
       const reads = yield* Effect.forEach(
-        docs.slice(0, 5),
+        docs,
         (doc) => section("/documents/" + encodeURIComponent(doc.reference), Document),
         { concurrency: 3 },
       );
@@ -45,8 +45,6 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
       const sectionsRead = [list, files, ...reads, latest];
       const gaps: (typeof BriefGap.Type)[] = [...work.gaps, ...sectionsRead.flatMap((s) => s.gaps)];
       const { add, extracts, lines } = briefText(gaps);
-      if (docs.length > 5 || (files.value?.items.length ?? 0) > 20)
-        gaps.push({ path: apiPath(path), reason: "sourceLimit" });
       if (
         latest.value &&
         (latest.value.version !== issue.version || latest.value.identifier !== issue.identifier)
@@ -55,7 +53,7 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
       add(apiPath(path), issue.summary || issue.title);
       add(apiPath(path), work.description ?? "");
       const documents = reads.flatMap(({ value: doc }, index) => {
-        if (!doc) return [];
+        if (!doc || !latest.value) return [];
         const { reference, revision, title } = docs[index];
         const link = apiPath("/documents/" + encodeURIComponent(reference));
         if (
@@ -65,7 +63,7 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
           doc.issueId !== docs[index].issueId ||
           doc.issueId !== latest.value?.id
         ) {
-          gaps.push({ path: link, reason: "staleDocument" });
+          gaps.push({ path: link, reason: doc.archived ? "archivedDocument" : "staleDocument" });
           return [];
         }
         add(link, doc.content);
@@ -79,16 +77,30 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
           openDecisions.push(record.identifier);
           add(link, record.title, "question");
         }
-        if (decision.kind === "detail" && record.status === "accepted")
-          add(link, decision.value.decision);
+        if (decision.kind !== "detail" || record.status !== "accepted") continue;
+        const { answer, options, decision: statement } = decision.value;
+        const chosen = options.find((o) => o.id === answer.option);
+        const accepted =
+          answer.other?.trim() ||
+          (chosen
+            ? [chosen.label, chosen.description].filter(Boolean).join(" — ")
+            : !answer.option && !options.length
+              ? statement
+              : null);
+        if (!accepted) gaps.push({ path: link, reason: "missingAnswer" });
+        else add(link, accepted);
+        if (answer.notes) add(link, answer.notes);
       }
-      for (const comment of work.discussion?.items ?? []) {
-        if (!comment.resolved && comment.body.trim().endsWith("?"))
-          add(
-            apiPath(path + "/comments/" + encodeURIComponent(comment.id)),
-            comment.body,
-            "question",
-          );
+      const replies = new Map(work.replies.map((r) => [r.root, r.page.items]));
+      for (const root of work.discussion?.items ?? []) {
+        if (root.resolved) continue;
+        for (const comment of [root, ...(replies.get(root.id) ?? [])]) {
+          if (comment.resolved) continue;
+          const link = apiPath(path + "/comments/" + encodeURIComponent(comment.id));
+          for (const line of comment.body.slice(0, 10000).split(/\r?\n/u))
+            if (line.trim().endsWith("?")) add(link, line, "question");
+          if (comment.body.length > 10000) gaps.push({ path: link, reason: "textLimit" });
+        }
       }
       return {
         issue,
@@ -103,7 +115,7 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
           version,
         })),
         documents,
-        attachments: files.value?.items.slice(0, 20) ?? [],
+        attachments: files.value?.items ?? [],
         extracts,
         sources: [...new Set([...work.sources, ...sectionsRead.flatMap((s) => s.sources)])],
         gaps,

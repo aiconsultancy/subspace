@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
+  Gap,
   SUBSPACE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceIssue,
@@ -8,11 +9,32 @@ import {
 } from "../_subspace/schemas.ts";
 import { PrepareIssueWork } from "../prepare-issue-work/contract.ts";
 
-export const BriefGap = Schema.Struct({
-  path: Schema.String,
-  reason: Schema.String,
-  status: Schema.optionalKey(Schema.Int),
-});
+export const BriefGap = Schema.Union([
+  Gap,
+  Schema.Struct({
+    path: Schema.String,
+    reason: Schema.Literals([
+      "issueChanged",
+      "staleIssue",
+      "staleDocument",
+      "archivedDocument",
+      "missingAnswer",
+      "textLimit",
+      "conflictingRequirement",
+      "revisionChanged",
+      "reviewCoverage",
+      "unavailablePullRequest",
+      "missingIssueReference",
+      "unverifiedOpenRevision",
+      "incompleteFiles",
+      "incompleteChecks",
+      "incompleteStatuses",
+      "unverifiedThreads",
+      "moreThreads",
+      "unresolvedThread",
+    ]),
+  }),
+]);
 export const Attachment = Schema.Struct({
   publicFileId: Schema.String,
   fileName: Schema.String,

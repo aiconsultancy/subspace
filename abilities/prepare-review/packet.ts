@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Option, Schema } from "effect";
-import { githubRead, referencesIssue } from "../_subspace/github.ts";
+import type { BriefGap } from "../prepare-feature-work/contract.ts";
+import { checksAt, forPull, githubRead, referencesIssue } from "../_subspace/github.ts";
 import { Sha } from "../_subspace/schemas.ts";
 import { ChangedFile, type PrepareReview, type Thread } from "./contract.ts";
 
@@ -14,22 +15,6 @@ const Pull = Schema.Struct({
   head: Schema.Struct({ sha: Sha }),
   base: Schema.Struct({ ref: Schema.String }),
   changed_files: Schema.Int,
-});
-const Runs = Schema.Struct({
-  total_count: Schema.Int,
-  check_runs: Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      status: Schema.String,
-      conclusion: Schema.NullOr(Schema.String),
-      head_sha: Sha,
-    }),
-  ),
-});
-const Status = Schema.Struct({
-  sha: Sha,
-  total_count: Schema.Int,
-  statuses: Schema.Array(Schema.Struct({ context: Schema.String, state: Schema.String })),
 });
 const Threads = Schema.Struct({
   headRefOid: Sha,
@@ -103,8 +88,11 @@ export async function inspect(
   const path = "pulls/" + pullRequest;
   const url = review.pullRequest;
   const sources: string[] = [];
-  const gaps: { path: string; reason: string }[] = [];
-  const missing = (reason: string, path = url) => gaps.push({ path, reason });
+  const gaps: (typeof BriefGap.Type)[] = [];
+  const missing = (
+    reason: Exclude<(typeof BriefGap.Type)["reason"], "SubspaceRefused">,
+    path = url,
+  ) => gaps.push({ path, reason });
   if (review.status !== "covered") missing("reviewCoverage");
   const revision = review.revision;
   const pr = await get(path, Pull);
@@ -124,10 +112,12 @@ export async function inspect(
     missing("revisionChanged");
     return empty;
   }
-  const [files, runs, status, discussion] = await Promise.all([
-    get(path + "/files?per_page=100", Schema.Array(ChangedFile)),
-    get("commits/" + head + "/check-runs?filter=latest&per_page=100", Runs),
-    get("commits/" + head + "/status?per_page=100", Status),
+  const [comparison, [runs, status], discussion] = await Promise.all([
+    get(
+      "compare/" + revision.mergeBase + "..." + head + "?per_page=1",
+      Schema.Struct({ files: Schema.Array(ChangedFile) }),
+    ),
+    checksAt(get, head),
     threads(repository, pullRequest, signal),
   ]);
   const [last, targetRef] = await Promise.all([
@@ -141,6 +131,7 @@ export async function inspect(
     missing("revisionChanged");
     return empty;
   }
+  const files = comparison?.files;
   const checksUrl = url + "/checks";
   if (files) sources.push(url + "/files");
   if (!files || files.length !== pr.changed_files) missing("incompleteFiles", url + "/files");
@@ -153,7 +144,7 @@ export async function inspect(
   )
     missing("incompleteChecks", checksUrl);
   for (const run of runs?.check_runs ?? [])
-    if (run.head_sha === head)
+    if (run.head_sha === head && forPull(run, pullRequest))
       checks.push({ name: run.name, status: run.conclusion ?? run.status });
   if (!status || status.total_count !== status.statuses.length || status.sha !== head)
     missing("incompleteStatuses", checksUrl);
