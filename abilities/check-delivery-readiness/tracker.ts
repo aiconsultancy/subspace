@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { type accountFor } from "../_subspace/client.ts";
-import type { Blocker } from "./contract.ts";
+import { block, type Blocker } from "./contract.ts";
 import { pageOf } from "../_subspace/schemas.ts";
 
 const Issue = Schema.Struct({
@@ -18,9 +18,10 @@ const Reviews = Schema.Struct({
   revision: Schema.String,
   allMet: Schema.Boolean,
 });
-const Evidence = pageOf(
+export const Evidence = pageOf(
   Schema.Struct({
     id: Schema.String,
+    title: Schema.String,
     version: Schema.Int,
     mediaRevision: Schema.Int,
     pullRequestUrl: Schema.NullOr(Schema.String),
@@ -47,7 +48,7 @@ export const tracker = Effect.fn(function* (
     ],
     { concurrency: 3 },
   );
-  if (detail._tag === "None") blockers.push("Connect to Subspace and verify issue access.");
+  if (detail._tag === "None") blockers.push(block("Connect to Subspace and verify issue access."));
   else {
     const item = detail.value;
     if (
@@ -56,11 +57,12 @@ export const tracker = Effect.fn(function* (
       item.archivedAt ||
       ["completed", "canceled", "duplicate"].includes(item.state.type)
     )
-      blockers.push("Select a current open issue by its canonical key.");
-    if (item.blocked) blockers.push("Resolve the issue's blocking dependencies.");
+      blockers.push(block("Select a current open issue by its canonical key."));
+    if (item.blocked) blockers.push(block("Resolve the issue's blocking dependencies."));
     if (item.todoCounts.done !== item.todoCounts.total)
       blockers.push({ repair: "todos", message: "Finish outstanding issue to-dos." });
-    if (item.humanApproval?.allMet === false) blockers.push("Obtain outstanding human approvals.");
+    if (item.humanApproval?.allMet === false)
+      blockers.push(block("Obtain outstanding human approvals."));
   }
   if (
     reviews._tag === "None" ||
@@ -68,7 +70,7 @@ export const tracker = Effect.fn(function* (
     reviews.value.revision !== head ||
     !reviews.value.allMet
   )
-    blockers.push("Verify required Subspace general reviews for this PR URL and head.");
+    blockers.push(block("Verify required Subspace general reviews for this PR URL and head."));
   const entries =
     page._tag === "Some"
       ? page.value.items.filter(
@@ -77,7 +79,7 @@ export const tracker = Effect.fn(function* (
       : [];
   if (page._tag === "None" || page.value.nextCursor !== null)
     blockers.push(
-      "Inspect the complete evidence list. The first page was unavailable or incomplete.",
+      block("Inspect the complete evidence list. The first page was unavailable or incomplete."),
     );
   else if (entries.length !== 1)
     blockers.push({

@@ -46,6 +46,7 @@ test("installed readiness combines pinned GETs, issue requirements, evidence and
   };
   const entry = {
     id: "e1",
+    title: "Tests",
     version: 2,
     mediaRevision: 0,
     pullRequestUrl: url,
@@ -192,7 +193,7 @@ esac
       "todos",
       "evidence",
     ]);
-    expect(blocked).toMatchObject({ evidenceVersion: 2, mediaRevision: 0 });
+    expect(blocked).toMatchObject({ evidence: { id: "e1", version: 2, mediaRevision: 0 } });
     for (const reason of [
       "blocking",
       "to-dos",

@@ -18,7 +18,15 @@ const signIn = `
   try {
     const settings = await helper.loadSettings();
     const token = await helper.accessToken(settings);
-    console.log(JSON.stringify({ origin: settings.apiUrl, token }));
+    // Both requests are authenticated by the API. Compare the certificate identity
+    // of two fresh device signatures so a changed profile cannot switch the writer.
+    let device = null;
+    if (settings.provider === "pairing") {
+      const header = JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString());
+      if (header.typ !== "subspace-device+jwt" || !header.kid) throw new Error("Missing device identity.");
+      device = header.kid;
+    }
+    console.log(JSON.stringify({ origin: settings.apiUrl, token, device }));
   } catch (error) {
     if (!(error instanceof helper.TokenError)) throw error;
     console.log(JSON.stringify({ reason: error.message }));
@@ -28,6 +36,7 @@ const signedIn = Schema.fromJsonString(
   Schema.Union([
     Schema.Struct({
       origin: Schema.String,
+      device: Schema.NullOr(Schema.NonEmptyString),
       token: Schema.RedactedFromValue(Schema.NonEmptyString),
     }),
     Schema.Struct({ reason: Schema.String }),
@@ -112,6 +121,7 @@ export function accountFor(
             Effect.succeed({
               origin: process.env.SUBSPACE_API_URL ?? "",
               token: value,
+              device: null,
             }),
         }),
       ),
@@ -123,20 +133,19 @@ export function accountFor(
         reason: "Set SUBSPACE_API_URL to an HTTPS or loopback address.",
       });
     }
-    return { base, loopback, token: connection.token };
+    return { base, loopback, token: connection.token, device: connection.device };
   });
+  type Connection = Effect.Success<typeof connect>;
+  type Expected = { origin: string; actor: string };
   const request = Effect.fnUntraced(function* <A, I>(
+    connection: Connection,
     method: "GET" | "POST" | "PATCH",
     path: string,
     answer: Schema.Codec<A, I>,
     query: Query = {},
     data?: Schema.JsonObject,
-    expectedOrigin?: string,
   ) {
-    const connection = yield* connect;
     const { base, loopback } = connection;
-    if (expectedOrigin !== undefined && base.origin !== expectedOrigin)
-      return yield* SubspaceNotConnected.make({ reason: "Account origin changed. Preview again." });
     const url = new URL(apiPath(path, query), base.origin);
     const { status, body } = yield* Effect.tryPromise({
       try: async (signal) => {
@@ -173,7 +182,20 @@ export function accountFor(
     );
   });
   const get = <A, I>(path: string, answer: Schema.Codec<A, I>, query?: Query) =>
-    request("GET", path, answer, query);
+    connect.pipe(Effect.flatMap((c) => request(c, "GET", path, answer, query)));
+  const writer = Effect.fnUntraced(function* (expected?: Expected) {
+    const c = yield* connect;
+    if (!expected) return c;
+    const changed = () =>
+      SubspaceNotConnected.make({ reason: "Account or origin changed. Preview again." });
+    if (c.base.origin !== expected.origin) return yield* changed();
+    const me = yield* request(c, "GET", "/me", Me);
+    if (me.userId !== expected.actor) return yield* changed();
+    if (!c.device) return c;
+    const fresh = yield* connect;
+    if (fresh.base.origin !== expected.origin || fresh.device !== c.device) return yield* changed();
+    return fresh;
+  });
   return {
     connect,
     get,
@@ -182,8 +204,8 @@ export function accountFor(
       path: string,
       data: Schema.JsonObject,
       answer: Schema.Codec<A, I>,
-      expectedOrigin?: string,
-    ) => request(method, path, answer, {}, data, expectedOrigin),
+      expected?: Expected,
+    ) => writer(expected).pipe(Effect.flatMap((c) => request(c, method, path, answer, {}, data))),
     me: get("/me", Me),
     projectId: (project: string) =>
       get("/projects/" + encodeURIComponent(project), Project).pipe(Effect.map(({ id }) => id)),

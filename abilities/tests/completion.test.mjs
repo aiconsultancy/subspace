@@ -1,4 +1,6 @@
 import { test, expect } from "bun:test";
+import { Effect, Schema } from "effect";
+import { accountFor } from "../_subspace/client.ts";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -65,6 +67,7 @@ async function exercise(mode, check) {
             todos[0].done = false;
             todos[0].version++;
           }
+          if (mode === "base-drift") writeFileSync(join(home, "base-drift"), "yes");
           if (mode === "pr-drift")
             writeFileSync(join(home, "pr"), readFileSync(join(home, "moved")));
           if (mode === "lost-close") return Response.json({}, { status: 503 });
@@ -78,6 +81,7 @@ async function exercise(mode, check) {
       if (path === "/issues/NAV-1")
         return Response.json({
           ...state,
+          todos: [...todos].reverse(),
           todoCounts: { total: todos.length, done: todos.filter((t) => t.done).length },
         });
       if (path.endsWith("/todos")) return page(todos);
@@ -152,6 +156,19 @@ async function exercise(mode, check) {
           }
         : {}),
     };
+    if (mode === "publish-missing-card") {
+      const file = join(home, "pr");
+      const pr = JSON.parse(readFileSync(file, "utf8"));
+      pr.body_html =
+        '<img src="https://github.com/example/navigation/blob/' +
+        head +
+        '/docs/changes/map/evidence/x.png?raw=true">';
+      writeFileSync(file, JSON.stringify(pr));
+      const result = await run("complete-issue", input);
+      expect(result.error.reason).toContain("exactly the listed fixture cards");
+      expect(log).toHaveLength(0);
+      return;
+    }
     const preview = await run("complete-issue", input);
     expect(preview).toMatchObject({ status: "preview", blockers: [], steps: [] });
     expect(log).toHaveLength(0);
@@ -206,6 +223,7 @@ for (const [mode, count, status] of [
   ["late-evidence", 2, "done"],
   ["reopen", 3, "observed"],
   ["pr-drift", 3, "done"],
+  ["base-drift", 3, "done"],
 ]) {
   test(
     "completion stops and reports " + mode + " without retries",
@@ -221,3 +239,60 @@ for (const [mode, count, status] of [
     30000,
   );
 }
+
+test(
+  "an empty evidence proposal cannot cure a PR card mismatch",
+  () => exercise("publish-missing-card"),
+  30000,
+);
+
+test("guarded writes pin the same account across an origin-local switch", async () => {
+  const home = mkdtempSync(join(tmpdir(), "writer-test-"));
+  const ids = join(home, "device");
+  const writes = [];
+  let change = false;
+  const api = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      if (req.method === "GET") {
+        if (change) writeFileSync(ids, "second");
+        return Response.json({ userId: "me", kind: "human", displayName: "Pilot" });
+      }
+      writes.push(req.method);
+      return Response.json(true);
+    },
+  });
+  try {
+    writeFileSync(ids, "first");
+    writeFileSync(
+      join(home, "subspace_token.mjs"),
+      `
+     import {readFileSync} from "node:fs";
+     export const loadSettings=()=>({apiUrl:${JSON.stringify(api.url.origin)},provider:"pairing"});
+     export function accessToken(){
+       const kid=readFileSync(${JSON.stringify(ids)},"utf8");
+       return Buffer.from(JSON.stringify({typ:"subspace-device+jwt",kid})).toString("base64url")+"."+crypto.randomUUID();
+     }
+   `,
+    );
+    const account = accountFor(Effect.fail({ _tag: "SecretMissing" }), home);
+    const send = (actor) =>
+      Effect.runPromise(
+        Effect.result(
+          account.send("PATCH", "/issues/NAV-1", {}, Schema.Boolean, {
+            origin: api.url.origin,
+            actor,
+          }),
+        ),
+      );
+    expect((await send("other"))._tag).toBe("Failure");
+    expect((await send("me"))._tag).toBe("Success");
+    change = true;
+    expect((await send("me"))._tag).toBe("Failure");
+    expect(writes).toEqual(["PATCH"]);
+  } finally {
+    api.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
