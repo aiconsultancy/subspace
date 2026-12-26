@@ -12,7 +12,8 @@ import time
 
 from durable_file import open_regular, write_durable
 from nett_session import (
-    Profile, RemoteError, ServiceUnavailable, SessionError, SignInRequired, Store, api, begin, bound_actor, checked_issue, exchange,
+    Profile, RemoteError, ServiceUnavailable, SessionError, SignInRequired, Store, USER_CODE, api, begin,
+    bound_actor, checked_issue, exchange, identity,
 )
 
 
@@ -38,12 +39,22 @@ class Approval:
         try:
             with open_regular(self.path, "r") as source:
                 value = json.loads(source.read(65536))
-            if isinstance(value, dict) and value.get("scope") == self.store.profile.scope:
+            if isinstance(value, dict) and value.get("scope") == self.store.profile.scope and self.valid(value):
                 return value
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
         self.path.unlink(missing_ok=True)
         return None
+
+    def valid(self, value):
+        if not (all(type(value.get(key)) is int for key in ("next", "expires", "interval"))
+                and value["interval"] >= 5 and "previous" in value
+                and (value["previous"] is None or isinstance(value["previous"], str))):
+            return False
+        if "candidate" in value:
+            return isinstance(value["candidate"], dict)
+        return (all(isinstance(value.get(key), str) for key in ("device_code", "user_code", "url"))
+                and 1 <= len(value["device_code"]) <= 4096 and USER_CODE.fullmatch(value["user_code"]))
 
     def save(self, pending):
         write_durable(self.path, json.dumps(pending), 0o600)
@@ -97,6 +108,11 @@ class Approval:
             self.result["checked"] = int(time.time())
         self.check_at = int(time.time()) + CHECK_INTERVAL
 
+    def back_off(self, pending, now, delay):
+        pending["interval"] = delay
+        pending["next"] = now + delay
+        self.save(pending)
+
     def poll(self, pending, now):
         pending["next"] = now + pending["interval"]
         # Persist the next deadline before sending a request, including across maintenance restarts.
@@ -107,16 +123,26 @@ class Approval:
                 pending["candidate"] = self.store.candidate(exchange(profile, pending["device_code"]))
             except RemoteError as error:
                 if error.code == "slow_down":
-                    pending["interval"] += 5
-                    pending["next"] += 5
-                    self.save(pending)
+                    self.back_off(pending, now, pending["interval"] + 5)
+                elif error.status == 408:
+                    self.back_off(pending, now, pending["interval"] * 2)
                 elif error.code in EXPIRED:
                     self.finish("expired")
                 elif error.code not in WAITING and 400 <= error.status < 500 and error.status not in (408, 429):
                     self.finish("failed")
                 return
-            except SessionError:
+            except ServiceUnavailable:
+                self.back_off(pending, now, pending["interval"] * 2)
                 return
+            except SessionError:
+                self.finish("failed")
+                return
+            try:
+                expiry = identity(pending["candidate"]["access_token"], profile).expiry
+            except SessionError:
+                self.finish("failed")
+                return
+            pending["expires"] = min(expiry - 5, now + CHECK_INTERVAL)
             for field in ("device_code", "user_code", "url"):
                 del pending[field]
             self.save(pending)

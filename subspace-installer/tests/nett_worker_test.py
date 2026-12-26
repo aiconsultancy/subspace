@@ -1,6 +1,7 @@
 """Fixture tests for the officer's durable approval worker and read-only NETT tools."""
 
 from dataclasses import replace
+import io
 import json
 from pathlib import Path
 import sys
@@ -53,6 +54,36 @@ class ApprovalTest(unittest.TestCase):
         bind.assert_called_once()
         self.assertEqual(restarted.status()["state"], "verified")
         self.assertFalse(restarted.path.exists())
+
+    def test_device_timeout_backs_off_and_candidate_lifetime_follows_the_token(self):
+        pending = self.start()
+        now = pending["next"]
+        with patch.object(nett_worker, "exchange", side_effect=nett.ServiceUnavailable("fixture outage")):
+            self.approval.poll(pending, now)
+        pending = self.approval.pending()
+        self.assertEqual(pending["next"], now + 10)
+        pending["expires"] = now + 11
+        with (patch.object(nett_worker, "exchange", return_value=credentials("fixture-session")),
+              patch.object(self.store, "bind", side_effect=nett.ServiceUnavailable("fixture outage"))):
+            self.approval.poll(pending, now + 10)
+        self.assertGreater(self.approval.pending()["expires"], now + 11)
+        self.assertEqual(self.approval.status(), {"state": "verifying"})
+
+    def test_mcp_distinguishes_protocol_errors_from_tool_failures(self):
+        lines = [
+            b"{",
+            b'{"jsonrpc":"2.0","method":"ping","id":null}',
+            b'{"jsonrpc":"2.0","method":"notifications/initialized"}',
+            b'{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"unknown"}}',
+            b'{"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"whoami"}}',
+        ]
+        output = io.StringIO()
+        nett_mcp.run(self.store, io.BytesIO(b"\n".join(lines)), output)
+        parse, invalid, unknown, sign_in = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(parse["error"]["code"], -32700)
+        self.assertEqual(invalid["error"]["code"], -32600)
+        self.assertEqual(unknown["error"]["code"], -32602)
+        self.assertTrue(sign_in["result"]["isError"])
 
     def test_a_restarted_worker_cannot_use_an_approval_from_a_different_api_origin(self):
         self.start()

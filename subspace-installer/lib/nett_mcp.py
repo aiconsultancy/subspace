@@ -60,10 +60,10 @@ def reply(store, request):
             for name, (description, properties, required) in TOOLS.items()
         ]}}
     if method == "tools/call":
+        name = params.get("name")
+        if not isinstance(name, str) or name not in TOOLS:
+            return {"error": {"code": -32602, "message": "Unknown NETT tool"}}
         try:
-            name = params.get("name")
-            if not isinstance(name, str):
-                raise SessionError("Supply a NETT tool name.")
             result, failed = json.dumps(call(store, name, params.get("arguments", {}))), False
         except SessionError as error:
             result, failed = str(error), True
@@ -75,14 +75,23 @@ def run(store, source, output):
     while line := source.readline(MAX_LINE + 1):
         if len(line) > MAX_LINE:
             return
+        identifier = None
         try:
             request = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(request, dict) or "id" not in request or request.get("jsonrpc") != "2.0":
-            continue
-        value = {"jsonrpc": "2.0", "id": request["id"], **reply(store, request)}
-        print(json.dumps(value), file=output, flush=True)
+        except (ValueError, RecursionError):
+            response = {"error": {"code": -32700, "message": "Parse error"}}
+        else:
+            if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+                    or not isinstance(request.get("method"), str)):
+                response = {"error": {"code": -32600, "message": "Invalid request"}}
+            elif "id" not in request:
+                continue
+            elif type(request["id"]) not in (str, int):
+                response = {"error": {"code": -32600, "message": "Invalid request ID"}}
+            else:
+                identifier = request["id"]
+                response = reply(store, request)
+        print(json.dumps({"jsonrpc": "2.0", "id": identifier, **response}), file=output, flush=True)
 
 
 if __name__ == "__main__":
