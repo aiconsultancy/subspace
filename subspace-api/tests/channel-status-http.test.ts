@@ -76,8 +76,11 @@ test("the signed status contract supports a fleet and its ships on the main list
       nextDueAt: null,
     });
     expect(await (await captain.check({})).json()).toMatchObject({ revision: 1, changed: false });
-    expect((await api.call(path, human)).status).toBe(404);
-    expect((await api.call(`${path}es`, human)).status).toBe(404);
+    expect((await api.call(path, human)).status).toBe(200);
+    expect((await api.call(`${path}es`, human)).status).toBe(200);
+    const member = await tenant.sign(crypto.randomUUID(), { roles: [] });
+    expect((await api.call(path, member)).status).toBe(404);
+    expect((await api.call(`${path}es`, member)).status).toBe(404);
     const db = new Database(database.path);
     try {
       db.run(
