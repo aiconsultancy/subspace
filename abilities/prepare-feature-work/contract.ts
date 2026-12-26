@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
+  Gap,
   SUBSPACE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceIssue,
@@ -8,11 +9,20 @@ import {
 } from "../_subspace/schemas.ts";
 import { PrepareIssueWork } from "../prepare-issue-work/contract.ts";
 
-export const BriefGap = Schema.Struct({
-  path: Schema.String,
-  reason: Schema.String,
-  status: Schema.optionalKey(Schema.Int),
-});
+export const BriefGap = Schema.Union([
+  Gap,
+  Schema.Struct({
+    path: Schema.String,
+    reason: Schema.Literals([
+      "staleIssue",
+      "staleDocument",
+      "archivedDocument",
+      "missingAnswer",
+      "textLimit",
+      "conflictingRequirement",
+    ]),
+  }),
+]);
 export const Attachment = Schema.Struct({
   publicFileId: Schema.String,
   fileName: Schema.String,
@@ -53,7 +63,7 @@ export class PrepareFeatureWork extends Ability("prepare-feature-work", {
     extracts: Schema.Array(
       Schema.Struct({
         path: Schema.String,
-        kind: Schema.Literals(["requirement", "acceptance", "question"]),
+        kind: Schema.Literals(["requirement", "acceptance", "question", "context"]),
         text: Schema.String,
       }),
     ),

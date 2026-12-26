@@ -58,7 +58,11 @@ function fixture(mode, path) {
     case "/decisions":
       return page([decision]);
     case "/decisions/D-00001-NAV":
-      return Response.json(decision);
+      return Response.json(
+        mode === "answer"
+          ? { ...decision, status: "accepted", customAnswer: "Use the harbour" }
+          : decision,
+      );
     case "/projects/NAV":
       return Response.json({
         key: "NAV",
@@ -167,8 +171,9 @@ case "$last" in
  repos/example/navigation/git/ref/heads/main) echo '{"object":{"sha":"${base}"}}';;
  repos/example/navigation/contents/AGENTS.md?ref=${base}) cat "$HOME/policy";;
  repos/example/navigation/compare/${base}...${head}?per_page=1) echo '{"merge_base_commit":{"sha":"${mergeBase}"}}';;
+ repos/example/navigation/compare/${mergeBase}...${head}?per_page=1) echo '{"files":[{"status":"added","filename":"a.ts"}]}';;
  repos/example/navigation/pulls/42/files*) echo '[{"status":"added","filename":"a.ts"}]';;
- repos/example/navigation/commits/${head}/check-runs*) if [ -f "$HOME/green-mode" ]; then cat "$HOME/green";exit;fi;echo '{"total_count":1,"check_runs":[{"name":"tests","head_sha":"${head}","status":"completed","conclusion":"success"}]}';;
+ repos/example/navigation/commits/${head}/check-runs*) if [ -f "$HOME/green-mode" ]; then cat "$HOME/green";exit;fi;echo '{"total_count":1,"check_runs":[{"name":"tests","app":{"slug":"github-actions"},"pull_requests":[{"number":42}],"head_sha":"${head}","status":"completed","conclusion":"success"}]}';;
  repos/example/navigation/commits/${head}/status*) echo '{"sha":"${head}","total_count":0,"statuses":[]}';;
  *) exit 1;;
 esac

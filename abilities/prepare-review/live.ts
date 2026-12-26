@@ -29,7 +29,10 @@ export const PrepareReviewLive = PrepareReview.live(
         ...packet,
         feature,
         review,
-        evidence: records.value?.items ?? [],
+        evidence:
+          records.value?.items.filter(
+            (e) => e.pullRequestUrl?.toLowerCase() === review.pullRequest.toLowerCase(),
+          ) ?? [],
         observedAt: new Date().toISOString(),
         sources: [...feature.sources, ...records.sources, ...packet.sources],
         gaps: [...feature.gaps, ...records.gaps, ...packet.gaps],
