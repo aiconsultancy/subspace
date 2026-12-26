@@ -10,7 +10,7 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
     let fence = "";
     let excluded = 0;
     let level = 0;
-    let skip = false;
+    const initial = kind;
     const onlyQuestions = kind === "question";
     let truncated = input.length > 10_000;
     for (const raw of input.slice(0, 10_000).split(/\r?\n/u)) {
@@ -40,7 +40,7 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
         );
       if (heading) {
         level = depth;
-        skip = false;
+
         kind = /^(acceptance|definition)/iu.test(heading[1])
           ? "acceptance"
           : /^open/iu.test(heading[1])
@@ -48,24 +48,26 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
             : "requirement";
         text = heading[2]?.trim() ?? "";
         if (!text) continue;
-      } else if (text.startsWith("#")) {
-        if (!level || depth <= level || /^#+\s*(background|non[- ]goals|examples?)\b/iu.test(text))
-          skip = true;
+      } else if (depth) {
+        if (depth <= level) {
+          kind = initial;
+          level = 0;
+        }
         continue;
       }
-      if (skip) continue;
       if (extracts.length >= 60) {
         truncated = true;
         break;
       }
       if (text.length > 500) truncated = true;
-      text = text.slice(0, 500);
+
       const category =
         onlyQuestions || text.endsWith("?")
           ? "question"
           : kind === "context" && /\b(must|shall|should)\b/iu.test(text)
             ? "requirement"
             : kind;
+      text = text.slice(0, 500);
       extracts.push({ path, text, kind: category });
       // Only exact positive vs negative modal pairs can be flagged mechanically.
       const claim = /^(.*?\b(?:must|shall|should))\s+(not\s+)?(.+)$/u.exec(text.toLowerCase());
