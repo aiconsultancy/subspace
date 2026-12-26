@@ -220,118 +220,119 @@ export const CoordinateFleetLive = CoordinateFleet.live(
       { secrets },
     ) {
       const account = accountFor(secrets.SUBSPACE_TOKEN);
-      const { get } = account;
-      const me = yield* account.me;
-      const origin = (yield* account.connect).base.origin;
-      const assign = actions !== "notify",
-        notify = actions !== "assign";
-      const sources = [apiPath("/me")];
-      const result: Result = {
-        observedAt: new Date().toISOString(),
-        reasons: [],
-        sources,
-        preview: null,
-        digest: null,
-        assignment: "none",
-        notification: "none",
-      };
-      const stop = (reason: string, reasons: string[] = []) => ({
-        ...result,
-        sources: [...new Set(sources)],
-        reasons: [...reasons, reason],
-      });
-      if (me.kind !== "human") return stop("Use a human account for manual coordination.");
-      if (notify && Option.isSome(yield* Effect.option(secrets.SUBSPACE_TOKEN)))
-        return stop("Use the paired account without a token override for IRC.");
-      const work = yield* plan({ initiative, issues: [issue] });
-      sources.push(...work.sources);
-      const candidate = work.candidates.find((c) => c.identifier === issue);
-      if (!candidate || work.gaps.length || work.initiative.status !== "active")
-        return stop("Require an active initiative and complete plan. " + work.gaps.join("; "));
-      const report = yield* briefing({ fleet, currentOnly: true });
-      sources.push(...report.sources);
-      const id = report.fleet.id;
-      if (!work.initiative.effectiveFleetIds?.includes(id))
-        return stop("Fleet outside the initiative.");
-      const path = "/issues/" + issue,
-        directoryPath = "/fleets/" + encodeURIComponent(id);
-      const row = yield* get(path, Issue);
-      if (row.identifier !== issue || row.version !== candidate.version)
-        return stop("Issue changed since planning.");
-      const projectPath = "/projects/" + encodeURIComponent(row.projectId);
-      const project = yield* get(projectPath, Project);
-      sources.push(...[path, projectPath, directoryPath].map((path) => apiPath(path)));
-      const reason = exclusion(row, project, work.initiative.id, assign);
-      if (reason) return stop(reason);
-      const directory = yield* get(directoryPath, Directory);
-      if (directory.id !== id) return stop("Fleet changed.");
-      const selected = yield* select(get, {
-        directory,
-        channels: report.channels,
-        issue,
-        pinned: row.assignee?.userId ?? null,
-        notify,
-      });
-      sources.push(...selected.sources);
-      const { agent: captain, reasons } = selected;
-      if (!captain?.shipId) return stop("No eligible captain.", reasons);
-      if (notify) {
-        sources.push(apiPath("/me/initiatives"));
-        if (!(yield* routed(get, directory, captain)))
-          return stop("No matching authorised TLS fleet route.", reasons);
-      }
-      const handoverVersion = assign ? row.version + 1 : row.version;
-      const body = notify
-        ? `${captain.ircNick}, please pick up ${issue} (v${handoverVersion}) and report any blockers.`
-        : "";
-      const message = notify ? `[on behalf of ${me.displayName} (${agent})] ${body}` : null;
-      if (
-        message &&
-        (/\p{Cc}/u.test(message) ||
-          Buffer.byteLength(message) > 270 ||
-          me.displayName.trim() !== me.displayName ||
-          me.displayName.length > 60)
-      )
-        return stop("Invalid or oversized attribution.", reasons);
-      const preview: Proposal = {
-        issue,
-        issueId: row.id,
-        version: row.version,
-        handoverVersion,
-        initiative: work.initiative.id,
-        fleet: id,
-        captain: captain.name,
-        assigneeId: captain.userId,
-        shipId: captain.shipId,
-        channel: captain.shipChannel,
-        actor: me.displayName,
-        agent,
-        actions,
-        message,
-      };
-      const digest = digestOf([
-        origin,
-        me.userId,
-        preview,
-        work.initiative,
-        candidate,
-        project,
-        captain,
-        notify ? directory.irc : null,
-      ]);
-      const proposed = { ...result, preview, digest, reasons, sources: [...new Set(sources)] };
-      const scope: Scope = {
-        account,
-        origin,
-        userId: me.userId,
-        proposal: preview,
-        body,
-        initiative: work.initiative,
-        project,
-        captain,
-        server: directory.irc,
-      };
-      return yield* decide(scope, proposed, approval);
+      return yield* account.withSession(({ origin, actor }) => Effect.gen(function* () {
+        const { get } = account;
+        const me = yield* account.me;
+        const assign = actions !== "notify",
+          notify = actions !== "assign";
+        const sources = [apiPath("/me")];
+        const result: Result = {
+          observedAt: new Date().toISOString(),
+          reasons: [],
+          sources,
+          preview: null,
+          digest: null,
+          assignment: "none",
+          notification: "none",
+        };
+        const stop = (reason: string, reasons: string[] = []) => ({
+          ...result,
+          sources: [...new Set(sources)],
+          reasons: [...reasons, reason],
+        });
+        if (me.userId !== actor || me.kind !== "human") return stop("Use a human account for manual coordination.");
+        if (notify && Option.isSome(yield* Effect.option(secrets.SUBSPACE_TOKEN)))
+          return stop("Use the paired account without a token override for IRC.");
+        const work = yield* plan({ initiative, issues: [issue] });
+        sources.push(...work.sources);
+        const candidate = work.candidates.find((c) => c.identifier === issue);
+        if (!candidate || work.gaps.length || work.initiative.status !== "active")
+          return stop("Require an active initiative and complete plan. " + work.gaps.join("; "));
+        const report = yield* briefing({ fleet, currentOnly: true });
+        sources.push(...report.sources);
+        const id = report.fleet.id;
+        if (!work.initiative.effectiveFleetIds?.includes(id))
+          return stop("Fleet outside the initiative.");
+        const path = "/issues/" + issue,
+          directoryPath = "/fleets/" + encodeURIComponent(id);
+        const row = yield* get(path, Issue);
+        if (row.identifier !== issue || row.version !== candidate.version)
+          return stop("Issue changed since planning.");
+        const projectPath = "/projects/" + encodeURIComponent(row.projectId);
+        const project = yield* get(projectPath, Project);
+        sources.push(...[path, projectPath, directoryPath].map((path) => apiPath(path)));
+        const reason = exclusion(row, project, work.initiative.id, assign);
+        if (reason) return stop(reason);
+        const directory = yield* get(directoryPath, Directory);
+        if (directory.id !== id) return stop("Fleet changed.");
+        const selected = yield* select(get, {
+          directory,
+          channels: report.channels,
+          issue,
+          pinned: row.assignee?.userId ?? null,
+          notify,
+        });
+        sources.push(...selected.sources);
+        const { agent: captain, reasons } = selected;
+        if (!captain?.shipId) return stop("No eligible captain.", reasons);
+        if (notify) {
+          sources.push(apiPath("/me/initiatives"));
+          if (!(yield* routed(get, directory, captain)))
+            return stop("No matching authorised TLS fleet route.", reasons);
+        }
+        const handoverVersion = assign ? row.version + 1 : row.version;
+        const body = notify
+          ? `${captain.ircNick}, please pick up ${issue} (v${handoverVersion}) and report any blockers.`
+          : "";
+        const message = notify ? `[on behalf of ${me.displayName} (${agent})] ${body}` : null;
+        if (
+          message &&
+          (/\p{Cc}/u.test(message) ||
+            Buffer.byteLength(message) > 270 ||
+            me.displayName.trim() !== me.displayName ||
+            me.displayName.length > 60)
+        )
+          return stop("Invalid or oversized attribution.", reasons);
+        const preview: Proposal = {
+          issue,
+          issueId: row.id,
+          version: row.version,
+          handoverVersion,
+          initiative: work.initiative.id,
+          fleet: id,
+          captain: captain.name,
+          assigneeId: captain.userId,
+          shipId: captain.shipId,
+          channel: captain.shipChannel,
+          actor: me.displayName,
+          agent,
+          actions,
+          message,
+        };
+        const digest = digestOf([
+          origin,
+          me.userId,
+          preview,
+          work.initiative,
+          candidate,
+          project,
+          captain,
+          notify ? directory.irc : null,
+        ]);
+        const proposed = { ...result, preview, digest, reasons, sources: [...new Set(sources)] };
+        const scope: Scope = {
+          account,
+          origin,
+          userId: me.userId,
+          proposal: preview,
+          body,
+          initiative: work.initiative,
+          project,
+          captain,
+          server: directory.irc,
+        };
+        return yield* decide(scope, proposed, approval);
+      }));
     });
   }),
 );
