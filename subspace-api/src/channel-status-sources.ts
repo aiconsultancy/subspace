@@ -7,7 +7,7 @@ import { isAdministrator, type Member } from "./identity";
 import { directFleetIds, initiativeLineage } from "./initiative-access";
 import { problem } from "./problems";
 import { atCutoff, changesAfter, observeWork, type Cutoff } from "./stores/briefing-cutoff";
-import { readAuthority } from "./stores/fleet-access";
+import { effectiveFleetRole, readAuthority } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
@@ -99,13 +99,20 @@ function common(projects: readonly Project[], readers: Map<string, Set<string>>)
   return projects.filter((p) => [...readers.values()].every((access) => access.has(p.id)));
 }
 
+// Officer actions have no recipient sign-in. Count administrators whose
+// stored roles agree, using the same audience for publication and delivery.
+export const channelAdmin = sql`(u.role='admin' and coalesce(u.token_role,'admin')='admin')`;
+export const channelRecipient = sql`(f.all_members_observer or g.role is not null or ${channelAdmin})`;
+
 function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: string) {
   return Effect.gen(function* () {
     const org = actor.organisationId;
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
     const allowed = actor.agentRank
       ? actor.agentFleetId === fleet
-      : (yield* readAuthority(read, fleet, { user: actor.id }))?.role;
+      : yield* readAuthority(read, fleet, { user: actor.id }).pipe(
+          Effect.map((access) => access && effectiveFleetRole(actor, access)),
+        );
     if (!allowed) return yield* Effect.fail(problem(404, "Channel unavailable."));
     const routes = routedInitiatives(policy, fleet);
     const projects = routes.size
@@ -397,7 +404,7 @@ export function channelStatusSources(
      left join fleet_access f on f.fleet_id=${fleet}
      left join fleet_access_grants g on g.fleet_id=${fleet} and g.user_id=u.id and g.organisation_id=u.organisation_id
      where u.organisation_id=${actor.organisationId} and u.active and u.agent_rank is null
-       and (f.all_members_observer or g.role is not null) order by u.id`);
+       and ${channelRecipient} order by u.id`);
     const assignments = yield* read<{
       id: string;
       shipId: string | null;

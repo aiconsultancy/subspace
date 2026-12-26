@@ -470,13 +470,18 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           yield* a.access(first, { role: "observer", officerCode: true }).pipe(Effect.flip),
         ).toMatchObject({ status: 400 });
         const revoked = yield* a.access(first, { role: null });
-        expect(revoked).toMatchObject({ role: null, pairing: false, canManage: true, grants: [] });
+        expect(revoked).toMatchObject({
+          role: "fleetAdmin",
+          pairing: false,
+          canManage: true,
+          grants: [],
+        });
         yield* a.provision(spec);
         expect(yield* a.access(first)).toEqual(revoked);
         yield* a.services(first);
         expect(yield* a.access(first)).toMatchObject({
           version: revoked.version + 1,
-          role: null,
+          role: "fleetAdmin",
           grants: [],
           services: { stargate: null, officerCode: false },
         });
@@ -508,7 +513,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         const existing = yield* a.provision(specFor(externalId));
         yield* a.services(existing);
         expect(yield* a.access(existing)).toMatchObject({
-          role: null,
+          role: "fleetAdmin",
           canManage: true,
           grants: [],
         });
@@ -519,9 +524,12 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           pairing: false,
           providers: false,
         });
-        expect(yield* a.access(existing, { role: null })).toMatchObject({ role: null, grants: [] });
+        expect(yield* a.access(existing, { role: null })).toMatchObject({
+          role: "fleetAdmin",
+          grants: [],
+        });
         expect(yield* a.bootstrap(existing).pipe(Effect.flip)).toMatchObject({ status: 409 });
-        expect(yield* a.access(existing)).toMatchObject({ role: null, grants: [] });
+        expect(yield* a.access(existing)).toMatchObject({ role: "fleetAdmin", grants: [] });
         const snapshot = yield* a.snapshot(externalId);
         expect(snapshot.auditRows).toContainEqual(
           expect.objectContaining({

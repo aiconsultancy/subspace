@@ -163,23 +163,27 @@ test("installed collection exercises the SQLite API through CLI and MCP", async 
       summary: "Record depth.",
       relations: { blockedBy: [identifier] },
     });
-    expect(await run(settings, "prepare-fleet-briefing", { fleet })).toMatchObject({
-      error: { _tag: "SubspaceRefused", status: 404 },
-    });
-    const officer = await api.call("/api/v1/auth/dev/token", undefined, "POST", {
-      email: "admiral@example.test",
-      organisation: "test",
-    });
-    const report = await run(
-      { ...settings, SUBSPACE_TOKEN: (await officer.json()).accessToken },
-      "prepare-fleet-briefing",
-      { fleet },
-    );
-    expect(report).toMatchObject({
+    const briefingAs = async (email) => {
+      const auth = await api.call("/api/v1/auth/dev/token", undefined, "POST", {
+        email,
+        organisation: "test",
+      });
+      return run(
+        { ...settings, SUBSPACE_TOKEN: (await auth.json()).accessToken },
+        "prepare-fleet-briefing",
+        { fleet },
+      );
+    };
+    const expected = {
       fleet: { slug: fleet },
       blockers: [{ identifier: assigned.identifier }],
       gaps: [],
+    };
+    expect(await run(settings, "prepare-fleet-briefing", { fleet })).toMatchObject(expected);
+    expect(await briefingAs("member@example.test")).toMatchObject({
+      error: { _tag: "SubspaceRefused", status: 404 },
     });
+    expect(await briefingAs("admiral@example.test")).toMatchObject(expected);
   } finally {
     await client.close();
     await api.close();

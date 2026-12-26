@@ -1110,7 +1110,9 @@ function routes(
   return Layer.mergeAll(
     endpoints,
     ircHook,
-    managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
+    managementCheck(options.fleetManagement, options.entra?.adminRole != null).pipe(
+      HttpRouter.provideRequest(resources),
+    ),
     openCodeGatewayCheck(options.providers.has("pairing")).pipe(
       HttpRouter.provideRequest(resources),
     ),

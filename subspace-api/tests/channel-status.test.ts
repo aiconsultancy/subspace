@@ -1629,11 +1629,16 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
       expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
       expect(
         yield* Effect.flip(
-          channelStatuses(owner!, f.fleet.id).pipe(
-            Effect.provideService(SelectedDatabase, selected),
-          ),
+          channelStatuses(
+            { ...owner!, roleSource: "token", tokenGrant: "member" },
+            f.fleet.id,
+          ).pipe(Effect.provideService(SelectedDatabase, selected)),
         ),
       ).toMatchObject({ status: 404 });
+      const inherited = yield* channelStatuses(owner!, f.fleet.id).pipe(
+        Effect.provideService(SelectedDatabase, selected),
+      );
+      expect(inherited.items.length).toBeGreaterThan(0);
       const observer = (userId: string) =>
         db.insert(sqlite.fleetAccessGrants).values({
           organisationId: f.organisation.id,
@@ -1732,7 +1737,6 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         channelStatus(owner!, f.fleet.id, {}).pipe(
           Effect.provideService(SelectedDatabase, selected),
         );
-      yield* observer(owner!.id);
       yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: false });
       expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
       expect((yield* ownerView()).current).toBeNull();
@@ -1856,9 +1860,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* db.insert(postgres.organisations).values(f.organisation);
           const [owner] = yield* db.insert(postgres.users).values(f.owner).returning();
           yield* db.insert(postgres.fleets).values(f.fleet);
-          yield* db
-            .insert(postgres.fleetAccess)
-            .values({ fleetId: f.fleet.id, allMembersObserver: true });
+          // Exercise officer actions with inherited admin access alone.
           yield* db.insert(postgres.ships).values(f.ship);
           const [ra, captain] = yield* db.insert(postgres.users).values(f.agents).returning();
           yield* db
