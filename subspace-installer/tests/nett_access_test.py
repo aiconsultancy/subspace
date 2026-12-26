@@ -51,6 +51,18 @@ class InstallTest(unittest.TestCase):
             nett_install.config({**configuration(), "officers": {"beta": PROFILE.agent_id}}, [site], roster,
                                 web.secret_name, web.PRIVATE)
 
+    def test_overlay_checks_the_browser_origin_and_workers_have_separate_socket_paths(self):
+        site = {"name": "operator", "hosts": ["fleet.example.com"], "port": 8443, "upstream": "dashboard",
+                "overlayUser": "router", "allow": ["127.0.0.1/32"], "certificate": "fleet.crt", "key": "fleet.key"}
+        roster = [{"id": "web", "harness": {"type": "opencode"}}]
+        options = {**configuration(), "origin": "https://fleet.example.com", "officers": {"web": PROFILE.agent_id}}
+        checked = nett_install.config(options, [site], roster, web.secret_name, web.PRIVATE)
+        self.assertEqual(checked["origin"], "https://fleet.example.com")
+        self.assertNotEqual(nett_install.worker_socket("web").parent, nett_install.SOCKET.parent)
+        with self.assertRaises(Invalid):
+            nett_install.config({**options, "origin": "https://foreign.example.com"}, [site], roster,
+                                web.secret_name, web.PRIVATE)
+
     def test_installer_registers_the_tools_and_writable_store_only_for_the_named_engine(self):
         config = example_config()
         selected = config["captains"][0]["id"]

@@ -8,17 +8,21 @@ import re
 from urllib.parse import urlsplit
 
 from fleet_validate import ACCOUNT, ETC, fields, require, secret_text
-from nett_session import Profile
+from nett_session import Profile, origin
 
 USER = "ss-fleet-nett"
 MCP = "nett"
 STORE = "nett-sessions"
 SOCKETS = Path("/run/subspace-fleet/nett")
 SOCKET = SOCKETS / "web" / "access.sock"
+WORKERS = SOCKETS / "officers"
 TMPFILES = Path("/etc/tmpfiles.d/subspace-fleet-nett.conf")
 APPROVAL_UNIT = "nett-access"
-FIELDS = "site operator passwordHash apiOrigin organisation workosClientId workosVerificationOrigin workosIssuer proofIssue officers"
-REQUIRED = tuple(field for field in FIELDS.split() if field != "workosIssuer")
+FIELDS = ("site origin operator passwordHash apiOrigin organisation workosClientId workosVerificationOrigin "
+          "workosIssuer proofIssue officers")
+REQUIRED = FIELDS.split()
+REQUIRED.remove("origin")
+REQUIRED.remove("workosIssuer")
 BCRYPT = re.compile(r"\$2[aby]\$(?:1[0-4])\$[./A-Za-z0-9]{53}")
 
 
@@ -49,10 +53,23 @@ def config(value, sites, members, secret_name, private_networks):
                                    options.get("workosIssuer", ""))) for key, agent in officers.items()}
     require(len({profile["agent_id"] for profile in profiles.values()}) == len(profiles),
             "nettAccess requires a distinct NETT agent ID for each officer.")
+    browser_origin = https_origin(site["hosts"][0], site["port"])
+    if "origin" in options:
+        published = urlsplit(origin(options["origin"], "nettAccess.origin"))
+        expected = https_origin(site["hosts"][0], published.port or 443)
+        require(options["origin"] == expected and (site.get("overlayUser") or expected == browser_origin),
+                "nettAccess.origin must use the dashboard hostname; only an overlay site may change the port.")
+        browser_origin = expected
     site["nettAccess"] = {"user": options["operator"], "file": hashed}
-    port = "" if site["port"] == 443 else f":{site['port']}"
-    return {"origin": f"https://{site['hosts'][0]}{port}", "profiles": profiles,
-            "verification": options["workosVerificationOrigin"]}
+    return {"origin": browser_origin, "profiles": profiles, "verification": options["workosVerificationOrigin"]}
+
+
+def https_origin(host, port):
+    return f"https://{host}" + ("" if port == 443 else f":{port}")
+
+
+def worker_socket(officer):
+    return WORKERS / officer / "approval.sock"
 
 
 def password_hash(site, files):
@@ -106,8 +123,10 @@ def render(access, members, state, app, owners, provision, directory, write, sav
     caddy = owners["ss-fleet-web"]
     directory(state / STORE, 0o711)
     directory(SOCKETS, 0o711)
+    directory(WORKERS, 0o711)
     directory(SOCKET.parent, 0o2710, controller, caddy.gid)
-    tmpfiles = [f"d {SOCKETS} 0711 root root -", f"d {SOCKET.parent} 2710 {USER} ss-fleet-web -"]
+    tmpfiles = [f"d {SOCKETS} 0711 root root -", f"d {WORKERS} 0711 root root -",
+                f"d {SOCKET.parent} 2710 {USER} ss-fleet-web -"]
     roster, units = {}, []
     for person in members:
         officer = person["id"]
@@ -119,14 +138,15 @@ def render(access, members, state, app, owners, provision, directory, write, sav
         store = session_dir(state, officer, profile)
         directory(store.parent, 0o711)
         directory(store, 0o700, account)
-        path = SOCKETS / officer
+        socket_path = worker_socket(officer)
+        path = socket_path.parent
         directory(path, 0o2710, account, controller.gid)
         tmpfiles.append(f"d {path} 2710 {user} {USER} -")
         settings = save_settings(f"nett-officer-{officer}", {
-            "profile": profile, "store": str(store), "socket": str(path / "approval.sock"),
+            "profile": profile, "store": str(store), "socket": str(socket_path),
             "controller": controller.pw_uid,
         }, user)
-        roster[officer] = {"socket": str(path / "approval.sock"), "uid": account.pw_uid, "name": person["name"]}
+        roster[officer] = {"socket": str(socket_path), "uid": account.pw_uid, "name": person["name"]}
         units.append(serve_unit(f"nett-officer-{officer}", "NETT officer access",
                                 f"/usr/bin/python3 -B {app}/lib/nett_worker.py {settings}", user,
                                 user_paths=[store, path], toolchain=False))

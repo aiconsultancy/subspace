@@ -4015,7 +4015,9 @@ block to `fleet.json`, using your own WorkOS application and NETT details.
 }
 ```
 
-`site` names the private dashboard site. `officers` maps fleet officer IDs
+`site` names the private dashboard site. If an overlay publishes the dashboard
+on a different port, set `origin` to the HTTPS origin used by the browser.
+`officers` maps fleet officer IDs
 to distinct NETT agent UUIDs. The approver needs permission in NETT to bind
 the chosen agent, and each agent must be able to read `proofIssue`.
 Use the WorkOS public client ID for device authorisation.
