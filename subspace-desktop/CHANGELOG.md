@@ -4,6 +4,25 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.21.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.20.1...subspace-desktop-v0.21.0) (2026-12-26)
+
+
+### Features
+
+* **desktop:** choose and display reviewers for frontend designs ([#636](https://github.com/aiconsultancy/subspace/issues/636)) ([72464d7](https://github.com/aiconsultancy/subspace/commit/72464d7a5e3bdc77407fba649ea6ecea68992f39))
+* **fleet-console:** show Engineer status in the fleet inspector ([5bff958](https://github.com/aiconsultancy/subspace/commit/5bff958ef6653d365f97febcca4f72ad86c3f8a2))
+* **fleet-console:** show the Chief Engineer's status in the fleet inspector ([7e96528](https://github.com/aiconsultancy/subspace/commit/7e96528274a854dfe7d1ddbd73992e032bb2526a))
+
+
+### Bug Fixes
+
+* **fleet-console:** distinguish unknown work and desired revisions from proposals ([f5e9c2f](https://github.com/aiconsultancy/subspace/commit/f5e9c2fa7ea2c2af1eeb6949b6051c793752bdc9))
+* **installer:** keep the check mount inside the private run directory and reconcile manifest validation ([3feb69c](https://github.com/aiconsultancy/subspace/commit/3feb69cffb5bb4f0cfbd2b6ae73b3559f5c05da3))
+* **installer:** merge main and drop privileges for fixture Git reads ([a9e9fdb](https://github.com/aiconsultancy/subspace/commit/a9e9fdb76498a4e08094e55f14d27dee1b517094))
+* **SUB-314:** count requests and direct replies consistently across Channels ([#794](https://github.com/aiconsultancy/subspace/issues/794)) ([2558da8](https://github.com/aiconsultancy/subspace/commit/2558da8c0767ef40ed0514d656ce4bf8e6922ddd))
+* **SUB-314:** keep automated replies out of fleet attention counts ([#802](https://github.com/aiconsultancy/subspace/issues/802)) ([cee1cd7](https://github.com/aiconsultancy/subspace/commit/cee1cd7e9f6a5171d23bb1810afeb0d8b2266f9d))
+* **SUB-314:** keep routine briefing updates quiet ([#843](https://github.com/aiconsultancy/subspace/issues/843)) ([41a4285](https://github.com/aiconsultancy/subspace/commit/41a42855354a8265538cfeca8195cab1c9a51a52))
+
 ## [0.20.1](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.20.0...subspace-desktop-v0.20.1) (2026-12-19)
 
 
