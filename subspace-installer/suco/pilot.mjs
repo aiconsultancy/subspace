@@ -5,7 +5,8 @@ import { resolve, join } from "node:path";
 import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixture.ts";
 
 const [bundle, checkout] = process.argv.slice(2).map((path) => resolve(path));
-const briefings = process.argv[4] === "briefings";
+const workflows = process.argv[4] === "workflows";
+const briefings = workflows || process.argv[4] === "briefings";
 const sdk = (name) => import(Bun.resolveSync("@modelcontextprotocol/client" + name, resolve(import.meta.dir, "../../abilities")));
 const { Client } = await sdk("");
 const { StdioClientTransport } = await sdk("/stdio");
@@ -23,8 +24,14 @@ try {
   });
   const { accessToken } = await auth.json();
   const post = async (path, body) => (await api.call("/api/v1/" + path, accessToken, "POST", body)).json();
-  const { id: projectId } = await post("projects", { name: "Navigation", key: "NAV" });
+  const ownerId = (await (await api.call("/api/v1/me", accessToken)).json()).userId;
+  const initiative = workflows ? await post("initiatives", { name: "Survey", ownerId, status: "active" }) : null;
+  const { id: projectId } = await post("projects", { key: "NAV", name: "Navigation", initiativeId: initiative?.id });
   const issue = await post("issues", { projectId, title: "Map", summary: "Show the route." });
+  if (workflows) {
+    await post(`issues/${issue.id}/documents`, { title: "Chart", type: "spec", content: "Show depth." });
+    await post("projects/NAV/milestones", { name: "Launch" });
+  }
   const decision = await post("decisions", {
     projectId, title: "Map type", decision: "Use paper", decidedOn: "2026-01-02", status: "proposed",
   });
@@ -101,6 +108,13 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
     cases["prepare-fleet-briefing"] = [{ fleet: "survey" }, (r) =>
       r.fleet.slug === "survey" && r.blockers.some((item) => item.identifier === assigned.identifier) && !r.gaps.length];
   }
+  if (workflows) {
+    cases["prepare-feature-work"] = [{ issue: issue.identifier }, r => r.documents[0]?.title === "Chart" && !r.gaps.length];
+    cases["check-project-health"] = [{ project: "NAV" }, r => r.milestones[0]?.name === "Launch" && !r.gaps.length];
+    cases["prepare-standup"] = [{ project: "NAV", since: "2020-01-01T00:00:00Z" }, r => r.draft && !r.gaps.length];
+    cases["plan-initiative"] = [{ initiative: initiative.id, issues: [issue.identifier] }, r =>
+      r.candidates[0]?.identifier === issue.identifier && !r.gaps.length];
+  }
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), Object.keys(cases).sort());
   assert(tools.every((t) => t.annotations.readOnlyHint));
@@ -114,7 +128,8 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
     .then((r) => r.isError, (error) => error.code === -32602 || error.code === -32601);
   assert(refused);
   if (briefings) {
-    assert.equal(signed.length, 16);
+    if (workflows) assert.equal(signed.length, 56);
+    else assert.equal(signed.length, 16);
     assert(signed.some((path) => path.endsWith("/channel-statuses")));
     const searches = signed.map((path) => new URL(path, stub.url).searchParams)
       .filter((params) => params.get("assignee") === officer.userId);

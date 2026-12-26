@@ -23,8 +23,11 @@ export function apiPath(path: string, query: Query = {}) {
 }
 
 const routes = [
-  /^\/issues(?:\/[^/?#]+(?:\/relations|\/comments(?:\/[^/?#]+\/replies)?)?)?$/u,
-  /^\/projects(?:\/[^/?#]+(?:\/review-requirements)?)?$/u,
+  /^\/documents\/[^/?#]+$/u,
+  /^\/initiatives\/[^/?#]+(?:\/projects)?$/u,
+  /^\/issue-cycles$/u,
+  /^\/issues(?:\/[^/?#]+(?:\/relations|\/documents|\/attachments|\/activity|\/comments(?:\/[^/?#]+\/replies)?)?)?$/u,
+  /^\/projects(?:\/[^/?#]+(?:\/(?:milestones|review-requirements))?)?$/u,
   /^\/decisions(?:\/[^/?#]+)?$/u,
   /^\/fleets\/[^/?#]+(?:\/channel-statuses)?$/u,
 ];

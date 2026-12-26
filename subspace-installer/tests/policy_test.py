@@ -1748,9 +1748,9 @@ class FleetPolicyTests(unittest.TestCase):
         # Initial setup, enable, reapply, then disable.
         with self.assertRaisesRegex(Invalid, "Expected true, false"):
             validate({**config, "sucoReads": "all"}, officer_secrets(), check_files=False)
-        for mode in (False, True, "briefings", "briefings", True, False):
+        for mode in (False, True, "briefings", "workflows", "briefings", True, False):
             enabled = bool(mode)
-            expected = suco.BRIEFINGS if mode == "briefings" else suco.BASIC
+            expected = suco.BUILDS[mode] if isinstance(mode, str) else suco.BASIC
             directory_path = expected.directory
             names = expected.reads
             cfg = validate({**config, "sucoReads": mode}, officer_secrets(), check_files=False)
@@ -1777,7 +1777,7 @@ class FleetPolicyTests(unittest.TestCase):
                 self.assertIn(f"SUBSPACE_REQUEST={runtime.SUBSPACE_REQUEST}", command)
                 self.assertIn("--no-install", command)
                 self.assertEqual(command[-1], str(directory_path / "fleet.mjs"))
-                self.assertEqual(servers["suco"]["timeout"], 120_000 if mode == "briefings" else 35_000)
+                self.assertEqual(servers["suco"]["timeout"], {True: 35_000, "briefings": 120_000, "workflows": 180_000}[mode])
                 for rules in (engine["permissions"], runtime.captain_permissions(cfg, source, captain)):
                     self.assertEqual(fixture.opencode_decision(rules, denied["action"], ["*"]), "deny")
                     self.assertEqual(fixture.opencode_decision(rules, "suco_find-subspace-issues", ["*"]), "allow")

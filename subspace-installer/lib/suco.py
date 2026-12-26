@@ -41,15 +41,24 @@ BRIEFINGS = Catalogue(
     reads=READS + ("prepare-issue-work", "prepare-fleet-briefing"),
     revisions=(SUCO_REVISION, "d986570fb2f1ca1e1a5df93e11bdec15b5b449ff"),
     digest="c26a8ca061a8b9376d549856ecbbb75449d6de595cc341b77f3c7644bfa29235",
+    adapter="0c75f8a6c1c9e8df7032ae32bbcadbc5d97a433a",
     timeout_ms=120_000,  # Bound the combined discussion, relation and decision reads.
 )
-BUILDS = {"basic": BASIC, "briefings": BRIEFINGS}
+WORKFLOWS = Catalogue(
+    reads=BRIEFINGS.reads + ("prepare-feature-work", "check-project-health", "prepare-standup", "plan-initiative"),
+    revisions=(SUCO_REVISION, "58749c6f9a0e09c3446173d10c13b8c654ba8dff"),
+    digest="db38c8ac72cbdade60afc201485f7f4a49623b65ad94e1f3ea79b5c0cef94e9b",
+    timeout_ms=180_000,  # Bound nested health and feature reads.
+)
+BUILDS = {"basic": BASIC, "briefings": BRIEFINGS, "workflows": WORKFLOWS}
 
 
 def catalogue(mode):
     if mode is True:
         return BASIC
-    require(mode == "briefings", 'Expected true, false or "briefings" for sucoReads.')
+    if mode == "workflows":
+        return WORKFLOWS
+    require(mode == "briefings", 'Expected true, false, "briefings" or "workflows" for sucoReads.')
     return BRIEFINGS
 
 
