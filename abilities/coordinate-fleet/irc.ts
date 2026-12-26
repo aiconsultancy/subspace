@@ -36,10 +36,15 @@ export function handover({ proposal: p, origin, userId, server, body, captain }:
               "--fleet",
               p.fleet,
               "--handover",
-              guard,
+              "env",
               ...args,
             ],
-            { signal, timeout: 30000, maxBuffer: 256 * 1024 },
+            {
+              signal,
+              timeout: 30000,
+              maxBuffer: 256 * 1024,
+              env: { ...process.env, SUBSPACE_HANDOVER: guard },
+            },
           )
         ).stdout,
     );
@@ -63,8 +68,15 @@ export function handover({ proposal: p, origin, userId, server, body, captain }:
         yield* record.value;
         return "refused" as const;
       }
-      const sent = yield* Effect.option(call("say", "--as", p.agent, "--for", p.actor, "--", body));
-      if (Option.isSome(sent)) return "done" as const;
+      const sent = yield* Effect.result(call("say", "--as", p.agent, "--for", p.actor, "--", body));
+      if (sent._tag === "Success") return "done" as const;
+      // Status 4 is reserved for the hosted helper's explicit pre-send refusal.
+      // Timeouts, process exits and ambiguous writes retain the reservation.
+      const cause = sent.failure.cause;
+      if (cause instanceof Error && "code" in cause && cause.code === 4) {
+        yield* record.value;
+        return "refused" as const;
+      }
       return (yield* observed.pipe(Effect.orElseSucceed(() => false)))
         ? ("observed" as const)
         : ("uncertain" as const);

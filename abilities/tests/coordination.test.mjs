@@ -179,9 +179,10 @@ async function fixture(check) {
       `
       import {appendFileSync,existsSync,readFileSync} from "node:fs";
       const args=process.argv;
-      const h=JSON.parse(args[args.indexOf("--handover")+1]);
+      const h=JSON.parse(process.env.SUBSPACE_HANDOVER);
       if (h.userId!=="caller"||h.nick!=="Robin"||h.server.host!=="irc.example.test")process.exit(1);
       if(args.includes("say")) {
+        if(existsSync("${home}/refused"))process.exit(4);
         appendFileSync("${file}",JSON.stringify(args.slice(2))+"\\n");
         if(existsSync("${home}/echo")){
           const prefix="[on behalf of "+args[args.indexOf("--for")+1]+" ("+args[args.indexOf("--as")+1]+")] ";
@@ -442,6 +443,26 @@ test(
       });
       expect(await run({ approval: approve(preview) })).toMatchObject({ assignment: "done" });
       expect(control.writes).toBe(1);
+    }),
+  30000,
+);
+
+test(
+  "definitive pre-send refusal releases the reservation for a fresh approval",
+  () =>
+    fixture(async ({ run, approve, home, sends }) => {
+      const both = await run("both");
+      writeFileSync(join(home, "refused"), "");
+      expect(await run("both", approve(both, "both"))).toMatchObject({
+        assignment: "done",
+        notification: "refused",
+      });
+      expect(sends()).toBe(0);
+      rmSync(join(home, "refused"));
+      writeFileSync(join(home, "echo"), "");
+      const fresh = await run("notify");
+      expect((await run("notify", approve(fresh, "notify"))).notification).toBe("observed");
+      expect(sends()).toBe(1);
     }),
   30000,
 );

@@ -61,8 +61,8 @@ and repeat with `approval` containing the returned `digest` and matching
 `actions`. A digest identifies a preview. It does not grant permission.
 
 For `both`, the helper signs in and reads the selected channel before assignment.
-At send time it checks the recipient and account and reads the approved issue
-again after joining the channel. The last tracker read and the IRC send use
+After joining, the helper refreshes the account, captain availability, server,
+ship channel, channel status and issue assignment before sending. The last tracker read and the IRC send use
 different services. A change after that read can still race the send. If the
 assignment succeeds but delivery stops, inspect the issue and channel before
 considering a separate `notify` preview.
@@ -75,11 +75,14 @@ version but does not reserve a captain across clients.
 
 After a stopped or uncertain operation, inspect the issue, evidence and
 channel history before preparing a new preview. Reservations live under
-`$SUBSPACE_HOME/coordination` (default `~/.subspace/coordination`). If an
-assignment is interrupted, first stop competing runs and reconcile the
+`$SUBSPACE_HOME/coordination` (default `~/.subspace/coordination`). A failed read
+after assignment retains the captain reservation, as does an interrupted write.
+Before clearing it, stop competing runs and reconcile the
 captain's queue and issue. Only then clear the corresponding `assignment-`
 file, named by the SHA-256 of the compact JSON array of API origin and
-captain user ID. Leave `send-` records in place. The approved message and
+captain user ID. The helper confirms a refusal before sending with exit code 4.
+The coordinator then releases the send reservation. It keeps the reservation
+on an uncertain outcome. Leave remaining `send-` records in place. The approved message and
 send record use the issue version after assignment, so a later reassignment
 can have a new handover. Any edit can change the version. Check for an
 earlier delivery before approving another message.

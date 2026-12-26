@@ -100,7 +100,8 @@ async function hosted(t, { home }, {
   malformedMe = false, issue,
 } = {}) {
   const requests = [];
-  const fleet = { ...FLEET, irc };
+  const fleet = structuredClone({ ...FLEET, irc });
+  const channelStatus = { shipId: fleet.ships[0].id, freshness: "current" };
   const server = createHttpServer(async (request, response) => {
     let chunks = "";
     for await (const chunk of request) chunks += chunk;
@@ -128,6 +129,8 @@ async function hosted(t, { home }, {
         { name: "No fleet", channels: "#elsewhere", fleet: null },
         ...extraFleets.map(fleet => ({ fleet })),
       ] };
+    } else if (path === "/api/v1/fleets/" + fleet.id + "/channel-statuses") {
+      payload = { items: [channelStatus] };
     } else if (path === "/api/v1/issues/NAV-12") {
       payload = issue;
     } else if (path === "/api/v1/me/irc-credential") {
@@ -146,7 +149,7 @@ async function hosted(t, { home }, {
       entra_tenant_id: TENANT, entra_scope: SCOPE,
     }));
   }
-  return { url, requests };
+  return { url, requests, fleet, channelStatus };
 }
 
 function ircLine(line) {
@@ -390,8 +393,8 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
       id: "issue", identifier: "NAV-12", version: 5, assignee: { userId: "captain" },
       type: "issue", blocked: false, state: { type: "started" }, archivedAt: null,
     };
-    let changed = false;
-    const server = await irc(t, { onJoin() { if (changed) issue.assignee.userId = "other"; } });
+    let change = () => {};
+    const server = await irc(t, { onJoin() { change(); } });
     const api = await hosted(t, workspace, { issue, irc: server.address });
     const handover = {
       userId: "operator", actor: DISPLAY_NAME, issueId: issue.id, issue: issue.identifier, handoverVersion: 5,
@@ -406,14 +409,22 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.equal(await observed(), false);
     const wrongIdentity = JSON.stringify({ ...handover, userId: "another" });
     refused(await workspace.run(["history", OUZEL, "--fleet", FLEET.id, "--handover", wrongIdentity]), /account changed/);
-    changed = true;
-    refused(await workspace.run(say), /assignment changed/);
-    assert.equal(server.received.some(line => line.startsWith("PRIVMSG")), false);
-    changed = false;
-    issue.assignee.userId = "captain";
-    issue.archivedAt = "2026-04-04";
-    refused(await workspace.run(say), /assignment changed/);
-    issue.archivedAt = null;
+    for (const [object, key, value, reason] of [
+      [issue.assignee, "userId", "other", /assignment changed/],
+      [issue, "archivedAt", "2026-04-04", /assignment changed/],
+      [api.fleet.agents[1], "available", false, /recipient, ship or server changed/],
+      [api.fleet.agents[1], "shipChannel", "#other", /recipient, ship or server changed/],
+      [api.fleet.ships[0], "channel", "#other", /recipient, ship or server changed/],
+      [api.fleet.irc, "host", "elsewhere.example.com", /recipient, ship or server changed/],
+      [api.channelStatus, "freshness", "stale", /no longer current/],
+    ]) {
+      const before = object[key];
+      change = () => { object[key] = value; };
+      refused(await workspace.run(say), reason, 4);
+      assert.equal(server.received.some(line => line.startsWith("PRIVMSG")), false);
+      object[key] = before;
+    }
+    change = () => {};
     said(await workspace.run(say));
     assert.equal(await observed(), true);
   });
