@@ -7,6 +7,7 @@ const reads = [
   "prepare-review",
   "check-project-health",
   "prepare-standup",
+  "plan-initiative",
   "check-delivery-readiness",
   "prepare-fleet-briefing",
   "check-review-clearance",

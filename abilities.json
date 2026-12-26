@@ -79,6 +79,14 @@
       ]
     },
     {
+      "name": "plan-initiative",
+      "description": "Preview a dependency-ordered initiative plan from one to eight existing issue keys. Reuse scoped work, propose milestones and owners, flag open decisions and capacity uncertainty. No records are created. Review gaps and dependencies outside the selection.",
+      "effect": "reads",
+      "secrets": [
+        "SUBSPACE_TOKEN"
+      ]
+    },
+    {
       "name": "post-subspace-project-update",
       "description": "Tell the people of a Subspace project how it goes. `body` is Markdown: what is done, what is next, and what is in the way. `health` becomes the health of the project. `agent` is your exact model and version. After `SubspaceUnavailable` the update can exist, so ask the user before you try again.",
       "effect": "writes",
