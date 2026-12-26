@@ -1,6 +1,6 @@
 # Use Subspace with Suco
 
-The optional collection exposes eleven reads and seven writes. Tracker abilities use
+The optional collection exposes thirteen reads and seven writes. Tracker abilities use
 the Subspace API directly. Review clearance and delivery readiness use the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
 cards, evidence and IRC.
 
@@ -8,6 +8,8 @@ cards, evidence and IRC.
 | -------------------------- | ------------------------------------------------------- |
 | `prepare-feature-work` | Issue requirements, source revisions and open questions |
 | `prepare-review` | PR changes, checks, threads and review coverage |
+| `check-project-health` | Project risks, coverage and follow-up suggestions |
+| `prepare-standup` | Draft project or fleet activity for a time window |
 | `check-delivery-readiness` | PR checks, review coverage, evidence and issue blockers |
 | `check-review-clearance`   | Independent review coverage for an open GitHub PR       |
 | `prepare-fleet-briefing`   | Fleet work, blockers, decisions and recent deliveries   |
