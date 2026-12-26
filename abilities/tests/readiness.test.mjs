@@ -46,6 +46,9 @@ test("installed readiness combines pinned GETs, issue requirements, evidence and
   };
   const entry = {
     id: "e1",
+    title: "Tests",
+    version: 2,
+    mediaRevision: 0,
     pullRequestUrl: url,
     commitSha: head,
     note: "Checks passed.",
@@ -186,6 +189,11 @@ esac
     json("checks", { total_count: checks.length, check_runs: checks });
     const blocked = await run("normal", { ...input, localChecksPassedAt: base });
     expect(blocked.ready).toBe(false);
+    expect(blocked.findings.filter((f) => f.repair).map((f) => f.repair)).toEqual([
+      "todos",
+      "evidence",
+    ]);
+    expect(blocked).toMatchObject({ evidence: { id: "e1", version: 2, mediaRevision: 0 } });
     for (const reason of [
       "blocking",
       "to-dos",

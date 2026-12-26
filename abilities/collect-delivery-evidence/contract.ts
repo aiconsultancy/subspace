@@ -10,7 +10,7 @@ import {
   SubspaceText,
 } from "../_subspace/schemas.ts";
 
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const client = Schema.Literals(["web", "desktop", "ios"]);
 const delivery = {
   issue: IssueKey,
@@ -26,6 +26,8 @@ const delivery = {
   cards: Schema.Array(Card).check(Schema.isMaxLength(12)),
 };
 export const Preview = Schema.Struct({
+  actor: Schema.String,
+  origin: Schema.String,
   issue: Schema.String,
   pullRequest: Schema.String,
   head: Schema.String,
@@ -46,6 +48,7 @@ export const Preview = Schema.Struct({
 });
 export class EvidenceError extends Schema.TaggedError<EvidenceError>()("EvidenceError", {
   reason: Schema.String,
+  refused: Schema.optionalKey(Schema.Boolean),
 }) {}
 export class CollectDeliveryEvidence extends Ability("collect-delivery-evidence", {
   description:

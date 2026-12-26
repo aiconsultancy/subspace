@@ -1,6 +1,6 @@
 # Use Subspace with Suco
 
-The optional collection exposes fourteen reads and seven writes. Tracker abilities use
+The optional collection exposes fourteen reads and eight writes. Tracker abilities use
 the Subspace API directly. Review clearance and delivery readiness use the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
 cards, evidence and IRC.
 
@@ -23,6 +23,7 @@ cards, evidence and IRC.
 
 | Write                          | Result                                          |
 | ------------------------------ | ----------------------------------------------- |
+| `complete-issue`               | Preview evidence, to-dos and closing an issue   |
 | `collect-delivery-evidence`    | Preview and publish PR checks or fixture cards  |
 | `create-subspace-issue`        | Create an issue or tracker with a summary       |
 | `ensure-subspace-issue`        | Reuse an open title match or create an issue    |
@@ -229,6 +230,18 @@ The helper reuses one live entry per issue and PR, with version checks and
 retry keys. After a changed head, lost reply or partial upload, inspect the
 entry and preview again before approving any further write. Never fall back
 to attachments or comments. GitHub and Subspace cannot be updated atomically.
+
+## Complete an issue
+
+Run `complete-issue` without approval first. Check the preview and criteria.
+Only approve with `acceptNonAtomicClose: true` if you accept that another
+writer can reopen a to-do, withdraw a review or change evidence during the
+close. The API checks the issue version independently of these records.
+GitHub checks and review threads can also change during the write.
+
+The ability checks before and after closing. A `stopped` result can mean
+the issue is already closed with work outstanding. Inspect the saved steps,
+issue and PR, reconcile any changes and preview again before retrying.
 
 ## Migrate callers
 

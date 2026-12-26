@@ -19,6 +19,7 @@ const reads = [
   "read-subspace-decision",
 ];
 const writes = [
+  "complete-issue",
   "collect-delivery-evidence",
   "comment-on-subspace-issue",
   "create-subspace-issue",

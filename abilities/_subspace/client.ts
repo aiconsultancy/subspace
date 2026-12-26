@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Effect, Option, Redacted, Schema } from "effect";
+import { Context, Effect, Option, Redacted, Schema } from "effect";
 import {
   SubspaceAgentRequired,
   SubspaceNotConnected,
@@ -18,7 +18,15 @@ const signIn = `
   try {
     const settings = await helper.loadSettings();
     const token = await helper.accessToken(settings);
-    console.log(JSON.stringify({ origin: settings.apiUrl, token }));
+    // Both requests are authenticated by the API. Compare the device key ID
+    // of two fresh device signatures so a changed profile cannot switch the writer.
+    let device = null;
+    if (settings.provider === "pairing") {
+      const header = JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString());
+      if (header.typ !== "subspace-device+jwt" || !header.kid) throw new Error("Missing device identity.");
+      device = header.kid;
+    }
+    console.log(JSON.stringify({ origin: settings.apiUrl, token, device }));
   } catch (error) {
     if (!(error instanceof helper.TokenError)) throw error;
     console.log(JSON.stringify({ reason: error.message }));
@@ -28,6 +36,7 @@ const signedIn = Schema.fromJsonString(
   Schema.Union([
     Schema.Struct({
       origin: Schema.String,
+      device: Schema.NullOr(Schema.NonEmptyString),
       token: Schema.RedactedFromValue(Schema.NonEmptyString),
     }),
     Schema.Struct({ reason: Schema.String }),
@@ -99,11 +108,27 @@ export function apiPath(path: string, query: Query = {}) {
   return "/api/v1" + path + (params.size ? "?" + params.toString() : "");
 }
 
+type Connection = {
+  base: URL;
+  loopback: boolean;
+  token: Redacted.Redacted;
+  device: string | null;
+};
+type Expected = { origin: string; actor: string };
+type Session = {
+  identity: Expected;
+  connect: Effect.Effect<Connection, SubspaceNotConnected>;
+};
+// A fibre-local binding travels through nested Suco calls, never through ability input or output.
+const Session = Context.Reference<Session | null>("subspace/CurrentAccount", {
+  defaultValue: () => null,
+});
+
 export function accountFor(
   token: Effect.Effect<Redacted.Redacted, { readonly _tag: "SecretMissing" }>,
   bin?: string,
 ) {
-  const connect = Effect.gen(function* () {
+  const signIn = Effect.gen(function* () {
     const connection = yield* Effect.option(token).pipe(
       Effect.flatMap(
         Option.match({
@@ -112,27 +137,32 @@ export function accountFor(
             Effect.succeed({
               origin: process.env.SUBSPACE_API_URL ?? "",
               token: value,
+              device: null,
             }),
         }),
       ),
     );
     const base = URL.parse(connection.origin);
-    const loopback = base && /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/u.test(base.hostname);
+    const loopback = !!base && /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/u.test(base.hostname);
     if (!base || !(base.protocol === "https:" || (base.protocol === "http:" && loopback))) {
       return yield* SubspaceNotConnected.make({
         reason: "Set SUBSPACE_API_URL to an HTTPS or loopback address.",
       });
     }
-    return { base, loopback, token: connection.token };
+    return { base, loopback, token: connection.token, device: connection.device };
+  });
+  const connect = Effect.gen(function* () {
+    const session = yield* Session;
+    return yield* session ? session.connect : signIn;
   });
   const request = Effect.fnUntraced(function* <A, I>(
+    connection: Connection,
     method: "GET" | "POST" | "PATCH",
     path: string,
     answer: Schema.Codec<A, I>,
     query: Query = {},
     data?: Schema.JsonObject,
   ) {
-    const connection = yield* connect;
     const { base, loopback } = connection;
     const url = new URL(apiPath(path, query), base.origin);
     const { status, body } = yield* Effect.tryPromise({
@@ -170,17 +200,60 @@ export function accountFor(
     );
   });
   const get = <A, I>(path: string, answer: Schema.Codec<A, I>, query?: Query) =>
-    request("GET", path, answer, query);
+    connect.pipe(Effect.flatMap((c) => request(c, "GET", path, answer, query)));
+  const changed = () =>
+    SubspaceNotConnected.make({ reason: "Account or origin changed. Preview again." });
+  const session = Effect.gen(function* () {
+    const active = yield* Session;
+    if (active) return active;
+    const c = yield* signIn;
+    const me = yield* request(c, "GET", "/me", Me);
+    const identity = { actor: me.userId, origin: c.base.origin };
+    // Reuse the authenticated bearer. Paired signatures are single-use, so require a
+    // fresh signature from the same device and origin for each subsequent request.
+    const fresh = c.device
+      ? signIn.pipe(Effect.filterOrFail(
+          (next) => next.base.origin === identity.origin && next.device === c.device,
+          changed,
+        ))
+      : Effect.succeed(c);
+    return { identity, connect: fresh };
+  });
+  const verifiedConnection = Effect.fnUntraced(function* (expected?: Expected) {
+    if (!expected) return yield* connect;
+    const active = yield* session;
+    if (active.identity.origin !== expected.origin || active.identity.actor !== expected.actor)
+      return yield* changed();
+    return yield* active.connect;
+  });
   return {
     connect,
     get,
+    pinnedGet: <A, I>(
+      expected: Expected,
+      path: string,
+      answer: Schema.Codec<A, I>,
+      query?: Query,
+    ) =>
+      verifiedConnection(expected).pipe(
+        Effect.flatMap((c) => request(c, "GET", path, answer, query)),
+      ),
     send: <A, I>(
       method: "POST" | "PATCH",
       path: string,
       data: Schema.JsonObject,
       answer: Schema.Codec<A, I>,
-    ) => request(method, path, answer, {}, data),
+      expected?: Expected,
+    ) =>
+      verifiedConnection(expected).pipe(
+        Effect.flatMap((c) => request(c, method, path, answer, {}, data)),
+      ),
     me: get("/me", Me),
+    identity: session.pipe(Effect.map((active) => active.identity)),
+    withSession: <A, E, R>(use: (identity: Expected) => Effect.Effect<A, E, R>) =>
+      session.pipe(Effect.flatMap((active) =>
+        use(active.identity).pipe(Effect.provideService(Session, active)),
+      )),
     projectId: (project: string) =>
       get("/projects/" + encodeURIComponent(project), Project).pipe(Effect.map(({ id }) => id)),
   };

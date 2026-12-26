@@ -1,7 +1,13 @@
 import { Effect } from "effect";
 import { accountFor } from "../_subspace/client.ts";
 import { CheckReviewClearance } from "../check-review-clearance/contract.ts";
-import { CheckDeliveryReadiness } from "./contract.ts";
+import {
+  CheckDeliveryReadiness,
+  block,
+  type Blocker,
+  evidencePin,
+  type EvidencePin,
+} from "./contract.ts";
 import { tracker } from "./tracker.ts";
 import { inspect } from "./checks.ts";
 
@@ -13,15 +19,31 @@ export const CheckDeliveryReadinessLive = CheckDeliveryReadiness.live(
       { secrets },
     ) {
       const review = yield* clearance(input);
-      const blockers: string[] = [];
+      const blockers: Blocker[] = [];
+      const report = (
+        pullDigest: string | null,
+        entry?: typeof EvidencePin.Type & { media: readonly { sha256: string }[] },
+      ) => ({
+        pullDigest,
+        ready: blockers.length === 0 && !!review.revision && !!review.reviews.length,
+        review,
+        issue,
+        evidence: entry ? evidencePin(entry) : null,
+        evidenceId: entry?.id ?? null,
+        fixtureHashes: entry?.media.map((card) => card.sha256).sort() ?? [],
+        findings: blockers,
+        blockers: blockers.map((b) => b.message),
+      });
       if (review.status !== "covered")
-        blockers.push("Verify independent review coverage. " + review.reason);
+        blockers.push(block("Verify independent review coverage. " + review.reason));
       const revision = review.revision;
       // Only recognised Subspace policies produce review requirements and use these presubmits.
-      if (!revision || !review.reviews.length)
-        return { ready: false, issue, review, evidenceId: null, blockers };
+      if (!revision || !review.reviews.length) {
+        if (!blockers.length) blockers.push(block("Verify the PR revision and reviews."));
+        return report(null);
+      }
       if (localChecksPassedAt !== revision.head)
-        blockers.push("Run and confirm local project checks on " + revision.head + ".");
+        blockers.push(block("Run and confirm local project checks on " + revision.head + "."));
       const { entry, blockers: more } = yield* tracker(
         accountFor(secrets.SUBSPACE_TOKEN).get,
         issue,
@@ -43,16 +65,13 @@ export const CheckDeliveryReadinessLive = CheckDeliveryReadiness.live(
           signal,
         ),
       ).pipe(
-        Effect.orElseSucceed(() => ["Verify GitHub access, checks and PR cards, then retry."]),
+        Effect.orElseSucceed(() => ({
+          pullDigest: null,
+          blockers: [block("Verify GitHub access, checks and PR cards, then retry.")],
+        })),
       );
-      blockers.push(...checks);
-      return {
-        ready: blockers.length === 0,
-        review,
-        issue,
-        evidenceId: entry?.id ?? null,
-        blockers,
-      };
+      blockers.push(...checks.blockers);
+      return report(checks.pullDigest, entry);
     });
   }),
 );

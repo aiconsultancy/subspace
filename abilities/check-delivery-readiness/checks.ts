@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { block, type Blocker } from "./contract.ts";
 import { createHash } from "node:crypto";
 import { Card } from "../_subspace/schemas.ts";
 import {
@@ -12,7 +13,7 @@ import {
 } from "../_subspace/github.ts";
 
 const validCard = Schema.is(Card);
-const Pull = Schema.Struct({
+export const Pull = Schema.Struct({
   html_url: Schema.String,
   state: Schema.String,
   draft: Schema.Boolean,
@@ -24,6 +25,10 @@ const Pull = Schema.Struct({
   base: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
   changed_files: Schema.Int,
 });
+// Bind the entire decoded readiness input, including rendered cards and PR metadata.
+// Only a digest crosses the ability boundary so the PR body stays out of the report.
+export const pullDigest = (pr: typeof Pull.Type) =>
+  createHash("sha256").update(JSON.stringify(pr)).digest("hex");
 const Files = Schema.Array(
   Schema.Struct({ filename: Schema.String, previous_filename: Schema.optionalKey(Schema.String) }),
 );
@@ -65,10 +70,10 @@ function checkBlockers(
   runs: typeof Runs.Type | null,
   status: typeof Status.Type | null,
 ) {
-  const blockers: string[] = [];
+  const blockers: Blocker[] = [];
   const builtIn = new Set(["iOS gate", "lockfiles", "private terms"]);
   if (!files || pr.changed_files !== files.length)
-    blockers.push("Verify the complete changed file list and its required checks.");
+    blockers.push(block("Verify the complete changed file list and its required checks."));
   let needsRead = false;
   for (const file of files ?? []) {
     for (const name of [file.filename, file.previous_filename ?? ""]) {
@@ -83,7 +88,9 @@ function checkBlockers(
   }
   if (needsRead && !maintainerRead)
     blockers.push(
-      "Confirm a maintainer read is recorded for the current agent instructions or automation changes.",
+      block(
+        "Confirm a maintainer read is recorded for the current agent instructions or automation changes.",
+      ),
     );
   if (
     !runs ||
@@ -92,23 +99,24 @@ function checkBlockers(
     status.sha !== head ||
     status.total_count !== status.statuses.length
   )
-    blockers.push("Verify all GitHub checks and commit statuses for this head.");
+    blockers.push(block("Verify all GitHub checks and commit statuses for this head."));
   const checks = new Set([...builtIn, ...required]);
   for (const run of runs?.check_runs ?? []) {
     const linked = run.pull_requests.some((pr) => pr.number === pullRequest);
     if (!forPull(run, pullRequest)) continue;
     if (builtIn.has(run.name) && (!linked || run.app.slug !== "github-actions")) continue;
-    if (run.head_sha !== head) blockers.push("Refresh stale check " + run.name + ".");
+    if (run.head_sha !== head) blockers.push(block("Refresh stale check " + run.name + "."));
     else if (run.status === "completed" && run.conclusion === "success") checks.delete(run.name);
     else if (run.conclusion !== "skipped" || run.status !== "completed") {
       checks.delete(run.name);
-      blockers.push("Resolve " + run.name + " (" + (run.conclusion ?? run.status) + ").");
+      blockers.push(block("Resolve " + run.name + " (" + (run.conclusion ?? run.status) + ")."));
     }
   }
   for (const item of status?.statuses ?? [])
     if (item.state !== "success")
-      blockers.push("Resolve " + item.context + " (" + item.state + ").");
-  for (const name of checks) blockers.push("Obtain a passing " + name + " result on this head.");
+      blockers.push(block("Resolve " + item.context + " (" + item.state + ")."));
+  for (const name of checks)
+    blockers.push(block("Obtain a passing " + name + " result on this head."));
   return blockers;
 }
 async function cardBlockers(
@@ -116,32 +124,43 @@ async function cardBlockers(
   pr: typeof Pull.Type,
   raw: ReturnType<typeof githubRead>["raw"],
 ) {
-  const blockers: string[] = [];
+  const blockers: Blocker[] = [];
   const prefix = "https://github.com/" + repository + "/blob/" + head + "/";
   const cards = await renderedCards(pr.body_html);
   const hashes = new Set(media.map((image) => image.sha256));
   if (cards.size !== media.length || cards.size > 12)
-    blockers.push("Match the PR cards to the evidence screenshots.");
+    blockers.push({
+      repair: "evidence",
+      message: "Match the PR cards to the evidence screenshots.",
+    });
   else
     for (const link of cards) {
       const card = link.slice(prefix.length, -"?raw=true".length);
       if (!link.startsWith(prefix) || !link.endsWith("?raw=true") || !validCard(card)) {
-        blockers.push("Pin each PR card to this head.");
+        blockers.push(block("Pin each PR card to this head."));
         continue;
       }
       const bytes = await raw("contents/" + card + "?ref=" + head).catch(() => null);
       if (!bytes || !hashes.delete(createHash("sha256").update(bytes).digest("hex")))
-        blockers.push("Refresh evidence for " + card + ".");
+        blockers.push({
+          repair: bytes ? "evidence" : null,
+          message: "Refresh evidence for " + card + ".",
+        });
     }
   return blockers;
 }
+export const targetRef = (get: ReturnType<typeof githubRead>["get"], target: string) =>
+  get(
+    "git/ref/heads/" + target.split("/").map(encodeURIComponent).join("/"),
+    Schema.Struct({ object: Schema.Struct({ sha: Schema.String }) }),
+  );
 export async function inspect(input: Inspection, signal: AbortSignal) {
   const { repository, pullRequest: number, revision, issue } = input;
   const { head, target, targetCommit } = revision;
   const { get, raw } = githubRead(repository, signal);
   const path = "pulls/" + number;
   const url = "https://github.com/" + repository + "/pull/" + number;
-  const blockers: string[] = [];
+  const blockers: Blocker[] = [];
   const [pr, [runs, status], files] = await Promise.all([
     get(path, Pull, "full"),
     checksAt(get, head),
@@ -154,19 +173,23 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
     pr.state !== "open" ||
     pr.base.ref !== target
   )
-    return ["Recheck the canonical open PR and current head."];
+    return {
+      pullDigest: null,
+      blockers: [block("Recheck the canonical open PR and current head.")],
+    };
   if (pr.draft || pr.mergeable !== true)
-    blockers.push("Mark the PR ready and verify it can merge cleanly.");
-  if (!referencesIssue(pr, issue)) blockers.push("Reference the issue in the PR title or body.");
+    blockers.push(block("Mark the PR ready and verify it can merge cleanly."));
+  if (!referencesIssue(pr, issue))
+    blockers.push(block("Reference the issue in the PR title or body."));
   blockers.push(...checkBlockers(input, pr, files, runs, status));
   blockers.push(...(await cardBlockers(input, pr, raw)));
   // GitHub can retain an older base SHA on the PR. Compare the live target ref.
   const last = await get(path, Pull, "full");
-  const ref = await get(
-    "git/ref/heads/" + target.split("/").map(encodeURIComponent).join("/"),
-    Schema.Struct({ object: Schema.Struct({ sha: Schema.String }) }),
-  );
-  if (!last || ref?.object.sha !== targetCommit || JSON.stringify(last) !== JSON.stringify(pr))
-    blockers.push("The PR or its target changed or could not be rechecked. Retry.");
-  return blockers;
+  const ref = await targetRef(get, target);
+  const digest = pullDigest(pr);
+  if (!last || ref?.object.sha !== targetCommit || pullDigest(last) !== digest) {
+    blockers.push(block("The PR or its target changed or could not be rechecked. Retry."));
+    return { pullDigest: null, blockers };
+  }
+  return { pullDigest: digest, blockers };
 }
