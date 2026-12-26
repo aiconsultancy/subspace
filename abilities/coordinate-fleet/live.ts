@@ -4,7 +4,8 @@ import { Initiative, PlanInitiative } from "../plan-initiative/contract.ts";
 import { Channel, PrepareFleetBriefing } from "../prepare-fleet-briefing/contract.ts";
 import { CoordinateFleet, type Proposal, type Result } from "./contract.ts";
 import { Directory, Issue, Project, ready, select } from "./eligibility.ts";
-import { digestOf, irc } from "./irc.ts";
+import { notify } from "./irc.ts";
+import { digestOf, reserve } from "./reservations.ts";
 
 const Routes = Schema.Struct({
   items: Schema.Array(Schema.Struct({ fleet: Schema.NullOr(Directory) })),
@@ -13,6 +14,158 @@ const statuses = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({ shipId: Schema.NullOr(Schema.String), freshness: Channel.fields.freshness }),
   ),
+});
+type Account = ReturnType<typeof accountFor>;
+type Captain = (typeof Directory.Type)["agents"][number];
+const routed = Effect.fnUntraced(function* (
+  get: Account["get"],
+  directory: typeof Directory.Type,
+  captain: Captain,
+) {
+  const { tls, host, port } = directory.irc;
+  if (!tls || !host || !port) return false;
+  const routes = yield* Effect.option(get("/me/initiatives", Routes));
+  return (
+    Option.isSome(routes) &&
+    routes.value.items.some(
+      ({ fleet }) =>
+        fleet?.id === directory.id &&
+        digestOf([fleet.irc, fleet.agents.find((a) => a.userId === captain.userId)]) ===
+          digestOf([directory.irc, captain]),
+    )
+  );
+});
+
+function exclusion(
+  row: typeof Issue.Type,
+  project: typeof Project.Type,
+  initiative: string,
+  assign: boolean,
+) {
+  if (project.archived || project.id !== row.projectId || project.initiativeId !== initiative)
+    return "Project inactive or outside the initiative.";
+  if (!project.access?.canEditWork) return "Project edit access required.";
+  if (assign && row.assignee) return "Issue already assigned.";
+  if (assign && !row.readyForAgents) return "Mark the issue ready for agents first.";
+  if (!assign && !row.assignee) return "Notify requires an existing assignee.";
+  if (!ready(row, row.assignee?.userId ?? null))
+    return "Issue closed, archived, blocked or a tracker.";
+  return null;
+}
+
+type Scope = {
+  account: Account;
+  origin: string;
+  userId: string;
+  proposal: Proposal;
+  initiative: typeof Initiative.Type;
+  project: typeof Project.Type;
+  captain: Captain;
+  server: (typeof Directory.Type)["irc"];
+};
+
+// Recheck the selected captain only. Fleet-wide reporting pages and unrelated
+// roster edits do not determine their ability to accept this handover.
+function eligible(
+  { account, origin, userId, proposal: p, initiative, project, captain, server }: Scope,
+  assign: boolean,
+) {
+  return Effect.gen(function* () {
+    const { get } = account;
+    const path = "/fleets/" + encodeURIComponent(p.fleet);
+    const directory = yield* get(path, Directory);
+    if (directory.id !== p.fleet) return false;
+    const channels = yield* get(path + "/channel-statuses", statuses);
+    const notify = p.actions !== "assign";
+    const { agent } = yield* select(get, {
+      directory,
+      channels: channels.items,
+      issue: p.issue,
+      pinned: p.assigneeId,
+      notify,
+    });
+    if (!agent || digestOf([agent]) !== digestOf([captain])) return false;
+    if (
+      notify &&
+      (digestOf([directory.irc]) !== digestOf([server]) || !(yield* routed(get, directory, agent)))
+    )
+      return false;
+    const current = yield* get("/issues/" + p.issue, Issue);
+    if (
+      current.id !== p.issueId ||
+      current.identifier !== p.issue ||
+      current.projectId !== project.id ||
+      current.version !== p.version + Number(!assign && p.actions === "both") ||
+      !ready(current, assign ? null : p.assigneeId)
+    )
+      return false;
+    const scope = yield* get("/initiatives/" + p.initiative, Initiative);
+    const access = yield* get("/projects/" + encodeURIComponent(project.id), Project);
+    return (
+      digestOf([scope, access]) === digestOf([initiative, project]) &&
+      (yield* account.connect).base.origin === origin &&
+      (yield* account.me).userId === userId
+    );
+  }).pipe(Effect.orElseSucceed(() => false));
+}
+
+const assignIssue = Effect.fnUntraced(function* (scope: Scope) {
+  const { account, proposal: p, origin } = scope;
+  const lock = yield* reserve("assignment", [origin, p.assigneeId]);
+  if (Option.isNone(lock)) return "refused" as const;
+  const release = lock.value;
+  if (!(yield* eligible(scope, true))) {
+    yield* release;
+    return "refused" as const;
+  }
+  const path = "/issues/" + p.issue;
+  const saved = yield* Effect.result(
+    account.send("PATCH", path, { version: p.version, assigneeId: p.assigneeId }, Issue, origin),
+  );
+  if (saved._tag === "Failure" && saved.failure._tag === "SubspaceRefused") {
+    yield* release;
+    return "refused" as const;
+  }
+  const persisted = yield* Effect.option(account.get(path, Issue));
+  if (
+    Option.isNone(persisted) ||
+    persisted.value.id !== p.issueId ||
+    persisted.value.version !== p.version + 1 ||
+    !ready(persisted.value, p.assigneeId)
+  )
+    return "uncertain" as const;
+  yield* release;
+  return saved._tag === "Success" ? ("done" as const) : ("observed" as const);
+});
+
+const execute = Effect.fnUntraced(function* (scope: Scope, result: Result) {
+  const { proposal: p } = scope;
+  const assignment = p.actions === "notify" ? ("none" as const) : yield* assignIssue(scope);
+  if (assignment === "refused")
+    return {
+      ...result,
+      assignment,
+      reasons: [
+        ...result.reasons,
+        "Captain reserved, eligibility changed or assignment refused. Refresh the plan.",
+      ],
+    };
+  if (assignment === "uncertain" || assignment === "observed")
+    return {
+      ...result,
+      assignment,
+      reasons: [...result.reasons, "Inspect the issue before retrying. No notification sent."],
+    };
+  if (p.actions === "assign") return { ...result, assignment };
+  const notification = yield* notify(p, scope.origin, eligible(scope, false));
+  const reasons =
+    notification === "done"
+      ? result.reasons
+      : [
+          ...result.reasons,
+          "Inspect the ship channel before further action. Never resend blindly.",
+        ];
+  return { ...result, assignment, notification, reasons };
 });
 
 export const CoordinateFleetLive = CoordinateFleet.live(
@@ -29,18 +182,20 @@ export const CoordinateFleetLive = CoordinateFleet.live(
       const origin = (yield* account.connect).base.origin;
       const assign = actions !== "notify",
         notify = actions !== "assign";
-      const reasons: string[] = [],
-        sources = [apiPath("/me")];
+      const sources = [apiPath("/me")];
       const result: Result = {
         observedAt: new Date().toISOString(),
-        reasons,
+        reasons: [],
         sources,
         preview: null,
         digest: null,
         assignment: "none",
         notification: "none",
       };
-      const stop = (reason: string) => ({ ...result, reasons: [...reasons, reason] });
+      const stop = (reason: string, reasons: string[] = []) => ({
+        ...result,
+        reasons: [...reasons, reason],
+      });
       if (me.kind !== "human") return stop("Use a human account for manual coordination.");
       if (notify && Option.isSome(yield* Effect.option(secrets.SUBSPACE_TOKEN)))
         return stop("Use the paired account without a token override for IRC.");
@@ -52,56 +207,38 @@ export const CoordinateFleetLive = CoordinateFleet.live(
       const report = yield* briefing({ fleet });
       sources.push(...report.sources);
       const id = report.fleet.id;
-      if (report.gaps.length || !work.initiative.effectiveFleetIds?.includes(id))
-        return stop("Fleet briefing incomplete or fleet outside the initiative.");
+      if (!work.initiative.effectiveFleetIds?.includes(id))
+        return stop("Fleet outside the initiative.");
       const path = "/issues/" + issue,
         directoryPath = "/fleets/" + encodeURIComponent(id);
       const row = yield* get(path, Issue);
+      if (row.identifier !== issue || row.version !== candidate.version)
+        return stop("Issue changed since planning.");
       const projectPath = "/projects/" + encodeURIComponent(row.projectId);
       const project = yield* get(projectPath, Project);
       sources.push(...[path, projectPath, directoryPath].map((path) => apiPath(path)));
-      const assigned = assign ? null : (row.assignee?.userId ?? null);
-      if (
-        project.archived ||
-        project.id !== row.projectId ||
-        project.initiativeId !== work.initiative.id ||
-        !project.access?.canEditWork ||
-        row.identifier !== issue ||
-        row.version !== candidate.version ||
-        (!assign && !assigned) ||
-        !ready(row, assigned)
-      )
-        return stop(
-          "Require editable in-scope, unblocked work, ready and unassigned for assignment or already assigned for notification.",
-        );
+      const reason = exclusion(row, project, work.initiative.id, assign);
+      if (reason) return stop(reason);
       const directory = yield* get(directoryPath, Directory);
       if (directory.id !== id) return stop("Fleet changed.");
-      if (notify) {
-        const routes = yield* get("/me/initiatives", Routes);
-        sources.push(apiPath("/me/initiatives"));
-        if (
-          !directory.irc.tls ||
-          !directory.irc.host ||
-          !directory.irc.port ||
-          !routes.items.some(
-            ({ fleet }) => fleet?.id === id && digestOf(fleet) === digestOf(directory),
-          )
-        )
-          return stop("No matching authorised TLS fleet route.");
-      }
-      const captain = yield* select(
-        get,
+      const selected = yield* select(get, {
         directory,
-        report.channels,
+        channels: report.channels,
         issue,
-        assigned,
+        pinned: row.assignee?.userId ?? null,
         notify,
-        reasons,
-        sources,
-      );
-      if (!captain?.shipId) return stop("No eligible captain.");
+      });
+      sources.push(...selected.sources);
+      const { agent: captain, reasons } = selected;
+      if (!captain?.shipId) return stop("No eligible captain.", reasons);
+      if (notify) {
+        sources.push(apiPath("/me/initiatives"));
+        if (!(yield* routed(get, directory, captain)))
+          return stop("No matching authorised TLS fleet route.", reasons);
+      }
+      const version = row.version + Number(assign);
       const message = notify
-        ? `[on behalf of ${me.displayName} (${agent})] ${captain.ircNick}, please pick up ${issue} and report any blockers.`
+        ? `[on behalf of ${me.displayName} (${agent})] ${captain.ircNick}, please pick up ${issue} (v${version}) and report any blockers.`
         : null;
       if (
         message &&
@@ -110,7 +247,7 @@ export const CoordinateFleetLive = CoordinateFleet.live(
           me.displayName.trim() !== me.displayName ||
           me.displayName.length > 60)
       )
-        return stop("Invalid or oversized attribution.");
+        return stop("Invalid or oversized attribution.", reasons);
       const preview: Proposal = {
         issue,
         issueId: row.id,
@@ -133,92 +270,31 @@ export const CoordinateFleetLive = CoordinateFleet.live(
         work.initiative,
         candidate,
         project,
-        directory,
+        captain,
+        notify ? directory.irc : null,
       ]);
-      const proposed: Result = {
-        ...result,
-        preview,
-        digest,
-        assignment: assign ? "proposed" : "none",
-        notification: notify ? "proposed" : "none",
-      };
-      if (!approval) return proposed;
+      const proposed = { ...result, preview, digest, reasons, sources: [...new Set(sources)] };
+      if (!approval)
+        return {
+          ...proposed,
+          assignment: assign ? ("proposed" as const) : ("none" as const),
+          notification: notify ? ("proposed" as const) : ("none" as const),
+        };
       if (approval.actions !== actions || approval.digest !== digest)
-        return stop("Plan changed. Request a fresh preview and approval.");
-      const sameAccount = Effect.gen(function* () {
-        return (
-          (yield* account.connect).base.origin === origin &&
-          (yield* account.me).userId === me.userId
-        );
-      });
-      const sameScope = Effect.gen(function* () {
-        const scope = yield* get("/initiatives/" + initiative, Initiative);
-        return (
-          digestOf(scope) === digestOf(work.initiative) &&
-          digestOf(yield* get(projectPath, Project)) === digestOf(project) &&
-          digestOf(yield* get(directoryPath, Directory)) === digestOf(directory) &&
-          (yield* sameAccount)
-        );
-      });
-      if (!(yield* sameScope)) return stop("Account, permissions, initiative or roster changed.");
-      const execution = { ...result, preview, digest };
-      if (assign) {
-        const saved = yield* account
-          .send("PATCH", path, { version: row.version, assigneeId: captain.userId }, Issue, origin)
-          .pipe(
-            Effect.match({
-              onSuccess: () => "done" as const,
-              onFailure: (e) =>
-                e._tag === "SubspaceRefused" ? ("refused" as const) : ("uncertain" as const),
-            }),
-          );
-        if (saved === "refused")
-          return {
-            ...execution,
-            assignment: saved,
-            reasons: [...reasons, "Assignment refused. Refresh the issue."],
-          };
-        const persisted = yield* Effect.option(get(path, Issue));
-        const matched =
-          Option.isSome(persisted) &&
-          persisted.value.id === row.id &&
-          persisted.value.version === row.version + 1 &&
-          ready(persisted.value, captain.userId);
-        if (!matched || saved !== "done")
-          return {
-            ...execution,
-            assignment: matched ? ("observed" as const) : ("uncertain" as const),
-            reasons: [...reasons, "Check the issue before retrying. No notification sent."],
-          };
-      }
-      const assignment = assign ? ("done" as const) : ("none" as const);
-      if (!notify) return { ...execution, assignment };
-      // Joining and reading history can take time. Revalidate *after* that and
-      // before reserving the send, including after a successful assignment.
-      const stillEligible = Effect.gen(function* () {
-        const channels = yield* get(directoryPath + "/channel-statuses", statuses);
-        const selected = yield* select(
-          get,
-          directory,
-          channels.items,
-          issue,
-          captain.userId,
-          true,
-          reasons,
-          sources,
-        );
-        if (!selected || !(yield* sameScope)) return false;
-        const current = yield* get(path, Issue);
-        return (
-          current.id === row.id &&
-          current.version === row.version + Number(assign) &&
-          ready(current, captain.userId)
-        );
-      }).pipe(Effect.orElseSucceed(() => false));
-      const outcome = yield* irc()(preview, origin, stillEligible);
-      if (outcome !== "done")
-        reasons.push("Inspect the ship channel before any further action. Never resend blindly.");
-      return { ...execution, assignment, notification: outcome };
+        return stop("Plan changed. Request a fresh preview and approval.", reasons);
+      return yield* execute(
+        {
+          account,
+          origin,
+          userId: me.userId,
+          proposal: preview,
+          initiative: work.initiative,
+          project,
+          captain,
+          server: directory.irc,
+        },
+        proposed,
+      );
     });
   }),
 );

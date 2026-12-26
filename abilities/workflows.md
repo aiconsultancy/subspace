@@ -60,9 +60,22 @@ current Node.js token and IRC helpers. Get separate permission for each action
 and repeat with `approval` containing the returned `digest` and matching
 `actions`. A digest identifies a preview. It does not grant permission.
 
+Run assignments from one operator home. The coordinator reserves the captain
+across local processes, rechecks their visible queue under that reservation
+and uses the issue version for the assignment. Capacity is advisory across
+different homes and manual edits. The tracker checks the selected issue's
+version but does not reserve a captain across clients.
+
 After a stopped or uncertain operation, inspect the issue, evidence and
-channel history before preparing a new preview. A local send record protects
-against repeat attempts on one machine. It cannot coordinate separate clients.
+channel history before preparing a new preview. Reservations live under
+`$SUBSPACE_HOME/coordination` (default `~/.subspace/coordination`). If an
+assignment is interrupted, first stop competing runs and reconcile the
+captain's queue and issue. Only then clear the corresponding `assignment-`
+file, named by the SHA-256 of the compact JSON array of API origin and
+captain user ID. Leave `send-` records in place. The approved message and
+send record use the issue version after assignment, so a later reassignment
+can have a new handover. Any edit can change the version. Check for an
+earlier delivery before approving another message.
 Never replay a message merely because the reply was lost.
 
 ## Pilot and rollback

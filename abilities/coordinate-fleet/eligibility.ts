@@ -66,19 +66,23 @@ export function ready(row: typeof Issue.Type, assigned: string | null) {
   );
 }
 
+type Selection = {
+  directory: typeof Directory.Type;
+  channels: readonly Pick<typeof Channel.Type, "shipId" | "freshness">[];
+  issue: string;
+  pinned: string | null;
+  notify: boolean;
+};
+
 export const select = Effect.fnUntraced(function* (
   get: ReturnType<typeof accountFor>["get"],
-  directory: typeof Directory.Type,
-  channels: readonly Pick<typeof Channel.Type, "shipId" | "freshness">[],
-  issue: string,
-  assigned: string | null,
-  notify: boolean,
-  reasons: string[],
-  sources: string[],
+  { directory, channels, issue, pinned, notify }: Selection,
 ) {
+  const sources: string[] = [];
+  const reasons: string[] = [];
   const { section, page } = sections(get);
   const candidates = directory.agents
-    .filter((a) => a.rank === "captain" && (!assigned || assigned === a.userId))
+    .filter((a) => a.rank === "captain" && (!pinned || pinned === a.userId))
     .sort((a, b) => a.userId.localeCompare(b.userId));
   for (const agent of candidates.slice(0, 16)) {
     const { userId, shipId, shipChannel, ircNick } = agent;
@@ -99,7 +103,10 @@ export const select = Effect.fnUntraced(function* (
         !shipChannel ||
         !/^#[a-zA-Z0-9._-]{1,63}$/u.test(shipChannel) ||
         directory.agents.some(
-          (a) => a.available && a.userId !== userId && a.shipChannel === shipChannel,
+          (a) =>
+            a.available &&
+            a.userId !== userId &&
+            a.shipChannel?.toLowerCase() === shipChannel.toLowerCase(),
         ))
     ) {
       reasons.push(agent.name + ": missing or ambiguous ship channel.");
@@ -142,8 +149,8 @@ export const select = Effect.fnUntraced(function* (
       reasons.push(agent.name + ": capacity occupied or unknown.");
       continue;
     }
-    return agent;
+    return { agent, reasons, sources };
   }
   if (candidates.length > 16) reasons.push("Only the first 16 captains were checked.");
-  return null;
+  return { agent: null, reasons, sources };
 });
