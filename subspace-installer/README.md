@@ -3993,6 +3993,60 @@ the saved policy. It then loads that file into the live firewall. If the
 live load or boot-unit setup fails, lockdown restores the previous saved
 and live policy. On a first install, it removes the new policy on failure.
 
+### NETT officer access
+
+A fleet can opt in to named NETT access for its OpenCode officers. Add a
+private site with the `dashboard` upstream and one hostname. Then add this
+block to `fleet.json`, using your own WorkOS application and NETT details.
+
+```json
+"nettAccess": {
+  "site": "stargate",
+  "operator": "fleetoperator",
+  "passwordHash": "nett-access.bcrypt",
+  "apiOrigin": "https://tracker.example.com",
+  "organisation": "00000000-0000-4000-8000-000000000022",
+  "workosClientId": "client_exampleonly",
+  "workosVerificationOrigin": "https://identity.example.com",
+  "proofIssue": "OPS-12",
+  "officers": {
+    "captain-example": "00000000-0000-4000-8000-000000000023"
+  }
+}
+```
+
+`site` names the private dashboard site. If an overlay publishes the dashboard
+on a different port, set `origin` to the HTTPS origin used by the browser.
+`officers` maps fleet officer IDs
+to distinct NETT agent UUIDs. The approver needs permission in NETT to bind
+the chosen agent, and each agent must be able to read `proofIssue`.
+Use the WorkOS public client ID for device authorisation.
+If the access token has a custom issuer, set `workosIssuer` to the exact
+issuer URL, including its path or trailing slash if present.
+
+Generate a dedicated bcrypt password hash using
+`caddy hash-password --algorithm bcrypt --bcrypt-cost 10` and save the hash
+in the secrets directory's `sites/` folder as `nett-access.bcrypt`, mode 600.
+Supply the password to Caddy interactively. Use the normal fleet installer
+to apply the configuration. The VM needs outbound HTTPS to the configured NETT
+API and `api.workos.com`. The operator’s browser needs the WorkOS verification site.
+
+On mobile or desktop, open the private Stargate dashboard and choose
+**NETT access**. Sign in with the configured operator account. Select
+**Start approvals** for officers who need access, or start one officer at
+a time. Follow each **Approve in WorkOS** link and use the displayed code if
+asked. Keep the existing approver identity when renewing an officer.
+Stargate checks the officer’s named identity and reads the configured issue
+after approval. You can close the page while approvals are in progress and
+return to see the result.
+
+The officer’s OpenCode engine gets read-only `nett` tools to verify its
+identity, read an issue and list issues. Tokens refresh automatically when
+WorkOS allows it. A fresh human approval is needed after WorkOS expires or
+revokes the renewable session. The VM stores each officer’s credentials
+privately. Removing `nettAccess` and re-running the installer removes the
+page and tools. Revoke the sessions in WorkOS if the fleet should lose access.
+
 ## Configuration reference
 
 | Field | Meaning and default |
@@ -4738,7 +4792,10 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
 `python3 -B subspace-installer/tests/medical_test.py`,
-`python3 -B subspace-installer/tests/web_test.py` and
+`python3 -B subspace-installer/tests/web_test.py`,
+`python3 -B subspace-installer/tests/nett_session_test.py`,
+`python3 -B subspace-installer/tests/nett_worker_test.py`,
+`python3 -B subspace-installer/tests/nett_access_test.py` and
 `python3 -B subspace-installer/tests/toolchains_test.py` (Python 3.11 or
 later: detection reads TOML). The last builds small fixture repositories of
 the kinds the toolchain detection must read, and checks the proposal,

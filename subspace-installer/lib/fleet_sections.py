@@ -117,7 +117,7 @@ ERGO_ACCOUNT = r"[a-z][a-z0-9_-]{0,31}"
 FLEET_FIELDS = ("slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages captainReviewPeers "
                 "sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical engineer irc stargate "
                 "dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains "
-                "systemPackages screenshots sucoReads mockupPreviews officerCode sites loopbackGateway impeccable maintenance "
+                "systemPackages screenshots sucoReads mockupPreviews officerCode sites loopbackGateway nettAccess impeccable maintenance "
                 "githubPolicy memory")
 FLEET_REQUIRED = ("slug", "name", "rearAdmiral", "captains", "irc")
 # The api section's fields, and the paths its base URL may have.

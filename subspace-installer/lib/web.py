@@ -5,7 +5,7 @@ VM before anything changes; render() turns the checked configuration into the fi
 beyond asking Caddy to adapt its Caddyfile; migrate() is the upgrade from the separate servers this one replaced.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import errno
 import grp
@@ -27,6 +27,7 @@ from uuid import UUID
 
 from agent_files import private_directory, private_file, write_private
 import mockups
+import nett_install
 import officer_code
 from fleet_validate import LINUX_USER, Invalid
 
@@ -113,6 +114,7 @@ class Context:
     previews: str
     static: Path
     panel: str | None
+    nett_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -472,6 +474,8 @@ def files_named(sites):
     for site in sites:
         for kind in ("certificate", "key"):
             named.setdefault(site[kind], (site["name"], kind))
+        if options := site.get("nettAccess"):
+            named.setdefault(options["file"], (site["name"], "password hash"))
         if gateway := site.get("fleetRead") or site.get("readGateway"):
             named.setdefault(gateway["credential"], (site["name"], "credential"))
     return named
@@ -537,6 +541,8 @@ def check_files(sites, files, now=None):
     match it, and a credential that is not a bearer token."""
     now = now or datetime.now(timezone.utc).timestamp()
     for site in sites:
+        if site.get("nettAccess"):
+            nett_install.password_hash(site, files)
         label = f"Site {site['name']}"
         name = f"{label}: certificate {site['certificate']}"
         for kind in ("certificate", "key"):
@@ -846,6 +852,8 @@ def site_block(site, context):
     gateway = site.get("readGateway")
     matchers = [f"@outside not remote_ip {' '.join(sources)}"]
     handlers = ["respond @outside 403"]
+    if "nettAccess" in site:
+        handlers.append(nett_install.routes(site, context.nett_hash))
     if paths := site.get("paths"):
         matchers.append("@offPath not path " + " ".join(f"{path}*" for path in paths))
         handlers.append("respond @offPath 404")
@@ -857,6 +865,9 @@ def site_block(site, context):
     # The API sees the client's origin name. A numbered upstream may need a fixed virtual host.
     upstream_host = site.get("upstreamHost", "{upstream_hostport}")
     host = "" if upstream == "api" else f"\n            header_up Host {upstream_host}"
+    if upstream == "dashboard":
+        access_link = "X-Subspace-Nett-Access 1" if "nettAccess" in site else "-X-Subspace-Nett-Access"
+        host += f"\n            header_up {access_link}"
     if "upstreamHost" in site:
         matchers.append("@wrongSni expression {http.request.tls.server_name} != {http.request.host}")
         handlers.append("respond @wrongSni 421")
@@ -952,6 +963,8 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
         wanted.update((copy, files[site[kind]].decode("ascii")) for kind, copy in copies.items())
         context = Context(layout.settings / copies["certificate"], layout.settings / copies["key"],
                           layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel)
+        if "nettAccess" in site:
+            context = replace(context, nett_hash=nett_install.password_hash(site, files))
         blocks.append(site_block(site, context))
         endpoints.add((site["address"], site["port"]))
     text = caddyfile(layout.storage, blocks, pairing_listener)
