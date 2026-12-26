@@ -17,6 +17,7 @@ export const Handover = Schema.Struct({
   issue: IssueKey,
   issueId: Schema.String,
   version: Schema.Int,
+  handoverVersion: Schema.Int,
   initiative: Schema.String,
   fleet: Schema.String,
   captain: Schema.String,

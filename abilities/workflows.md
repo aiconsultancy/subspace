@@ -60,6 +60,13 @@ current Node.js token and IRC helpers. Get separate permission for each action
 and repeat with `approval` containing the returned `digest` and matching
 `actions`. A digest identifies a preview. It does not grant permission.
 
+For `both`, the helper signs in and reads the selected channel before assignment.
+At send time it checks the recipient and account and reads the approved issue
+again after joining the channel. The last tracker read and the IRC send use
+different services. A change after that read can still race the send. If the
+assignment succeeds but delivery stops, inspect the issue and channel before
+considering a separate `notify` preview.
+
 Run assignments from one operator home. The coordinator reserves the captain
 across local processes, rechecks their visible queue under that reservation
 and uses the issue version for the assignment. Capacity is advisory across

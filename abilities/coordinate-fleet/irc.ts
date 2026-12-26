@@ -1,84 +1,79 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { Proposal, Result } from "./contract.ts";
+import type { Directory } from "./eligibility.ts";
 import { home, reserve } from "./reservations.ts";
 
-// Invoke the hosted helper with validated names, a fleet ID and fixed handover wording.
-const helper = (script: string, args: string[]) =>
-  Effect.tryPromise(
-    async (signal) =>
-      (
-        await promisify(execFile)("node", [join(home(), "bin", script), ...args], {
-          signal,
-          timeout: 30000,
-          maxBuffer: 256 * 1024,
-        })
-      ).stdout,
+type Context = {
+  proposal: Proposal;
+  origin: string;
+  userId: string;
+  server: (typeof Directory.Type)["irc"];
+  body: string;
+  captain: { ircNick: string | null };
+};
+const receipt = Schema.fromJsonString(Schema.Struct({ observed: Schema.Boolean }));
+
+// Both history and say require the hosted helper to validate the approved route,
+// recipient and identity. An older helper rejects --handover before posting.
+export function handover({ proposal: p, origin, userId, server, body, captain }: Context) {
+  const script = join(home(), "bin", "subspace_irc.mjs");
+  const guard = JSON.stringify({ ...p, origin, userId, server, nick: captain.ircNick });
+  const call = (action: string, ...args: string[]) =>
+    Effect.tryPromise(
+      async (signal) =>
+        (
+          await promisify(execFile)(
+            "node",
+            [
+              script,
+              "--sign-in",
+              "pairing",
+              action,
+              p.channel ?? "",
+              "--fleet",
+              p.fleet,
+              "--handover",
+              guard,
+              ...args,
+            ],
+            { signal, timeout: 30000, maxBuffer: 256 * 1024 },
+          )
+        ).stdout,
+    );
+  const observed = call("history", "--limit", "100").pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(receipt)),
+    Effect.map((r) => r.observed),
   );
-const irc = (...args: string[]) => helper("subspace_irc.mjs", ["--sign-in", "pairing", ...args]);
-
-const identity = (origin: string, actor: string, channel: string) =>
-  Effect.gen(function* () {
-    const raw = yield* helper("subspace_token.mjs", ["--describe"]);
-    const authorised = yield* Effect.try(() => {
-      const settings = JSON.parse(raw);
-      return (
-        settings.sign_in === "pairing" &&
-        settings.hosted === true &&
-        new URL(settings.api_url).origin === origin
-      );
-    });
-    if (!authorised) return null;
-    const [header, ...lines] = (yield* irc("channels")).split("\n");
-    const prefix = "You are " + actor + ", IRC account ";
-    if (
-      !header.startsWith(prefix) ||
-      !header.endsWith(".") ||
-      !lines.some((line) => line.trim().split(/\s+/u)[0] === channel)
-    )
-      return null;
-    const nick = header.slice(prefix.length, -1);
-    return /^[^\s<>]+$/u.test(nick) ? nick : null;
-  });
-
-// Match show() in subspace_irc.mjs. Never treat a quote from another officer as a receipt.
-export function delivered(history: string, nick: string, message: string) {
-  return history.split("\n").some((line) => {
-    const clean = line
-      .replace(/^\d{4}-\d\d-\d\d \d\d:\d\d /u, "")
-      .replace(/  \[id [^\s,\]]+\]$/u, "");
-    return clean === "<" + nick + "> " + message || clean === "<" + nick + "-agent> " + message;
-  });
-}
-
-export function notify(
-  proposal: Proposal,
-  origin: string,
-  stillEligible: Effect.Effect<boolean>,
-): Effect.Effect<Result["notification"]> {
-  return Effect.gen(function* () {
-    const { fleet, channel, message, agent, actor, issueId, assigneeId } = proposal;
-    if (!channel || !message) return "refused" as const;
-    const nick = yield* identity(origin, actor, channel);
-    if (!nick) return "refused" as const;
-    const route = ["--fleet", fleet];
-    const observed = irc("history", channel, ...route, "--limit", "100").pipe(
-      Effect.map((lines) => delivered(lines, nick, message)),
-    );
-    if (yield* observed) return "observed" as const;
-    if (!(yield* stillEligible)) return "refused" as const;
-    const version = proposal.version + Number(proposal.actions === "both");
-    const record = yield* reserve("send", [origin, issueId, version, fleet, assigneeId, channel]);
-    if (Option.isNone(record)) return "uncertain" as const;
-    const body = message.slice(("[on behalf of " + actor + " (" + agent + ")] ").length);
-    const sent = yield* Effect.option(
-      irc("say", channel, ...route, "--as", agent, "--for", actor, "--", body),
-    );
-    if (Option.isSome(sent)) return "done" as const;
-    return (yield* observed.pipe(Effect.orElseSucceed(() => false)))
-      ? ("observed" as const)
-      : ("uncertain" as const);
-  }).pipe(Effect.orElseSucceed(() => "refused" as const));
+  const notify = (stillEligible: Effect.Effect<boolean>): Effect.Effect<Result["notification"]> =>
+    Effect.gen(function* () {
+      if (yield* observed) return "observed" as const;
+      const record = yield* reserve("send", [
+        origin,
+        p.issueId,
+        p.handoverVersion,
+        p.fleet,
+        p.assigneeId,
+        p.channel,
+      ]);
+      if (Option.isNone(record)) return "uncertain" as const;
+      if (!(yield* stillEligible)) {
+        yield* record.value;
+        return "refused" as const;
+      }
+      const sent = yield* Effect.option(call("say", "--as", p.agent, "--for", p.actor, "--", body));
+      if (Option.isSome(sent)) return "done" as const;
+      return (yield* observed.pipe(Effect.orElseSucceed(() => false)))
+        ? ("observed" as const)
+        : ("uncertain" as const);
+    }).pipe(Effect.orElseSucceed(() => "refused" as const));
+  return {
+    preflight: observed.pipe(
+      Effect.map((seen) => !seen),
+      Effect.orElseSucceed(() => false),
+    ),
+    notify,
+  };
 }

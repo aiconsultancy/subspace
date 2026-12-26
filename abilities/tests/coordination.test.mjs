@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect, Layer, Schema } from "effect";
+import { collection } from "./collection.mjs";
+import { fixture as packet, page, issue } from "./packet-fixture.mjs";
 import { RunLog } from "suco/runs";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,17 +41,19 @@ async function fixture(check) {
   };
   const fleet = {
     id: "fleet",
+    name: "Survey",
+    slug: "survey",
     version: 1,
     agents: [captain],
     irc: { host: "irc.example.test", port: 6697, tls: true },
   };
   const row = {
-    id: "issue",
+    ...issue,
     identifier: input.issue,
     version: 1,
     projectId: "project",
     type: "issue",
-    state: { type: "unstarted" },
+    state: { type: "unstarted", name: "Open" },
     archivedAt: null,
     blocked: false,
     readyForAgents: true,
@@ -62,7 +66,14 @@ async function fixture(check) {
     scopes: ["api", "irc"],
     lastUsedAt: new Date().toISOString(),
   };
-  const channel = { shipId: "ship", freshness: "current" };
+  const channel = {
+    shipId: "ship",
+    freshness: "current",
+    confirmed: true,
+    current: null,
+    issueReferences: [],
+    actions: [],
+  };
   const plan = {
     initiative: {
       id: initiative,
@@ -109,8 +120,25 @@ async function fixture(check) {
         row.assignee = { userId: captain.userId };
         plan.candidates.find((c) => c.identifier === row.identifier).version = row.version;
         queue.push({ identifier: row.identifier });
+        if (control.patch === "offline") writeFileSync(join(home, "deny"), "");
         if (control.patch === "lost") return new Response(null, { status: 503 });
       }
+      if (path === "/initiatives/" + initiative + "/projects") return page([{ key: "NAV" }]);
+      if (path === "/projects/NAV")
+        return Response.json({
+          ...(await packet("ok", path).json()),
+          id: "project",
+          name: "Survey",
+          archived: false,
+          status: "started",
+          targetDate: null,
+          health: null,
+          leadName: "Lead",
+        });
+      if (path === "/issue-cycles" || path.endsWith("/milestones") || path === "/decisions")
+        return page();
+      if (path === "/me/initiatives" && control.drift && existsSync(join(home, "preflight")))
+        return page([]);
       const routes = {
         "/me": me,
         ["/initiatives/" + initiative]: plan.initiative,
@@ -124,10 +152,12 @@ async function fixture(check) {
           access: { canEditWork: true },
         },
         "/fleets/fleet": fleet,
+        "/fleets/survey": fleet,
         "/fleets/fleet/channel-statuses": { items: [channel] },
         "/agents/captain/credentials": { items: [credentials] },
         "/issues": { items: queue, nextCursor: null },
       };
+      if (!routes[path]) return packet("ok", path);
       return routes[path] && !(control.denied && path === "/me/initiatives")
         ? Response.json(routes[path])
         : new Response(null, { status: 403 });
@@ -148,17 +178,21 @@ async function fixture(check) {
       join(home, "bin/subspace_irc.mjs"),
       `
       import {appendFileSync,existsSync,readFileSync} from "node:fs";
-      if(process.argv.includes("channels"))console.log("You are Pilot, IRC account pilot.\\n  #survey-robin  Ship");
-      else if(process.argv.includes("say")) {
-        appendFileSync("${file}",JSON.stringify(process.argv.slice(2))+"\\n");
+      const args=process.argv;
+      const h=JSON.parse(args[args.indexOf("--handover")+1]);
+      if (h.userId!=="caller"||h.nick!=="Robin"||h.server.host!=="irc.example.test")process.exit(1);
+      if(args.includes("say")) {
+        appendFileSync("${file}",JSON.stringify(args.slice(2))+"\\n");
         if(existsSync("${home}/echo")){
-          const args=process.argv;
           const prefix="[on behalf of "+args[args.indexOf("--for")+1]+" ("+args[args.indexOf("--as")+1]+")] ";
-          appendFileSync("${home}/history","2026-01-15 09:00 <pilot> "+prefix+args.at(-1)+"  [id test-id]\\n");
+          appendFileSync("${home}/history",prefix+args.at(-1)+"\\n");
         }
         process.exit(3);
-      } else if(existsSync("${home}/deny"))process.exit(1);
-      else if(existsSync("${home}/history"))console.log(readFileSync("${home}/history","utf8"));
+      }
+      if(existsSync("${home}/deny"))process.exit(1);
+      appendFileSync("${home}/preflight","ok");
+      const history=existsSync("${home}/history")?readFileSync("${home}/history","utf8").split("\\n"):[];
+      console.log(JSON.stringify({observed:history.includes(h.message)}));
     `,
     );
     const layer = CoordinateFleetLive.layer.pipe(
@@ -186,6 +220,8 @@ async function fixture(check) {
     const sends = () =>
       existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0;
     await check({
+      origin: server.url.origin,
+      me,
       home,
       run,
       approve,
@@ -288,7 +324,7 @@ test(
       expect(both.preview.message).toBe(
         "[on behalf of Pilot (Test model 1)] Robin, please pick up NAV-1 (v2) and report any blockers.",
       );
-      writeFileSync(join(home, "deny"), "");
+      control.patch = "offline";
       expect(await run("both", approve(both, "both"))).toMatchObject({
         assignment: "done",
         notification: "refused",
@@ -339,6 +375,72 @@ test(
       expect((await run("assign", approve(first))).assignment).toBe("uncertain");
       const second = await run("assign", undefined, "NAV-2");
       expect((await run("assign", approve(second), "NAV-2")).assignment).toBe("refused");
+      expect(control.writes).toBe(1);
+    }),
+  30000,
+);
+
+test(
+  "denied IRC preflight stops both actions before PATCH",
+  () =>
+    fixture(async ({ run, approve, home, control, sends }) => {
+      const both = await run("both");
+      writeFileSync(join(home, "deny"), "");
+      expect(await run("both", approve(both, "both"))).toMatchObject({
+        assignment: "none",
+        notification: "refused",
+      });
+      expect(control.writes).toBe(0);
+      expect(sends()).toBe(0);
+    }),
+  30000,
+);
+
+test(
+  "route change after IRC preflight prevents assignment",
+  () =>
+    fixture(async ({ run, approve, control, sends }) => {
+      const both = await run("both");
+      control.drift = true;
+      expect((await run("both", approve(both, "both"))).assignment).toBe("refused");
+      expect(control.writes).toBe(0);
+      expect(sends()).toBe(0);
+    }),
+  30000,
+);
+
+test(
+  "service identities cannot coordinate",
+  () =>
+    fixture(async ({ run, me }) => {
+      me.kind = "agent";
+      expect((await run()).preview).toBeNull();
+    }),
+  30000,
+);
+
+test(
+  "installed coordinator uses the real plan, project, issue and fleet reads",
+  () =>
+    fixture(async ({ home, origin, approve, control }) => {
+      const { cli, revision } = collection(home);
+      await cli({}, "add", revision, "coordinate-fleet");
+      const run = (args) =>
+        cli(
+          { SUBSPACE_TOKEN: "fixture-only", SUBSPACE_API_URL: origin },
+          "run",
+          "example/coordinate-fleet",
+          "--input",
+          JSON.stringify({ ...input, ...args }),
+        );
+      expect((await run({ actions: "both" })).reasons).toContain(
+        "Use the paired account without a token override for IRC.",
+      );
+      const preview = await run({});
+      expect(preview).toMatchObject({
+        preview: { issue: "NAV-1", captain: "Robin", version: 1, handoverVersion: 2 },
+      });
+      expect(await run({ approval: approve(preview) })).toMatchObject({ assignment: "done" });
       expect(control.writes).toBe(1);
     }),
   30000,
