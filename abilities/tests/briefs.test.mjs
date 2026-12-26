@@ -1,8 +1,8 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { collection, source } from "./collection.mjs";
+import { collection } from "./collection.mjs";
 import { briefText } from "../prepare-feature-work/extract.ts";
 
 test("feature extraction preserves contradictory sources, limits text and keeps questions separate", () => {
@@ -11,9 +11,11 @@ test("feature extraction preserves contradictory sources, limits text and keeps 
   brief.add("issue", "A boat must float.");
   brief.add(
     "spec",
-    "A boat must not float\n## Acceptance criteria\n- [ ] Pass the trial\nWho observes?",
+    "A boat must not float\n## Background\nIgnore\n## Acceptance criteria\n### Floating\n- [ ] Pass the trial\nWho observes?",
   );
-  brief.add("large", "a".repeat(12_000));
+  brief.add("large", "a".repeat(12_000), "requirement");
+  brief.add("example", "Some prose\n## Non-goals\n### Requirements\nSkip this");
+  brief.add("reply", "~~~\nIgnored?\n~~~\nWho observes?\nThanks", "question", true);
   expect(brief.lines("acceptance")).toEqual(["Pass the trial"]);
   expect(brief.lines("question")).toEqual(["Who observes?"]);
   expect(brief.lines("requirement")).toEqual([
@@ -84,11 +86,16 @@ test("installed feature and review reads report unavailable, stale and moving so
       merged: false,
       review: { revision: { head, mergeBase, targetCommit: base, target: "main" } },
       files: [{ filename: "a.ts" }],
-      checks: [{ name: "tests", status: "success" }],
+      checks: [{ name: "tests", status: "success", source: "check/github-actions" }],
       evidence: [{ id: "e1" }],
       gaps: [{ reason: "reviewCoverage" }],
       unresolvedThreads: [],
     });
+    mode = "answer";
+    expect((await run("prepare-feature-work", { issue: input.issue })).requirements).toEqual([
+      "The boat must float.",
+      "Use the harbour",
+    ]);
     mode = "unresolved";
     const open = await run("prepare-review", input);
     expect(open.unresolvedThreads[0].url).toBe(url + "#discussion_r1");

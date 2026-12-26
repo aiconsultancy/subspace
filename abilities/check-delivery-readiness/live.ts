@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { accountFor } from "../_subspace/client.ts";
 import { CheckReviewClearance } from "../check-review-clearance/contract.ts";
-import { CheckDeliveryReadiness } from "./contract.ts";
+import { CheckDeliveryReadiness, type Blocker } from "./contract.ts";
 import { tracker } from "./tracker.ts";
 import { inspect } from "./checks.ts";
 
@@ -13,13 +13,30 @@ export const CheckDeliveryReadinessLive = CheckDeliveryReadiness.live(
       { secrets },
     ) {
       const review = yield* clearance(input);
-      const blockers: string[] = [];
+      const blockers: Blocker[] = [];
+      const report = (entry?: { id: string; version: number; mediaRevision: number }) => {
+        const findings = blockers.map((b) =>
+          typeof b === "string" ? { message: b, repair: null } : b,
+        );
+        return {
+          ready: !findings.length,
+          review,
+          issue,
+          evidenceId: entry?.id ?? null,
+          evidenceVersion: entry?.version ?? null,
+          mediaRevision: entry?.mediaRevision ?? null,
+          findings,
+          blockers: findings.map((b) => b.message),
+        };
+      };
       if (review.status !== "covered")
         blockers.push("Verify independent review coverage. " + review.reason);
       const revision = review.revision;
       // Only recognised Subspace policies produce review requirements and use these presubmits.
-      if (!revision || !review.reviews.length)
-        return { ready: false, issue, review, evidenceId: null, blockers };
+      if (!revision || !review.reviews.length) {
+        blockers.push("Verify the PR revision and reviews.");
+        return report();
+      }
       if (localChecksPassedAt !== revision.head)
         blockers.push("Run and confirm local project checks on " + revision.head + ".");
       const { entry, blockers: more } = yield* tracker(
@@ -46,13 +63,7 @@ export const CheckDeliveryReadinessLive = CheckDeliveryReadiness.live(
         Effect.orElseSucceed(() => ["Verify GitHub access, checks and PR cards, then retry."]),
       );
       blockers.push(...checks);
-      return {
-        ready: blockers.length === 0,
-        review,
-        issue,
-        evidenceId: entry?.id ?? null,
-        blockers,
-      };
+      return report(entry);
     });
   }),
 );

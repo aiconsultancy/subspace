@@ -12,10 +12,10 @@ import { CheckDeliveryReadiness } from "../check-delivery-readiness/contract.ts"
 import {
   CollectDeliveryEvidence,
   EvidenceError,
+  digest,
   Preview,
 } from "../collect-delivery-evidence/contract.ts";
 
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const id = Schema.String.check(Schema.isUUID());
 export const Todo = Schema.Struct({
   id,
@@ -37,9 +37,13 @@ export const Proposal = Schema.Struct({
   todos: Schema.Array(Todo),
   closeAs: Schema.NullOr(State),
   evidence: Schema.NullOr(Preview),
+  warning: Schema.String,
 });
 export const Step = Schema.Struct({
-  action: Schema.String,
+  action: Schema.Union([
+    Schema.Literals(["evidence", "close"]),
+    Schema.TemplateLiteral(["todo/", id]),
+  ]),
   status: Schema.Literals(["done", "refused", "observed", "uncertain"]),
 });
 export class CompleteIssue extends Ability("complete-issue", {

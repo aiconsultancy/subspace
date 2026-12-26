@@ -1,0 +1,120 @@
+import { createHash } from "node:crypto";
+import type { CheckDeliveryReadiness } from "../check-delivery-readiness/contract.ts";
+import type { CollectDeliveryEvidence } from "../collect-delivery-evidence/contract.ts";
+import type { PrepareReview } from "../prepare-review/contract.ts";
+import type { CompleteIssue, State, Todo } from "./contract.ts";
+
+export type Packet = typeof PrepareReview.contract.output.Type;
+export type Gate = typeof CheckDeliveryReadiness.contract.output.Type;
+export type Input = typeof CompleteIssue.contract.input.Type;
+export type List<A> = { items: readonly A[]; nextCursor: string | null };
+export type Identity = { actor: string; origin: string };
+export type Item = typeof Todo.Type;
+
+export const fingerprint = (data: unknown) =>
+  createHash("sha256").update(JSON.stringify(data)).digest("hex");
+export const snapshot = ({
+  feature: { observedAt: _, ...feature },
+  review,
+  files,
+  checks,
+}: Packet) => fingerprint({ feature, review, files, checks });
+
+export function obstacles(packet: Packet) {
+  const blockers = packet.gaps.map((g) => g.path + " " + g.reason);
+  if (packet.feature.openDecisions.length) blockers.push("Resolve proposed decisions.");
+  if (
+    packet.merged !== false ||
+    packet.review.status !== "covered" ||
+    !packet.review.revision ||
+    !packet.review.reviews.length ||
+    packet.unresolvedThreads.length
+  )
+    blockers.push("Verify an open, reviewed pull request without unresolved threads.");
+  return blockers;
+}
+
+export function plan(
+  { delivery, todoIds = [], evidence: draft, approval }: Input,
+  identity: Identity,
+  packet: Packet,
+  gate: Gate,
+  states: List<typeof State.Type>,
+  list: List<Item>,
+  replacement: typeof CollectDeliveryEvidence.contract.output.Type | null,
+) {
+  const blockers = obstacles(packet);
+  const { pullRequest, revision } = packet.review;
+  const finished = states.items.filter((s) => s.type === "completed");
+  const closeAs = finished.length === 1 && !states.nextCursor ? finished[0] : null;
+  if (!closeAs) blockers.push("Verify a single completion state.");
+  const todos = list.items.filter((t) => !t.done);
+  if (
+    list.nextCursor ||
+    todos.length !== todoIds.length ||
+    todos.some((t) => !todoIds.includes(t.id))
+  )
+    blockers.push("Specify each unfinished to-do exactly once.");
+  const evidence = replacement?.preview ?? null;
+  if (
+    draft &&
+    (!replacement?.digest ||
+      !evidence ||
+      evidence.actor !== identity.actor ||
+      evidence.origin !== identity.origin)
+  )
+    blockers.push("Verify the evidence preview uses this account and origin.");
+  const pinned = packet.evidence[0];
+  if (
+    packet.evidence.length > 1 ||
+    (pinned?.id ?? null) !== gate.evidenceId ||
+    (pinned?.version ?? null) !== gate.evidenceVersion ||
+    (evidence &&
+      ((evidence.previous?.id ?? null) !== gate.evidenceId ||
+        (evidence.previous?.version ?? null) !== gate.evidenceVersion ||
+        (evidence.previous?.mediaRevision ?? null) !== gate.mediaRevision))
+  )
+    blockers.push("Recheck the evidence revisions and duplicate entries.");
+  if (
+    !gate.review.reviews.length ||
+    gate.review.status !== "covered" ||
+    fingerprint(gate.review.revision) !== fingerprint(revision) ||
+    (!gate.ready && !gate.findings.length) ||
+    gate.findings.length !== gate.blockers.length
+  )
+    blockers.push("Readiness did not verify this revision.");
+  // Only an explicit, individually previewed repair can precede a fresh unmodified gate.
+  for (const finding of gate.findings) {
+    if (finding.repair === "todos" && todos.length) continue;
+    if (finding.repair === "evidence" && evidence) continue;
+    blockers.push(finding.message);
+  }
+  const { issue, acceptanceCriteria, unansweredQuestions, requirements } = packet.feature;
+  const preview = {
+    ...identity,
+    issue: delivery.issue,
+    version: issue.version,
+    pullRequest,
+    head: revision?.head ?? "",
+    criteria: acceptanceCriteria,
+    questions: unansweredQuestions,
+    requirements,
+    todos,
+    closeAs,
+    evidence,
+    warning:
+      "The tracker locks the issue version only. GitHub, to-dos and evidence can change during closure. Inspect stopped results even if the close was saved.",
+  };
+  const digest = fingerprint([
+    preview,
+    delivery,
+    list.items,
+    packet.evidence,
+    gate.mediaRevision,
+    snapshot(packet),
+    replacement?.digest,
+  ]);
+  if (approval && (approval.digest !== digest || (draft && !approval.fixturesVerified)))
+    blockers.push("Inspect and approve the current preview and fixtures.");
+  return { preview, digest, blockers };
+}

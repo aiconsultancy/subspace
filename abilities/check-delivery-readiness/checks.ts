@@ -1,7 +1,16 @@
 import { Schema } from "effect";
+import type { Blocker } from "./contract.ts";
 import { createHash } from "node:crypto";
 import { Card } from "../_subspace/schemas.ts";
-import { githubRead, renderedCards, referencesIssue } from "../_subspace/github.ts";
+import {
+  Runs,
+  Status,
+  checksAt,
+  forPull,
+  githubRead,
+  renderedCards,
+  referencesIssue,
+} from "../_subspace/github.ts";
 
 const validCard = Schema.is(Card);
 const Pull = Schema.Struct({
@@ -15,24 +24,6 @@ const Pull = Schema.Struct({
   head: Schema.Struct({ sha: Schema.String }),
   base: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
   changed_files: Schema.Int,
-});
-const Runs = Schema.Struct({
-  total_count: Schema.Int,
-  check_runs: Schema.Array(
-    Schema.Struct({
-      head_sha: Schema.String,
-      pull_requests: Schema.Array(Schema.Struct({ number: Schema.Int })),
-      app: Schema.Struct({ slug: Schema.String }),
-      name: Schema.String,
-      status: Schema.String,
-      conclusion: Schema.NullOr(Schema.String),
-    }),
-  ),
-});
-const Status = Schema.Struct({
-  sha: Schema.String,
-  total_count: Schema.Int,
-  statuses: Schema.Array(Schema.Struct({ context: Schema.String, state: Schema.String })),
 });
 const Files = Schema.Array(
   Schema.Struct({ filename: Schema.String, previous_filename: Schema.optionalKey(Schema.String) }),
@@ -106,7 +97,7 @@ function checkBlockers(
   const checks = new Set([...builtIn, ...required]);
   for (const run of runs?.check_runs ?? []) {
     const linked = run.pull_requests.some((pr) => pr.number === pullRequest);
-    if (run.pull_requests.length && !linked) continue;
+    if (!forPull(run, pullRequest)) continue;
     if (builtIn.has(run.name) && (!linked || run.app.slug !== "github-actions")) continue;
     if (run.head_sha !== head) blockers.push("Refresh stale check " + run.name + ".");
     else if (run.status === "completed" && run.conclusion === "success") checks.delete(run.name);
@@ -126,12 +117,15 @@ async function cardBlockers(
   pr: typeof Pull.Type,
   raw: ReturnType<typeof githubRead>["raw"],
 ) {
-  const blockers: string[] = [];
+  const blockers: Blocker[] = [];
   const prefix = "https://github.com/" + repository + "/blob/" + head + "/";
   const cards = await renderedCards(pr.body_html);
   const hashes = new Set(media.map((image) => image.sha256));
   if (cards.size !== media.length || cards.size > 12)
-    blockers.push("Match the PR cards to the evidence screenshots.");
+    blockers.push({
+      repair: "evidence",
+      message: "Match the PR cards to the evidence screenshots.",
+    });
   else
     for (const link of cards) {
       const card = link.slice(prefix.length, -"?raw=true".length);
@@ -141,7 +135,10 @@ async function cardBlockers(
       }
       const bytes = await raw("contents/" + card + "?ref=" + head).catch(() => null);
       if (!bytes || !hashes.delete(createHash("sha256").update(bytes).digest("hex")))
-        blockers.push("Refresh evidence for " + card + ".");
+        blockers.push({
+          repair: bytes ? "evidence" : null,
+          message: "Refresh evidence for " + card + ".",
+        });
     }
   return blockers;
 }
@@ -152,10 +149,9 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
   const path = "pulls/" + number;
   const url = "https://github.com/" + repository + "/pull/" + number;
   const blockers: string[] = [];
-  const [pr, runs, status, files] = await Promise.all([
+  const [pr, [runs, status], files] = await Promise.all([
     get(path, Pull, "full"),
-    get("commits/" + head + "/check-runs?filter=latest&per_page=100", Runs),
-    get("commits/" + head + "/status?per_page=100", Status),
+    checksAt(get, head),
     get(path + "/files?per_page=100", Files),
   ]);
   if (
@@ -170,7 +166,7 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
     blockers.push("Mark the PR ready and verify it can merge cleanly.");
   if (!referencesIssue(pr, issue)) blockers.push("Reference the issue in the PR title or body.");
   blockers.push(...checkBlockers(input, pr, files, runs, status));
-  blockers.push(...(await cardBlockers(input, pr, raw)));
+  const cards = await cardBlockers(input, pr, raw);
   // GitHub can retain an older base SHA on the PR. Compare the live target ref.
   const last = await get(path, Pull, "full");
   const ref = await get(
@@ -179,5 +175,5 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
   );
   if (!last || ref?.object.sha !== targetCommit || JSON.stringify(last) !== JSON.stringify(pr))
     blockers.push("The PR or its target changed or could not be rechecked. Retry.");
-  return blockers;
+  return [...blockers, ...cards];
 }
