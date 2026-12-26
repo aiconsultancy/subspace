@@ -27,7 +27,7 @@ const FLEET = {
   ships: [{ id: "00000000-0000-4000-8000-000000000002", name: "Ouzel", channel: "#example-fleet-ouzel" }],
   agents: [
     { rank: "rearAdmiral", ircNick: "example-fleet-atlas", shipId: null, available: true },
-    { rank: "captain", ircNick: "example-fleet-ouzel", shipId: "00000000-0000-4000-8000-000000000002", available: true },
+    { userId:"captain", shipChannel:"#example-fleet-ouzel", rank: "captain", ircNick: "example-fleet-ouzel", shipId: "00000000-0000-4000-8000-000000000002", available: true },
   ],
 };
 const STARBASE = FLEET.starbaseChannel;
@@ -97,10 +97,11 @@ async function fixture(t) {
 async function hosted(t, { home }, {
   irc = { host: "irc.example.com", port: 6697, tls: false },
   credentialStatus = 200, settings = join(home, "agent.json"), signIn = "entra", signedIn = true, extraFleets = [],
-  malformedMe = false,
+  malformedMe = false, issue,
 } = {}) {
   const requests = [];
-  const fleet = { ...FLEET, irc };
+  const fleet = structuredClone({ ...FLEET, irc });
+  const channelStatus = { shipId: fleet.ships[0].id, freshness: "current" };
   const server = createHttpServer(async (request, response) => {
     let chunks = "";
     for await (const chunk of request) chunks += chunk;
@@ -128,11 +129,15 @@ async function hosted(t, { home }, {
         { name: "No fleet", channels: "#elsewhere", fleet: null },
         ...extraFleets.map(fleet => ({ fleet })),
       ] };
+    } else if (path === "/api/v1/fleets/" + fleet.id + "/channel-statuses") {
+      payload = { items: [channelStatus] };
+    } else if (path === "/api/v1/issues/NAV-12") {
+      payload = issue;
     } else if (path === "/api/v1/me/irc-credential") {
       status = credentialStatus;
       payload = status === 200 ? { account: ACCOUNT, password: PASSWORD } : { detail: "fixture refusal" };
     } else {
-      payload = { displayName: DISPLAY_NAME, username: ACCOUNT, email: "person@example.com" };
+      payload = { userId: "operator", kind: "human", displayName: DISPLAY_NAME, username: ACCOUNT, email: "person@example.com" };
     }
     response.writeHead(status, { "Content-Type": "application/json" });
     response.end(malformedMe && path === "/api/v1/me" ? "malformed fixture" : JSON.stringify(payload));
@@ -144,7 +149,7 @@ async function hosted(t, { home }, {
       entra_tenant_id: TENANT, entra_scope: SCOPE,
     }));
   }
-  return { url, requests };
+  return { url, requests, fleet, channelStatus };
 }
 
 function ircLine(line) {
@@ -215,6 +220,7 @@ class FixtureIrc extends EventEmitter {
     } else if (command === "CAP" && params[0] === "END") {
       this.send(`:srv 001 ${ACCOUNT} :Welcome`);
     } else if (command === "JOIN") {
+      this.options.onJoin?.();
       this.send(`:${ACCOUNT}!u@h JOIN ${params[0]}`);
       this.send(`:srv 366 ${ACCOUNT} ${params[0]} :End of NAMES list`);
     } else if (command === "PING") {
@@ -381,6 +387,48 @@ function tlsCredentials() {
 }
 
 describe("Subspace IRC helper", { concurrency: 6 }, () => {
+  test("guarded handovers check the assignment after JOIN and report only exact account echoes", async t => {
+    const workspace = await fixture(t);
+    const issue = {
+      id: "issue", identifier: "NAV-12", version: 5, assignee: { userId: "captain" },
+      type: "issue", blocked: false, state: { type: "started" }, archivedAt: null,
+    };
+    let change = () => {};
+    const server = await irc(t, { onJoin() { change(); } });
+    const api = await hosted(t, workspace, { issue, irc: server.address });
+    const handover = {
+      userId: "operator", actor: DISPLAY_NAME, issueId: issue.id, issue: issue.identifier, handoverVersion: 5,
+      assigneeId: "captain", nick: OFFICER, shipId: FLEET.ships[0].id, server: server.address, origin: api.url,
+      message: `[on behalf of ${DISPLAY_NAME} (Model 1)] ${QUESTION}`,
+    };
+    const route = [OUZEL, "--fleet", FLEET.id, "--handover", JSON.stringify(handover)];
+    const say = ["say", ...route, "--as", "Model 1", "--for", DISPLAY_NAME, QUESTION];
+    const observed = async () => JSON.parse(said(await workspace.run(["history", ...route]))).observed;
+    server.history.push({ ...question("wrong"), nick: OFFICER, text: handover.message });
+    server.history.push({ ...question("quote"), text: "quote " + handover.message });
+    assert.equal(await observed(), false);
+    const wrongIdentity = JSON.stringify({ ...handover, userId: "another" });
+    refused(await workspace.run(["history", OUZEL, "--fleet", FLEET.id, "--handover", wrongIdentity]), /account changed/);
+    for (const [object, key, value, reason] of [
+      [issue.assignee, "userId", "other", /assignment changed/],
+      [issue, "archivedAt", "2026-04-04", /assignment changed/],
+      [api.fleet.agents[1], "available", false, /recipient, ship or server changed/],
+      [api.fleet.agents[1], "shipChannel", "#other", /recipient, ship or server changed/],
+      [api.fleet.ships[0], "channel", "#other", /recipient, ship or server changed/],
+      [api.fleet.irc, "host", "elsewhere.example.com", /recipient, ship or server changed/],
+      [api.channelStatus, "freshness", "stale", /no longer current/],
+    ]) {
+      const before = object[key];
+      change = () => { object[key] = value; };
+      refused(await workspace.run(say), reason, 4);
+      assert.equal(server.received.some(line => line.startsWith("PRIVMSG")), false);
+      object[key] = before;
+    }
+    change = () => {};
+    said(await workspace.run(say));
+    assert.equal(await observed(), true);
+  });
+
   test("lists channels once per API fleet with who answers", async t => {
     const workspace = await fixture(t);
     const api = await hosted(t, workspace);

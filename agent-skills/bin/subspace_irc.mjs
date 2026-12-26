@@ -15,6 +15,7 @@ const SCRIPT = fileURLToPath(import.meta.url);
 const LINE_BYTES = 400;
 const TIMEOUT = 20_000;
 const SETTLE = 3_000; // gather lines sent straight after the first answer
+const HANDOVER_REFUSED = 4; // positive confirmation the guarded send stopped before PRIVMSG
 const POSTED = 3; // the message was, or may have been, posted before a failure
 const CAPS = ["message-tags", "server-time", "batch", "echo-message", "account-tag",
   "draft/multiline", "draft/chathistory", "chathistory"];
@@ -128,8 +129,8 @@ class Hosted {
     }
   }
 
-  async fleets() {
-    if (this.fleetEntries) return this.fleetEntries;
+  async fleets(refresh = false) {
+    if (!refresh && this.fleetEntries) return this.fleetEntries;
     let items;
     try {
       ({ items = [] } = await this.api("GET", "/me/initiatives"));
@@ -671,11 +672,56 @@ function shownIds(ids) {
   return ids.length ? ` [ids ${ids.join(", ")}]` : "";
 }
 
-async function say(irc, channel, prefix, lines, replyTo, wait) {
+// Suco supplies the exact approved route and recipient. Fail closed on older helpers
+// (unknown flag), a changed account or fleet, and assignments that moved during JOIN.
+async function handoverGuard(mode, server, options) {
+  const h = JSON.parse(options.handover === "env" ? process.env.SUBSPACE_HANDOVER : options.handover);
+  if (!(mode instanceof Hosted) || !h || new URL(mode.settings.apiUrl).origin !== h.origin
+      || server.host !== h.server?.host || server.port !== h.server.port || server.tls !== h.server.tls
+      || !/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/u.test(h.issue) || !Number.isSafeInteger(h.handoverVersion)
+      || !h.userId || !h.issueId || !h.assigneeId || !h.message) fail("Invalid or changed handover.");
+  const checkRoute = entries => {
+    const fleet = entries.find(e => e.fleet.id === options.fleet)?.fleet;
+    const route = fleet && fleetServer(fleet);
+    const captain = fleet?.agents?.find(a => a.userId === h.assigneeId);
+    if (!route || route.host !== server.host || route.port !== server.port || route.tls !== server.tls
+        || !captain?.available || captain.rank !== "captain" || captain.shipId !== h.shipId
+        || captain.ircNick !== h.nick || captain.shipChannel !== options.channel
+        || fleet.agents.some(a => a.available && a.userId !== h.assigneeId && fold(a.shipChannel ?? "") === fold(options.channel))
+        || !fleet.ships?.some(s => s.id === h.shipId && s.channel === options.channel))
+      fail("The handover recipient, ship or server changed.");
+  };
+  checkRoute(await mode.fleets());
+  return async irc => {
+    const me = await mode.api("GET", "/me");
+    if (me.userId !== h.userId || me.kind !== "human" || me.displayName !== h.actor || me.username !== irc.account)
+      fail("The handover account changed.");
+    if (options.command === "history") {
+      checkRoute(await mode.fleets(true));
+      return h.message;
+    }
+    const [routes, status, issue] = await Promise.all([
+      mode.fleets(true), mode.api("GET", "/fleets/" + encodeURIComponent(options.fleet) + "/channel-statuses"),
+      mode.api("GET", "/issues/" + h.issue),
+    ]);
+    checkRoute(routes);
+    if (!status.items?.some(s => s.shipId === h.shipId && ["current", "empty"].includes(s.freshness)))
+      fail("The handover channel is no longer current.");
+    if (issue.id !== h.issueId || issue.identifier !== h.issue || issue.version !== h.handoverVersion
+        || issue.assignee?.userId !== h.assigneeId || issue.type !== "issue" || issue.archivedAt !== null
+        || issue.blocked !== false || !["backlog", "unstarted", "started", "triage"].includes(issue.state?.type))
+      fail("The handover issue or assignment changed.");
+    return h.message;
+  };
+}
+
+async function say(irc, channel, prefix, lines, replyTo, wait, guard) {
   if (replyTo && !irc.caps.has("message-tags")) {
     fail("this IRC server does not carry replies (message-tags), so there are no threads.");
   }
   await irc.join(channel);
+  if (guard && (lines.length !== 1 || lines[0].length !== 1 || prefix + lines[0][0] !== await guard(irc)))
+    fail("The handover message changed.");
   irc.posted = "maybe";
   const expected = writeMessage(irc, channel, prefix, lines, replyTo);
   const assembler = new Assembler();
@@ -724,7 +770,7 @@ async function say(irc, channel, prefix, lines, replyTo, wait) {
   irc.quit();
 }
 
-async function history(irc, channel, limit, thread) {
+async function history(irc, channel, limit, thread, guard) {
   if (!hasHistory(irc)) fail("this IRC server keeps no history this helper can read.");
   await irc.join(channel);
   irc.send(`CHATHISTORY LATEST ${channel} * ${limit}`);
@@ -736,6 +782,12 @@ async function history(irc, channel, limit, thread) {
     throw error;
   }
   irc.quit();
+  if (guard) {
+    const expected = await guard(irc);
+    const observed = messages.some(m => m.command === "PRIVMSG" && m.account === irc.account && m.text === expected);
+    console.log(JSON.stringify({ observed }));
+    return;
+  }
   // HistServ's messages are Ergo's join and quit notices.
   for (const message of messages) {
     if (message.command === "PRIVMSG" && message.nick !== "HistServ"
@@ -812,8 +864,8 @@ Exit status 3 from say means the connection failed after writing. Check history 
 
 const COMMAND_OPTIONS = {
   channels: [],
-  history: ["limit", "thread"],
-  say: ["as", "for", "reply-to", "wait"],
+  history: ["limit", "thread", "handover"],
+  say: ["as", "for", "reply-to", "wait", "handover"],
   wait: ["thread", "from", "after", "timeout"],
 };
 const COMMON_OPTIONS = ["target", "fleet", "config", "api-url", "sign-in"];
@@ -869,6 +921,7 @@ function parseCommand(args) {
     threads: (values.thread ?? []).map(settingValue).filter(Boolean),
     senders: (values.from ?? []).map(settingValue).filter(Boolean),
     after: settingValue(values.after), replyTo: settingValue(values["reply-to"]),
+    handover: values.handover,
     target: settingValue(values.target), fleet: settingValue(values.fleet), configFile: settingValue(values.config),
     apiUrl: settingValue(values["api-url"]), signIn: settingValue(values["sign-in"]),
     limit: integer("limit", 30), wait: integer("wait", 0), timeout: integer("timeout", 240),
@@ -902,21 +955,25 @@ async function main(args) {
   if (!channel.startsWith("#")) fail("name a channel (#name). Direct messages from your account are not supported here.");
   const composed = command === "say"
     ? await compose(mode, channel, options.model, options.human, options.message, replyTo) : null;
-  const server = await mode.serverFor(channel, options.fleet);
+  let server;
   const irc = new Irc();
   try {
+    server = await mode.serverFor(channel, options.fleet);
+    const guard = options.handover === undefined ? null : await handoverGuard(mode, server, options);
     await irc.open(server);
     await irc.register(mode, server);
     if (command === "history") {
       const thread = threads.at(-1);
-      await history(irc, channel, Math.max(1, Math.min(limit, thread ? 500 : 200)), thread);
+      await history(irc, channel, Math.max(1, Math.min(limit, thread ? 500 : 200)), thread, guard);
     } else if (command === "say") {
-      await say(irc, channel, ...composed, replyTo, Math.max(0, Math.min(wait, 3_600)));
+      await say(irc, channel, ...composed, replyTo, Math.max(0, Math.min(wait, 3_600)), guard);
     } else {
       await waitCommand(irc, channel, threads, senders, after, Math.max(1, Math.min(timeout, 3_600)));
     }
   } catch (error) {
-    if (error instanceof CommandError || error instanceof TokenError) throw error;
+    if (command === "say" && options.handover !== undefined && !irc.posted)
+      throw new CommandError(error.message, HANDOVER_REFUSED);
+    if (!server || error instanceof CommandError || error instanceof TokenError) throw error;
     if (CERT_ERRORS.has(error.code)) fail(`the IRC server's certificate could not be verified (${error.message}).`);
     const detail = error instanceof Lost ? error.message
       : `IRC connection to ${server.host}:${server.port} failed (${error.message}).`;

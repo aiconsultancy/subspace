@@ -20,6 +20,7 @@ const reads = [
 ];
 const writes = [
   "complete-issue",
+  "coordinate-fleet",
   "collect-delivery-evidence",
   "comment-on-subspace-issue",
   "create-subspace-issue",
