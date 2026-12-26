@@ -1,5 +1,6 @@
 """Fixture tests for the officer's durable approval worker and read-only NETT tools."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -43,7 +44,7 @@ class ApprovalTest(unittest.TestCase):
         restarted = nett_worker.Approval(self.store)
         self.assertEqual(restarted.pending()["next"], now + 10)
         with (patch.object(nett_worker, "exchange", return_value=credentials("fixture-session")) as exchange,
-              patch.object(self.store, "bind", side_effect=nett.RemoteError(503))):
+              patch.object(self.store, "bind", side_effect=nett.ServiceUnavailable("fixture outage"))):
             restarted.poll(restarted.pending(), now + 10)
         exchange.assert_called_once()
         self.assertEqual(restarted.status(), {"state": "verifying"})
@@ -52,6 +53,13 @@ class ApprovalTest(unittest.TestCase):
         bind.assert_called_once()
         self.assertEqual(restarted.status()["state"], "verified")
         self.assertFalse(restarted.path.exists())
+
+    def test_a_restarted_worker_cannot_use_an_approval_from_a_different_api_origin(self):
+        self.start()
+        other = replace(PROFILE, api_origin="https://elsewhere.example.com")
+        approval = nett_worker.Approval(nett.Store(other, self.store.directory))
+        self.assertIsNone(approval.pending())
+        self.assertFalse(approval.path.exists())
 
     def test_read_tools_fail_closed_for_an_unexpected_actor(self):
         self.store.save(self.store.candidate(credentials("fixture-session")))

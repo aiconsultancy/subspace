@@ -39,6 +39,10 @@ class SignInRequired(SessionError):
     """A fresh device approval is needed."""
 
 
+class ServiceUnavailable(SessionError):
+    """Transport failed before a usable response was received."""
+
+
 class RemoteError(SessionError):
     """A bounded provider error; the provider response is never included."""
 
@@ -110,6 +114,10 @@ class Profile:
     def token_issuer(self):
         return self.issuer or f"{WORKOS}/{self.client_id}"
 
+    @property
+    def scope(self):
+        return [self.api_origin, self.organisation, self.client_id, self.agent_id, self.token_issuer]
+
     def org_path(self, path):
         return f"/orgs/{self.organisation}/{path}"
 
@@ -137,8 +145,10 @@ def request(url, headers, method="GET", body=None, *, form=False):
             except (OSError, ValueError, HTTPException):
                 code = None
         raise RemoteError(error.code, code if isinstance(code, str) and code in ERROR_CODES else "") from None
-    except (OSError, ValueError, HTTPException):
-        raise SessionError("The service could not be contacted or returned invalid JSON.") from None
+    except (OSError, HTTPException):
+        raise ServiceUnavailable("The service could not be contacted or the response was incomplete.") from None
+    except ValueError:
+        raise SessionError("The service returned invalid JSON.") from None
     if not isinstance(value, dict):
         raise SessionError("The service returned an unexpected response.")
     return value

@@ -12,7 +12,7 @@ import time
 
 from durable_file import open_regular, write_durable
 from nett_session import (
-    Profile, RemoteError, SessionError, SignInRequired, Store, api, begin, bound_actor, checked_issue, exchange,
+    Profile, RemoteError, ServiceUnavailable, SessionError, SignInRequired, Store, api, begin, bound_actor, checked_issue, exchange,
 )
 
 
@@ -38,7 +38,7 @@ class Approval:
         try:
             with open_regular(self.path, "r") as source:
                 value = json.loads(source.read(65536))
-            if isinstance(value, dict) and value.get("agent") == self.store.profile.agent_id:
+            if isinstance(value, dict) and value.get("scope") == self.store.profile.scope:
                 return value
         except (OSError, ValueError):
             pass
@@ -55,7 +55,7 @@ class Approval:
         previous = self.store.current_sid()
         grant = begin(self.store.profile)
         self.save({**asdict(grant), "previous": previous, "next": int(time.time()) + grant.interval,
-                   "agent": self.store.profile.agent_id})
+                   "scope": self.store.profile.scope})
         return self.status()
 
     def status(self):
@@ -117,12 +117,16 @@ class Approval:
                 return
             except SessionError:
                 return
+            for field in ("device_code", "user_code", "url"):
+                del pending[field]
             self.save(pending)
         try:
             self.store.bind(pending["candidate"], pending["previous"])
         except RemoteError as error:
             if 400 <= error.status < 500 and error.status not in (408, 429):
                 self.finish("failed")
+        except ServiceUnavailable:
+            return
         except SessionError:
             self.finish("failed")
         else:
