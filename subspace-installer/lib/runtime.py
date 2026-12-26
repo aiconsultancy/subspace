@@ -57,6 +57,7 @@ import irc_accounts
 from github_policy import github_repository, github_repository_key, officer_github_repositories
 import memory
 import mockups
+import nett_install
 import network
 import officer_code
 import roles
@@ -1874,6 +1875,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     engines = {number: engine_owner(officer) for officer, number in allocated.items()}
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
     sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
+    nett_access = nett_install.config(cfg.get("nettAccess"), sites, agents, web.secret_name, web.PRIVATE)
     local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
                                          reserved=reserved, officer_code_enabled=bool(officer_web))
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
@@ -2038,6 +2040,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "sucoReads": suco_reads,
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
+        **({"nettAccess": nett_access} if nett_access else {}),
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
         "stargate": {**stargate, "ref": stargate["ref"] or compatible_ref},
         "dashboard": dashboard, "agentsview": view, "api": api,
@@ -2975,6 +2978,8 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     if permissions is None:
         return permissions
     commands = list(starter_grants)
+    if nett_install.profile_for(cfg, person):
+        commands.append({"action": f"{nett_install.MCP}_*", "resource": "*", "effect": "allow"})
     if mockups.enabled(cfg, person):
         staging = mockups.staging(STATE / "agents" / person["id"])
         commands.extend((
@@ -3387,6 +3392,13 @@ def render_engine(cfg, source, person, home, workspace, engine_port, seed, docum
     if "mcp" in engine:
         engine["mcp"]["servers"]["subspace_files"] = {"type": "local", "command": officer_upload_command(cfg, source, person), "timeout": 95_000}
         engine["mcp"]["servers"]["subspace_publish"] = {"type": "local", "command": officer_publish_command(cfg, source, person), "timeout": 95_000}
+    nett_paths = []
+    if nett_profile := nett_install.profile_for(cfg, person):
+        nett_paths.append(nett_install.session_dir(STATE, agent_id, nett_profile))
+        engine.setdefault("mcp", {"servers": {}})["servers"][nett_install.MCP] = {
+            "type": "local", "command": ["/usr/bin/python3", "-B", str(APP / "lib" / "nett_mcp.py"),
+                                         str(nett_install.officer_settings(agent_id))],
+        }
     if officer_history_enabled(cfg):
         engine.setdefault("mcp", {"servers": {}})["servers"][agentsview.MCP] = {
             "type": "local", "command": history_mcp(cfg),
@@ -3462,7 +3474,7 @@ def render_engine(cfg, source, person, home, workspace, engine_port, seed, docum
     unit = serve_unit(
         f"engine-{agent_id}", f"OpenCode engine {agent_id}",
         f"{APP}/lib/runtime.py engine {settings}", user, [f"{PREFIX}proxy.service"],
-        user_paths=[home, database_dir, jobs_directory() / agent_id] + ([officer_file_exports(person)]
+        user_paths=[home, database_dir, jobs_directory() / agent_id, *nett_paths] + ([officer_file_exports(person)]
                    if "subspace_publish" in engine.get("mcp", {}).get("servers", {}) else []),
         post_start=f"{APP}/lib/runtime.py share-database {settings}",
         toolchain=False,
@@ -4231,6 +4243,10 @@ def render_firewall(cfg, engines, hosts: people.HostPeople, operators, users: Fi
         rear = cfg["members"][0]
         if rear in native and cfg["integrations"]["teams"]:
             allowed.update(network.destinations("169.254.169.254", 80, officers[rear["id"]]))
+        for person in cfg["members"]:
+            if profile := nett_install.profile_for(cfg, person):
+                host, port = nett_install.destination(profile)
+                allowed.update(network.destinations(host, port, officers[person["id"]]))
         dns = network.resolvers()
     except OSError as error:
         raise Invalid(f"Could not resolve the officer network policy: {error}") from None
@@ -5756,6 +5772,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
                           if name in installed_gateway}
         collector_uid = quota_settings.get("usageGuard", {}).get("snapshotOwnerUid")
         units = [unit for unit in previous_units if unit in (proxy_unit, *USAGE_COLLECTOR_UNITS)]
+    nett_units = nett_install.render(cfg.get("nettAccess"), cfg["members"], STATE, APP, owners, provision,
+                                     directory, write, save_settings, serve_unit)
+    units.extend(nett_units)
     units.extend(repository_refresh_units(cfg, source))
     # Every officer's memory and task limits, sized from this VM's memory and the fleet (lib/memory.py).
     limits = memory_plan(cfg)["limits"]
@@ -6025,7 +6044,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
             request_stage, hosts, engineer_grant.PATH, accounts=accounts))
         hosts, operators = resolve_hosts(cfg, accounts=accounts, services=owners.uids(), admit=admit)
         replaced = web.migrate(ETC, SYSTEMD)
-        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], owners=owners, sites=sites))
+        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines, *nett_units[-1:]], owners=owners, sites=sites))
         units.insert(0, render_firewall(cfg, ports, hosts, operators, users))
     else:
         # Checkout changes keep the installed listeners and network policy.
@@ -6534,6 +6553,8 @@ def print_plan(cfg, saved_config, bundles, source, managed):
         print(f"OfficerCode serves {names} on {options['address']}:443.")
     for line in web.plan_lines(cfg["sites"]):
         print(line)
+    if access := cfg.get("nettAccess"):
+        print(f"NETT access on {access['origin']}/nett-access/ for {len(access['profiles'])} officer(s).")
     print("Captain Impeccable skill is " + ("on." if cfg["impeccable"] else "off."))
     for line in memory_lines(cfg, managed=managed):
         print(line)

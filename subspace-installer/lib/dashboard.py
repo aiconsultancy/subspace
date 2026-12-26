@@ -10,6 +10,10 @@ import sys
 from urllib.parse import urlsplit
 
 
+LINK = b'<a href="/nett-access/">NETT access</a>'
+MAX_INDEX = 1024 * 1024
+
+
 class UnixConnection(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX)
@@ -43,14 +47,25 @@ class Dashboard(BaseHTTPRequestHandler):
             self.send_error(502, "Stargate dashboard is unavailable")
             return
         try:
+            index = b""
+            if (self.command == "GET" and target.path == "/" and response.status == 200
+                    and self.headers.get("X-Subspace-Nett-Access") == "1"
+                    and response.getheader("Content-Type", "").partition(";")[0] == "text/html"):
+                index = response.read(MAX_INDEX + 1)
+                if len(index) <= MAX_INDEX:
+                    index = index.replace(b"</header>", LINK + b"</header>", 1)
             self.send_response(response.status)
             for header in ("Content-Type", "Content-Length", "Content-Security-Policy",
                            "X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"):
-                if value := response.getheader(header):
+                if header == "Content-Length" and index:
+                    if response.isclosed():
+                        self.send_header(header, str(len(index)))
+                elif value := response.getheader(header):
                     self.send_header(header, value)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             if self.command == "GET":
+                self.wfile.write(index)
                 shutil.copyfileobj(response, self.wfile)
         except (OSError, http.client.HTTPException):
             self.close_connection = True

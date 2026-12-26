@@ -9,6 +9,13 @@ lib/payload.list - -
 lib/payload.py lib/payload.py 0644
 lib/releases.tsv - -
 lib/runtime.py lib/runtime.py 0755
+lib/nett_access.py lib/nett_access.py 0644
+lib/nett_install.py lib/nett_install.py 0644
+lib/nett_mcp.py lib/nett_mcp.py 0644
+lib/nett_session.py lib/nett_session.py 0644
+lib/nett_worker.py lib/nett_worker.py 0644
+lib/nett-access.html lib/nett-access.html 0644
+lib/nett-access.js lib/nett-access.js 0644
 lib/stargate_source.py lib/stargate_source.py 0644
 lib/render_root.py lib/render_root.py 0644
 lib/installer_io.py lib/installer_io.py 0644
