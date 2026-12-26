@@ -2,20 +2,11 @@ import { Effect } from "effect";
 import { accountFor } from "../_subspace/client.ts";
 import { pageOf } from "../_subspace/schemas.ts";
 import { PrepareReview } from "../prepare-review/contract.ts";
-import { CheckDeliveryReadiness } from "../check-delivery-readiness/contract.ts";
+import { CheckDeliveryReadiness, sameEvidence } from "../check-delivery-readiness/contract.ts";
 import { CollectDeliveryEvidence } from "../collect-delivery-evidence/contract.ts";
 import { CompleteIssue, State, Todo } from "./contract.ts";
 import { plan, obstacles, snapshot, fingerprint } from "./plan.ts";
-import {
-  identity,
-  Detail,
-  current,
-  readEvidence,
-  matches,
-  closingChecks,
-  runStep,
-  type Outcome,
-} from "./guards.ts";
+import { Detail, current, readEvidence, closingChecks, runStep, type Outcome } from "./guards.ts";
 
 export const CompleteIssueLive = CompleteIssue.live(
   Effect.gen(function* () {
@@ -27,11 +18,12 @@ export const CompleteIssueLive = CompleteIssue.live(
       const account = accountFor(secrets.SUBSPACE_TOKEN);
       const { issue, review } = delivery;
       const path = "/issues/" + encodeURIComponent(issue);
-      const [actor, packet, list] = yield* Effect.all(
+      const [actor, packet, detail] = yield* Effect.all(
         [
-          identity(account),
+          account.identity,
           packetFor({ issue, review }),
-          account.get(path + "/todos", pageOf(Todo)),
+          // IssueDetail carries the complete, bounded to-do list on both stores.
+          account.get(path, Detail),
         ],
         { concurrency: 3 },
       );
@@ -48,7 +40,7 @@ export const CompleteIssueLive = CompleteIssue.live(
         ],
         { concurrency: 3 },
       );
-      const result = plan(input, actor, packet, gate, states, list, replacement);
+      const result = plan(input, actor, packet, gate, states, detail, replacement);
       const { preview, blockers } = result;
       const { closeAs, todos, version } = preview;
       const steps: Outcome[] = [];
@@ -102,9 +94,7 @@ export const CompleteIssueLive = CompleteIssue.live(
               actor,
             ),
             done,
-            account
-              .get(path + "/todos", pageOf(Todo))
-              .pipe(Effect.map((after) => after.items.some(done))),
+            account.get(path, Detail).pipe(Effect.map((after) => after.todos.some(done))),
           );
           if (!saved) return false;
         }
@@ -114,14 +104,15 @@ export const CompleteIssueLive = CompleteIssue.live(
         );
         blockers.push(...obstacles(final), ...verified.blockers);
         if (
+          verified.pullDigest !== gate.pullDigest ||
           snapshot(final) !== snapshot(packet) ||
           fingerprint(verified.review.revision) !== fingerprint(revision)
         )
           blockers.push("The review packet changed.");
-        if (!matches(pin, verified.evidence))
+        if (!pin || !sameEvidence(pin, verified.evidence))
           blockers.push("Evidence changed. Inspect the saved entry.");
         if (blockers.length || !verified.ready) return false;
-        const checks = closingChecks(account, path, preview, delivery, list.items, verified);
+        const checks = closingChecks(account, path, preview, delivery, detail.todos, verified);
         yield* checks.verify(false);
         const closed = (row: typeof Detail.Type) =>
           row.identifier === issue && row.state.id === closeAs.id && row.version === version + 1;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CheckDeliveryReadiness } from "../check-delivery-readiness/contract.ts";
+import { type CheckDeliveryReadiness, sameEvidence } from "../check-delivery-readiness/contract.ts";
 import type { CollectDeliveryEvidence } from "../collect-delivery-evidence/contract.ts";
 import type { PrepareReview } from "../prepare-review/contract.ts";
 import type { CompleteIssue, State, Todo } from "./contract.ts";
@@ -40,7 +40,12 @@ export function plan(
   packet: Packet,
   gate: Gate,
   states: List<typeof State.Type>,
-  list: List<Item>,
+  detail: {
+    identifier: string;
+    version: number;
+    todos: readonly Item[];
+    todoCounts: { total: number };
+  },
   replacement: typeof CollectDeliveryEvidence.contract.output.Type | null,
 ) {
   const blockers = obstacles(packet);
@@ -48,12 +53,14 @@ export function plan(
   const finished = states.items.filter((s) => s.type === "completed");
   const closeAs = finished.length === 1 && !states.nextCursor ? finished[0] : null;
   if (!closeAs) blockers.push("Verify a single completion state.");
-  const todos = list.items.filter((t) => !t.done);
   if (
-    list.nextCursor ||
-    todos.length !== todoIds.length ||
-    todos.some((t) => !todoIds.includes(t.id))
+    detail.identifier !== delivery.issue ||
+    detail.version !== packet.feature.issue.version ||
+    detail.todoCounts.total !== detail.todos.length
   )
+    blockers.push("Verify the issue revision and its full to-do list.");
+  const todos = detail.todos.filter((t) => !t.done);
+  if (todos.length !== todoIds.length || todos.some((t) => !todoIds.includes(t.id)))
     blockers.push("Specify each unfinished to-do exactly once.");
   const evidence = replacement?.preview ?? null;
   if (
@@ -66,16 +73,12 @@ export function plan(
     blockers.push("Verify the evidence preview uses this account and origin.");
   const pinned = packet.evidence[0];
   const saved = gate.evidence;
-  const previous = evidence?.previous;
   const changed = pinned?.id !== saved?.id || pinned?.version !== saved?.version;
-  const differentDraft =
-    evidence &&
-    (previous?.id !== saved?.id ||
-      previous?.version !== saved?.version ||
-      previous?.mediaRevision !== saved?.mediaRevision);
+  const differentDraft = evidence && !sameEvidence(evidence.previous, saved);
   if (packet.evidence.length > 1 || changed || differentDraft)
     blockers.push("Recheck the evidence revisions and duplicate entries.");
   if (
+    !gate.pullDigest ||
     !gate.review.reviews.length ||
     gate.review.status !== "covered" ||
     fingerprint(gate.review.revision) !== fingerprint(revision) ||
@@ -107,7 +110,8 @@ export function plan(
   const digest = fingerprint([
     preview,
     delivery,
-    list.items,
+    detail.todos,
+    gate.pullDigest,
     packet.evidence,
     gate.evidence?.mediaRevision ?? null,
     snapshot(packet),

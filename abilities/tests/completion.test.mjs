@@ -71,7 +71,24 @@ async function exercise(mode, check) {
           if (mode === "pr-drift")
             writeFileSync(join(home, "pr"), readFileSync(join(home, "moved")));
           if (mode === "lost-close") return Response.json({}, { status: 503 });
-          return Response.json(state);
+          const drift = {
+            "draft-change": { draft: true },
+            "title-change": { title: "Unrelated work" },
+            "body-change": { body: "Other changes" },
+            "card-change": { body_html: '<img src="unexpected.png">' },
+            "mergeability-change": { mergeable: false },
+          }[mode];
+          if (drift) {
+            const file = join(home, "pr");
+            writeFileSync(
+              file,
+              JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...drift }),
+            );
+          }
+          return Response.json({
+            ...state,
+            todoCounts: { total: todos.length, done: todos.length },
+          });
         }
         return Response.json({}, { status: 409 });
       }
@@ -81,10 +98,10 @@ async function exercise(mode, check) {
       if (path === "/issues/NAV-1")
         return Response.json({
           ...state,
-          todos: [...todos].reverse(),
+          todos: log.length ? [...todos].reverse() : todos,
           todoCounts: { total: todos.length, done: todos.filter((t) => t.done).length },
         });
-      if (path.endsWith("/todos")) return page(todos);
+      if (path.endsWith("/todos")) return page(todos.slice(0, 1), "another");
       if (path.endsWith("/workflow-states")) return page([initial, done]);
       if (path.endsWith("/evidence"))
         return Response.json({ items: records, nextCursor: null, guardedActorId: "me" });
@@ -190,6 +207,9 @@ test("completion previews each unfinished item and refuses stale or missing appr
   await exercise("publish", async ({ state, finish, log, approval }) => {
     expect((await finish({ todoIds: [], approval: undefined })).status).toBe("blocked");
     expect((await finish({ approval })).status).toBe("blocked");
+    state.humanApproval = { allMet: false };
+    expect((await finish()).status).toBe("blocked");
+    state.humanApproval = null;
     state.version++;
     expect((await finish()).status).toBe("blocked");
     expect(log).toHaveLength(0);
@@ -212,6 +232,11 @@ test("one approval publishes evidence, completes both selected items and closes 
   });
 }, 30000);
 
+test("existing evidence needs no fixture approval", async () => {
+  await exercise("ok", async ({ finish, approval }) => {
+    expect((await finish({ approval })).status).toBe("completed");
+  });
+}, 30000);
 for (const [mode, count, status] of [
   ["deny", 1, "refused"],
   ["lost", 1, "observed"],
@@ -224,6 +249,11 @@ for (const [mode, count, status] of [
   ["reopen", 3, "observed"],
   ["pr-drift", 3, "done"],
   ["base-drift", 3, "done"],
+  ["draft-change", 3, "done"],
+  ["body-change", 3, "done"],
+  ["title-change", 3, "done"],
+  ["card-change", 3, "done"],
+  ["mergeability-change", 3, "done"],
 ]) {
   test(
     "completion stops and reports " + mode + " without retries",

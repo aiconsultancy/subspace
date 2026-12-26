@@ -3,7 +3,7 @@ import { type accountFor } from "../_subspace/client.ts";
 import { block, type Blocker } from "./contract.ts";
 import { pageOf } from "../_subspace/schemas.ts";
 
-const Issue = Schema.Struct({
+export const Issue = Schema.Struct({
   identifier: Schema.String,
   type: Schema.String,
   archivedAt: Schema.NullOr(Schema.String),
@@ -30,6 +30,8 @@ export const Evidence = pageOf(
     media: Schema.Array(Schema.Struct({ sha256: Schema.String })),
   }),
 );
+export const forPullRequest = (page: typeof Evidence.Type, url: string) =>
+  page.items.filter((entry) => entry.pullRequestUrl?.toLowerCase() === url.toLowerCase());
 export const tracker = Effect.fn(function* (
   get: ReturnType<typeof accountFor>["get"],
   issue: string,
@@ -71,12 +73,7 @@ export const tracker = Effect.fn(function* (
     !reviews.value.allMet
   )
     blockers.push(block("Verify required Subspace general reviews for this PR URL and head."));
-  const entries =
-    page._tag === "Some"
-      ? page.value.items.filter(
-          (entry) => entry.pullRequestUrl?.toLowerCase() === url.toLowerCase(),
-        )
-      : [];
+  const entries = page._tag === "Some" ? forPullRequest(page.value, url) : [];
   if (page._tag === "None" || page.value.nextCursor !== null)
     blockers.push(
       block("Inspect the complete evidence list. The first page was unavailable or incomplete."),

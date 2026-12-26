@@ -25,6 +25,10 @@ export const Pull = Schema.Struct({
   base: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
   changed_files: Schema.Int,
 });
+// Bind the entire decoded readiness input, including rendered cards and PR metadata.
+// Only a digest crosses the ability boundary so the PR body stays out of the report.
+export const pullDigest = (pr: typeof Pull.Type) =>
+  createHash("sha256").update(JSON.stringify(pr)).digest("hex");
 const Files = Schema.Array(
   Schema.Struct({ filename: Schema.String, previous_filename: Schema.optionalKey(Schema.String) }),
 );
@@ -169,7 +173,10 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
     pr.state !== "open" ||
     pr.base.ref !== target
   )
-    return [block("Recheck the canonical open PR and current head.")];
+    return {
+      pullDigest: null,
+      blockers: [block("Recheck the canonical open PR and current head.")],
+    };
   if (pr.draft || pr.mergeable !== true)
     blockers.push(block("Mark the PR ready and verify it can merge cleanly."));
   if (!referencesIssue(pr, issue))
@@ -179,7 +186,10 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
   // GitHub can retain an older base SHA on the PR. Compare the live target ref.
   const last = await get(path, Pull, "full");
   const ref = await targetRef(get, target);
-  if (!last || ref?.object.sha !== targetCommit || JSON.stringify(last) !== JSON.stringify(pr))
+  const digest = pullDigest(pr);
+  if (!last || ref?.object.sha !== targetCommit || pullDigest(last) !== digest) {
     blockers.push(block("The PR or its target changed or could not be rechecked. Retry."));
-  return blockers;
+    return { pullDigest: null, blockers };
+  }
+  return { pullDigest: digest, blockers };
 }

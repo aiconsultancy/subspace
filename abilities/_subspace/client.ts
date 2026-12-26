@@ -207,6 +207,11 @@ export function accountFor(
       expected?: Expected,
     ) => writer(expected).pipe(Effect.flatMap((c) => request(c, method, path, answer, {}, data))),
     me: get("/me", Me),
+    identity: Effect.gen(function* () {
+      const connection = yield* connect;
+      const me = yield* request(connection, "GET", "/me", Me);
+      return { actor: me.userId, origin: connection.base.origin };
+    }),
     projectId: (project: string) =>
       get("/projects/" + encodeURIComponent(project), Project).pipe(Effect.map(({ id }) => id)),
   };
