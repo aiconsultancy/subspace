@@ -150,7 +150,9 @@ async function evidence(
   } catch (error) {
     if (error instanceof helper.ApiProblem)
       throw EvidenceError.make({
-        refused: error.status >= 400 && error.status < 500,
+        // A card upload can succeed before another request is refused.
+        // Only a publication without uploads is a single guarded write.
+        refused: request.cards.length === 0 && error.status >= 400 && error.status < 500,
         reason: "Evidence request failed (HTTP " + error.status + "). Inspect the entry before retrying.",
       });
     if (error instanceof helper.UncertainError)
