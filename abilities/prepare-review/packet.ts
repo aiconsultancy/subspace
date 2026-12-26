@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Option, Schema } from "effect";
-import type { BriefGap } from "../prepare-feature-work/contract.ts";
+import type { ReviewGap } from "./contract.ts";
 import { checksAt, forPull, githubRead, referencesIssue } from "../_subspace/github.ts";
 import { Sha } from "../_subspace/schemas.ts";
 import { ChangedFile, type PrepareReview, type Thread } from "./contract.ts";
@@ -88,16 +88,14 @@ export async function inspect(
   const path = "pulls/" + pullRequest;
   const url = review.pullRequest;
   const sources: string[] = [];
-  const gaps: (typeof BriefGap.Type)[] = [];
-  const missing = (
-    reason: Exclude<(typeof BriefGap.Type)["reason"], "SubspaceRefused">,
-    path = url,
-  ) => gaps.push({ path, reason });
+  const gaps: (typeof ReviewGap.Type)[] = [];
+  const missing = (reason: (typeof ReviewGap.Type)["reason"], path = url) =>
+    gaps.push({ path, reason });
   if (review.status !== "covered") missing("reviewCoverage");
   const revision = review.revision;
   const pr = await get(path, Pull);
   const empty = { files: [], checks: [], unresolvedThreads: [], sources, gaps, merged: null };
-  if (!pr || pr.html_url !== url) {
+  if (!pr || pr.html_url.toLowerCase() !== url.toLowerCase()) {
     missing("unavailablePullRequest");
     return empty;
   }
@@ -135,7 +133,7 @@ export async function inspect(
   const checksUrl = url + "/checks";
   if (files) sources.push(url + "/files");
   if (!files || files.length !== pr.changed_files) missing("incompleteFiles", url + "/files");
-  const checks: { name: string; status: string }[] = [];
+  const checks: { name: string; status: string; source: string }[] = [];
   if (runs || status) sources.push(checksUrl);
   if (
     !runs ||
@@ -145,11 +143,16 @@ export async function inspect(
     missing("incompleteChecks", checksUrl);
   for (const run of runs?.check_runs ?? [])
     if (run.head_sha === head && forPull(run, pullRequest))
-      checks.push({ name: run.name, status: run.conclusion ?? run.status });
+      checks.push({
+        name: run.name,
+        source: "check/" + run.app.slug,
+        status: run.conclusion ?? run.status,
+      });
   if (!status || status.total_count !== status.statuses.length || status.sha !== head)
     missing("incompleteStatuses", checksUrl);
   if (status?.sha === head)
-    for (const item of status.statuses) checks.push({ name: item.context, status: item.state });
+    for (const item of status.statuses)
+      checks.push({ name: item.context, source: "commit-status", status: item.state });
   const unresolvedThreads: (typeof Thread.Type)[] = [];
   if (!discussion || discussion.headRefOid !== head || discussion.baseRefName !== target)
     missing("unverifiedThreads");

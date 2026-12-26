@@ -6,8 +6,9 @@ type Extract = (typeof PrepareFeatureWork.contract.output.Type)["extracts"][numb
 export function briefText(gaps: (typeof BriefGap.Type)[]) {
   const extracts: Extract[] = [];
   const claims = new Map<string, boolean>();
-  const add = (path: string, input: string, kind: Extract["kind"] = "requirement") => {
+  const add = (path: string, input: string, kind: Extract["kind"] = "context", comment = false) => {
     let fence = "";
+    let excluded = 0;
     let level = 0;
     let skip = false;
     const onlyQuestions = kind === "question";
@@ -26,6 +27,13 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
       }
       if (fence) continue;
       const depth = /^(#+)\s/u.exec(text)?.[1].length ?? 0;
+      if (excluded && (!depth || depth > excluded)) continue;
+      excluded = 0;
+      if (/^#+\s*(background|non[- ]goals|examples?)\b/iu.test(text)) {
+        excluded = depth;
+        continue;
+      }
+      if (comment && !text.endsWith("?")) continue;
       const heading =
         /^(?:#+\s*)?\**(acceptance criteria|acceptance|definition of done|open questions?|requirements?|specification)\**\s*(?::\**\s*(.*))?$/iu.exec(
           text,
@@ -52,7 +60,12 @@ export function briefText(gaps: (typeof BriefGap.Type)[]) {
       }
       if (text.length > 500) truncated = true;
       text = text.slice(0, 500);
-      const category = onlyQuestions || text.endsWith("?") ? "question" : kind;
+      const category =
+        onlyQuestions || text.endsWith("?")
+          ? "question"
+          : kind === "context" && /\b(must|shall|should)\b/iu.test(text)
+            ? "requirement"
+            : kind;
       extracts.push({ path, text, kind: category });
       // Only exact positive vs negative modal pairs can be flagged mechanically.
       const claim = /^(.*?\b(?:must|shall|should))\s+(not\s+)?(.+)$/u.exec(text.toLowerCase());

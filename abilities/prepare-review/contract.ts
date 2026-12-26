@@ -4,6 +4,23 @@ import { SUBSPACE_ERRORS, SUBSPACE_SECRETS, IssueKey } from "../_subspace/schema
 import { CheckReviewClearance } from "../check-review-clearance/contract.ts";
 import { PrepareFeatureWork, BriefGap } from "../prepare-feature-work/contract.ts";
 
+export const ReviewGap = Schema.Struct({
+  path: Schema.String,
+  reason: Schema.Literals([
+    "issueChanged",
+    "revisionChanged",
+    "reviewCoverage",
+    "unavailablePullRequest",
+    "missingIssueReference",
+    "unverifiedOpenRevision",
+    "incompleteFiles",
+    "incompleteChecks",
+    "incompleteStatuses",
+    "unverifiedThreads",
+    "moreThreads",
+    "unresolvedThread",
+  ]),
+});
 export const Evidence = Schema.Struct({
   id: Schema.String,
   version: Schema.Int,
@@ -32,12 +49,14 @@ export class PrepareReview extends Ability("prepare-review", {
     review: CheckReviewClearance.contract.output,
     merged: Schema.NullOr(Schema.Boolean),
     files: Schema.Array(ChangedFile),
-    checks: Schema.Array(Schema.Struct({ name: Schema.String, status: Schema.String })),
+    checks: Schema.Array(
+      Schema.Struct({ name: Schema.String, status: Schema.String, source: Schema.String }),
+    ),
     evidence: Schema.Array(Evidence),
     unresolvedThreads: Schema.Array(Thread),
     observedAt: Schema.String,
     sources: Schema.Array(Schema.String),
-    gaps: Schema.Array(BriefGap),
+    gaps: Schema.Array(Schema.Union([BriefGap, ReviewGap])),
   },
   errors: SUBSPACE_ERRORS,
   secrets: SUBSPACE_SECRETS,

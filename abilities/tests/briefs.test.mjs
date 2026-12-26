@@ -13,7 +13,9 @@ test("feature extraction preserves contradictory sources, limits text and keeps 
     "spec",
     "A boat must not float\n## Background\nIgnore\n## Acceptance criteria\n### Floating\n- [ ] Pass the trial\nWho observes?",
   );
-  brief.add("large", "a".repeat(12_000));
+  brief.add("large", "a".repeat(12_000), "requirement");
+  brief.add("example", "Some prose\n## Non-goals\n### Requirements\nSkip this");
+  brief.add("reply", "~~~\nIgnored?\n~~~\nWho observes?\nThanks", "question", true);
   expect(brief.lines("acceptance")).toEqual(["Pass the trial"]);
   expect(brief.lines("question")).toEqual(["Who observes?"]);
   expect(brief.lines("requirement")).toEqual([
@@ -84,7 +86,7 @@ test("installed feature and review reads report unavailable, stale and moving so
       merged: false,
       review: { revision: { head, mergeBase, targetCommit: base, target: "main" } },
       files: [{ filename: "a.ts" }],
-      checks: [{ name: "tests", status: "success" }],
+      checks: [{ name: "tests", status: "success", source: "check/github-actions" }],
       evidence: [{ id: "e1" }],
       gaps: [{ reason: "reviewCoverage" }],
       unresolvedThreads: [],

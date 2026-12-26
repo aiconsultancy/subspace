@@ -20,6 +20,17 @@ const Current = Schema.Struct({
   version: Schema.Int,
 });
 
+import type { ReadSubspaceDecision } from "../read-subspace-decision/contract.ts";
+function answerText({
+  answer,
+  options,
+  decision,
+}: typeof ReadSubspaceDecision.contract.output.Type) {
+  if (answer.other?.trim()) return answer.other.trim();
+  if (!answer.option && !options.length) return decision;
+  const chosen = options.find((o) => o.id === answer.option);
+  return chosen && [chosen.label, chosen.description].filter(Boolean).join(" — ");
+}
 export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
   Effect.gen(function* () {
     const prepare = yield* PrepareIssueWork;
@@ -78,18 +89,10 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
           add(link, record.title, "question");
         }
         if (decision.kind !== "detail" || record.status !== "accepted") continue;
-        const { answer, options, decision: statement } = decision.value;
-        const chosen = options.find((o) => o.id === answer.option);
-        const accepted =
-          answer.other?.trim() ||
-          (chosen
-            ? [chosen.label, chosen.description].filter(Boolean).join(" — ")
-            : !answer.option && !options.length
-              ? statement
-              : null);
+        const accepted = answerText(decision.value);
         if (!accepted) gaps.push({ path: link, reason: "missingAnswer" });
-        else add(link, accepted);
-        if (answer.notes) add(link, answer.notes);
+        else add(link, accepted, "requirement");
+        if (decision.value.answer.notes) add(link, decision.value.answer.notes);
       }
       const replies = new Map(work.replies.map((r) => [r.root, r.page.items]));
       for (const root of work.discussion?.items ?? []) {
@@ -97,9 +100,7 @@ export const PrepareFeatureWorkLive = PrepareFeatureWork.live(
         for (const comment of [root, ...(replies.get(root.id) ?? [])]) {
           if (comment.resolved) continue;
           const link = apiPath(path + "/comments/" + encodeURIComponent(comment.id));
-          for (const line of comment.body.slice(0, 10000).split(/\r?\n/u))
-            if (line.trim().endsWith("?")) add(link, line, "question");
-          if (comment.body.length > 10000) gaps.push({ path: link, reason: "textLimit" });
+          add(link, comment.body, "question", true);
         }
       }
       return {

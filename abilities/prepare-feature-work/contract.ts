@@ -14,24 +14,12 @@ export const BriefGap = Schema.Union([
   Schema.Struct({
     path: Schema.String,
     reason: Schema.Literals([
-      "issueChanged",
       "staleIssue",
       "staleDocument",
       "archivedDocument",
       "missingAnswer",
       "textLimit",
       "conflictingRequirement",
-      "revisionChanged",
-      "reviewCoverage",
-      "unavailablePullRequest",
-      "missingIssueReference",
-      "unverifiedOpenRevision",
-      "incompleteFiles",
-      "incompleteChecks",
-      "incompleteStatuses",
-      "unverifiedThreads",
-      "moreThreads",
-      "unresolvedThread",
     ]),
   }),
 ]);
@@ -75,7 +63,7 @@ export class PrepareFeatureWork extends Ability("prepare-feature-work", {
     extracts: Schema.Array(
       Schema.Struct({
         path: Schema.String,
-        kind: Schema.Literals(["requirement", "acceptance", "question"]),
+        kind: Schema.Literals(["requirement", "acceptance", "question", "context"]),
         text: Schema.String,
       }),
     ),
