@@ -1,6 +1,6 @@
 # Use Subspace with Suco
 
-The optional collection exposes fourteen reads and seven writes. Tracker abilities use
+The optional collection exposes fourteen reads and eight writes. Tracker abilities use
 the Subspace API directly. Review clearance and delivery readiness use the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
 cards, evidence and IRC.
 
@@ -23,6 +23,7 @@ cards, evidence and IRC.
 
 | Write                          | Result                                          |
 | ------------------------------ | ----------------------------------------------- |
+| `complete-issue` | Preview evidence, to-dos and closing an issue |
 | `collect-delivery-evidence`    | Preview and publish PR checks or fixture cards  |
 | `create-subspace-issue`        | Create an issue or tracker with a summary       |
 | `ensure-subspace-issue`        | Reuse an open title match or create an issue    |

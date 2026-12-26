@@ -131,9 +131,12 @@ export function accountFor(
     answer: Schema.Codec<A, I>,
     query: Query = {},
     data?: Schema.JsonObject,
+    expectedOrigin?: string,
   ) {
     const connection = yield* connect;
     const { base, loopback } = connection;
+    if (expectedOrigin !== undefined && base.origin !== expectedOrigin)
+      return yield* SubspaceNotConnected.make({ reason: "Account origin changed. Preview again." });
     const url = new URL(apiPath(path, query), base.origin);
     const { status, body } = yield* Effect.tryPromise({
       try: async (signal) => {
@@ -179,7 +182,8 @@ export function accountFor(
       path: string,
       data: Schema.JsonObject,
       answer: Schema.Codec<A, I>,
-    ) => request(method, path, answer, {}, data),
+      expectedOrigin?: string,
+    ) => request(method, path, answer, {}, data, expectedOrigin),
     me: get("/me", Me),
     projectId: (project: string) =>
       get("/projects/" + encodeURIComponent(project), Project).pipe(Effect.map(({ id }) => id)),
