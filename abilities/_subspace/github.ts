@@ -50,3 +50,31 @@ export async function renderedCards(body: string | null) {
   await html.transform(new Response(body ?? "")).text();
   return embedded;
 }
+
+export const Runs = Schema.Struct({
+  total_count: Schema.Int,
+  check_runs: Schema.Array(
+    Schema.Struct({
+      head_sha: Schema.String,
+      pull_requests: Schema.Array(Schema.Struct({ number: Schema.Int })),
+      app: Schema.Struct({ slug: Schema.String }),
+      name: Schema.String,
+      status: Schema.String,
+      conclusion: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+export const Status = Schema.Struct({
+  sha: Schema.String,
+  total_count: Schema.Int,
+  statuses: Schema.Array(Schema.Struct({ context: Schema.String, state: Schema.String })),
+});
+
+export function checksAt(get: ReturnType<typeof githubRead>["get"], head: string) {
+  return Promise.all([
+    get("commits/" + head + "/check-runs?filter=latest&per_page=100", Runs),
+    get("commits/" + head + "/status?per_page=100", Status),
+  ]);
+}
+export const forPull = (run: (typeof Runs.Type)["check_runs"][number], number: number) =>
+  !run.pull_requests.length || run.pull_requests.some((pr) => pr.number === number);

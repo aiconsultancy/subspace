@@ -1,13 +1,13 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
-  Gap,
   SUBSPACE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceDecision,
   SubspaceReference,
 } from "../_subspace/schemas.ts";
-import { CheckProjectHealth, Finding, Instant } from "../check-project-health/contract.ts";
+import { CheckProjectHealth, Finding } from "../check-project-health/contract.ts";
+import { Instant, Timestamp, ReportGap } from "../_subspace/reporting.ts";
 import { Action, Channel, PrepareFleetBriefing } from "../prepare-fleet-briefing/contract.ts";
 
 export class InvalidStandup extends Schema.TaggedError<InvalidStandup>()("InvalidStandup", {
@@ -35,7 +35,7 @@ export class PrepareStandup extends Ability("prepare-standup", {
         identifier: Schema.String,
         title: Schema.String,
         kind: Schema.String,
-        occurredAt: Instant,
+        occurredAt: Timestamp,
         activity: Schema.String,
         evidence: Schema.String,
       }),
@@ -43,14 +43,16 @@ export class PrepareStandup extends Ability("prepare-standup", {
     blockers: Schema.Array(
       Schema.Struct({ identifier: Schema.String, title: Schema.String, source: Schema.String }),
     ),
+    // Current decision rows only retain the latest update, unlike issue activity.
+    decisionBasis: Schema.Literal("latestUpdate"),
     decisions: Schema.Array(
-      Schema.Struct({ ...SubspaceDecision.fields, updatedAt: Instant, source: Schema.String }),
+      Schema.Struct({ ...SubspaceDecision.fields, updatedAt: Timestamp, source: Schema.String }),
     ),
     pendingDecisions: Schema.Array(Action),
     channels: Schema.Array(Channel),
     findings: Schema.Array(Finding),
     sources: Schema.Array(Schema.String),
-    gaps: Schema.Array(Gap),
+    gaps: Schema.Array(ReportGap),
   },
   errors: [...SUBSPACE_ERRORS, InvalidStandup],
   secrets: SUBSPACE_SECRETS,
