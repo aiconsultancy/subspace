@@ -65,22 +65,21 @@ export function plan(
   )
     blockers.push("Verify the evidence preview uses this account and origin.");
   const pinned = packet.evidence[0];
-  if (
-    packet.evidence.length > 1 ||
-    (pinned?.id ?? null) !== gate.evidenceId ||
-    (pinned?.version ?? null) !== gate.evidenceVersion ||
-    (evidence &&
-      ((evidence.previous?.id ?? null) !== gate.evidenceId ||
-        (evidence.previous?.version ?? null) !== gate.evidenceVersion ||
-        (evidence.previous?.mediaRevision ?? null) !== gate.mediaRevision))
-  )
+  const saved = gate.evidence;
+  const previous = evidence?.previous;
+  const changed = pinned?.id !== saved?.id || pinned?.version !== saved?.version;
+  const differentDraft =
+    evidence &&
+    (previous?.id !== saved?.id ||
+      previous?.version !== saved?.version ||
+      previous?.mediaRevision !== saved?.mediaRevision);
+  if (packet.evidence.length > 1 || changed || differentDraft)
     blockers.push("Recheck the evidence revisions and duplicate entries.");
   if (
     !gate.review.reviews.length ||
     gate.review.status !== "covered" ||
     fingerprint(gate.review.revision) !== fingerprint(revision) ||
-    (!gate.ready && !gate.findings.length) ||
-    gate.findings.length !== gate.blockers.length
+    (!gate.ready && !gate.findings.length)
   )
     blockers.push("Readiness did not verify this revision.");
   // Only an explicit, individually previewed repair can precede a fresh unmodified gate.
@@ -110,7 +109,7 @@ export function plan(
     delivery,
     list.items,
     packet.evidence,
-    gate.mediaRevision,
+    gate.evidence?.mediaRevision ?? null,
     snapshot(packet),
     replacement?.digest,
   ]);

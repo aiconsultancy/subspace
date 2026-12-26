@@ -168,7 +168,9 @@ for last in "$@"; do :; done
 case "$last" in
  repos/example/navigation/pulls/42)
  if [ "$MODE" = move ] && [ -f "$HOME/thread-check" ];then cat "$HOME/moved";else cat "$HOME/pr";fi;;
- repos/example/navigation/git/ref/heads/main) echo '{"object":{"sha":"${base}"}}';;
+ repos/example/navigation/git/ref/heads/main)
+ if [ -f "$HOME/base-drift" ];then echo '{"object":{"sha":"${mergeBase}"}}';exit;fi
+ echo '{"object":{"sha":"${base}"}}';;
  repos/example/navigation/contents/AGENTS.md?ref=${base}) cat "$HOME/policy";;
  repos/example/navigation/compare/${base}...${head}?per_page=1) echo '{"merge_base_commit":{"sha":"${mergeBase}"}}';;
  repos/example/navigation/compare/${mergeBase}...${head}?per_page=1) echo '{"files":[{"status":"added","filename":"a.ts"}]}';;

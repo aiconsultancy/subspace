@@ -50,7 +50,7 @@ export const CompleteIssueLive = CompleteIssue.live(
       );
       const result = plan(input, actor, packet, gate, states, list, replacement);
       const { preview, blockers } = result;
-      const { closeAs, todos, version, origin } = preview;
+      const { closeAs, todos, version } = preview;
       const steps: Outcome[] = [];
       const finish = (status: (typeof CompleteIssue.contract.output.Type)["status"]) => ({
         ...result,
@@ -62,7 +62,7 @@ export const CompleteIssueLive = CompleteIssue.live(
       if (!approval) return finish("preview");
 
       const execute = Effect.gen(function* () {
-        let pin = gate;
+        let pin = gate.evidence;
         if (supplied && replacement?.digest) {
           yield* current(account, path, preview);
           const saved = yield* runStep(
@@ -85,7 +85,7 @@ export const CompleteIssueLive = CompleteIssue.live(
             blockers.push("Verify the evidence saved for this PR.");
             return false;
           }
-          pin = { ...gate, ...record };
+          pin = record;
         }
         for (const todo of todos) {
           yield* current(account, path, preview);
@@ -99,7 +99,7 @@ export const CompleteIssueLive = CompleteIssue.live(
               path + "/todos/" + todo.id,
               { version: todo.version, done: true },
               Todo,
-              origin,
+              actor,
             ),
             done,
             account
@@ -118,7 +118,7 @@ export const CompleteIssueLive = CompleteIssue.live(
           fingerprint(verified.review.revision) !== fingerprint(revision)
         )
           blockers.push("The review packet changed.");
-        if (!matches(pin, verified) || !verified.evidenceId)
+        if (!matches(pin, verified.evidence))
           blockers.push("Evidence changed. Inspect the saved entry.");
         if (blockers.length || !verified.ready) return false;
         const checks = closingChecks(account, path, preview, delivery, list.items, verified);
@@ -128,7 +128,7 @@ export const CompleteIssueLive = CompleteIssue.live(
         const saved = yield* runStep(
           steps,
           "close",
-          account.send("PATCH", path, { version, stateId: closeAs.id }, Detail, origin),
+          account.send("PATCH", path, { version, stateId: closeAs.id }, Detail, actor),
           (row) => closed(row) && checks.done(row),
           account.get(path, Detail).pipe(Effect.map(closed)),
         );
