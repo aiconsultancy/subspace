@@ -1,23 +1,21 @@
 import { Effect, Schema } from "effect";
 import { accountFor, apiPath } from "../_subspace/client.ts";
-import { sections } from "../_subspace/sections.ts";
-import { type Gap, SubspaceDecision } from "../_subspace/schemas.ts";
-import { CheckProjectHealth, Instant } from "../check-project-health/contract.ts";
-import { bounded } from "../check-project-health/pages.ts";
+import { type ReportGap, Timestamp } from "../_subspace/reporting.ts";
+import { SubspaceDecision } from "../_subspace/schemas.ts";
+import { CheckProjectHealth } from "../check-project-health/contract.ts";
+import { bounded } from "../_subspace/pages.ts";
 import { PrepareFleetBriefing } from "../prepare-fleet-briefing/contract.ts";
 import { InvalidStandup, PrepareStandup } from "./contract.ts";
 
-const Event = Schema.Struct({ kind: Schema.String, occurredAt: Instant });
+const Event = Schema.Struct({ kind: Schema.String, occurredAt: Timestamp });
+const Activity = Schema.Struct({ ...Event.fields, id: Schema.String });
 const Issue = Schema.Struct({
   identifier: Schema.String,
   title: Schema.String,
-  lastActivityAt: Instant,
+  lastActivityAt: Timestamp,
   lastActivity: Schema.NullOr(Event),
 });
-const Decision = Schema.Struct({ ...SubspaceDecision.fields, updatedAt: Instant });
-const Directory = Schema.Struct({
-  agents: Schema.Array(Schema.Struct({ userId: Schema.NonEmptyString, available: Schema.Boolean })),
-});
+const Decision = Schema.Struct({ ...SubspaceDecision.fields, updatedAt: Timestamp });
 const issuePath = (identifier: string) => "/issues/" + encodeURIComponent(identifier);
 
 export const PrepareStandupLive = PrepareStandup.live(
@@ -25,7 +23,8 @@ export const PrepareStandupLive = PrepareStandup.live(
     const briefing = yield* PrepareFleetBriefing;
     const health = yield* CheckProjectHealth;
     return Effect.fn(function* (input, { secrets }) {
-      if (Boolean(input.project) === Boolean(input.fleet))
+      const target = input.project ?? input.fleet;
+      if (!target || (input.project && input.fleet))
         return yield* InvalidStandup.make({ reason: "Choose exactly one project or fleet." });
       const observedAt = new Date().toISOString();
       const since = new Date(input.since).toISOString();
@@ -37,50 +36,47 @@ export const PrepareStandupLive = PrepareStandup.live(
       const { get } = accountFor(secrets.SUBSPACE_TOKEN);
       const list = bounded(get);
       const sources = new Set<string>();
-      const gaps: (typeof Gap.Type)[] = [];
-      const record = <T extends { sources: readonly string[]; gaps: readonly (typeof Gap.Type)[] }>(
+      const gaps: (typeof ReportGap.Type)[] = [];
+      const record = <
+        T extends { sources: readonly string[]; gaps: readonly (typeof ReportGap.Type)[] },
+      >(
         part: T,
       ) => {
         for (const path of part.sources) sources.add(path);
         gaps.push(...part.gaps);
         return part;
       };
-      const project = input.project ? record(yield* health({ project: input.project })) : null;
-      const fleet = input.fleet ? record(yield* briefing({ fleet: input.fleet })) : null;
-      let assignee: string[] | undefined;
-      if (fleet) {
-        // The briefing's delivery list always covers 24 hours. Resolve the visible
-        // roster again for this window, only after channel access was established.
-        const directory = record(
-          yield* sections(get).section("/fleets/" + encodeURIComponent(fleet.fleet.id), Directory),
-        );
-        const active = directory.value?.agents.filter((a) => a.available) ?? [];
-        assignee = [...new Set(active.map((a) => a.userId))];
-      }
-      const projectKey = project?.project.key;
-      // An empty roster must never turn into an unfiltered organisation query.
-      const touched =
-        assignee?.length === 0
+      const scope = input.project
+        ? {
+            kind: "project" as const,
+            data: record(yield* health({ project: input.project, asOf: until })),
+          }
+        : {
+            kind: "fleet" as const,
+            data: record(yield* briefing({ fleet: target, currentOnly: true })),
+          };
+      // Fleet decisions can change without activity on their linked issue.
+      // Keep quiet issues in the fleet selection, even for a short window.
+      const filter =
+        scope.kind === "project"
+          ? { project: scope.data.project.key, activitySince: since }
+          : { assignee: scope.data.assignees };
+      const work =
+        filter.assignee?.length === 0
           ? []
           : record(
               yield* list(
                 "/issues",
                 Issue,
-                {
-                  project: projectKey,
-                  assignee,
-                  type: "issue",
-                  order: "activity",
-                  activitySince: since,
-                },
+                { ...filter, type: "issue", order: "activity" },
                 (i) => i.identifier,
               ),
             ).items;
-      // Fleet decisions must be linked to scoped work. Never use an absent
-      // project filter to fetch decisions from every visible initiative.
-      const scopes = project
-        ? [{ project: project.project.key }]
-        : touched.map((i) => ({ issue: i.identifier }));
+      const touched = work.filter((i) => Date.parse(i.lastActivityAt) >= Date.parse(since));
+      const scopes =
+        scope.kind === "project"
+          ? [{ project: scope.data.project.key }]
+          : work.map((i) => ({ issue: i.identifier }));
       const decisions = new Map<string, typeof Decision.Type>();
       const pages = yield* Effect.forEach(
         scopes.slice(0, 6),
@@ -89,27 +85,31 @@ export const PrepareStandupLive = PrepareStandup.live(
       );
       for (const page of pages) for (const d of record(page).items) decisions.set(d.identifier, d);
       for (const scope of scopes.slice(6))
-        gaps.push({ path: apiPath("/decisions", scope), reason: "more" });
+        gaps.push({ path: apiPath("/decisions", scope), reason: "scopeLimit" });
 
       // The current activity head can postdate a historical standup. In that case
       // consult the timeline for the latest event *inside* the window.
       const history = touched.filter((i) => !i.lastActivity || !within(i.lastActivity.occurredAt));
       const timelines = yield* Effect.forEach(
         history.slice(0, 6),
-        (i) => list(issuePath(i.identifier) + "/activity", Event, {}, (e) => e.occurredAt),
+        ({ identifier }) =>
+          Effect.map(
+            list(issuePath(identifier) + "/activity", Activity, {}, (e) => e.id),
+            (page) => ({ identifier, page }),
+          ),
         { concurrency: 3 },
       );
+      for (const issue of history.slice(6))
+        gaps.push({
+          path: apiPath(issuePath(issue.identifier) + "/activity"),
+          reason: "scopeLimit",
+        });
       const latest = new Map<string, typeof Event.Type>();
-      for (const [index, issue] of history.entries()) {
-        const result = timelines[index];
-        if (!result) {
-          gaps.push({ path: apiPath(issuePath(issue.identifier) + "/activity"), reason: "more" });
-          continue;
-        }
-        const event = record(result)
+      for (const { identifier, page } of timelines) {
+        const event = record(page)
           .items.filter((e) => within(e.occurredAt))
           .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt))[0];
-        if (event) latest.set(issue.identifier, event);
+        if (event) latest.set(identifier, { kind: event.kind, occurredAt: event.occurredAt });
       }
       const changes = touched.flatMap(({ identifier, title, lastActivity }) => {
         const event = latest.get(identifier) ?? lastActivity;
@@ -126,15 +126,18 @@ export const PrepareStandupLive = PrepareStandup.live(
             ]
           : [];
       });
-      const blockers = fleet?.blockers ?? project?.issues.filter((i) => i.blocked) ?? [];
+      const blockers =
+        scope.kind === "fleet" ? scope.data.blockers : scope.data.issues.filter((i) => i.blocked);
       return {
         draft: true as const,
         observedAt,
         since,
         until,
-        scope: fleet
-          ? { kind: "fleet" as const, reference: fleet.fleet.slug }
-          : { kind: "project" as const, reference: project!.project.key },
+        scope: {
+          kind: scope.kind,
+          reference: scope.kind === "fleet" ? scope.data.fleet.slug : scope.data.project.key,
+        },
+        decisionBasis: "latestUpdate" as const,
         changes,
         blockers: [
           ...new Map(
@@ -150,9 +153,9 @@ export const PrepareStandupLive = PrepareStandup.live(
             ...d,
             source: apiPath("/decisions/" + encodeURIComponent(d.identifier)),
           })),
-        pendingDecisions: fleet?.pendingDecisions ?? [],
-        channels: fleet?.channels ?? [],
-        findings: project?.findings ?? [],
+        pendingDecisions: scope.kind === "fleet" ? scope.data.pendingDecisions : [],
+        channels: scope.kind === "fleet" ? scope.data.channels : [],
+        findings: scope.kind === "project" ? scope.data.findings : [],
         sources: [...sources],
         gaps,
       };

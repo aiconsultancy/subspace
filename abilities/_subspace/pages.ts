@@ -1,7 +1,7 @@
 import { Effect, type Schema } from "effect";
-import { type accountFor, apiPath } from "../_subspace/client.ts";
-import { sections } from "../_subspace/sections.ts";
-import { type Gap, pageOf } from "../_subspace/schemas.ts";
+import { type accountFor, apiPath } from "./client.ts";
+import { sections } from "./sections.ts";
+import { type Gap, pageOf } from "./schemas.ts";
 
 // Stop after two pages per dataset, even if a server repeats a cursor.
 export function bounded(get: ReturnType<typeof accountFor>["get"]) {

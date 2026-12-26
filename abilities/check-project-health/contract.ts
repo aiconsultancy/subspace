@@ -1,7 +1,6 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
-  Gap,
   SubspaceIssue,
   SubspaceProject,
   SubspaceReference,
@@ -9,18 +8,8 @@ import {
   SUBSPACE_SECRETS,
 } from "../_subspace/schemas.ts";
 
-// An explicit offset makes the same standup window portable between operators.
-export const Instant = Schema.String.check(
-  Schema.isPattern(
-    /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/u,
-  ),
-  Schema.makeFilter(
-    (s) =>
-      Number.isFinite(Date.parse(s)) &&
-      new Date(s.slice(0, 10)).toISOString().slice(0, 10) === s.slice(0, 10),
-    { expected: "an ISO timestamp with a valid date and explicit UTC offset" },
-  ),
-);
+import { Instant, Timestamp, ReportGap } from "../_subspace/reporting.ts";
+
 const nullable = Schema.NullOr(Schema.String);
 const { key, name, status, targetDate, leadName, health } = SubspaceProject.fields;
 export const Project = Schema.Struct({
@@ -41,7 +30,7 @@ export const Work = Schema.Struct({
   assignee,
   version,
   blocked,
-  lastActivityAt: Instant,
+  lastActivityAt: Timestamp,
   milestoneId: nullable,
   cycleId: nullable,
   estimate: Schema.NullOr(Schema.Number),
@@ -63,7 +52,7 @@ export const Finding = Schema.Struct({
   kind: Schema.Literals(["blocked", "stalled", "missingEvidence", "overdueMilestone"]),
   severity: Schema.Literals(["warning", "high"]),
   keys: Schema.Array(Schema.String),
-  lastActivityAt: Schema.NullOr(Instant),
+  lastActivityAt: Schema.NullOr(Timestamp),
   reason: Schema.String,
   followUp: Schema.String,
   source: Schema.String,
@@ -90,7 +79,7 @@ export class CheckProjectHealth extends Ability("check-project-health", {
     milestones: Schema.Array(Milestone),
     findings: Schema.Array(Finding),
     sources: Schema.Array(Schema.String),
-    gaps: Schema.Array(Gap),
+    gaps: Schema.Array(ReportGap),
   },
   errors: SUBSPACE_ERRORS,
   secrets: SUBSPACE_SECRETS,

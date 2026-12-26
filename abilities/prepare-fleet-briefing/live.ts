@@ -15,7 +15,7 @@ const Page = pageOf(Work);
 
 export const PrepareFleetBriefingLive = PrepareFleetBriefing.live(
   Effect.succeed(
-    Effect.fn(function* ({ fleet: reference }, { secrets }) {
+    Effect.fn(function* ({ fleet: reference, currentOnly }, { secrets }) {
       const { get } = accountFor(secrets.SUBSPACE_TOKEN);
       const path = "/fleets/" + encodeURIComponent(reference);
       const { agents, ...fleet } = yield* get(path, Directory);
@@ -43,11 +43,15 @@ export const PrepareFleetBriefingLive = PrepareFleetBriefing.live(
                 ...query,
                 stateType: ["started", "unstarted", "triage", "backlog"],
               }),
-              page("/issues", Page, {
-                ...query,
-                stateType: ["completed"],
-                completedSince: deliveriesSince,
-              }),
+              ...(currentOnly
+                ? []
+                : [
+                    page("/issues", Page, {
+                      ...query,
+                      stateType: ["completed"],
+                      completedSince: deliveriesSince,
+                    }),
+                  ]),
             ],
             { concurrency: 2 },
           )
@@ -55,6 +59,7 @@ export const PrepareFleetBriefingLive = PrepareFleetBriefing.live(
       const open = pages[0]?.value?.items ?? [];
       return {
         fleet,
+        assignees: assignee,
         observedAt: observedAt.toISOString(),
         deliveriesSince,
         channels,

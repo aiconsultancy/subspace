@@ -48,14 +48,41 @@ test("installed standup uses project health and activity from Subspace", async (
       summary: "Use the latest edition.",
       relations: { blocks: [identifier] },
     });
+    const states = await (
+      await api.call("/api/v1/projects/NAV/workflow-states", accessToken)
+    ).json();
+    const done = await post("issues", {
+      projectId,
+      title: "Signal",
+      summary: "Choose signal",
+      stateId: states.items.find((s) => s.type === "completed").id,
+    });
+    const decision = await post("decisions", {
+      projectId,
+      title: "Map type",
+      decision: "Use paper",
+      decidedOn: "2026-01-02",
+      status: "proposed",
+    });
     await installed(api.origin, accessToken, async (run) => {
       const draft = await run("prepare-standup", { project: "NAV", since: "2020-01-01T00:00:00Z" });
       expect(draft).toMatchObject({
         draft: true,
         gaps: [],
         blockers: [{ identifier }],
-        findings: [{ kind: "blocked", keys: [identifier] }],
+        findings: [
+          { kind: "blocked", keys: [identifier] },
+          { kind: "missingEvidence", keys: [done.identifier] },
+        ],
+        decisions: [{ identifier: decision.identifier }],
       });
+      const future = await run("prepare-standup", {
+        project: "NAV",
+        since: "2099-01-01T00:00:00Z",
+        until: "2099-01-02T00:00:00Z",
+      });
+      expect(future.changes).toEqual([]);
+      expect(future.decisions).toEqual([]);
       expect(draft.changes.map((i) => i.identifier)).toContain(identifier);
       expect(draft.sources.some((p) => p.startsWith("/api/v1/issue-cycles?"))).toBe(true);
     });
@@ -105,6 +132,8 @@ test("authorised health and draft reads distinguish date bounds, missing data an
   let denyCycles = false,
     denyChannels = false,
     denyProject = false,
+    conflict = false,
+    excess = false,
     more = false;
   const methods = [],
     queries = [];
@@ -139,18 +168,33 @@ test("authorised health and draft reads distinguish date bounds, missing data an
             { id: "done", name: "Shipped", targetDate: "2026-03-29", status: "done" },
           ]);
         case "/api/v1/issues":
+          if (excess)
+            return page(Array.from({ length: 7 }, (_, i) => work("NAV-" + (i + 10), since)));
           if (query.get("hasEvidence") === "false")
             return page([
-              { ...b, identifier: "NAV-3", state: { name: "Done", type: "completed" } },
+              {
+                ...b,
+                identifier: conflict ? "NAV-1" : "NAV-3",
+                state: { name: "Done", type: "completed" },
+              },
             ]);
-          if (query.has("cursor")) return page([a, b], more ? "next" : null);
+          if (query.getAll("stateType").join() === "started")
+            return page([work("NAV-4", "2026-01-01T00:00:00.123456Z")]);
+          if (query.has("cursor")) {
+            const quiet =
+              query.has("assignee") && !query.has("activitySince")
+                ? [work("NAV-5", "2026-01-01T00:00:00Z")]
+                : [];
+            return page([a, b, ...quiet], more ? "next" : null);
+          }
           return page([a], "second");
         case "/api/v1/issues/NAV-2/activity":
           return page([
-            b.lastActivity,
-            { kind: "issue.created", occurredAt: "2026-03-29T22:59:59Z" },
+            { id: "later", ...b.lastActivity },
+            { id: "inside", kind: "issue.created", occurredAt: "2026-03-29T22:59:59Z" },
           ]);
         case "/api/v1/decisions":
+          if (query.has("issue")) return page(query.get("issue") === "NAV-5" ? [decision] : []);
           return page([
             decision,
             decision,
@@ -201,12 +245,22 @@ test("authorised health and draft reads distinguish date bounds, missing data an
       expect(inactive.coverage).toBe("inactive");
       expect(inactive.findings.map((f) => f.kind)).toEqual(["blocked", "missingEvidence"]);
       project.archived = false;
+      conflict = true;
+      const changed = await check();
+      expect(changed.coverage).toBe("partial");
+      expect(changed.gaps[0].reason).toBe("issueChanged");
+      expect(changed.findings.some((f) => f.keys.includes("NAV-1"))).toBe(false);
+      conflict = false;
       denyCycles = more = true;
       const partial = await check();
       expect(partial.coverage).toBe("partial");
+      expect(partial.findings.some((f) => f.kind === "stalled" && f.keys.includes("NAV-4"))).toBe(
+        true,
+      );
       expect(partial.gaps.map((g) => g.reason)).toEqual(["more", "SubspaceRefused"]);
       const input = { project: "NAV", since, until };
       const draft = await run("prepare-standup", input);
+      expect(draft.findings.some((f) => f.kind === "overdueMilestone")).toBe(false);
       expect(draft.until).toBe("2026-03-29T23:00:00.000Z");
       expect(draft.gaps.some((g) => g.status === 403)).toBe(true);
       expect(draft.changes).toMatchObject([
@@ -218,17 +272,27 @@ test("authorised health and draft reads distinguish date bounds, missing data an
       const crew = await run("prepare-standup", { fleet: "crew", since, until });
       expect(crew.decisions.map((d) => d.identifier)).toEqual(["D-1-NAV"]);
       const scoped = queries.slice(snapshot);
+      expect(scoped.filter((u) => u.pathname === "/api/v1/fleets/crew")).toHaveLength(1);
+      expect(scoped.some((u) => u.searchParams.has("completedSince"))).toBe(false);
+      expect(crew.changes.some((c) => c.identifier === "NAV-5")).toBe(false);
       expect(
         scoped
           .filter((u) => u.pathname === "/api/v1/decisions")
           .map((u) => u.searchParams.get("issue"))
           .sort(),
-      ).toEqual(["NAV-1", "NAV-2"]);
+      ).toEqual(["NAV-1", "NAV-2", "NAV-5"]);
       expect(
         scoped
           .filter((u) => u.pathname === "/api/v1/issues")
           .every((u) => u.searchParams.getAll("assignee").join() === "a"),
       ).toBe(true);
+      excess = true;
+      const limited = await run("prepare-standup", { fleet: "crew", since, until });
+      expect(limited.gaps).toContainEqual({
+        path: "/api/v1/decisions?issue=NAV-16",
+        reason: "scopeLimit",
+      });
+      excess = false;
       denyProject = true;
       expect((await check()).error.status).toBe(403);
       const seen = queries.length;

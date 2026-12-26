@@ -1,7 +1,8 @@
 import { Effect } from "effect";
 import { accountFor, apiPath } from "../_subspace/client.ts";
 import { CheckProjectHealth, Cycle, type Finding, Milestone, Project, Work } from "./contract.ts";
-import { bounded } from "./pages.ts";
+import { bounded } from "../_subspace/pages.ts";
+import { type ReportGap } from "../_subspace/reporting.ts";
 
 export const CheckProjectHealthLive = CheckProjectHealth.live(
   Effect.succeed(
@@ -42,9 +43,26 @@ export const CheckProjectHealthLive = CheckProjectHealth.live(
         { concurrency: 3 },
       );
       const rows = [open, evidence, cycles, milestones];
-      const gaps = rows.flatMap((r) => r.gaps);
+      // There is no activity-before filter. On overflow give started work
+      // its own budget so recent backlog churn cannot bury stalled work.
+      const current = new Map(open.items.map((w) => [w.identifier, w]));
+      if (active && open.gaps.some((g) => g.reason === "more")) {
+        const started = yield* list("/issues", Work, { ...scope, stateType: ["started"] }, key);
+        rows.push(started);
+        for (const w of started.items) current.set(w.identifier, w);
+      }
+      const gaps: (typeof ReportGap.Type)[] = rows.flatMap((r) => r.gaps);
+      const completed = evidence.items.filter(({ identifier }) => {
+        if (!current.delete(identifier)) return true;
+        gaps.push({
+          path: apiPath("/issues/" + encodeURIComponent(identifier)),
+          reason: "issueChanged",
+        });
+        return false;
+      });
+      const issues = [...current.values()];
       const findings: (typeof Finding.Type)[] = [];
-      for (const issue of open.items) {
+      for (const issue of issues) {
         const affected = {
           keys: [issue.identifier],
           lastActivityAt: issue.lastActivityAt,
@@ -71,7 +89,7 @@ export const CheckProjectHealthLive = CheckProjectHealth.live(
             followUp: "Ask the assignee for an update or a revised plan.",
           });
       }
-      for (const issue of evidence.items)
+      for (const issue of completed)
         findings.push({
           keys: [issue.identifier],
           lastActivityAt: issue.lastActivityAt,
@@ -89,7 +107,7 @@ export const CheckProjectHealthLive = CheckProjectHealth.live(
           milestone.targetDate >= clock.slice(0, 10)
         )
           continue;
-        const related = open.items.filter((i) => i.milestoneId === milestone.id);
+        const related = issues.filter((i) => i.milestoneId === milestone.id);
         findings.push({
           kind: "overdueMilestone",
           severity: "high",
@@ -115,7 +133,7 @@ export const CheckProjectHealthLive = CheckProjectHealth.live(
           : active
             ? ("complete" as const)
             : ("inactive" as const),
-        issues: open.items,
+        issues,
         cycles: cycles.items,
         milestones: milestones.items,
         findings,

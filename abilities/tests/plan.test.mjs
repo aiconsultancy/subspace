@@ -16,8 +16,7 @@ test("the dependency graph deduplicates selected nodes and rejects cycles", () =
 test("installed initiative plan scopes work and reuses duplicate selections", async () => {
   const home = mkdtempSync(join(tmpdir(), "plan-test-"));
   const initiative = crypto.randomUUID();
-  const state = issue,
-    mode = "ok";
+  let archived = false;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -30,15 +29,16 @@ test("installed initiative plan scopes work and reuses duplicate selections", as
           version: 2,
           name: "Trial",
           status: "active",
-          archived: false,
+          archived,
           ancestorArchived: false,
           targetDate: null,
           fleetId: null,
         });
-      if (path === "/initiatives/" + initiative + "/projects") return page([{ key: "NAV" }]);
+      if (path === "/initiatives/" + initiative + "/projects")
+        return searchParams.has("cursor") ? page([{ key: "NAV" }]) : page([], "next");
       if (path === "/projects/NAV")
         return Response.json({
-          ...(await fixture(mode, path).json()),
+          ...(await fixture("ok", path).json()),
           id: "p",
           name: "Navigation",
           status: "started",
@@ -47,23 +47,12 @@ test("installed initiative plan scopes work and reuses duplicate selections", as
           targetDate: null,
           leadName: "Lead",
         });
-      if (path === "/issues")
-        return page(
-          searchParams.has("hasEvidence")
-            ? []
-            : [
-                {
-                  ...state,
-                  cycleId: null,
-                  milestoneId: null,
-                  estimate: null,
-                  lastActivityAt: "2026-01-01T10:00:00Z",
-                },
-              ],
-        );
+      if (path === "/issues") return page();
+      if (path === "/issues/NAV-1/relations")
+        return page([{ ...issue, identifier: "NAV-9", kind: "blockedBy" }]);
       if (path === "/issue-cycles" || path.endsWith("/milestones") || path === "/decisions")
         return page();
-      return fixture(mode, path);
+      return fixture("ok", path);
     },
   });
   try {
@@ -75,7 +64,6 @@ test("installed initiative plan scopes work and reuses duplicate selections", as
           PATH: home + ":/bin:/usr/bin",
           SUBSPACE_TOKEN: "fixture",
           SUBSPACE_API_URL: server.url.origin,
-          MODE: "ok",
         },
         "run",
         "example/" + name,
@@ -88,6 +76,12 @@ test("installed initiative plan scopes work and reuses duplicate selections", as
       phases: [{ phase: 1, issues: ["NAV-1"] }],
       candidates: [{ suggestedOwner: "Lead", acceptanceCriteria: ["Floats for 10 minutes"] }],
     });
+    expect(plan.constraints.join(" ")).toContain("external prerequisite NAV-9");
+    archived = true;
+    expect((await run("plan-initiative", { initiative, issues: ["NAV-1"] })).candidates).toEqual(
+      [],
+    );
+    archived = false;
     expect((await run("plan-initiative", { initiative, issues: ["EXT-1"] })).candidates).toEqual(
       [],
     );
