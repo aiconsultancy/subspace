@@ -1,27 +1,25 @@
 import { Effect, Schema } from "effect";
 import type { accountFor } from "../_subspace/client.ts";
 import { githubRead } from "../_subspace/github.ts";
-import { Evidence } from "../check-delivery-readiness/tracker.ts";
-import { Pull, targetRef } from "../check-delivery-readiness/checks.ts";
+import { sameEvidence, evidencePin } from "../check-delivery-readiness/contract.ts";
+import { Evidence, Issue, forPullRequest } from "../check-delivery-readiness/tracker.ts";
+import { Pull, targetRef, pullDigest } from "../check-delivery-readiness/checks.ts";
 import { SubspaceIssue } from "../_subspace/schemas.ts";
 import { State, Todo, type Proposal, type Step } from "./contract.ts";
 import { fingerprint, type Gate, type Input, type Item } from "./plan.ts";
 
 export const Detail = Schema.Struct({
+  ...Issue.fields,
   ...SubspaceIssue.fields,
   state: State,
   todos: Schema.Array(Todo),
-  archivedAt: Schema.NullOr(Schema.String),
-  humanApproval: Schema.optionalKey(Schema.NullOr(Schema.Struct({ allMet: Schema.Boolean }))),
 });
 type Account = ReturnType<typeof accountFor>;
 type Preview = typeof Proposal.Type;
 export const readEvidence = Effect.fn(function* (account: Account, path: string, preview: Preview) {
   const { evidence: expected, pullRequest, head } = preview;
   const records = yield* account.get(path + "/evidence", Evidence, { limit: "100" });
-  const entries = records.items.filter(
-    (e) => e.pullRequestUrl?.toLowerCase() === pullRequest.toLowerCase(),
-  );
+  const entries = forPullRequest(records, pullRequest);
   const entry = entries[0];
   if (records.nextCursor || entries.length !== 1 || !entry || entry.commitSha !== head) return null;
   if (
@@ -33,21 +31,11 @@ export const readEvidence = Effect.fn(function* (account: Account, path: string,
         fingerprint(expected.cards.map((c) => c.sha256).sort()))
   )
     return null;
-  return {
-    id: entry.id,
-    version: entry.version,
-    mediaRevision: entry.mediaRevision,
-  };
+  return evidencePin(entry);
 });
 
-export function identity(account: Account) {
-  return Effect.all([account.me, account.connect], { concurrency: 2 }).pipe(
-    Effect.map(([me, connection]) => ({ actor: me.userId, origin: connection.base.origin })),
-  );
-}
-
 export function current(account: Account, path: string, preview: Preview, closed = false) {
-  return Effect.all([identity(account), account.get(path, Detail)], { concurrency: 2 }).pipe(
+  return Effect.all([account.identity, account.get(path, Detail)], { concurrency: 2 }).pipe(
     Effect.filterOrFail(
       ([me, row]) =>
         me.actor === preview.actor &&
@@ -64,9 +52,6 @@ export function current(account: Account, path: string, preview: Preview, closed
     Effect.map(([, row]) => row),
   );
 }
-
-export const matches = (a: Gate["evidence"], b: Gate["evidence"]) =>
-  !!a && !!b && a.id === b.id && a.version === b.version && a.mediaRevision === b.mediaRevision;
 
 // Issue PATCH cannot atomically lock GitHub or independently versioned tracker rows.
 // Bracket the write, require its own returned to-do snapshot, and never retry a discrepancy.
@@ -110,12 +95,11 @@ export function closingChecks(
       );
       if (
         !done(row) ||
-        !matches(entry, gate.evidence) ||
+        !entry ||
+        !sameEvidence(entry, gate.evidence) ||
         ref?.object.sha !== revision.targetCommit ||
-        pr?.html_url !== preview.pullRequest ||
-        pr.state !== "open" ||
-        pr.head.sha !== preview.head ||
-        pr.base.ref !== revision.target
+        !pr ||
+        pullDigest(pr) !== gate.pullDigest
       )
         return yield* Effect.fail({
           reason:
