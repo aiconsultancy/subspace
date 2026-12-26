@@ -20,16 +20,34 @@ STATES = {"checking", "sign-in", "unavailable", "verified", "approval", "verifyi
 ASSETS = {"": ("nett-access.html", "text/html"), "access.js": ("nett-access.js", "text/javascript")}
 
 
+def receive(connection, deadline):
+    frame = bytearray()
+    while len(frame) < MAX_MESSAGE:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Officer service response timed out")
+        connection.settimeout(remaining)
+        chunk = connection.recv(min(4096, MAX_MESSAGE - len(frame)))
+        if not chunk:
+            break
+        line, complete, _ = chunk.partition(b"\n")
+        frame.extend(line)
+        if complete:
+            return json.loads(frame)
+    raise ValueError("Incomplete officer response")
+
+
 def officer_result(officer, start, verification_origin):
     try:
+        timeout = 12 if start else 2
+        deadline = time.monotonic() + timeout
         with socket.socket(socket.AF_UNIX) as connection:
-            connection.settimeout(12 if start else 2)
+            connection.settimeout(timeout)
             connection.connect(officer["socket"])
             if peer_uid(connection) != officer["uid"]:
                 raise ValueError("Unexpected officer service")
             connection.sendall(b"start\n" if start else b"status\n")
-            with connection.makefile("rb") as stream:
-                value = json.loads(stream.readline(MAX_MESSAGE))
+            value = receive(connection, deadline)
         state = value["state"]
         if state not in STATES:
             raise ValueError("Unknown state")
@@ -44,7 +62,7 @@ def officer_result(officer, start, verification_origin):
                 return {"state": "expired"}
             result.update(code=code, expires=expires, url=verification_url(verification_origin, code, value.get("url")))
         return result
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return {"state": "unavailable"}
 
 

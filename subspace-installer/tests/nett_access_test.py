@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -33,6 +33,23 @@ def configuration():
         "workosVerificationOrigin": PROFILE.verification_origin, "proofIssue": PROFILE.proof_issue,
         "officers": {"alpha": PROFILE.agent_id},
     }
+
+
+class ControllerTest(unittest.TestCase):
+    def test_fragmented_responses_share_one_deadline(self):
+        connection = Mock()
+        connection.recv.side_effect = [b"{", b'"state"', b':"verified"}\n']
+        with patch.object(nett_access.time, "monotonic", side_effect=[1.0, 1.6, 2.1]):
+            with self.assertRaises(TimeoutError):
+                nett_access.receive(connection, 2.0)
+        self.assertEqual(connection.recv.call_count, 2)
+
+    def test_an_invalid_officer_response_does_not_break_the_roster(self):
+        officer = {"socket": "/fixture", "uid": 1000}
+        with (patch.object(nett_access.socket, "socket"), patch.object(nett_access, "peer_uid", return_value=1000),
+              patch.object(nett_access, "receive", side_effect=RecursionError)):
+            actual = nett_access.officer_result(officer, False, PROFILE.verification_origin)
+        self.assertEqual(actual, {"state": "unavailable"})
 
 
 class InstallTest(unittest.TestCase):
