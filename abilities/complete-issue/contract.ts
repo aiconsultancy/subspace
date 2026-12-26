@@ -65,6 +65,7 @@ export class CompleteIssue extends Ability("complete-issue", {
       Schema.Struct({
         digest,
         acceptanceVerified: Schema.Literal(true),
+        acceptNonAtomicClose: Schema.Literal(true),
         closeBeforeMerge: Schema.Literal(true),
         fixturesVerified: Schema.optionalKey(Schema.Literal(true)),
       }),

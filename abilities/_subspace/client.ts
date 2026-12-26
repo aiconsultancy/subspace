@@ -18,7 +18,7 @@ const signIn = `
   try {
     const settings = await helper.loadSettings();
     const token = await helper.accessToken(settings);
-    // Both requests are authenticated by the API. Compare the certificate identity
+    // Both requests are authenticated by the API. Compare the device key ID
     // of two fresh device signatures so a changed profile cannot switch the writer.
     let device = null;
     if (settings.provider === "pairing") {
@@ -183,7 +183,7 @@ export function accountFor(
   });
   const get = <A, I>(path: string, answer: Schema.Codec<A, I>, query?: Query) =>
     connect.pipe(Effect.flatMap((c) => request(c, "GET", path, answer, query)));
-  const writer = Effect.fnUntraced(function* (expected?: Expected) {
+  const verifiedConnection = Effect.fnUntraced(function* (expected?: Expected) {
     const c = yield* connect;
     if (!expected) return c;
     const changed = () =>
@@ -199,13 +199,25 @@ export function accountFor(
   return {
     connect,
     get,
+    pinnedGet: <A, I>(
+      expected: Expected,
+      path: string,
+      answer: Schema.Codec<A, I>,
+      query?: Query,
+    ) =>
+      verifiedConnection(expected).pipe(
+        Effect.flatMap((c) => request(c, "GET", path, answer, query)),
+      ),
     send: <A, I>(
       method: "POST" | "PATCH",
       path: string,
       data: Schema.JsonObject,
       answer: Schema.Codec<A, I>,
       expected?: Expected,
-    ) => writer(expected).pipe(Effect.flatMap((c) => request(c, method, path, answer, {}, data))),
+    ) =>
+      verifiedConnection(expected).pipe(
+        Effect.flatMap((c) => request(c, method, path, answer, {}, data)),
+      ),
     me: get("/me", Me),
     identity: Effect.gen(function* () {
       const connection = yield* connect;

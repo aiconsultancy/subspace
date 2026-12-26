@@ -57,9 +57,14 @@ export const tracker = Effect.fn(function* (
       item.identifier !== issue ||
       item.type !== "issue" ||
       item.archivedAt ||
-      ["completed", "canceled", "duplicate"].includes(item.state.type)
+      ["canceled", "duplicate"].includes(item.state.type)
     )
       blockers.push(block("Select a current open issue by its canonical key."));
+    else if (item.state.type === "completed")
+      blockers.push({
+        ...block("Select a current open issue by its canonical key."),
+        code: "issueCompleted",
+      });
     if (item.blocked) blockers.push(block("Resolve the issue's blocking dependencies."));
     if (item.todoCounts.done !== item.todoCounts.total)
       blockers.push({ repair: "todos", message: "Finish outstanding issue to-dos." });

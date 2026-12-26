@@ -5,6 +5,7 @@ import { SUBSPACE_SECRETS, IssueKey, Sha } from "../_subspace/schemas.ts";
 import { CheckReviewClearance } from "../check-review-clearance/contract.ts";
 
 export const Finding = Schema.Struct({
+  code: Schema.optionalKey(Schema.Literal("issueCompleted")),
   message: Schema.String,
   repair: Schema.NullOr(Schema.Literals(["todos", "evidence"])),
 });

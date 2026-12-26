@@ -105,7 +105,7 @@ export function plan(
     closeAs,
     evidence,
     warning:
-      "The tracker locks the issue version only. GitHub, to-dos and evidence can change during closure. Inspect stopped results even if the close was saved.",
+      "The tracker locks only the issue version. A concurrent change to to-dos, reviews, evidence or GitHub can leave the issue closed with unmet requirements. Inspect stopped results and reconcile any saved changes. Set acceptNonAtomicClose only if you accept this risk.",
   };
   const digest = fingerprint([
     preview,

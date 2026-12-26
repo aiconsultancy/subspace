@@ -18,12 +18,12 @@ export const CompleteIssueLive = CompleteIssue.live(
       const account = accountFor(secrets.SUBSPACE_TOKEN);
       const { issue, review } = delivery;
       const path = "/issues/" + encodeURIComponent(issue);
-      const [actor, packet, detail] = yield* Effect.all(
+      const actor = yield* account.identity;
+      const [packet, detail] = yield* Effect.all(
         [
-          account.identity,
           packetFor({ issue, review }),
           // IssueDetail carries the complete, bounded to-do list on both stores.
-          account.get(path, Detail),
+          account.pinnedGet(actor, path, Detail),
         ],
         { concurrency: 3 },
       );
@@ -34,7 +34,7 @@ export const CompleteIssueLive = CompleteIssue.live(
         draft && revision ? { ...draft, issue, head: revision.head, pullRequest } : null;
       const [states, replacement, gate] = yield* Effect.all(
         [
-          account.get(statesPath, pageOf(State)),
+          account.pinnedGet(actor, statesPath, pageOf(State)),
           supplied ? evidence({ request: { ...supplied, mode: "preview" } }) : Effect.succeed(null),
           readiness(delivery),
         ],
@@ -55,8 +55,12 @@ export const CompleteIssueLive = CompleteIssue.live(
 
       const execute = Effect.gen(function* () {
         let pin = gate.evidence;
+        const checks = closingChecks(account, path, preview, delivery, detail.todos, gate);
+        const guard = Effect.all([current(account, path, preview), checks.revisionCheck], {
+          concurrency: 2,
+        });
         if (supplied && replacement?.digest) {
-          yield* current(account, path, preview);
+          yield* guard;
           const saved = yield* runStep(
             steps,
             "evidence",
@@ -80,7 +84,7 @@ export const CompleteIssueLive = CompleteIssue.live(
           pin = record;
         }
         for (const todo of todos) {
-          yield* current(account, path, preview);
+          yield* guard;
           const done = (t: typeof Todo.Type) =>
             t.id === todo.id && t.done && t.version === todo.version + 1;
           const saved = yield* runStep(
@@ -94,26 +98,44 @@ export const CompleteIssueLive = CompleteIssue.live(
               actor,
             ),
             done,
-            account.get(path, Detail).pipe(Effect.map((after) => after.todos.some(done))),
+            account
+              .pinnedGet(actor, path, Detail)
+              .pipe(Effect.map((after) => after.todos.some(done))),
           );
           if (!saved) return false;
         }
-        const [final, verified] = yield* Effect.all(
-          [packetFor({ issue, review }), readiness(delivery)],
-          { concurrency: 2 },
-        );
-        blockers.push(...obstacles(final), ...verified.blockers);
-        if (
-          verified.pullDigest !== gate.pullDigest ||
-          snapshot(final) !== snapshot(packet) ||
-          fingerprint(verified.review.revision) !== fingerprint(revision)
-        )
-          blockers.push("The review packet changed.");
-        if (!pin || !sameEvidence(pin, verified.evidence))
-          blockers.push("Evidence changed. Inspect the saved entry.");
-        if (blockers.length || !verified.ready) return false;
-        const checks = closingChecks(account, path, preview, delivery, detail.todos, verified);
-        yield* checks.verify(false);
+        // Re-run the same review and readiness policies after closing. The *only*
+        // expected blocker is that the issue is now completed.
+        const verifyDelivery = Effect.fn(function* (closed: boolean) {
+          const [final, verified] = yield* Effect.all(
+            [packetFor({ issue, review }), readiness(delivery)],
+            { concurrency: 2 },
+          );
+          blockers.push(...obstacles(final));
+          const expected = closed
+            ? verified.findings.length === 1 && verified.findings[0].code === "issueCompleted"
+            : verified.ready;
+          if (!expected) blockers.push(...verified.blockers, "Check delivery readiness again.");
+          const expectedIssue = closed
+            ? {
+                ...packet.feature.issue,
+                version: version + 1,
+                state: { name: closeAs.name, type: closeAs.type },
+              }
+            : packet.feature.issue;
+          if (
+            verified.pullDigest !== gate.pullDigest ||
+            snapshot(final) !==
+              snapshot({ ...packet, feature: { ...packet.feature, issue: expectedIssue } }) ||
+            fingerprint(verified.review.revision) !== fingerprint(revision)
+          )
+            blockers.push("The review packet changed.");
+          if (!pin || !sameEvidence(pin, verified.evidence))
+            blockers.push("Evidence changed. Inspect the saved entry.");
+          return !blockers.length;
+        });
+        if (!(yield* verifyDelivery(false))) return false;
+        yield* checks.verify(false, pin);
         const closed = (row: typeof Detail.Type) =>
           row.identifier === issue && row.state.id === closeAs.id && row.version === version + 1;
         const saved = yield* runStep(
@@ -121,10 +143,11 @@ export const CompleteIssueLive = CompleteIssue.live(
           "close",
           account.send("PATCH", path, { version, stateId: closeAs.id }, Detail, actor),
           (row) => closed(row) && checks.done(row),
-          account.get(path, Detail).pipe(Effect.map(closed)),
+          account.pinnedGet(actor, path, Detail).pipe(Effect.map(closed)),
         );
         if (!saved) return false;
-        yield* checks.verify(true);
+        if (!(yield* verifyDelivery(true))) return false;
+        yield* checks.verify(true, pin);
         return true;
       });
       const outcome = yield* Effect.result(execute);

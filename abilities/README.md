@@ -23,8 +23,8 @@ cards, evidence and IRC.
 
 | Write                          | Result                                          |
 | ------------------------------ | ----------------------------------------------- |
-| `complete-issue` | Preview evidence, to-dos and closing an issue |
-| `coordinate-fleet` | Preview assignment or an attributed handover |
+| `complete-issue`               | Preview evidence, to-dos and closing an issue   |
+| `coordinate-fleet`             | Preview assignment or an attributed handover    |
 | `collect-delivery-evidence`    | Preview and publish PR checks or fixture cards  |
 | `create-subspace-issue`        | Create an issue or tracker with a summary       |
 | `ensure-subspace-issue`        | Reuse an open title match or create an issue    |
@@ -233,6 +233,18 @@ The helper reuses one live entry per issue and PR, with version checks and
 retry keys. After a changed head, lost reply or partial upload, inspect the
 entry and preview again before approving any further write. Never fall back
 to attachments or comments. GitHub and Subspace cannot be updated atomically.
+
+## Complete an issue
+
+Run `complete-issue` without approval first. Check the preview and criteria.
+Only approve with `acceptNonAtomicClose: true` if you accept that another
+writer can reopen a to-do, withdraw a review or change evidence during the
+close. The API checks the issue version independently of these records.
+GitHub checks and review threads can also change during the write.
+
+The ability checks before and after closing. A `stopped` result can mean
+the issue is already closed with work outstanding. Inspect the saved steps,
+issue and PR, reconcile any changes and preview again before retrying.
 
 ## Migrate callers
 
