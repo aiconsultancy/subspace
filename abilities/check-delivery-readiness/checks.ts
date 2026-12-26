@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type { Blocker } from "./contract.ts";
 import { createHash } from "node:crypto";
 import { Card } from "../_subspace/schemas.ts";
 import { githubRead, renderedCards, referencesIssue } from "../_subspace/github.ts";
@@ -126,12 +127,15 @@ async function cardBlockers(
   pr: typeof Pull.Type,
   raw: ReturnType<typeof githubRead>["raw"],
 ) {
-  const blockers: string[] = [];
+  const blockers: Blocker[] = [];
   const prefix = "https://github.com/" + repository + "/blob/" + head + "/";
   const cards = await renderedCards(pr.body_html);
   const hashes = new Set(media.map((image) => image.sha256));
   if (cards.size !== media.length || cards.size > 12)
-    blockers.push("Match the PR cards to the evidence screenshots.");
+    blockers.push({
+      repair: "evidence",
+      message: "Match the PR cards to the evidence screenshots.",
+    });
   else
     for (const link of cards) {
       const card = link.slice(prefix.length, -"?raw=true".length);
@@ -141,7 +145,10 @@ async function cardBlockers(
       }
       const bytes = await raw("contents/" + card + "?ref=" + head).catch(() => null);
       if (!bytes || !hashes.delete(createHash("sha256").update(bytes).digest("hex")))
-        blockers.push("Refresh evidence for " + card + ".");
+        blockers.push({
+          repair: bytes ? "evidence" : null,
+          message: "Refresh evidence for " + card + ".",
+        });
     }
   return blockers;
 }
@@ -170,7 +177,7 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
     blockers.push("Mark the PR ready and verify it can merge cleanly.");
   if (!referencesIssue(pr, issue)) blockers.push("Reference the issue in the PR title or body.");
   blockers.push(...checkBlockers(input, pr, files, runs, status));
-  blockers.push(...(await cardBlockers(input, pr, raw)));
+  const cards = await cardBlockers(input, pr, raw);
   // GitHub can retain an older base SHA on the PR. Compare the live target ref.
   const last = await get(path, Pull, "full");
   const ref = await get(
@@ -179,5 +186,5 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
   );
   if (!last || ref?.object.sha !== targetCommit || JSON.stringify(last) !== JSON.stringify(pr))
     blockers.push("The PR or its target changed or could not be rechecked. Retry.");
-  return blockers;
+  return [...blockers, ...cards];
 }

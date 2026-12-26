@@ -1,29 +1,35 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { source, collection } from "./collection.mjs";
 import { head, mergeBase, fixture, github, url, issue, page } from "./packet-fixture.mjs";
 
-test("approved completion stops on stale, denied and uncertain writes", async () => {
-  const home = mkdtempSync(join(tmpdir(), "plan-test-"));
+async function exercise(mode, check) {
+  const home = mkdtempSync(join(tmpdir(), "completion-test-"));
   const initial = { id: crypto.randomUUID(), ...issue.state },
     done = { id: crypto.randomUUID(), name: "Done", type: "completed" };
 
   const state = { ...issue, state: initial, archivedAt: null, humanApproval: null };
   const todo = { id: crypto.randomUUID(), version: 1, text: "Verify", done: false };
-  let records = [
-    {
-      id: "e1",
-      version: 2,
-      pullRequestUrl: url,
-      commitSha: head,
-      note: "Checks passed.",
-      media: [],
-    },
-  ];
+  const todos = [todo, { ...todo, id: crypto.randomUUID(), text: "Publish" }];
+  state.todos = todos;
+  let records = mode.startsWith("publish")
+    ? []
+    : [
+        {
+          id: "e1",
+          title: "Test",
+          mediaRevision: 0,
+          version: 2,
+          pullRequestUrl: url,
+          commitSha: head,
+          note: "Checks passed.",
+          media: [],
+        },
+      ];
   const log = [];
-  let mode = "ok";
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -35,12 +41,17 @@ test("approved completion stops on stale, denied and uncertain writes", async ()
         log.push([path, body]);
         if (path.endsWith("/evidence/for-pr")) {
           records = [{ ...body, id: "created", version: 1, mediaRevision: 0, media: [] }];
-          return Response.json({}, { status: 504 });
+          return mode === "publish-lost"
+            ? Response.json({}, { status: 504 })
+            : Response.json(records[0]);
         }
         if (mode === "deny") return Response.json({}, { status: 403 });
-        if (path.endsWith("/" + todo.id) && body.version === todo.version) {
+        const todo = todos.find((t) => path.endsWith("/" + t.id));
+        if (todo && body.version === todo.version) {
           todo.done = true;
           todo.version++;
+          if (mode === "change-record") records[0].version++;
+          if (mode === "change-media") records[0].mediaRevision++;
           return mode === "lost" ? Response.json({}, { status: 503 }) : Response.json(todo);
         }
         if (
@@ -50,6 +61,13 @@ test("approved completion stops on stale, denied and uncertain writes", async ()
         ) {
           state.state = done;
           state.version++;
+          if (mode === "reopen") {
+            todos[0].done = false;
+            todos[0].version++;
+          }
+          if (mode === "pr-drift")
+            writeFileSync(join(home, "pr"), readFileSync(join(home, "moved")));
+          if (mode === "lost-close") return Response.json({}, { status: 503 });
           return Response.json(state);
         }
         return Response.json({}, { status: 409 });
@@ -58,13 +76,23 @@ test("approved completion stops on stale, denied and uncertain writes", async ()
         return Response.json({ userId: "me", kind: "human", displayName: "Example" });
       if (path === "/decisions") return page();
       if (path === "/issues/NAV-1")
-        return Response.json({ ...state, todoCounts: { total: 1, done: Number(todo.done) } });
-      if (path.endsWith("/todos")) return page([todo]);
+        return Response.json({
+          ...state,
+          todoCounts: { total: todos.length, done: todos.filter((t) => t.done).length },
+        });
+      if (path.endsWith("/todos")) return page(todos);
       if (path.endsWith("/workflow-states")) return page([initial, done]);
       if (path.endsWith("/evidence"))
         return Response.json({ items: records, nextCursor: null, guardedActorId: "me" });
-      if (path.endsWith("/review-status"))
+      if (path.endsWith("/review-status")) {
+        // Independent edits between the final gate and the close must stop the write.
+        if (log.length === 2 && mode === "late-todo") {
+          todos[0].done = false;
+          todos[0].version++;
+        }
+        if (log.length === 2 && mode === "late-evidence") records[0].mediaRevision++;
         return Response.json({ kind: "general", subject: url, revision: head, allMet: true });
+      }
       return fixture(mode, path);
     },
   });
@@ -110,63 +138,86 @@ test("approved completion stops on stale, denied and uncertain writes", async ()
         ],
       },
     };
-    const finish = (digest, todoIds = [todo.id]) =>
-      run("complete-issue", {
-        delivery,
-        todoIds,
-        ...(digest
-          ? { approval: { digest, acceptanceVerified: true, closeBeforeMerge: true } }
-          : {}),
-      });
-    expect(await finish(null, [])).toMatchObject({ status: "blocked" });
-    const preview = await finish();
-    expect(preview).toMatchObject({ status: "preview", blockers: [], steps: [] });
-    state.version++;
-    expect(await finish(preview.digest)).toMatchObject({ status: "blocked" });
-    expect(log).toHaveLength(0);
-    const fresh = await finish();
-    mode = "deny";
-    expect(await finish(fresh.digest)).toMatchObject({
-      status: "stopped",
-      steps: [{ status: "refused" }],
-    });
-    mode = "lost";
-    expect(await finish(fresh.digest)).toMatchObject({
-      status: "stopped",
-      steps: [{ status: "observed" }],
-    });
-    expect(log).toHaveLength(2);
-    expect(state.state).toEqual(initial);
-    mode = "ok";
-    records = [];
-    const draft = {
+    const input = {
       delivery,
-      evidence: { title: "Verification", checks: "Tests passed", cards: [], agent: "Model 1" },
+      todoIds: todos.map((t) => t.id),
+      ...(mode.startsWith("publish")
+        ? {
+            evidence: {
+              title: "Verification",
+              checks: "Tests passed",
+              cards: [],
+              agent: "Model 1",
+            },
+          }
+        : {}),
     };
-    const proposal = await run("complete-issue", draft);
-    expect(proposal).toMatchObject({ status: "preview" });
-    const approval = { digest: proposal.digest, acceptanceVerified: true, closeBeforeMerge: true };
-    expect(await run("complete-issue", { ...draft, approval })).toMatchObject({
-      status: "blocked",
-    });
-    const observed = await run("complete-issue", {
-      ...draft,
-      approval: { ...approval, fixturesVerified: true },
-    });
-    expect(observed).toMatchObject({
-      status: "stopped",
-      steps: [{ action: "evidence", status: "observed" }],
-    });
-    expect(log.filter(([p]) => p.endsWith("/for-pr"))).toHaveLength(1);
-    expect(state.state).toEqual(initial);
-    const last = await finish(null, []);
-    expect(await finish(last.digest, [])).toMatchObject({
-      status: "completed",
-      steps: [{ action: "close", status: "done" }],
-    });
-    expect(log.at(-1)).toEqual(["/issues/NAV-1", { stateId: done.id, version: 4 }]);
+    const preview = await run("complete-issue", input);
+    expect(preview).toMatchObject({ status: "preview", blockers: [], steps: [] });
+    expect(log).toHaveLength(0);
+    const approval = { digest: preview.digest, acceptanceVerified: true, closeBeforeMerge: true };
+    const finish = (overrides = {}) =>
+      run("complete-issue", {
+        ...input,
+        approval: { ...approval, fixturesVerified: true },
+        ...overrides,
+      });
+    await check({ state, todos, log, finish, approval, done });
   } finally {
     server.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
-}, 90000);
+}
+
+test("completion previews each unfinished item and refuses stale or missing approvals", async () => {
+  await exercise("publish", async ({ state, finish, log, approval }) => {
+    expect((await finish({ todoIds: [], approval: undefined })).status).toBe("blocked");
+    expect((await finish({ approval })).status).toBe("blocked");
+    state.version++;
+    expect((await finish()).status).toBe("blocked");
+    expect(log).toHaveLength(0);
+  });
+}, 30000);
+
+test("one approval publishes evidence, completes both selected items and closes last", async () => {
+  await exercise("publish", async ({ finish, log, todos, done }) => {
+    const result = await finish();
+    expect(result).toMatchObject({
+      status: "completed",
+      blockers: [],
+      steps: ["evidence", ...todos.map((t) => "todo/" + t.id), "close"].map((action) => ({
+        action,
+        status: "done",
+      })),
+    });
+    expect(log).toHaveLength(4);
+    expect(log.at(-1)).toEqual(["/issues/NAV-1", { stateId: done.id, version: issue.version }]);
+  });
+}, 30000);
+
+for (const [mode, count, status] of [
+  ["deny", 1, "refused"],
+  ["lost", 1, "observed"],
+  ["publish-lost", 1, "observed"],
+  ["lost-close", 3, "observed"],
+  ["change-record", 2, "done"],
+  ["change-media", 2, "done"],
+  ["late-todo", 2, "done"],
+  ["late-evidence", 2, "done"],
+  ["reopen", 3, "observed"],
+  ["pr-drift", 3, "done"],
+]) {
+  test(
+    "completion stops and reports " + mode + " without retries",
+    async () => {
+      await exercise(mode, async ({ finish, log, state, done }) => {
+        const result = await finish();
+        expect(result.status).toBe("stopped");
+        expect(result.steps.at(-1).status).toBe(status);
+        expect(log).toHaveLength(count);
+        expect(state.state.id === done.id).toBe(count === 3);
+      });
+    },
+    30000,
+  );
+}

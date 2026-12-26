@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { type accountFor } from "../_subspace/client.ts";
+import type { Blocker } from "./contract.ts";
 import { pageOf } from "../_subspace/schemas.ts";
 
 const Issue = Schema.Struct({
@@ -20,6 +21,8 @@ const Reviews = Schema.Struct({
 const Evidence = pageOf(
   Schema.Struct({
     id: Schema.String,
+    version: Schema.Int,
+    mediaRevision: Schema.Int,
     pullRequestUrl: Schema.NullOr(Schema.String),
     commitSha: Schema.NullOr(Schema.String),
     note: Schema.NullOr(Schema.String),
@@ -33,7 +36,7 @@ export const tracker = Effect.fn(function* (
   head: string,
 ) {
   const path = "/issues/" + encodeURIComponent(issue);
-  const blockers: string[] = [];
+  const blockers: Blocker[] = [];
   const [detail, reviews, page] = yield* Effect.all(
     [
       Effect.option(get(path, Issue)),
@@ -56,7 +59,7 @@ export const tracker = Effect.fn(function* (
       blockers.push("Select a current open issue by its canonical key.");
     if (item.blocked) blockers.push("Resolve the issue's blocking dependencies.");
     if (item.todoCounts.done !== item.todoCounts.total)
-      blockers.push("Finish outstanding issue to-dos.");
+      blockers.push({ repair: "todos", message: "Finish outstanding issue to-dos." });
     if (item.humanApproval?.allMet === false) blockers.push("Obtain outstanding human approvals.");
   }
   if (
@@ -77,11 +80,17 @@ export const tracker = Effect.fn(function* (
       "Inspect the complete evidence list. The first page was unavailable or incomplete.",
     );
   else if (entries.length !== 1)
-    blockers.push("Keep exactly one evidence entry for this PR on the issue.");
+    blockers.push({
+      repair: entries.length ? null : "evidence",
+      message: "Keep exactly one evidence entry for this PR on the issue.",
+    });
   const entry = entries.length === 1 ? entries[0] : undefined;
   if (entry && entry.commitSha !== head)
-    blockers.push("Update stale evidence to the current PR head.");
+    blockers.push({ repair: "evidence", message: "Update stale evidence to the current PR head." });
   if (entry && !entry.note?.trim())
-    blockers.push("Record the checks and results in the evidence note.");
+    blockers.push({
+      repair: "evidence",
+      message: "Record the checks and results in the evidence note.",
+    });
   return { blockers, entry };
 });

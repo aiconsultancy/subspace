@@ -114,6 +114,8 @@ async function evidence(
     );
     const plan = await helper.planDelivery(api, draft, user);
     const preview = Schema.decodeUnknownSync(Preview)({
+      actor: user,
+      origin,
       issue: request.issue,
       pullRequest: request.pullRequest,
       head: request.head,
