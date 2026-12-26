@@ -13,7 +13,7 @@ import re
 import stat
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
@@ -37,6 +37,10 @@ class SessionError(Exception):
 
 class SignInRequired(SessionError):
     """A fresh device approval is needed."""
+
+
+class ServiceUnavailable(SessionError):
+    """Transport failed before a usable response was received."""
 
 
 class RemoteError(SessionError):
@@ -110,6 +114,10 @@ class Profile:
     def token_issuer(self):
         return self.issuer or f"{WORKOS}/{self.client_id}"
 
+    @property
+    def scope(self):
+        return [self.api_origin, self.organisation, self.client_id, self.agent_id, self.token_issuer]
+
     def org_path(self, path):
         return f"/orgs/{self.organisation}/{path}"
 
@@ -137,8 +145,10 @@ def request(url, headers, method="GET", body=None, *, form=False):
             except (OSError, ValueError, HTTPException):
                 code = None
         raise RemoteError(error.code, code if isinstance(code, str) and code in ERROR_CODES else "") from None
-    except (OSError, ValueError, HTTPException):
-        raise SessionError("The service could not be contacted or returned invalid JSON.") from None
+    except (OSError, HTTPException):
+        raise ServiceUnavailable("The service could not be contacted or the response was incomplete.") from None
+    except ValueError:
+        raise SessionError("The service returned invalid JSON.") from None
     if not isinstance(value, dict):
         raise SessionError("The service returned an unexpected response.")
     return value
@@ -211,17 +221,14 @@ def begin(profile):
             or not 1 <= len(device) <= 4096 or type(lifetime) is not int or not 30 <= lifetime <= 900
             or type(interval) is not int or not 1 <= interval <= 60):
         raise SessionError("WorkOS returned an unexpected device authorisation.")
-    page = profile.verification_origin + "/device"
-    complete = response.get("verification_uri_complete")
-    if isinstance(complete, str) and complete.startswith(page + "?"):
-        try:
-            if parse_qsl(complete[len(page) + 1:], strict_parsing=True) in (
-                [("user_code", code)], [("code", code)]
-            ):
-                page = complete
-        except ValueError:
-            pass
+    page = verification_url(profile.verification_origin, code, response.get("verification_uri_complete"))
     return DeviceGrant(device, code, page, max(interval, 5), int(time.time()) + lifetime)
+
+
+def verification_url(verification_origin, code, supplied):
+    page = verification_origin + "/device"
+    prefilled = (page + "?" + urlencode({field: code}) for field in ("user_code", "code"))
+    return supplied if supplied in prefilled else page
 
 
 def exchange(profile, device_code):
