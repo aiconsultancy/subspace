@@ -9,6 +9,7 @@ test("installed evidence previews, refuses stale approval and updates one PR ent
   const api = await mcpEvidenceFixture("sqlite");
   const home = mkdtempSync(join(tmpdir(), "suco-evidence-test-"));
   let denied = false;
+  let denySave = false;
   let loseReply = false;
   const writes = [];
   const proxy = Bun.serve({
@@ -18,7 +19,8 @@ test("installed evidence previews, refuses stale approval and updates one PR ent
       const { pathname, search } = new URL(req.url);
       if (pathname.includes("/evidence") && req.method !== "GET") {
         writes.push(req.method);
-        if (denied) return Response.json({ detail: "Denied" }, { status: 403 });
+        if (denied || (denySave && pathname.endsWith("/evidence/for-pr")))
+          return Response.json({ detail: "Denied" }, { status: 403 });
       }
       const reply = await fetch(api.origin + pathname + search, {
         method: req.method,
@@ -160,7 +162,13 @@ esac
       status: "preview",
       preview: { cards: [{ width: 1, height: 1 }], previous: { id: first.id } },
     });
-    expect(await publish(updated, next)).toMatchObject({ status: "published" });
+    denySave = true;
+    expect((await publish(updated, next)).error).toMatchObject({ refused: false });
+    expect(await list()).toMatchObject([
+      { id: first.id, commitSha: head, media: [{ fileName: "review.png" }] },
+    ]);
+    denySave = false;
+    expect(await publish(updated, await run(updated))).toMatchObject({ status: "published" });
     expect(await list()).toMatchObject([
       { id: first.id, commitSha: updated.head, media: [{ fileName: "review.png" }] },
     ]);
