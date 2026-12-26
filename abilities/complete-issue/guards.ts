@@ -18,7 +18,7 @@ type Account = ReturnType<typeof accountFor>;
 type Preview = typeof Proposal.Type;
 export const readEvidence = Effect.fn(function* (account: Account, path: string, preview: Preview) {
   const { evidence: expected, pullRequest, head } = preview;
-  const records = yield* account.get(path + "/evidence", Evidence, { limit: "100" });
+  const records = yield* account.pinnedGet(preview, path + "/evidence", Evidence, { limit: "100" });
   const entries = forPullRequest(records, pullRequest);
   const entry = entries[0];
   if (records.nextCursor || entries.length !== 1 || !entry || entry.commitSha !== head) return null;
@@ -35,21 +35,18 @@ export const readEvidence = Effect.fn(function* (account: Account, path: string,
 });
 
 export function current(account: Account, path: string, preview: Preview, closed = false) {
-  return Effect.all([account.identity, account.get(path, Detail)], { concurrency: 2 }).pipe(
+  return account.pinnedGet(preview, path, Detail).pipe(
     Effect.filterOrFail(
-      ([me, row]) =>
-        me.actor === preview.actor &&
-        me.origin === preview.origin &&
+      (row) =>
         row.identifier === preview.issue &&
         row.type === "issue" &&
         !row.archivedAt &&
         !row.blocked &&
         row.humanApproval?.allMet !== false &&
         row.version === preview.version + Number(closed) &&
-        (!closed || row.state.id === preview.closeAs?.id),
+        (!closed || (row.state.id === preview.closeAs?.id && row.state.type === "completed")),
       () => ({ reason: "Account, approvals or issue changed." }),
     ),
-    Effect.map(([, row]) => row),
   );
 }
 
@@ -67,6 +64,8 @@ export function closingChecks(
   const done = (row: typeof Detail.Type) => {
     const byId = new Map(row.todos.map((t) => [t.id, t]));
     return (
+      row.todoCounts.total === expected.length &&
+      row.todoCounts.done === expected.length &&
       byId.size === expected.length &&
       expected.every((t) => {
         const saved = byId.get(t.id);
@@ -74,39 +73,37 @@ export function closingChecks(
       })
     );
   };
-  const { repository, pullRequest } = delivery.review;
-  const verify = (closed: boolean) =>
+  const revisionCheck = Effect.gen(function* () {
+    const revision = gate.review.revision;
+    if (!revision) return yield* Effect.fail({ reason: "Missing target revision." });
+    const { repository, pullRequest } = delivery.review;
+    const [pr, ref] = yield* Effect.promise((signal) => {
+      const { get } = githubRead(repository, signal);
+      return Promise.all([
+        get("pulls/" + pullRequest, Pull, "full"),
+        targetRef(get, revision.target),
+      ]);
+    });
+    if (!pr || pullDigest(pr) !== gate.pullDigest || ref?.object.sha !== revision.targetCommit)
+      return yield* Effect.fail({ reason: "The PR or its target revision changed." });
+  });
+  const verify = (closed: boolean, pin: Gate["evidence"]) =>
     Effect.gen(function* () {
-      const revision = gate.review.revision;
-      if (!revision) return yield* Effect.fail({ reason: "Missing target revision." });
-      const [row, entry, [pr, ref]] = yield* Effect.all(
+      const [row, entry] = yield* Effect.all(
         [
           current(account, path, preview, closed),
           readEvidence(account, path, preview),
-          Effect.promise((signal) => {
-            const { get } = githubRead(repository, signal);
-            return Promise.all([
-              get("pulls/" + pullRequest, Pull, "full"),
-              targetRef(get, revision.target),
-            ]);
-          }),
+          revisionCheck,
         ],
         { concurrency: 3 },
       );
-      if (
-        !done(row) ||
-        !entry ||
-        !sameEvidence(entry, gate.evidence) ||
-        ref?.object.sha !== revision.targetCommit ||
-        !pr ||
-        pullDigest(pr) !== gate.pullDigest
-      )
+      if (!done(row) || !entry || !sameEvidence(entry, pin))
         return yield* Effect.fail({
           reason:
             "To-dos, evidence or PR changed. Inspect the issue and current PR before continuing.",
         });
     });
-  return { done, verify };
+  return { done, verify, revisionCheck };
 }
 
 export type Outcome = typeof Step.Type;

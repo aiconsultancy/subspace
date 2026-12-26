@@ -52,6 +52,9 @@ async function exercise(mode, check) {
         if (todo && body.version === todo.version) {
           todo.done = true;
           todo.version++;
+          if (mode === "todo-base-drift") writeFileSync(join(home, "base-drift"), "yes");
+          if (mode === "todo-head-drift")
+            writeFileSync(join(home, "pr"), readFileSync(join(home, "moved")));
           if (mode === "change-record") records[0].version++;
           if (mode === "change-media") records[0].mediaRevision++;
           return mode === "lost" ? Response.json({}, { status: 503 }) : Response.json(todo);
@@ -66,6 +69,14 @@ async function exercise(mode, check) {
           if (mode === "reopen") {
             todos[0].done = false;
             todos[0].version++;
+          }
+          if (mode === "thread-reopen")
+            writeFileSync(join(home, "ok"), readFileSync(join(home, "unresolved")));
+          if (mode === "failed-check") {
+            const file = join(home, "green");
+            const checks = JSON.parse(readFileSync(file, "utf8"));
+            checks.check_runs[0].conclusion = "failure";
+            writeFileSync(file, JSON.stringify(checks));
           }
           if (mode === "base-drift") writeFileSync(join(home, "base-drift"), "yes");
           if (mode === "pr-drift")
@@ -112,7 +123,12 @@ async function exercise(mode, check) {
           todos[0].version++;
         }
         if (log.length === 2 && mode === "late-evidence") records[0].mediaRevision++;
-        return Response.json({ kind: "general", subject: url, revision: head, allMet: true });
+        return Response.json({
+          kind: "general",
+          subject: url,
+          revision: head,
+          allMet: mode !== "withdraw-review" || state.state !== done,
+        });
       }
       return fixture(mode, path);
     },
@@ -189,7 +205,12 @@ async function exercise(mode, check) {
     const preview = await run("complete-issue", input);
     expect(preview).toMatchObject({ status: "preview", blockers: [], steps: [] });
     expect(log).toHaveLength(0);
-    const approval = { digest: preview.digest, acceptanceVerified: true, closeBeforeMerge: true };
+    const approval = {
+      digest: preview.digest,
+      acceptanceVerified: true,
+      closeBeforeMerge: true,
+      acceptNonAtomicClose: true,
+    };
     const finish = (overrides = {}) =>
       run("complete-issue", {
         ...input,
@@ -207,6 +228,10 @@ test("completion previews each unfinished item and refuses stale or missing appr
   await exercise("publish", async ({ state, finish, log, approval }) => {
     expect((await finish({ todoIds: [], approval: undefined })).status).toBe("blocked");
     expect((await finish({ approval })).status).toBe("blocked");
+    const missingConsent = await finish({
+      approval: { ...approval, fixturesVerified: true, acceptNonAtomicClose: undefined },
+    });
+    expect(missingConsent.status).not.toBe("completed");
     state.humanApproval = { allMet: false };
     expect((await finish()).status).toBe("blocked");
     state.humanApproval = null;
@@ -246,7 +271,12 @@ for (const [mode, count, status] of [
   ["change-media", 2, "done"],
   ["late-todo", 2, "done"],
   ["late-evidence", 2, "done"],
+  ["todo-base-drift", 1, "done"],
+  ["todo-head-drift", 1, "done"],
   ["reopen", 3, "observed"],
+  ["withdraw-review", 3, "done"],
+  ["failed-check", 3, "done"],
+  ["thread-reopen", 3, "done"],
   ["pr-drift", 3, "done"],
   ["base-drift", 3, "done"],
   ["draft-change", 3, "done"],
@@ -320,6 +350,13 @@ test("guarded writes pin the same account across an origin-local switch", async 
     expect((await send("me"))._tag).toBe("Success");
     change = true;
     expect((await send("me"))._tag).toBe("Failure");
+    writeFileSync(ids, "first");
+    const read = account.pinnedGet(
+      { origin: api.url.origin, actor: "me" },
+      "/issues/NAV-1",
+      Schema.Unknown,
+    );
+    expect((await Effect.runPromise(Effect.result(read)))._tag).toBe("Failure");
     expect(writes).toEqual(["PATCH"]);
   } finally {
     api.stop(true);
