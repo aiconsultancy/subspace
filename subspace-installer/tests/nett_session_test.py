@@ -46,6 +46,17 @@ class NettSession(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.store = nett.Store(PROFILE, Path(directory.name))
 
+    def test_transport_identifies_the_nett_access_client(self):
+        with patch.object(nett, "build_opener") as opener:
+            remote = opener.return_value.open
+            reply = remote.return_value.__enter__.return_value
+            reply.status = 200
+            reply.read.return_value = b"{}"
+            nett.request(PROFILE.api_origin + "/api/v1/auth/context", nett.ACCEPT)
+        sent = remote.call_args.args[0]
+        self.assertEqual(sent.get_header("User-agent"), "Subspace-NETT-Access/1.0")
+        self.assertEqual(sent.get_header("Accept"), "application/json")
+
     def test_device_grant_only_links_to_the_configured_verification_origin(self):
         wrong_url = "https://elsewhere.example.com/device?user_code=ABCD-EFGH"
         provider = {"device_code": "fixture-do-not-display", "user_code": "ABCD-EFGH", "interval": 5,
