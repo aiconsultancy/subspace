@@ -4,6 +4,7 @@ import { newDocumentHome } from "./access";
 import type {
   DocumentHome,
   DocumentRow,
+  DocumentStorage,
   ProjectDocumentEdits,
   ReferenceHost,
   ReferenceKind,
@@ -11,14 +12,17 @@ import type {
 import { referenceHost, requireHostVersion, requireReferenceWrite } from "./rights";
 
 const maxVersion = 2147483647;
-export const revisionLimit = () => problem(409, "The document revision limit has been reached.");
+const revisionLimit = () => problem(409, "The document revision limit has been reached.");
 
 type NewText = {
   readonly title: string;
   readonly content: string;
+  readonly note?: string | null;
   readonly restoredFromNumber?: number;
 };
-type Change = Partial<Pick<DocumentRow, "typeId" | "archivedAt" | "archivedById">> & {
+export type DocumentChange = Partial<
+  Pick<DocumentRow, "typeId" | "archivedAt" | "archivedById">
+> & {
   readonly home?: DocumentHome;
   /** New text, which becomes the current revision. */
   readonly text?: NewText;
@@ -26,9 +30,9 @@ type Change = Partial<Pick<DocumentRow, "typeId" | "archivedAt" | "archivedById"
 
 /** The one step that changes a stored document, so that its version and revision move together. */
 export function changeStoredDocument(
-  tx: ProjectDocumentEdits,
+  tx: Pick<DocumentStorage, "insertRevision" | "updateDocument">,
   document: Pick<DocumentRow, "id" | "version" | "revisionNumber">,
-  { home, text, ...columns }: Change,
+  { home, text, ...columns }: DocumentChange,
 ) {
   return Effect.gen(function* () {
     const { id, version, revisionNumber } = document;

@@ -4,8 +4,8 @@ import { type Database } from "../../db";
 import { localMedia } from "../../issue-media";
 import type { Member } from "../../identity";
 import { readProjectForWrite } from "../../projects";
-import { documentCounters, documents, issueDocuments } from "../../schema";
-import { documentInsertsPostgres } from "../documents/postgres";
+import { documentCounters, issueDocuments } from "../../schema";
+import { documentStoragePostgres } from "../documents/postgres";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
 import { supersedePendingApprovalsWith } from "../decision-writes/supersession";
 import { queueDocumentApprovalWith } from "../decision-writes/creation";
@@ -52,26 +52,14 @@ export function documentWritesPostgres(db: Db, member: Member): DocumentWriteSto
         })
         .returning()
         .pipe(Effect.map(([counter]) => counter?.number)),
-    ...documentInsertsPostgres(db, member),
-    insertMetadata: (values) =>
+    ...documentStoragePostgres(db, member),
+    insertMetadata: (values) => db.insert(issueDocuments).values(values).pipe(Effect.asVoid),
+    touchDocument: (documentId) =>
       db
-        .insert(issueDocuments)
-        .values(values)
-        .returning()
-        .pipe(Effect.map(([row]) => row!)),
-    updateDocument: (documentId, { currentRevision, archivedAt }) =>
-      Effect.gen(function* () {
-        yield* db
-          .update(documents)
-          .set({ revisionNumber: currentRevision, version: currentRevision, archivedAt })
-          .where(and(eq(documents.organisationId, org), eq(documents.id, documentId)));
-        const [row] = yield* db
-          .update(issueDocuments)
-          .set({ updatedAt: sql`now()` })
-          .where(and(eq(issueDocuments.organisationId, org), eq(issueDocuments.id, documentId)))
-          .returning({ updatedAt: issueDocuments.updatedAt });
-        return row!.updatedAt;
-      }),
+        .update(issueDocuments)
+        .set({ updatedAt: sql`now()` })
+        .where(and(eq(issueDocuments.organisationId, org), eq(issueDocuments.id, documentId)))
+        .pipe(Effect.asVoid),
     touchIssue: (issueId) => touchIssuePostgres(db, org, issueId),
     recordActivity: (issueId, kind, data) =>
       appendPostgresIssueActivity(db, issueActivityInput(member, issueId, kind, data)).pipe(

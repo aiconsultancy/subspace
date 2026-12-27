@@ -2,7 +2,6 @@ import {
   and,
   asc,
   count,
-  type Column,
   desc,
   eq,
   inArray,
@@ -19,7 +18,7 @@ import type * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import { homeColumns, isCoreDocument, type documentVisibility } from "./access";
+import { homeColumns, type documentVisibility } from "./access";
 import type { DocumentFilter, DocumentOrder } from "./contract";
 import { documentsLinkedTo, type LinkTables } from "./links";
 
@@ -50,15 +49,12 @@ export function currentDocumentRevision({
   );
 }
 
-type CurrentRevision = Record<"title" | "content" | "authorId" | "createdAt", Column>;
-
 /** The project document queries both engines run with their own schema and dialect. */
 export function projectDocumentQueries<S extends Tables>(
   schema: S,
   dialect: Dialect,
   member: Member,
   policy: InitiativePolicy | null,
-  currentRevision?: CurrentRevision,
 ) {
   const documents = column(schema, "documents");
   const revisions = column(schema, "documentRevisions");
@@ -66,20 +62,12 @@ export function projectDocumentQueries<S extends Tables>(
   const projects = column(schema, "projects");
   const initiatives = column(schema, "initiatives");
   const organisationId = member.organisationId;
-  const current = currentRevision ?? revisions;
 
   const revisionScope = (documentId: string) =>
-    and(
-      eq(revisions.organisationId, organisationId),
-      eq(revisions.documentId, documentId),
-      sql`exists (
-        select 1 from ${documents}
-        where ${and(eq(documents.organisationId, organisationId), eq(documents.id, documentId), isCoreDocument(documents))}
-      )`,
-    );
+    and(eq(revisions.organisationId, organisationId), eq(revisions.documentId, documentId));
   const sortKey = {
-    updatedAt: dialect.milliseconds(current.createdAt),
-    title: dialect.folded(current.title),
+    updatedAt: dialect.milliseconds(revisions.createdAt),
+    title: dialect.folded(revisions.title),
   };
 
   const matches = ({ ids, activeOnly, host, home, savedById, search }: DocumentFilter) => {
@@ -96,11 +84,11 @@ export function projectDocumentQueries<S extends Tables>(
             documentsLinkedTo(schema, organisationId, host),
           ),
       home && eq(documents[homeColumns[home.kind]], home.id),
-      savedById === undefined ? undefined : eq(current.authorId, savedById),
+      savedById === undefined ? undefined : eq(revisions.authorId, savedById),
       found &&
         (search.in === "title"
-          ? found(current.title)
-          : or(found(current.title), found(current.content))),
+          ? found(revisions.title)
+          : or(found(revisions.title), found(revisions.content))),
     );
   };
 
@@ -118,9 +106,9 @@ export function projectDocumentQueries<S extends Tables>(
     fields: (host?: DocumentFilter["host"]) => ({
       document: documents,
       documentType: types,
-      title: sql`${current.title}`.mapWith(revisions.title),
-      savedAt: sql`${current.createdAt}`.mapWith(revisions.createdAt),
-      savedById: sql`${current.authorId}`.mapWith(revisions.authorId),
+      title: column(revisions, "title"),
+      savedAt: column(revisions, "createdAt"),
+      savedById: column(revisions, "authorId"),
       homeName: sql<string | null>`coalesce(${projects.name}, ${initiatives.name})`,
       linked: (host
         ? sql`${inArray(documents.id, documentsLinkedTo(schema, organisationId, host))}`
@@ -161,12 +149,6 @@ export function projectDocumentQueries<S extends Tables>(
       ),
     revisionNumbers: (documentId: string, numbers: readonly number[]) =>
       and(revisionScope(documentId), inArray(revisions.number, [...numbers])),
-    document: (id: string) =>
-      and(
-        eq(documents.organisationId, organisationId),
-        eq(documents.id, id),
-        isCoreDocument(documents),
-      ),
     project: (id: string) => and(eq(projects.organisationId, organisationId), eq(projects.id, id)),
     ownedInitiative: (id: string) =>
       and(

@@ -10,6 +10,7 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueEditStore } from "../issue-edits/contract";
 import type { ScopedIssue } from "../issue-scope/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
+import type { homeKinds } from "./access";
 
 export type ProjectRow = typeof projects.$inferSelect;
 export type DocumentRow = typeof documents.$inferSelect;
@@ -23,7 +24,7 @@ export type ReferenceHost =
   | { readonly kind: "project"; readonly row: ProjectRow }
   | { readonly kind: "issue"; readonly row: ScopedIssue; readonly project: ProjectRow };
 
-export type DocumentHome = { readonly kind: "project" | "initiative"; readonly id: string };
+export type DocumentHome = { readonly kind: (typeof homeKinds)[number]; readonly id: string };
 
 /** A document as its current revision shows it, without the text. */
 export type DocumentSummary = {
@@ -98,18 +99,17 @@ export type ProjectDocumentReads = {
   readonly people: (ids: readonly string[]) => Query<readonly Member[]>;
 };
 
+/** Every column that places a document. A new home column fails to compile until each home sets it. */
 export type DocumentPlace = Pick<
   DocumentRow,
-  "homeProjectId" | "homeInitiativeId" | "sourceProjectIds"
+  Extract<keyof DocumentRow, `home${string}Id`> | "sourceProjectIds"
 >;
 
-export type DocumentInserts = {
+/** The statements that store a document, whatever its home. */
+export type DocumentStorage = {
+  /** Returns the creation time. */
   readonly insertDocument: (
-    values: Partial<DocumentPlace> & {
-      readonly id: string;
-      readonly typeId?: string | null;
-      readonly homeIssueId?: string;
-    },
+    values: DocumentPlace & Pick<DocumentRow, "id" | "typeId">,
   ) => Query<Date>;
   readonly insertRevision: (
     values: Pick<
@@ -117,21 +117,20 @@ export type DocumentInserts = {
       "documentId" | "number" | "title" | "content" | "note" | "restoredFromNumber"
     >,
   ) => Query<void>;
+  readonly updateDocument: (
+    id: string,
+    changes: Partial<
+      DocumentPlace &
+        Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
+    >,
+  ) => Query<void>;
 };
 
 /** The reads and writes of one change, inside the transaction that holds the write lock. */
 export type ProjectDocumentEdits = ProjectDocumentReads &
-  DocumentInserts & {
+  DocumentStorage & {
     readonly ownsInitiative: (id: string) => Query<boolean>;
     readonly documentType: DocumentTypeLookup;
-
-    readonly updateDocument: (
-      id: string,
-      changes: Partial<
-        DocumentPlace &
-          Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
-      >,
-    ) => Query<void>;
     /** Changes the links, returning how many were added or removed. */
     readonly changeLinks: (
       target: ReferenceTarget,

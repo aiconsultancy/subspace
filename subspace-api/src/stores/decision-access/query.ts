@@ -3,7 +3,12 @@ import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
-import { issueDocumentJoin, type IssueDocumentTables } from "../documents/issue-home";
+import {
+  homeIssueId,
+  homeIssueJoin,
+  issueDocumentJoin,
+  type IssueDocumentTables,
+} from "../documents/issue-home";
 
 type ApprovalTargetTables = IssueDocumentTables & Pick<typeof postgres | typeof sqlite, "issues">;
 
@@ -41,12 +46,8 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
     },
     reference: column(metadata, "reference"),
     metadataJoin: issueDocumentJoin(schema),
-    // The metadata join only accepts issue homes.
-    issueId: sql`${documents.homeIssueId}`.mapWith(documents.id),
-    issueJoin: and(
-      eq(issues.organisationId, documents.organisationId),
-      eq(issues.id, documents.homeIssueId),
-    ),
+    issueId: homeIssueId(schema),
+    issueJoin: homeIssueJoin(schema),
     scope,
     current: (
       organisationId: string,

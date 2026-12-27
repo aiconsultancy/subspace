@@ -2,6 +2,7 @@ import {
   and,
   type Column,
   eq,
+  exists,
   inArray,
   sql,
   type SQL,
@@ -92,18 +93,13 @@ export function workReferenceStore(
               WHERE ${and(referenceIds(issues.id, request.issues), inArray(issues.id, ids.issues))}
             `).pipe(Effect.map((rows) => rows.map(({ id }) => id)))
           : Effect.succeed([]),
-        documents: request.documents.length
-          ? read<{ id: string }>(sql`
-              SELECT ${documents.id} AS id FROM ${documents}
-              INNER JOIN ${issueDocuments} ON ${issueDocumentJoin(tables)}
-              WHERE ${and(
-                eq(documents.organisationId, org),
-                inArray(documents.id, request.documents),
-                inArray(issueDocuments.originalProjectId, ids.projects),
-                inArray(documents.homeIssueId, ids.issues),
-              )}
-            `).pipe(Effect.map((rows) => rows.map(({ id }) => id)))
-          : Effect.succeed([]),
+        documents: visibleIds(
+          issueDocuments,
+          request.documents,
+          issueDocuments.originalProjectId,
+          exists(sql`(select 1 from ${documents}
+            where ${and(issueDocumentJoin(tables), inArray(documents.homeIssueId, ids.issues))})`),
+        ),
         decisions: visibleIds(decisions, request.decisions, decisions.projectId),
         states: visibleIds(states, request.states, states.projectId),
         cycles: visibleIds(cycles, request.cycles, cycles.projectId),

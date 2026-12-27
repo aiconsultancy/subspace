@@ -11,7 +11,7 @@ import type {
 
 export type ReviewKindValue = (typeof reviewKinds)[number];
 export type DocumentRecord = typeof issueDocuments.$inferSelect &
-  Pick<typeof documents.$inferSelect, "authorId" | "archivedAt" | "createdAt"> & {
+  Pick<typeof documents.$inferSelect, "authorId" | "version" | "archivedAt" | "createdAt"> & {
     readonly issueId: string;
     readonly documentTypeId: string | null;
     readonly currentRevision: number;

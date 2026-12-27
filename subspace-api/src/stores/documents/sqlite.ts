@@ -8,7 +8,7 @@ import { issueEditsSqlite } from "../issue-edits/sqlite";
 import { readableIssue } from "../issue-scope/policy";
 import { issueScopeReadsSqlite } from "../issue-scope/sqlite";
 import { changeLinkRows } from "./links";
-import { desc, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
@@ -21,7 +21,7 @@ import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { documentVisibility } from "./access";
 import type {
-  DocumentInserts,
+  DocumentStorage,
   ProjectDocumentEdits,
   ProjectDocumentReads,
   ProjectDocumentStore,
@@ -108,10 +108,10 @@ function projectDocumentReadsSqlite(
   };
 }
 
-export function documentInsertsSqlite(
-  tx: Pick<SqliteDatabase, "insert">,
+export function documentStorageSqlite(
+  tx: Pick<SqliteDatabase, "insert" | "update">,
   member: Member,
-): DocumentInserts {
+): DocumentStorage {
   const organisationId = member.organisationId.toLowerCase();
   return {
     insertDocument: (values) =>
@@ -124,6 +124,12 @@ export function documentInsertsSqlite(
       tx
         .insert(revisions)
         .values({ organisationId, authorId: member.id.toLowerCase(), ...values })
+        .pipe(Effect.asVoid),
+    updateDocument: (id, changes) =>
+      tx
+        .update(documents)
+        .set(changes)
+        .where(and(eq(documents.organisationId, organisationId), eq(documents.id, id)))
         .pipe(Effect.asVoid),
   };
 }
@@ -146,9 +152,7 @@ function editsSqlite(
         .where(query.ownedInitiative(id))
         .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypeSqlite(tx),
-    ...documentInsertsSqlite(tx, member),
-    updateDocument: (id, changes) =>
-      tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
+    ...documentStorageSqlite(tx, member),
     changeLinks: (target, ids, attach) =>
       tx
         .all(changeLinkRows(sqlite, organisationId, target, ids, attach))

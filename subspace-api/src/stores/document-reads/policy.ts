@@ -46,9 +46,7 @@ const documentMetadataDto = ({ doc, rev, author }: DocumentMetadataRow) => ({
   archivedAt: dateTimeOrNull(doc.archivedAt),
 });
 
-export const docDto = (
-  row: DocumentMetadataRow & { rev: Pick<DocumentRow["rev"], "title" | "content"> },
-) => ({
+export const docDto = (row: DocumentRow) => ({
   ...documentMetadataDto(row),
   content: row.rev.content,
 });

@@ -44,11 +44,13 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
           readableIssueExists(member, policy, stored.homeIssueId),
         )
       : undefined;
-  const documents = () =>
+  /** Each document with its issue and current revision. Lists leave out the text. */
+  const documents = <R extends typeof documentRevisions | typeof query.documentMetadata>(rev: R) =>
     db
-      .select({ doc: query.document, rev: documentRevisions, author: users })
+      .select({ doc: query.document, rev, author: users, issueReference: issues.identifier })
       .from(stored)
       .innerJoin(issueDocuments, query.metadataJoin)
+      .innerJoin(issues, query.issueJoin)
       .innerJoin(documentRevisions, query.currentRevisionJoin)
       .innerJoin(users, query.authorJoin);
   const revisions = (policy: InitiativePolicy | null, documentId: string, number?: number) =>
@@ -60,7 +62,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
   return {
     document: (reference) =>
       scoped((policy) =>
-        documents()
+        documents(documentRevisions)
           .where(query.byReference(reference, visible(policy)))
           .pipe(Effect.map(([row]) => row)),
       ),
@@ -75,18 +77,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
           anchor,
           search ? postgresLiteralSearch(search) : undefined,
         );
-        const rows = yield* db
-          .select({
-            doc: query.document,
-            rev: query.documentMetadata,
-            author: users,
-            issueReference: issues.identifier,
-          })
-          .from(stored)
-          .innerJoin(issueDocuments, query.metadataJoin)
-          .innerJoin(issues, query.issueJoin)
-          .innerJoin(documentRevisions, query.currentRevisionJoin)
-          .innerJoin(users, query.authorJoin)
+        const rows = yield* documents(query.documentMetadata)
           .where(page.where)
           .orderBy(...page.order)
           .limit(take);
@@ -97,13 +88,9 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
         Effect.gen(function* () {
           const issue = yield* lookupReadableIssuePostgres(db, member, policy, issueReference);
           if (!issue) return undefined;
-          const rows = yield* db
-            .select({ doc: query.document, rev: query.documentMetadata, author: users })
-            .from(stored)
-            .innerJoin(issueDocuments, query.metadataJoin)
-            .innerJoin(documentRevisions, query.currentRevisionJoin)
-            .innerJoin(users, query.authorJoin)
-            .where(query.issueDocuments(issue.id, filter, visible(policy)));
+          const rows = yield* documents(query.documentMetadata).where(
+            query.issueDocuments(issue.id, filter, visible(policy)),
+          );
           return { issueId: issue.id, rows };
         }),
       ),

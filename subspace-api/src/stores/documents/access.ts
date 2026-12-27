@@ -5,16 +5,16 @@ import * as postgres from "../../schema";
 import { readableProjectIds } from "../../initiative-policy";
 import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import type { DocumentHome, DocumentPlace, DocumentRow } from "./contract";
+import type { DocumentHome, DocumentPlace } from "./contract";
 
 type Documents = typeof postgres.documents | typeof sqlite.documents;
 
-export const isCoreDocument = (documents: Documents) => isNull(documents.homeIssueId);
+export const homeKinds = ["project", "initiative"] as const;
 
 export const homeColumns = {
   project: "homeProjectId",
   initiative: "homeInitiativeId",
-} as const satisfies Record<DocumentHome["kind"], keyof DocumentRow>;
+} as const satisfies Record<DocumentHome["kind"], keyof DocumentPlace>;
 
 /** `legacySources` selects one `project_id` for each recorded source of the document. */
 function projectDocumentVisibility(
@@ -24,10 +24,11 @@ function projectDocumentVisibility(
 ) {
   /** Project links never grant access to the document they point to. */
   return (member: Member, policy: InitiativePolicy | null) => {
-    if (!policy) return isCoreDocument(documents);
+    const core = isNull(documents.homeIssueId);
+    if (!policy) return core;
     const readable = readableProjects(member, policy);
     return and(
-      isCoreDocument(documents),
+      core,
       sql`
       case
         when ${documents.homeProjectId} is not null then
@@ -58,23 +59,32 @@ export const documentVisibility = {
   ),
 };
 
-export function documentHome(
-  document: Pick<DocumentRow, "homeIssueId" | (typeof homeColumns)[DocumentHome["kind"]]>,
-): DocumentHome | null {
-  if (document.homeIssueId !== null) throw new Error("Expected a core document.");
-  for (const kind of Object.keys(homeColumns) as DocumentHome["kind"][]) {
+export function documentHome(document: DocumentPlace): DocumentHome | null {
+  for (const kind of homeKinds) {
     const id = document[homeColumns[kind]];
     if (id !== null) return { kind, id };
   }
   return null;
 }
 
+const noHome: DocumentPlace = {
+  homeProjectId: null,
+  homeInitiativeId: null,
+  homeIssueId: null,
+  sourceProjectIds: [],
+};
+
 /** Legacy sources follow the home. Only a project home has one. */
-export function newDocumentHome({ kind, id }: DocumentHome): DocumentPlace {
+export function newDocumentHome({
+  kind,
+  id,
+}: DocumentHome | { readonly kind: "issue"; readonly id: string }): DocumentPlace {
   switch (kind) {
     case "project":
-      return { homeProjectId: id, homeInitiativeId: null, sourceProjectIds: [id] };
+      return { ...noHome, homeProjectId: id, sourceProjectIds: [id] };
     case "initiative":
-      return { homeProjectId: null, homeInitiativeId: id, sourceProjectIds: [] };
+      return { ...noHome, homeInitiativeId: id };
+    case "issue":
+      return { ...noHome, homeIssueId: id };
   }
 }

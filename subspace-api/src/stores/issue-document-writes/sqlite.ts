@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
-import { documentInsertsSqlite } from "../documents/sqlite";
+import { documentStorageSqlite } from "../documents/sqlite";
 import type { Member } from "../../identity";
 import { readProjectForWriteSqlite } from "../../projects";
 import type { EarlierApproval } from "../decision-writes/contract";
@@ -68,36 +68,19 @@ export function documentWritesSqlite(
         })
         .returning()
         .pipe(Effect.map(([counter]) => counter?.number)),
-    ...documentInsertsSqlite(tx, member),
-    insertMetadata: (values, createdAt) =>
+    ...documentStorageSqlite(tx, member),
+    insertMetadata: (values) => tx.insert(sqlite.issueDocuments).values(values).pipe(Effect.asVoid),
+    touchDocument: (documentId) =>
       tx
-        .insert(sqlite.issueDocuments)
-        .values({ ...values, updatedAt: createdAt })
-        .returning()
-        .pipe(Effect.map(([row]) => row!)),
-    updateDocument: (documentId, { currentRevision, archivedAt }) =>
-      Effect.gen(function* () {
-        yield* tx
-          .update(sqlite.documents)
-          .set({ revisionNumber: currentRevision, version: currentRevision, archivedAt })
-          .where(
-            and(
-              eq(sqlite.documents.organisationId, org),
-              eq(sqlite.documents.id, canonical(documentId)),
-            ),
-          );
-        const [row] = yield* tx
-          .update(sqlite.issueDocuments)
-          .set({ updatedAt: sqlite.epochMilliseconds })
-          .where(
-            and(
-              eq(sqlite.issueDocuments.organisationId, org),
-              eq(sqlite.issueDocuments.id, canonical(documentId)),
-            ),
-          )
-          .returning({ updatedAt: sqlite.issueDocuments.updatedAt });
-        return row!.updatedAt;
-      }),
+        .update(sqlite.issueDocuments)
+        .set({ updatedAt: sqlite.epochMilliseconds })
+        .where(
+          and(
+            eq(sqlite.issueDocuments.organisationId, org),
+            eq(sqlite.issueDocuments.id, documentId),
+          ),
+        )
+        .pipe(Effect.asVoid),
     touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(member, canonical(issueId), kind, data)).pipe(Effect.asVoid),

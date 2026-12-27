@@ -2,7 +2,7 @@ import { issueEditsPostgres } from "../issue-edits/postgres";
 import { readableIssue } from "../issue-scope/policy";
 import { issueScopeReadsPostgres } from "../issue-scope/postgres";
 import { changeLinkRows } from "./links";
-import { desc, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { postgresLiteralSearch } from "../../db/literal-search";
@@ -15,13 +15,14 @@ import { lookupDocumentTypePostgres } from "../document-types/postgres";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { documentVisibility } from "./access";
+import { currentRevisionPostgres } from "./current-revision";
 import type {
-  DocumentInserts,
+  DocumentStorage,
   ProjectDocumentEdits,
   ProjectDocumentReads,
   ProjectDocumentStore,
 } from "./contract";
-import { currentDocumentRevision, projectDocumentQueries } from "./query";
+import { projectDocumentQueries } from "./query";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 type Db = (typeof Database)["Service"];
@@ -46,19 +47,7 @@ function projectDocumentReadsPostgres(
   member: Member,
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
-  // Probe the revision key for each core document. A hash join can scan every issue revision.
-  const current = db
-    .select({
-      title: revisions.title,
-      content: revisions.content,
-      createdAt: revisions.createdAt,
-      authorId: revisions.authorId,
-    })
-    .from(revisions)
-    .where(currentDocumentRevision(postgres))
-    .limit(1)
-    .as("current_revision");
-  const query = projectDocumentQueries(postgres, dialect, member, policy, current);
+  const query = projectDocumentQueries(postgres, dialect, member, policy);
   const authorisation = postgresInitiativeAuthorisation(db);
   return {
     actor: member,
@@ -71,7 +60,7 @@ function projectDocumentReadsPostgres(
       const rows = db
         .select(query.fields(filter.host))
         .from(documents)
-        .innerJoinLateral(current, sql`true`)
+        .innerJoinLateral(currentRevisionPostgres, sql`true`)
         .leftJoin(types, query.type)
         .leftJoin(projects, query.homeProject)
         .leftJoin(initiatives, query.homeInitiative)
@@ -83,7 +72,7 @@ function projectDocumentReadsPostgres(
       db
         .select(query.count)
         .from(documents)
-        .innerJoinLateral(current, sql`true`)
+        .innerJoinLateral(currentRevisionPostgres, sql`true`)
         .where(query.matches(filter))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     uses: (ids, limit, after) =>
@@ -118,7 +107,7 @@ function projectDocumentReadsPostgres(
   };
 }
 
-export function documentInsertsPostgres(tx: Db, member: Member): DocumentInserts {
+export function documentStoragePostgres(tx: Db, member: Member): DocumentStorage {
   const organisationId = member.organisationId;
   return {
     insertDocument: (values) =>
@@ -131,6 +120,12 @@ export function documentInsertsPostgres(tx: Db, member: Member): DocumentInserts
       tx
         .insert(revisions)
         .values({ organisationId, authorId: member.id, ...values })
+        .pipe(Effect.asVoid),
+    updateDocument: (id, changes) =>
+      tx
+        .update(documents)
+        .set(changes)
+        .where(and(eq(documents.organisationId, organisationId), eq(documents.id, id)))
         .pipe(Effect.asVoid),
   };
 }
@@ -151,9 +146,7 @@ function editsPostgres(
         .where(query.ownedInitiative(id))
         .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypePostgres(tx),
-    ...documentInsertsPostgres(tx, member),
-    updateDocument: (id, changes) =>
-      tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
+    ...documentStoragePostgres(tx, member),
     changeLinks: (target, ids, attach) =>
       tx
         .execute(changeLinkRows(postgres, organisationId, target, ids, attach), "objects")

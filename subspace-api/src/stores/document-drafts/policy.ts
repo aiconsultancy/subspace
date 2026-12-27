@@ -4,7 +4,7 @@ import { isProblem, problem } from "../../problems";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
-import { changeStoredDocument, revisionLimit } from "../documents/changes";
+import { changeStoredDocument } from "../documents/changes";
 import type { DocumentRow, ProjectDocumentEdits } from "../documents/contract";
 import { requireDocumentEditor } from "../documents/rights";
 import { requireRevision } from "../documents/summaries";
@@ -94,7 +94,6 @@ function publishDraft(store: Store, member: Member, id: string, document: Curren
     if (draft.baseRevision !== latestRevision) return yield* Effect.fail(stale(latestRevision));
     if (document.title === draft.title && document.content === draft.content) return latestRevision;
     if (document.kind === "issue") {
-      if (latestRevision === 2147483647) return yield* Effect.fail(revisionLimit());
       const published = yield* changeDocumentWith(store.issues, member, id, draft);
       return published.revision;
     }

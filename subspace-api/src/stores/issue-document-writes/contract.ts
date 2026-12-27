@@ -9,7 +9,7 @@ import type {
   DocumentRecord,
   ReviewKindValue,
 } from "../document-reads/contract";
-import type { DocumentInserts } from "../documents/contract";
+import type { DocumentStorage } from "../documents/contract";
 import type { EarlierApproval } from "../decision-writes/contract";
 import type { HumanApprovalStore } from "../human-approvals/contract";
 
@@ -25,13 +25,6 @@ export type ProjectRow = Pick<
   typeof projects.$inferSelect,
   "id" | "key" | "archivedAt" | "requireFrontendDesignApproval" | "requiredHumanApprovalTypes"
 >;
-type MetadataInsert = Omit<typeof issueDocuments.$inferInsert, "updatedAt">;
-
-/** The columns a document change sets. Each backend stamps its own update time. */
-export type DocumentChange = {
-  readonly archivedAt?: Date | null;
-  readonly currentRevision?: number;
-};
 
 /** A document the caller is creating, as the HTTP payload supplies it. */
 export type NewDocumentInput = {
@@ -57,7 +50,7 @@ export type DocumentEditInput = {
  * BEGIN IMMEDIATE. Each store is bound to one caller and organisation, and every read and write
  * applies that caller's initiative scope.
  */
-export type DocumentWriteStore = DocumentInserts & {
+export type DocumentWriteStore = DocumentStorage & {
   readonly documents: DocumentReadStore;
   /** The issue a reference names, when the caller can see its project. */
   readonly issue: (reference: string) => Query<IssueRow | undefined>;
@@ -78,11 +71,8 @@ export type DocumentWriteStore = DocumentInserts & {
   ) => Effect.Effect<unknown, EffectDrizzleQueryError | ProblemError>;
   /** Advances the project's document counter, or returns `undefined` at its limit. */
   readonly nextDocumentNumber: (projectId: string) => Query<number | undefined>;
-  readonly insertMetadata: (
-    values: MetadataInsert,
-    createdAt: Date,
-  ) => Query<typeof issueDocuments.$inferSelect>;
-  readonly updateDocument: (documentId: string, change: DocumentChange) => Query<Date>;
+  readonly insertMetadata: (values: typeof issueDocuments.$inferInsert) => Query<void>;
+  readonly touchDocument: (documentId: string) => Query<void>;
   readonly touchIssue: (issueId: string) => Query<void>;
   readonly recordActivity: (
     issueId: string,

@@ -15,7 +15,12 @@ import { column } from "../../db/column";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 import { currentDocumentRevision } from "../documents/query";
-import { issueDocumentJoin, type IssueDocumentTables } from "../documents/issue-home";
+import {
+  homeIssueId,
+  homeIssueJoin,
+  issueDocumentJoin,
+  type IssueDocumentTables,
+} from "../documents/issue-home";
 import { documentReference } from "./policy";
 import type { DocumentReadStore } from "./contract";
 
@@ -42,14 +47,14 @@ export function documentQueries<S extends Tables>(schema: S, organisationId: str
     document: {
       id: column(docs, "id"),
       organisationId: column(docs, "organisationId"),
-      // The join only accepts issue homes.
-      issueId: sql`${docs.homeIssueId}`.mapWith(docs.id),
+      issueId: homeIssueId(schema),
       originalProjectId: column(metadata, "originalProjectId"),
       reference: column(metadata, "reference"),
       type: column(metadata, "type"),
       subtype: column(metadata, "subtype"),
       documentTypeId: column(docs, "typeId"),
       authorId: column(docs, "authorId"),
+      version: column(docs, "version"),
       currentRevision: column(docs, "revisionNumber"),
       archivedAt: column(docs, "archivedAt"),
       createdAt: column(docs, "createdAt"),
@@ -79,7 +84,7 @@ export function documentQueries<S extends Tables>(schema: S, organisationId: str
         visible,
       );
     },
-    issueJoin: and(eq(issues.id, docs.homeIssueId), eq(issues.organisationId, docs.organisationId)),
+    issueJoin: homeIssueJoin(schema),
     projectDocuments: (
       projectId: string,
       visible: SQL | undefined,
