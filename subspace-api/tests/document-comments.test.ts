@@ -681,6 +681,53 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
     });
 
+    test("serves the same discussion over MCP", async () => {
+      const { admin, contributor, tool, viewer } = stack;
+      expect((await stack.call<{ features: string[] }>(200, "/me", viewer)).features).toContain(
+        "documentComments",
+      );
+      const doc = await stack.create(nav, "By tool", "Sail north. Sail south.");
+      const document = doc.id;
+      const passage = { revisionNumber: 1, quote: "Sail south." };
+      const root = await tool<Comment>(
+        "subspace_create_document_comment",
+        { document, body: "Why south?", passage },
+        contributor,
+      );
+      expect(root.passage).toMatchObject({ ...passage, before: "Sail north. " });
+      const reply = await tool<Comment>("subspace_create_document_comment", {
+        document,
+        body: "For the wind.",
+        parentCommentId: root.id,
+      });
+      const list = (args: object) =>
+        tool<Page<Comment>>("subspace_list_document_comments", { document, ...args }, viewer);
+      expect(await list({})).toMatchObject({ items: [{ id: root.id, replyCount: 1 }] });
+      expect(await list({ rootId: root.id })).toEqual({
+        items: [reply],
+        nextCursor: null,
+      } as never);
+      const comment = { document, commentId: reply.id };
+      expect(
+        await tool<Comment>("subspace_edit_document_comment", {
+          ...comment,
+          body: "For the tide.",
+        }),
+      ).toMatchObject({ body: "For the tide.", version: 2 });
+      expect(
+        await tool<Comment>("subspace_set_document_comment_resolution", {
+          document,
+          rootId: root.id,
+          resolved: true,
+        }),
+      ).toMatchObject({ resolved: true });
+      expect(
+        await tool<Comment>("subspace_delete_document_comment", { ...comment, version: 2 }),
+      ).toMatchObject({ body: "" });
+      await tool("subspace_create_document_comment", { document, body: "Hi" }, viewer, 403);
+      await tool("subspace_edit_document_comment", { ...comment, body: "Hi" }, admin, 409);
+    });
+
     test("publishing a draft follows the document and tells its followers once", async () => {
       const { contributor, viewer } = stack;
       const doc = await stack.create(nav, "Drafted", "One");

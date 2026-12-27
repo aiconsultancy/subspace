@@ -1,5 +1,6 @@
 import { OptionalRelay, withCrew } from "./crew";
 import { decisionTools } from "./mcp-decision-tools";
+import { documentCommentTools } from "./mcp-document-comment-tools";
 import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
 import { managementTools } from "./mcp-management-tools";
@@ -534,6 +535,7 @@ export const mcpTools = {
     readTextPage,
   ),
   ...documentTools,
+  ...documentCommentTools,
   subspace_get_review_requirements: tool(
     "Get project review requirements.",
     true,
