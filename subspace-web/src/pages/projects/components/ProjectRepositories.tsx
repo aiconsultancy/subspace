@@ -83,7 +83,7 @@ export function ProjectRepositories({
     selected.length <= repositoryLimit;
 
   return (
-    <Panel title="GitHub repositories" className="mt-4">
+    <Panel title="GitHub repositories">
       <RefreshNotice failed={failed && loaded} />
       <output className="text-sm text-muted-foreground empty:hidden">
         {failed && !loaded ? "Repository choices did not load." : null}
