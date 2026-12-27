@@ -11,11 +11,7 @@ import { NeedList } from "./NeedList.tsx";
 import { describeKinds, listNeeds } from "./needs.ts";
 import { useNeedsYou } from "./use-needs-you.ts";
 
-/**
- * The home page: the person's open decisions, unread mentions and, for
- * administrators, people awaiting access, in one list, newest first. Each
- * source loads, fails and refreshes on its own; none hides the others.
- */
+/** The home page: what waits for the person, in one list. No source's failure hides the others. */
 export function NeedsYouPage() {
   const sources = useNeedsYou();
   const { rows, rest } = listNeeds(sources);

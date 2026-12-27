@@ -15,10 +15,7 @@ import type { NeedSource } from "./needs.ts";
 
 const mentions: NotificationFilters = { types: ["mentioned"] };
 
-/**
- * Everything that waits for the person, by source. A source is left out
- * where its own page or menu item is closed to them.
- */
+/** What waits for the person, by source, leaving out a source whose own page is closed to them. */
 export function useNeedsYou() {
   const identity = useIdentity();
   const decisions = useAssignedDecisions();
@@ -51,13 +48,9 @@ export function useNeedsYou() {
 
   if (identity.me.isAdmin) {
     const { people = [], more = false } = pending.data ?? {};
-
-    // As on the People page, administrators do not wait.
-    const waiting = awaitingAccess(
-      people.filter((person) => person.isAdminForAllSignIns !== true),
-      new Set(),
-      dismissed,
-    );
+    const admins = people.filter((person) => person.isAdminForAllSignIns);
+    const adminIds = new Set(admins.map(({ id }) => id));
+    const waiting = awaitingAccess(people, adminIds, dismissed);
 
     sources.push({
       kind: "access",

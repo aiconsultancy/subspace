@@ -15,16 +15,15 @@ interface NeedLink {
   readonly hash?: string;
 }
 
+export type NeedKind = "access" | "decision" | "mention";
+
 interface KindWording {
   readonly icon: IconName;
-  /** How a row names its kind. */
   readonly label: string;
   readonly many: string;
   /** The page that lists them all. */
   readonly all: NeedLink;
 }
-
-export type NeedKind = "access" | "decision" | "mention";
 
 export const needKinds: Readonly<Record<NeedKind, KindWording>> = {
   decision: {
@@ -64,16 +63,16 @@ export interface Need {
 }
 
 export function decisionNeed(decision: Decision): Need {
-  const { id, identifier, title, createdAt } = decision;
+  const { id: key, identifier: about, title, createdAt: at } = decision;
 
   return {
-    key: id,
+    key,
     kind: "decision",
-    about: identifier,
+    about,
     title,
     detail: proposerOf(decision),
-    at: createdAt,
-    link: { to: "/decisions/$decisionId", params: { decisionId: identifier } },
+    at,
+    link: { to: "/decisions/$decisionId", params: { decisionId: about } },
   };
 }
 
