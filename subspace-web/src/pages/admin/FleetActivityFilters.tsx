@@ -2,7 +2,6 @@ import { useRef } from "react";
 
 import { FoldingFilters } from "@/components/patterns/FoldingFilters.tsx";
 import { FormField } from "@/components/patterns/FormField.tsx";
-import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
 
@@ -11,14 +10,9 @@ import { outcomes } from "./use-fleet-activity.ts";
 
 import type { FleetActivity } from "./use-fleet-activity.ts";
 
-const outcomeTabs = [
-  { id: "all", label: "All activity" },
-  ...Object.entries(outcomes).map(([id, label]) => ({ id, label })),
-];
-
 /**
- * What the timeline shows: an outcome, an event type and a repository. A
- * narrow page folds the last two.
+ * What the timeline shows: an outcome, an event type and a repository. Where
+ * the `@container` around them is narrow, the last two fold.
  */
 export function FleetActivityFilters({
   filters,
@@ -33,15 +27,23 @@ export function FleetActivityFilters({
   }
 
   return (
-    <div className="@container flex flex-col gap-3">
-      <ToggleTabs
-        label="Outcome"
-        items={outcomeTabs}
-        current={filters.outcome ?? "all"}
-        onSelect={(outcome) => {
-          update({ outcome: outcome === "all" ? undefined : outcome });
-        }}
-      />
+    <>
+      <FormField id="fleet-activity-outcome" label="Outcome">
+        <NativeSelect
+          id="fleet-activity-outcome"
+          value={filters.outcome ?? ""}
+          onChange={(event) => {
+            update({ outcome: event.target.value || undefined });
+          }}
+        >
+          <option value="">All outcomes</option>
+          {Object.entries(outcomes).map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </NativeSelect>
+      </FormField>
       <FoldingFilters
         count={
           Number(filters.kind !== undefined) +
@@ -97,6 +99,11 @@ export function FleetActivityFilters({
           </Button>
         </form>
       </FoldingFilters>
-    </div>
+      {filters.outcome === "failed" ? (
+        <p className="w-full text-sm text-muted-foreground">
+          Showing failed activity only. Choose All outcomes to see the rest.
+        </p>
+      ) : null}
+    </>
   );
 }

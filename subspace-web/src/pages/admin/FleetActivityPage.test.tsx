@@ -63,12 +63,9 @@ function mockFailure() {
   );
 }
 
-/** The outcome whose activity shows. */
-function shownOutcome() {
-  return within(screen.getByRole("group", { name: "Outcome" })).getByRole(
-    "button",
-    { pressed: true },
-  );
+/** The choice of outcome, and with it what shows. */
+function outcome() {
+  return screen.getByRole("combobox", { name: "Outcome" });
 }
 
 const onlyFailed = /^Showing failed activity only/u;
@@ -82,12 +79,42 @@ describe("Fleet activity", () => {
       await screen.findByRole("link", { name: "Fleet activity" }),
     );
     await screen.findByText("Checkout: failed.");
-    expect(shownOutcome()).toHaveAccessibleName("Failed");
+    expect(outcome()).toHaveDisplayValue("Failed");
     expect(screen.getByText(onlyFailed)).toBeVisible();
     expect(screen.queryByText("Checkout: ready.")).toBeNull();
     await expect(axe(container)).resolves.toHaveNoViolations();
-    await user.click(screen.getByRole("button", { name: "All activity" }));
+    await user.selectOptions(outcome(), "All outcomes");
     await screen.findByText("Checkout: ready.");
+    expect(screen.queryByText(onlyFailed)).toBeNull();
+  });
+
+  it("says that nothing failed, but not when other filters hide it", async () => {
+    server.use(
+      http.get("*/api/v1/fleets/:fleetId/activity", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await renderApp("/admin/fleet-activity?outcome=failed");
+    await screen.findByText("No failed activity.");
+    await userEvent
+      .setup()
+      .selectOptions(
+        screen.getByRole("combobox", { name: "Event type" }),
+        "repository.checkout",
+      );
+    await expect(
+      screen.findByText("No activity matches these filters."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByText("No failed activity.")).toBeNull();
+  });
+
+  it("offers no choice of outcome without a fleet", async () => {
+    server.use(
+      http.get("*/api/v1/fleets", () => HttpResponse.json({ items: [] })),
+    );
+    await renderApp("/admin/fleet-activity?outcome=failed");
+    await screen.findByText("No fleets are registered.");
+    expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByText(onlyFailed)).toBeNull();
   });
 
@@ -97,7 +124,7 @@ describe("Fleet activity", () => {
     await expect(
       screen.findByRole("list", { name: "Fleet events" }),
     ).resolves.toHaveTextContent("GitHub denied read access.");
-    await user.click(screen.getByRole("button", { name: "Waiting" }));
+    await user.selectOptions(outcome(), "waiting");
     await waitFor(() => {
       expect(
         within(screen.getByRole("list", { name: "Fleet events" })).getByRole(
@@ -124,7 +151,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("combobox", { name: "Event type" })).toHaveValue(
       "",
     );
-    expect(shownOutcome()).toHaveAccessibleName("All activity");
+    expect(outcome()).toHaveDisplayValue("All outcomes");
     const repository = screen.getByRole("textbox", { name: "Repository" });
     expect(repository).toHaveValue("");
     await user.type(repository, "example/draft");
@@ -144,7 +171,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("combobox", { name: "Event type" })).toHaveValue(
       "repository.checkout",
     );
-    expect(shownOutcome()).toHaveAccessibleName("Failed");
+    expect(outcome()).toHaveDisplayValue("Failed");
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => {
       expect(router.state.location.searchStr).toBe(
@@ -228,7 +255,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("textbox", { name: "Repository" })).toHaveValue(
       "marsh/status-page",
     );
-    await user.click(screen.getByRole("button", { name: "Failed" }));
+    await user.selectOptions(outcome(), "failed");
     await waitFor(() => {
       expect(router.state.location.search.repository).toBe("marsh/status-page");
       expect(router.state.location.searchStr).not.toContain("subject");

@@ -29,6 +29,9 @@ export function FleetActivityPage() {
     refresh,
   } = useFleetActivity();
 
+  const onlyFailed =
+    filters.outcome === "failed" && Object.keys(filters).length === 1;
+
   return (
     <>
       <AdminHeader
@@ -48,19 +51,19 @@ export function FleetActivityPage() {
       />
       <div className="flex flex-col gap-3">
         {fleets.data?.length ? (
-          <>
-            <FleetSelect
-              onSelect={handleSelectFleet}
-              fleetId={fleetId}
-              fleets={fleets.data}
-            />
-            <FleetActivityFilters filters={filters} update={update} />
-          </>
-        ) : null}
-        {filters.outcome === "failed" ? (
-          <p className="text-sm text-muted-foreground">
-            Showing failed activity only. Choose All activity to see the rest.
-          </p>
+          <div className="@container">
+            <div className="flex flex-wrap items-end gap-3">
+              {/* As wide as on Fleet access, or what Outcome leaves of a line. */}
+              <div className="max-w-sm grow @min-filters:basis-sm">
+                <FleetSelect
+                  onSelect={handleSelectFleet}
+                  fleetId={fleetId}
+                  fleets={fleets.data}
+                />
+              </div>
+              <FleetActivityFilters filters={filters} update={update} />
+            </div>
+          </div>
         ) : null}
         <RefreshNotice
           failed={
@@ -85,7 +88,9 @@ export function FleetActivityPage() {
         ) : null}
         {activity.data && rows.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No activity matches these filters.
+            {onlyFailed
+              ? "No failed activity."
+              : "No activity matches these filters."}
           </p>
         ) : null}
         {rows.length > 0 ? (
