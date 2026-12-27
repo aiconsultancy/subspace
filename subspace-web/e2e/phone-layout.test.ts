@@ -225,12 +225,12 @@ test.describe("where a table starts to stack", () => {
 
   for (const [path, title, table, room] of [
     [`/projects?${asAdmin}`, "Projects", "Projects", projectsRoom],
-    [`/admin/people?${asAdmin}`, "People", "People table", 780],
+    [`/admin/people?${asAdmin}`, "People", "People table", 784],
     [
       `/admin/access?api=organisation&${asAdmin}`,
       "Initiatives and access",
       "Members of Mobile client",
-      500,
+      504,
     ],
   ] as const) {
     test(`${title} fits with just enough room and with just too little`, async ({
@@ -293,7 +293,7 @@ test.describe("where a table starts to stack", () => {
 
     const region = page.getByRole("region", { name: "People table" });
 
-    await setRoom(region, 780);
+    await setRoom(region, 784);
     await expectOneLine(
       region.getByText("jane.adeyemi@example.test", { exact: true }),
     );
@@ -328,6 +328,14 @@ async function lengthenNames(page: Page) {
     applyMockInitiativeEdit(initiativeIds.mobile, { name: "Customer onboarding and identity" });
     emitLive({ event: "accessChanged", data: {} });
   })`);
+}
+
+/** Text a quarter larger, as with a browser's text-only zoom. */
+async function enlargeText(page: Page) {
+  await page.addStyleTag({
+    content:
+      "html { font-size: 17.5px !important } * { transition: none !important }",
+  });
 }
 
 /**
@@ -388,6 +396,9 @@ test.describe("with long names", () => {
       await expectFitsAnyRoom(region);
       await setRoom(region, 260);
       await expectNoViolations(page);
+
+      await enlargeText(page);
+      await expectFitsAnyRoom(region);
     });
   }
 
@@ -421,11 +432,7 @@ test.describe("with long names", () => {
       .toBeGreaterThan(80);
     await expectNoViolations(page);
 
-    // The table also fits in a browser that enlarges small text.
-    await page.addStyleTag({
-      content:
-        "tbody * { font-size: 20px !important; transition: none !important }",
-    });
-    await expectNoSidewaysTables(page);
+    await enlargeText(page);
+    await expectFitsAnyRoom(region);
   });
 });

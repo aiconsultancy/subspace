@@ -116,7 +116,7 @@ export function PeopleTable({
                   )}
                 </td>
                 <td
-                  className={`${lineCellClass} whitespace-nowrap @max-people-table:text-xs @max-people-table:text-muted-foreground @max-people-table:before:content-['Last_active:_']`}
+                  className={`${lineCellClass} @min-people-table:whitespace-nowrap @max-people-table:text-xs @max-people-table:text-muted-foreground @max-people-table:before:content-['Last_active:_']`}
                 >
                   {person.lastActiveAt === null ||
                   person.lastActiveAt === undefined ? (

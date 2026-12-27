@@ -76,10 +76,10 @@
   --radius-surface: 8px;
 
   /* The room a table needs for its columns. With less, its rows stack
-     (`@max-projects-table:`). */
+     (`@max-projects-table:`). In rem, the room grows with the text. */
   --container-projects-table: 1024px;
-  --container-people-table: 780px;
-  --container-members-table: 500px;
+  --container-people-table: 56rem;
+  --container-members-table: 36rem;
 
   /* The room a page needs to show its filters. With less, they fold behind a
      button (`@max-filters:`). */

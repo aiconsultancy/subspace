@@ -13,7 +13,8 @@ phone, a long name ran under the button beside it.
   being hidden. The name, username and access columns keep a minimum width, so
   most words and ordinary usernames stay whole.
 - **Both tables stack a little earlier**, where those columns stop fitting:
-  People below 780 px instead of 720, and the members below 500 instead of 400.
+  People below 784 px instead of 720, and the members below 504 instead of 400.
+  With larger text they stack earlier still.
 - **The question before a removal** leaves the person's name room when the
   row is stacked.
 
