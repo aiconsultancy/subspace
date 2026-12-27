@@ -1,0 +1,12 @@
+{
+  "title": "Change a fleet grant in its row · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "grants-light-before.png"
+    },
+    {
+      "image": "grants-light-after.png"
+    }
+  ]
+}
