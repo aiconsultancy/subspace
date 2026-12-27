@@ -156,8 +156,8 @@ export function listDocuments(member: Member, reference: string, query: typeof D
   );
 }
 
-export function documentRevision(member: Member, id: string, revision: number) {
-  return withDocumentReads(member, (store) => requireRevision(store, id, revision));
+export function documentRevision(member: Member, reference: string, revision: number) {
+  return withDocumentReads(member, (store) => requireRevision(store, reference, revision));
 }
 
 export function listDocumentRevisions(
@@ -286,32 +286,89 @@ export function changeDocument(
 }
 
 /**
- * Issue documents and core documents, which belong to a project or an initiative, share these
- * paths. The reference names one of them: a key is always an issue document's.
+ * Issue documents and core documents, which belong to a project or an initiative, share the routes
+ * and MCP tools below. The reference names one of them: a key is always an issue document's.
  */
 function eitherDocument<A, E, R, B, E2, R2>(
+  member: Member,
   reference: string,
-  issue: (member: Member) => Effect.Effect<A, E, R>,
-  core: (store: ProjectDocumentStore, member: Member) => Effect.Effect<B, E2, R2>,
+  issue: () => Effect.Effect<A, E, R>,
+  core: (store: ProjectDocumentStore) => Effect.Effect<B, E2, R2>,
 ) {
-  return handleDb(
-    Effect.gen(function* () {
-      const member = yield* CurrentMember;
-      const isCore =
-        isUuid(reference) &&
-        (yield* withStore((store) => isCoreDocumentWith(store, member, reference)));
-      return isCore ? yield* withStore((store) => core(store, member)) : yield* issue(member);
-    }),
-  );
+  return Effect.gen(function* () {
+    const isCore =
+      isUuid(reference) &&
+      (yield* withStore((store) => isCoreDocumentWith(store, member, reference)));
+    return isCore ? yield* withStore(core) : yield* issue();
+  });
 }
 /** The request suits the other kind of document. */
 const wrongKind = () => Effect.fail(problem(400, "The request contains invalid fields."));
 
-const archiveEither = (reference: string, archive: boolean) =>
+export const readAnyDocument = (member: Member, reference: string) =>
   eitherDocument(
+    member,
     reference,
-    (member) => changeDocument(member, reference, archive),
-    (store, member) => archiveDocumentWith(store, member, reference, archive),
+    () => getDocument(member, reference),
+    (store) => documentWith(store, member, reference),
+  );
+
+export const saveAnyDocument = (
+  member: Member,
+  reference: string,
+  input: typeof EditDocument.Type | typeof SaveDocument.Type,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    () =>
+      "baseRevision" in input
+        ? changeDocument(member, reference, input)
+        : Effect.andThen(readDocument(member, reference), wrongKind()),
+    (store) =>
+      "baseRevision" in input ? wrongKind() : saveDocumentWith(store, member, reference, input),
+  );
+
+export const archiveAnyDocument = (member: Member, reference: string, archive: boolean) =>
+  eitherDocument(
+    member,
+    reference,
+    () => changeDocument(member, reference, archive),
+    (store) => archiveDocumentWith(store, member, reference, archive),
+  );
+
+export const listAnyDocumentRevisions = (
+  member: Member,
+  reference: string,
+  query: { readonly limit?: number; readonly cursor?: string },
+) =>
+  eitherDocument(
+    member,
+    reference,
+    () => listDocumentRevisions(member, reference, query),
+    (store) => documentRevisionsWith(store, member, reference, query),
+  );
+
+/** A revision by its number or, for a core document, its UUID. */
+export const readAnyDocumentRevision = (
+  member: Member,
+  reference: string,
+  revision: number | string,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    () =>
+      typeof revision === "number"
+        ? documentRevision(member, reference, revision)
+        : Effect.andThen(readDocument(member, reference), wrongKind()),
+    (store) =>
+      documentRevisionWith(
+        store,
+        member,
+        reference,
+        typeof revision === "number" ? { number: revision } : { id: revision },
+      ),
   );
 
 const params = { reference: Ref };
@@ -417,52 +474,44 @@ export const documentHandlers = (
         ),
       ),
     )
-    .handle("document", ({ params: { reference } }) =>
-      eitherDocument(
-        reference,
-        (member) => getDocument(member, reference),
-        (store, member) => documentWith(store, member, reference),
+    .handle("document", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => readAnyDocument(member, params.reference)),
       ),
     )
-    .handle("edit", ({ params: { reference }, payload }) =>
-      eitherDocument(
-        reference,
-        (member) =>
-          "baseRevision" in payload
-            ? changeDocument(member, reference, payload)
-            : Effect.andThen(readDocument(member, reference), wrongKind()),
-        (store, member) =>
-          "baseRevision" in payload
-            ? wrongKind()
-            : saveDocumentWith(store, member, reference, payload),
+    .handle("edit", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          saveAnyDocument(member, params.reference, payload),
+        ),
       ),
     )
-    .handle("archive", ({ params }) => archiveEither(params.reference, true))
-    .handle("restore", ({ params }) => archiveEither(params.reference, false))
-    .handle("revisions", ({ params: { reference }, query }) =>
-      eitherDocument(
-        reference,
-        (member) => listDocumentRevisions(member, reference, query),
-        (store, member) => documentRevisionsWith(store, member, reference, query),
+    .handle("archive", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          archiveAnyDocument(member, params.reference, true),
+        ),
       ),
     )
-    .handle("revision", ({ params: { reference, number } }) =>
-      eitherDocument(
-        reference,
-        (member) =>
-          Effect.gen(function* () {
-            const { doc } = yield* readDocument(member, reference);
-            return yield* typeof number === "number"
-              ? documentRevision(member, doc.id, number)
-              : wrongKind();
-          }),
-        (store, member) =>
-          documentRevisionWith(
-            store,
-            member,
-            reference,
-            typeof number === "number" ? { number } : { id: number },
-          ),
+    .handle("restore", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          archiveAnyDocument(member, params.reference, false),
+        ),
+      ),
+    )
+    .handle("revisions", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          listAnyDocumentRevisions(member, params.reference, query),
+        ),
+      ),
+    )
+    .handle("revision", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          readAnyDocumentRevision(member, params.reference, params.number),
+        ),
       ),
     )
     .handle("revisionApprovalStatus", ({ params }) =>
