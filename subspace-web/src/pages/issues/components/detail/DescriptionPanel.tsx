@@ -6,11 +6,16 @@ import { addIds } from "./use-moving-focus.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
+export interface DescriptionPanelProps {
+  readonly issue: IssueDetail;
+  /** The issue has a summary or a description. */
+  readonly described: boolean;
+}
+
 /** The summary as a lead, then the description; nothing when there is neither. */
-export function DescriptionPanel({ issue }: { readonly issue: IssueDetail }) {
+export function DescriptionPanel({ issue, described }: DescriptionPanelProps) {
   const summary = issue.summary?.trim() ?? "";
   const description = issue.description?.trim() ?? "";
-  const described = summary !== "" || description !== "";
 
   return (
     <>

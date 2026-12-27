@@ -39,8 +39,6 @@ export function IssueDetailView({
   const [notice, setNotice] = useState<string | null>(null);
   const [version, setVersion] = useState(issue.version);
   const evidence = useIssueEvidenceState(issue.id);
-  const { summary, description } = issue;
-  const described = `${summary ?? ""}${description ?? ""}`.trim() !== "";
 
   // A saved change (or someone else's) brings a new version: the notice about
   // a failed follow no longer applies.
@@ -65,9 +63,7 @@ export function IssueDetailView({
           canEdit={canEdit}
           userId={userId}
           evidence={evidence}
-          onAddDescription={
-            canEdit && !described ? onAddDescription : undefined
-          }
+          onAddDescription={onAddDescription}
         />
         <PropertiesPanel
           issueKey={issueKey}

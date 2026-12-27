@@ -21,7 +21,7 @@ export interface IssueMainProps {
   readonly canEdit: boolean;
   readonly userId: string;
   readonly evidence: IssueEvidenceState;
-  readonly onAddDescription: (() => void) | undefined;
+  readonly onAddDescription: () => void;
 }
 
 /** The main column: title, state, description, the issue's parts and its activity. */
@@ -34,6 +34,9 @@ export function IssueMain({
   evidence,
   onAddDescription,
 }: IssueMainProps) {
+  const { summary, description } = issue;
+  const described = `${summary ?? ""}${description ?? ""}`.trim() !== "";
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <IssueHeading issue={issue} />
@@ -45,7 +48,7 @@ export function IssueMain({
             : " "}
         </p>
       </div>
-      <DescriptionPanel issue={issue} />
+      <DescriptionPanel issue={issue} described={described} />
       <SubIssuesPanel issue={issue} canEdit={canEdit} />
       <RelationsPanel issue={issue} />
       <TodosPanel issue={issue} issueKey={issueKey} canEdit={canEdit} />
@@ -54,7 +57,7 @@ export function IssueMain({
         issue={issue}
         canEdit={canEdit}
         evidence={evidence}
-        onAddDescription={onAddDescription}
+        onAddDescription={canEdit && !described ? onAddDescription : undefined}
       />
       <ActivityPanel
         issue={issue}
