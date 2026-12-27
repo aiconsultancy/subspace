@@ -1,8 +1,9 @@
 # Review fleet grant changes
 
-Open **Admin → Fleets** and choose a recipient. A link from a person’s
-access drawer selects that person. **All members** always requires a choice
-in the picker. Former members keep a numbered label while the editor is open
+Open **Admin → Fleets** and choose **Change** in a person’s row. For someone
+without a grant, choose them below the table, then **Add**. A link from a
+person’s access drawer opens their row, but no link opens **All members**:
+choose it yourself. Former members keep a numbered label while the editor is open
 so removing one grant does not rename the others.
 
 If the roster changes while you edit, compare **Current grant** with **Your

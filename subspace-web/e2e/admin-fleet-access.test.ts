@@ -63,3 +63,31 @@ test("Close comes after the editor on a phone, on the screen as for the keyboard
     (above?.y ?? Number.NaN) + (above?.height ?? 0),
   );
 });
+
+test("a phone has room for the focus rings at the sides of the grants table", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 660 });
+  await page.goto("/admin/fleet-access?as=admin&latency=0");
+  await page
+    .getByRole("button", { name: "Change the grant for Rui Barros" })
+    .click();
+
+  const table = page.getByRole("region", { name: "Current fleet grants" });
+  const editor = page.getByRole("region", { name: "Grant for Rui Barros" });
+  await expect(editor).toBeVisible();
+
+  const outer = await table.boundingBox();
+  const controls = await table.locator("select, input, button").all();
+
+  expect(controls.length).toBeGreaterThan(5);
+
+  // The region cuts off what passes its sides. A ring is 2 px wide, 2 px out.
+  for (const control of [editor, ...controls]) {
+    const box = await control.boundingBox();
+    const left = (box?.x ?? Number.NaN) - (outer?.x ?? 0);
+    const right = (outer?.width ?? 0) - left - (box?.width ?? 0);
+
+    expect(Math.min(left, right)).toBeGreaterThanOrEqual(4);
+  }
+});

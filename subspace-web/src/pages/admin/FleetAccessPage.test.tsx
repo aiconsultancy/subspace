@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { people } from "@/mocks/fixtures/people.ts";
-import { send } from "@/test/mock-requests.ts";
+import { call, send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -421,6 +421,42 @@ describe("Fleet access", () => {
     });
     expect(screen.getByRole("button", { name: "Save grant" })).toBeDisabled();
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("still asks when a refresh takes the person away", async () => {
+    await renderApp(pagePath);
+    const user = await addPerson(people.noor.id);
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Role" }),
+      "observer",
+    );
+
+    const path = `/fleets/${exampleFleet.id}/access`;
+
+    const { body: access } = await call<{ people: { id: string }[] }>(path);
+
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    server.use(
+      http.get(`*/api/v1${path}`, async () => {
+        await held;
+
+        return HttpResponse.json({
+          ...access,
+          people: access.people.filter(({ id }) => id !== people.noor.id),
+        });
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await openRow("Rui Barros");
+    await screen.findByRole("alertdialog", {
+      name: "Discard your changes for Noor Haddad?",
+    });
+    release();
+    await screen.findByRole("alertdialog", { name: "Discard your changes?" });
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await expect(
+      screen.findByRole("region", { name: "Grant for Rui Barros" }),
+    ).resolves.toBeVisible();
   });
 
   it("asks before another fleet, which opens without the row", async () => {

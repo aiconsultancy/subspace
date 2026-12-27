@@ -166,7 +166,12 @@ export function FleetGrants({
       />
       <DiscardDialog
         guard={guard}
-        question={`Discard your changes for ${nameOf(selected)}?`}
+        question={
+          // A refresh can take the person away while the question shows.
+          selected === ""
+            ? "Discard your changes?"
+            : `Discard your changes for ${nameOf(selected)}?`
+        }
       />
     </Panel>
   );
