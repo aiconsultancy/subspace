@@ -32,6 +32,8 @@ It is there to compare the two compilers; `check` uses tsrs.
 
 `pnpm build:demo` builds the public, read-only demo and `pnpm check:demo` also
 checks it; see [the public demo](../README.md#the-public-demo).
+`node scripts/serve-mock-api.ts` serves the mock API over HTTP to other
+clients.
 
 The build needs no environment variables. `pnpm install --frozen-lockfile &&
 pnpm build` gives `dist/index.html`, hashed files under `dist/assets/` and the
