@@ -1,4 +1,6 @@
-import type { RequestProgress } from "@/lib/irc/requests.ts";
+import { formatDate } from "@/lib/format/dates.ts";
+
+import type { RequestOutcome, RequestProgress } from "@/lib/irc/requests.ts";
 
 const units = [
   [3_600_000, "h"],
@@ -15,6 +17,8 @@ export function formatDuration(milliseconds: number) {
     const count = Math.floor(rest / size);
 
     if (count > 0) parts.push(`${count} ${unit}`);
+    // `1 h`, and not `1 h 5 s`.
+    else if (parts.length > 0) break;
 
     rest -= count * size;
   }
@@ -40,19 +44,50 @@ type Officer = RequestProgress["officers"][number];
 export const isStale = ({ stale, staleFrom }: Officer, now: number) =>
   stale || (staleFrom !== null && now >= staleFrom);
 
+const endings: Readonly<Record<RequestOutcome, string>> = {
+  completed: "Done in",
+  failed: "Failed after",
+  noOutput: "No output after",
+};
+
 /** How one officer's work on a request stands, such as `Done in 4 min 2 s`. */
 export function progressLabel(officer: Officer, asked: number, now: number) {
-  const { label, active, outcome, took } = officer;
+  const { label, active, outcome, reported, took } = officer;
 
-  if (outcome === "completed" && took !== null)
-    return `Done in ${formatDuration(took)}`;
+  if (outcome !== null)
+    return took === null
+      ? label
+      : `${endings[outcome]} ${formatDuration(took)}`;
 
-  if (outcome === "failed" && took !== null)
-    return `Failed after ${formatDuration(took)}`;
-
-  if (isStale(officer, now)) return `${label}, not confirmed lately`;
+  if (isStale(officer, now))
+    return `${label}, last update ${formatDate(new Date(reported), "time")}`;
 
   return active ? `${label} ${formatClock(now - asked)}` : label;
+}
+
+/** What needs a look first: a failure, then work that goes on. */
+const urgency = ({ outcome }: Officer) =>
+  ["failed", null, "noOutput", "completed"].indexOf(outcome);
+
+/** Several officers on one request: the worst ending first, then the longest time. */
+export const byUrgency = (left: Officer, right: Officer) =>
+  urgency(left) - urgency(right) || (right.took ?? 0) - (left.took ?? 0);
+
+export type RequestState = "done" | "failed" | "quiet" | "running";
+
+/** How a request stands as a whole; only one that every officer did is done. */
+export function requestState(
+  officers: readonly Officer[],
+  now: number,
+): RequestState {
+  if (officers.some((officer) => officer.active && !isStale(officer, now)))
+    return "running";
+
+  if (officers.some(({ outcome }) => outcome === "failed")) return "failed";
+
+  return officers.every(({ outcome }) => outcome === "completed")
+    ? "done"
+    : "quiet";
 }
 
 export const replyCount = (count: number) =>
