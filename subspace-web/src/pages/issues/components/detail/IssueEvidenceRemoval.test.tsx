@@ -337,7 +337,7 @@ describe("evidence removal", { timeout: 30_000 }, () => {
 
       failListReads();
       release.resolve();
-      await screen.findByText(notice, {}, { timeout: 4000 });
+      await screen.findByText(notice);
 
       expect(article.isConnected).toBe(entryVisible);
       expect(elsewhere).toHaveFocus();

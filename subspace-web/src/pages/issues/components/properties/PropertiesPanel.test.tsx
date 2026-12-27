@@ -16,8 +16,6 @@ async function properties(key = "PLAT-31") {
 
   await screen.findByText(
     "Stream issue changes to the web app over server-sent events",
-    {},
-    { timeout: 4000 },
   );
 
   const panel = screen.getByRole("complementary", { name: "Properties" });
@@ -322,8 +320,6 @@ describe("the Properties panel", () => {
     await renderApp("/issues/PLAT-9");
     await screen.findByText(
       "Answer version conflicts with the current version",
-      {},
-      { timeout: 4000 },
     );
 
     const panel = screen.getByRole("complementary", { name: "Properties" });
