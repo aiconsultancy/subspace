@@ -4,7 +4,7 @@ import { axe } from "jest-axe";
 import { http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
+import { exampleFleet, ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { problem } from "@/mocks/http.ts";
 import {
   channelPath,
@@ -95,6 +95,26 @@ describe("Channels", () => {
         ),
       ).toHaveLength(7);
     });
+    expect(main().queryByRole("alert")).toBeNull();
+  });
+
+  it("offers another try when only some of the fleets that failed can be read again", async () => {
+    failReads("channel-statuses");
+    server.use(
+      http.get(`*/api/v1/fleets/${exampleFleet.id}/channel-statuses`, () =>
+        problem(404, "Channel unavailable."),
+      ),
+    );
+    const user = userEvent.setup();
+    await openChannels("/channels/comms");
+    await main().findByRole("heading", {
+      name: "This list of requests did not load",
+    });
+
+    server.resetHandlers();
+    await user.click(main().getByRole("button", { name: "Try again" }));
+
+    await main().findByRole("link", { name: /Rotate agent API tokens/u });
     expect(main().queryByRole("alert")).toBeNull();
   });
 

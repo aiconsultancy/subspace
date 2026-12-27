@@ -2,6 +2,7 @@ import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
+import { canRetry } from "@/lib/api/messages.ts";
 
 import { ChannelHeading } from "./ChannelHeading.tsx";
 import { RequestRow } from "./RequestRow.tsx";
@@ -14,6 +15,11 @@ export function CommsPage() {
   const reads = listed.flatMap(({ id }) => statuses.get(id) ?? []);
   const unread = reads.filter(({ items }) => items === undefined);
   const refused = unread.filter(({ error }) => error !== null);
+  const failures = refused.map(({ error }) => toApiError(error));
+
+  // The API has no statuses for a person who sees none of a fleet's projects.
+  // That must not hide a failure that another try can settle.
+  const failure = failures.find((error) => canRetry(error)) ?? failures[0];
 
   const rows = requests.toSorted((left, right) =>
     compareRequests(left.request, right.request),
@@ -29,10 +35,10 @@ export function CommsPage() {
               ({ items, error }) => items !== undefined && error !== null,
             )}
           />
-          {refused[0] === undefined ? null : (
+          {failure === undefined ? null : (
             <ProblemState
               level={3}
-              error={toApiError(refused[0].error)}
+              error={failure}
               what="list of requests"
               onRetry={() => {
                 for (const { refetch } of refused) void refetch();
