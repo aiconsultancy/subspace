@@ -30,6 +30,11 @@ test("only recognised target policies can be evaluated", () => {
   expect(requirements(quality, true)).toEqual(["thermo", ...pair]);
 });
 
+test("the quality policy is the root AGENTS.md: re-read it before registering a new digest", async () => {
+  const policy = await Bun.file(new URL("../../AGENTS.md", import.meta.url)).bytes();
+  expect(quality).toBe(new Bun.CryptoHasher("sha256").update(policy).digest("hex"));
+});
+
 test("both independent reviews must be complete", () => {
   expect(check([sol, opus]).status).toBe("covered");
   expect(check([sol, opus, { requirement: sol.requirement }]).status).toBe("unknown");
@@ -38,6 +43,20 @@ test("both independent reviews must be complete", () => {
     status: "unknown",
     reviews: [{ status: "covered" }, { status: "missing" }],
   });
+});
+
+test("a quality review covers only with every finding resolved", () => {
+  const thermo = receipt("thermo");
+  const status = (...receipts) =>
+    coverage(requirements(quality), scope, source, receipts, true).status;
+  expect(status(thermo)).toBe("covered");
+  for (const finding of ["P0", "P1", "P2", "P3"]) {
+    const open = { ...thermo, openFindings: [finding] };
+    expect(status(open)).toBe("blocked");
+    expect(status(open, thermo)).toBe("blocked");
+    expect(status({ ...open, head: "c".repeat(40) }, thermo)).toBe("blocked");
+    expect(status({ ...open, superseded: true }, thermo)).toBe("covered");
+  }
 });
 
 test("each part of the reviewed range must match", () => {

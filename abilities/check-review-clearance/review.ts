@@ -34,7 +34,7 @@ type Review = typeof Receipt.Type;
 type Row = typeof Coverage.Type;
 type Requirement = Review["requirement"];
 // Pin complete policy files rather than guessing requirements from arbitrary prose.
-export const qualityDigest = "19fd48dabb54f2ccb0ee0c3da99894510c9be3b2b401da1a39725fb63afa68b3";
+export const qualityDigest = "daf8ace82e0a313ad3c65e81dc8ee5090e43afb919bdec7d4974318a8af566f5";
 export const pairedDigest = "c318230f46fe5c3ac083f4e8b7c122a4e83c0436830981e25b923ef06d589dd3";
 const policies = new Map<string, readonly Requirement[]>([
   [qualityDigest, ["thermo"]],
@@ -59,9 +59,13 @@ const model = Schema.Struct({
   readOnly: Schema.Literal(true),
   effort: Schema.Literals(["high", "xhigh", "max", "ultra"]),
 });
-const modelRule = { accepts: Schema.is(model), distinct: true };
+type Severity = NonNullable<Review["openFindings"]>[number];
+const serious: readonly Severity[] = ["P0", "P1"];
+// The policy has every finding of a quality review resolved, whatever its severity.
+const all: readonly Severity[] = [...serious, "P2", "P3"];
+const modelRule = { accepts: Schema.is(model), distinct: true, blocking: serious };
 const rules = {
-  thermo: { accepts: Schema.is(clear), distinct: false },
+  thermo: { accepts: Schema.is(clear), distinct: false, blocking: all },
   "gpt-6.2-sol": modelRule,
   "claude-opus-5-5": modelRule,
 };
@@ -70,7 +74,7 @@ function blocks(entry: Review) {
   return (
     !entry.superseded &&
     (entry.verdict === "blocked" ||
-      entry.openFindings?.some((level) => level === "P0" || level === "P1"))
+      entry.openFindings?.some((level) => rules[entry.requirement].blocking.includes(level)))
   );
 }
 
@@ -113,7 +117,7 @@ function evaluate(
     case undefined:
       return row("missing", "No review supplied.");
     case "blocked":
-      return row("blocked", "Blocking verdict or unresolved critical or high finding.");
+      return row("blocked", "Blocking verdict or unresolved finding.");
     case "superseded":
       return row("superseded", "A replacement review is needed.");
     case "unknown":

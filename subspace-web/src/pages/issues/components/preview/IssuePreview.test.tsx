@@ -114,8 +114,7 @@ describe("the issue preview", () => {
     expect(cardLink("PLAT-21")).not.toHaveAttribute("aria-describedby");
     expect(previewOpenedAfterDelay("PLAT-21")).toBe(true);
 
-    // The first preview also loads its code.
-    const preview = await screen.findByRole("tooltip", {}, { timeout: 3000 });
+    const preview = await screen.findByRole("tooltip");
 
     expect(preview).toHaveTextContent(
       /^PLAT-21(?:Backlog)+Index issue titles and summaries/u,
