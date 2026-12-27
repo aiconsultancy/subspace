@@ -155,6 +155,8 @@ export default defineConfig(({ mode }) => ({
           environment: "jsdom",
           include: ["src/**/*.test.{ts,tsx}"],
           setupFiles: ["./src/test/setup.ts"],
+          // Several times the wait in `src/test/setup.ts`.
+          testTimeout: 15_000,
         },
       },
       {

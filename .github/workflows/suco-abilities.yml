@@ -3,6 +3,8 @@ name: Suco abilities
 on:
   pull_request:
     paths:
+      # check-review-clearance recognises the policy by this file's digest.
+      - "AGENTS.md"
       - "abilities/**"
       - "abilities.json"
       - "agent-skills/bin/**"
