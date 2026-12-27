@@ -79,4 +79,24 @@ describe("cycle settings", () => {
       },
     });
   });
+
+  it("releases the open issues once when cycles are turned off", async () => {
+    const method = "PUT";
+    const settings = "/projects/WEB/cycle-settings";
+    const off = { ...body, enabled: false };
+
+    // Five open issues in the current cycle, and the three in the next one.
+    await expect(call(settings, { method, body: off })).resolves.toMatchObject({
+      body: { changes: { cyclesRemoved: 1, issuesReleased: 8 } },
+    });
+    await expect(call("/issues/WEB-3")).resolves.toMatchObject({
+      body: { cycle: null },
+    });
+    await expect(call("/issues/WEB-5")).resolves.toMatchObject({
+      body: { cycle: { number: 2 } },
+    });
+    await expect(
+      call(settings, { method, body: { ...off, version: 2 } }),
+    ).resolves.toMatchObject({ body: { changes: { issuesReleased: 0 } } });
+  });
 });
