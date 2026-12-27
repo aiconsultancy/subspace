@@ -41,6 +41,18 @@ describe("the sample clock", () => {
     expect(Date.UTC(1970, 0, 2)).toBe(day);
   });
 
+  it("keeps a class that extends Date working", () => {
+    class Deadline extends Date {}
+
+    startClock(sampleTime);
+
+    class LateDeadline extends Date {}
+
+    expect(new Deadline()).toBeInstanceOf(Deadline);
+    expect(new LateDeadline()).toBeInstanceOf(LateDeadline);
+    expect(new LateDeadline().toISOString()).toBe(sampleTime);
+  });
+
   it("keeps the real time when the address asks for it", () => {
     startSampleClock(new URLSearchParams("now=real"));
 
