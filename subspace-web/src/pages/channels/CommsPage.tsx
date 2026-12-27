@@ -13,7 +13,7 @@ export function CommsPage() {
   const { listed = [], requests, statuses } = useChannels();
   const reads = listed.flatMap(({ id }) => statuses.get(id) ?? []);
   const unread = reads.filter(({ items }) => items === undefined);
-  const refused = unread.find(({ error }) => error !== null);
+  const refused = unread.filter(({ error }) => error !== null);
 
   const rows = requests.toSorted((left, right) =>
     compareRequests(left.request, right.request),
@@ -29,17 +29,17 @@ export function CommsPage() {
               ({ items, error }) => items !== undefined && error !== null,
             )}
           />
-          {refused?.error ? (
+          {refused[0] === undefined ? null : (
             <ProblemState
               level={3}
-              error={toApiError(refused.error)}
-              what="requests"
+              error={toApiError(refused[0].error)}
+              what="list of requests"
               onRetry={() => {
-                void refused.refetch();
+                for (const { refetch } of refused) void refetch();
               }}
             />
-          ) : null}
-          {unread.length > 0 && refused === undefined ? (
+          )}
+          {unread.length > 0 && refused.length === 0 ? (
             <Skeleton variant="rows" label="Loading requests" />
           ) : null}
           {unread.length === 0 && rows.length === 0 ? (
