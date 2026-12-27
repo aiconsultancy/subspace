@@ -1,5 +1,5 @@
 """The aurora fleet's conversation about Fallow Reach, which
-`irc-history-fixture.py` plays.
+`irc-history-fixture.py` plays unless another is asked for.
 """
 
 # The aurora fleet's channels, as the Fleet API fixture names its ships: the

@@ -78,6 +78,40 @@ An X server alone does not provide the GPU API. If GPUI reports no suitable
 adapter or cannot initialise its renderer, check that the Vulkan loader and
 a usable driver are installed.
 
+## Sample data
+
+Pass `CAPTURE_SAMPLE_DATA=1` to show the shared
+[sample data](../../subspace-web/docs/sample-data.md), which the web app's
+mock mode and the public demo show too:
+
+```bash
+make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_THEME="Twilight Two" OUT=dist/capture STEPS='wait:8000;shot:main'
+```
+
+It serves the web app's mock API on loopback in place of the Subspace API
+fixture below, so it needs that project's tools and dependencies: run
+`mise install` and `mise run deps` in `subspace-web/` first. Use it for every
+capture that the shared data can show. The options that change the Subspace
+API fixture, such as `CAPTURE_DECISION_SCENARIO` or `CAPTURE_FLEET`, do not
+apply to it, and capture refuses them together. PRs and Actions still show the
+GitHub fixture's own repositories.
+
+For Channels, start the loopback IRC server, play the conversation that
+belongs to the data, and connect as `ada`, whom the data signs in:
+
+```bash
+export IRC_TEST_LISTEN=127.0.0.1:16701
+scripts/irc-test-server.sh &
+python3 -B scripts/irc-history-fixture.py --server "$IRC_TEST_LISTEN" --sample-data --thread --reactions --status &
+mkdir -p dist
+cat > dist/irc.json <<'JSON'
+{"networks": [{"id": "local", "name": "Example fleet", "host": "127.0.0.1", "port": 16701, "tls": false,
+  "nickname": "ada", "channels": ["#example-starbase", "#example-beacon"]}]}
+JSON
+make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_IRC_PORT=16701 CAPTURE_IRC_CONFIG=dist/irc.json \
+  OUT=dist/capture STEPS='wait:14000;shot:channels'
+```
+
 ## Isolation and options
 
 The app starts under `env -i` with a fresh HOME, separate XDG directories,

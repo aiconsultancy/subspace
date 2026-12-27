@@ -3,7 +3,9 @@
 Subspace has one set of sample data, so a reader meets the same people,
 projects and decisions wherever they look. It lives in
 [`src/mocks/fixtures/`](../src/mocks/fixtures/), and the web app's mock mode,
-its tests and [the public demo](../README.md#the-public-demo) use it.
+its tests and [the public demo](../README.md#the-public-demo) use it. The
+desktop app's captures show it with
+[`CAPTURE_SAMPLE_DATA=1`](../../subspace-desktop/docs/capture.md#sample-data).
 
 The iOS app cannot use it yet. Its captures show fixtures of the app's own, so
 take the names, keys and text of a new one from here, and bring an older one

@@ -297,6 +297,24 @@ if FAKE_UNAME=Linux TMPDIR="$fixture/tmp" CAPTURE_FIRST_RUN=1 CAPTURE_THEME='One
     fail 'CAPTURE_FIRST_RUN took a theme'
 fi
 
+# The sample data replaces the Subspace API fixture. Before it builds, capture
+# refuses the fixture's options and says what the web app's server needs.
+refuse_sample_data() {
+    local reason="$1"
+    shift
+    rm -f "$fixture/cargo.log"
+    if env "$@" FAKE_UNAME=Linux TMPDIR="$fixture/tmp" CAPTURE_SAMPLE_DATA=1 \
+        bash "$fixture/scripts/capture.sh" "$shots" 'wait:10;shot:main' >/dev/null 2>"$fixture/sample-data.err"; then
+        fail "CAPTURE_SAMPLE_DATA started with $*"
+    fi
+    grep -Fq -- "$reason" "$fixture/sample-data.err" || fail "CAPTURE_SAMPLE_DATA with $* did not say: $reason"
+    test ! -e "$fixture/cargo.log" || fail "CAPTURE_SAMPLE_DATA with $* built the app first"
+}
+refuse_sample_data 'cannot take: --no-evidence' CAPTURE_NO_EVIDENCE=1
+refuse_sample_data 'cannot take: --fleet CAPTURE_RELATIONS_UNAVAILABLE' CAPTURE_FLEET=1 CAPTURE_RELATIONS_UNAVAILABLE=1
+refuse_sample_data 'cannot take: CAPTURE_FLEET_API' CAPTURE_FLEET_API=1
+refuse_sample_data 'run mise install and mise run deps in subspace-web' CAPTURE_NO_GH=1
+
 # A caller's desktop connection must never reach the private capture display.
 rm "$fixture/xvfb-args.txt"
 FAKE_UNAME=Linux DISPLAY=:7 XAUTHORITY=/display-cookie WAYLAND_DISPLAY='' \

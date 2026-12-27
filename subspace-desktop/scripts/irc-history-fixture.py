@@ -22,6 +22,11 @@ capture that has another channel in front meanwhile shows them as new. With
 as an agent does while it works. With --reactions, people react to some of
 the lines (IRCv3 `+draft/react` on a `TAGMSG`), and with --thread as well,
 sela reacts with a stop reaction to the running request.
+
+With --sample-data the conversation is the shared sample data's instead, from
+`irc_sample_conversation.py`: people and the captain of `#example-beacon` on the
+Customer portal. Capture it with `CAPTURE_SAMPLE_DATA=1` and the nick `ada`. It
+takes --status, --thread and --reactions.
 """
 
 import argparse
@@ -31,6 +36,7 @@ import threading
 import time
 
 import irc_aurora_conversation
+import irc_sample_conversation
 
 # The tag of a captain's progress on a request.
 PROGRESS = '+stargate/progress'
@@ -38,7 +44,7 @@ PROGRESS = '+stargate/progress'
 
 def channels_for(talk, nick):
     """The channels each fixture nick sits in. Here and below `talk` is the
-    conversation to play, such as irc_aurora_conversation."""
+    conversation to play, one of the irc_*_conversation modules."""
     return [name for name in talk.TOPICS if name == f'#{talk.PREFIX}starbase'
             or (is_agent(talk, nick) and name == f'#{talk.PREFIX}command')
             or name == talk.SHIP_CHANNELS.get(nick) or (name == talk.CHANNEL and nick in dict(talk.LINES))]
@@ -226,8 +232,12 @@ def main():
     parser.add_argument('--attributed', action='store_true', help='use attributed requests with --thread')
     parser.add_argument('--reactions', action='store_true', help='react to some lines, and to the running request')
     parser.add_argument('--decision', action='store_true', help='post a recorded decision question')
+    parser.add_argument('--sample-data', action='store_true', help="play the shared sample data's conversation")
     options = parser.parse_args()
-    talk = irc_aurora_conversation
+    aurora_only = options.late_after is not None or options.comms or options.repeats or options.attributed or options.decision
+    if options.sample_data and aurora_only:
+        parser.error('--sample-data takes only --status, --thread and --reactions')
+    talk = irc_sample_conversation if options.sample_data else irc_aurora_conversation
     if not options.server.startswith('127.0.0.1:'):
         raise SystemExit('Use a loopback server, 127.0.0.1:<port>.')
     caps = {talk.CAPTAIN: ('draft/metadata-2',)} if options.status else {}
@@ -260,7 +270,7 @@ def main():
         react(talk, socks[nick], ids[index], reaction)
         time.sleep(0.3)
     requests = play_threads(talk, socks, options.attributed) if options.thread else []
-    if options.reactions and requests:
+    if options.reactions and requests and talk.STOP_REACTION:
         nick, reaction = talk.STOP_REACTION
         react(talk, socks[nick], requests[-1], reaction)
         print(f'{nick} reacted {reaction} to the running request', flush=True)
