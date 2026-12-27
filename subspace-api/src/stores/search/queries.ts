@@ -15,6 +15,7 @@ import { issueJoins } from "../issue-list/query";
 import { projectLeadJoin, projectScope } from "../project-lookup/query";
 import { documentVisibility } from "../documents/access";
 import { documentsLinkedTo } from "../documents/links";
+import { currentRevisionPostgres } from "../documents/current-revision";
 import { currentDocumentRevision } from "../documents/query";
 
 export function searchQueries(
@@ -115,7 +116,12 @@ export function searchQueries(
       limit ${limit + 1}`,
     documents: sql`select ${documents.id} as id, ${revisions.title} as title
       from ${documents}
-      inner join ${revisions} on ${currentDocumentRevision(tables)}
+      cross join ${
+        // Both forms start from the documents. Otherwise every issue revision is searched too.
+        backend === "postgres"
+          ? sql`lateral ${currentRevisionPostgres}`
+          : sql`${revisions} on ${currentDocumentRevision(tables)}`
+      }
       where ${and(
         eq(documents.organisationId, organisationId),
         isNull(documents.archivedAt),

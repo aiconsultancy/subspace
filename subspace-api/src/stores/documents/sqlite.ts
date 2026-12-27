@@ -61,12 +61,13 @@ function projectDocumentReadsSqlite(
     documents: (filter, order, limit) => {
       const rows = tx
         .select(query.fields(filter.host))
+        // CROSS JOIN starts from the documents, so SQLite never reads every issue revision.
         .from(documents)
-        .innerJoin(revisions, query.currentRevision)
+        .crossJoin(revisions)
         .leftJoin(types, query.type)
         .leftJoin(projects, query.homeProject)
         .leftJoin(initiatives, query.homeInitiative)
-        .where(query.page(filter, order))
+        .where(and(query.currentRevision, query.page(filter, order)))
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
@@ -74,8 +75,8 @@ function projectDocumentReadsSqlite(
       tx
         .select(query.count)
         .from(documents)
-        .innerJoin(revisions, query.currentRevision)
-        .where(query.matches(filter))
+        .crossJoin(revisions)
+        .where(and(query.currentRevision, query.matches(filter)))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     uses: (ids, limit, after) =>
       ids.length

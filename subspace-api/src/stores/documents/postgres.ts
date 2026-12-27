@@ -60,7 +60,7 @@ function projectDocumentReadsPostgres(
       const rows = db
         .select(query.fields(filter.host))
         .from(documents)
-        .innerJoinLateral(currentRevisionPostgres, sql`true`)
+        .crossJoinLateral(currentRevisionPostgres)
         .leftJoin(types, query.type)
         .leftJoin(projects, query.homeProject)
         .leftJoin(initiatives, query.homeInitiative)
@@ -72,7 +72,7 @@ function projectDocumentReadsPostgres(
       db
         .select(query.count)
         .from(documents)
-        .innerJoinLateral(currentRevisionPostgres, sql`true`)
+        .crossJoinLateral(currentRevisionPostgres)
         .where(query.matches(filter))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     uses: (ids, limit, after) =>
