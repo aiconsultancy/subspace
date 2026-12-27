@@ -9,7 +9,7 @@ const workPaths = ["/issues", "/trackers"] as const;
  * Changes the search of the Issues or Trackers page. The address changes
  * before the next page is on screen, so a choice made on the way from one
  * to the other goes to the page being opened, not back to this one. Other
- * pages do not read this search: on the way to one of them, the choice
+ * pages have a search of their own: on the way to one of them, the choice
  * still applies to this page and returns the person to it.
  */
 export function useChangeWorkSearch(ownPath: (typeof workPaths)[number]) {

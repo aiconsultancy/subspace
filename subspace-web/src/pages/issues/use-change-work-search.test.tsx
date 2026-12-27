@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { renderApp } from "@/test/render.tsx";
@@ -28,7 +28,7 @@ describe("a project chosen while another page opens", () => {
   it.each([
     { from: "Issues", path: "/issues", to: "Trackers", shown: "Trackers" },
     { from: "Trackers", path: "/trackers", to: "Issues", shown: "Issues" },
-    // Decisions does not read this search, so the choice brings the person back.
+    // Decisions has a search of its own, so the choice brings the person back.
     { from: "Issues", path: "/issues", to: "Decisions", shown: "Issues" },
   ])(
     "on the way from $from to $to, shows it on $shown",
@@ -36,9 +36,11 @@ describe("a project chosen while another page opens", () => {
       const { router } = await chooseProjectOnTheWay(from, path, to);
 
       await screen.findByRole("heading", { level: 1, name: shown });
-      expect(
-        screen.getByRole("combobox", { name: "Project" }),
-      ).toHaveDisplayValue("PLAT · Platform API");
+      await waitFor(() => {
+        expect(
+          screen.getByRole("combobox", { name: "Project" }),
+        ).toHaveDisplayValue("PLAT · Platform API");
+      });
       expect(router.state.location).toMatchObject({
         pathname: `/${shown.toLowerCase()}`,
         search: { project: "PLAT" },
