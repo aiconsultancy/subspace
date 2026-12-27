@@ -147,24 +147,40 @@ export default defineConfig(({ mode }) => ({
   test: {
     env: { TZ: "UTC" },
     restoreMocks: true,
-    projects: [
-      {
-        extends: true,
-        test: {
-          name: "app",
-          environment: "jsdom",
-          include: ["src/**/*.test.{ts,tsx}"],
-          setupFiles: ["./src/test/setup.ts"],
-        },
-      },
-      {
-        extends: true,
-        test: {
-          name: "scripts",
-          environment: "node",
-          include: ["scripts/**/*.test.ts"],
-        },
-      },
-    ],
+    projects:
+      mode === "irc"
+        ? [
+            {
+              extends: true,
+              test: {
+                name: "irc",
+                environment: "node",
+                include: ["src/lib/irc/server.live.test.ts"],
+                globalSetup: ["./scripts/irc-server.ts"],
+                setupFiles: ["./scripts/irc-page.ts"],
+              },
+            },
+          ]
+        : [
+            {
+              extends: true,
+              test: {
+                name: "app",
+                environment: "jsdom",
+                include: ["src/**/*.test.{ts,tsx}"],
+                // Needs Docker; `pnpm check:irc` runs it.
+                exclude: ["src/lib/irc/server.live.test.ts"],
+                setupFiles: ["./src/test/setup.ts"],
+              },
+            },
+            {
+              extends: true,
+              test: {
+                name: "scripts",
+                environment: "node",
+                include: ["scripts/**/*.test.ts"],
+              },
+            },
+          ],
   },
 }));
