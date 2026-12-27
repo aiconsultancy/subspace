@@ -146,27 +146,9 @@ export function readDocument(member: Member, reference: string) {
   return withDocumentReads(member, (store) => requireDocument(store, reference));
 }
 
-function getDocument(member: Member, reference: string) {
-  return Effect.map(readDocument(member, reference), docDto);
-}
-
 export function listDocuments(member: Member, reference: string, query: typeof DocumentQuery.Type) {
   return withDocumentReads(member, (store) =>
     listDocumentsWith(store, member.organisationId, reference, query),
-  );
-}
-
-function documentRevision(member: Member, reference: string, revision: number) {
-  return withDocumentReads(member, (store) => requireRevision(store, reference, revision));
-}
-
-function listDocumentRevisions(
-  member: Member,
-  reference: string,
-  query: { limit?: number; cursor?: string },
-) {
-  return withDocumentReads(member, (store) =>
-    listRevisionsWith(store, member.organisationId, reference, query),
   );
 }
 
@@ -292,25 +274,23 @@ export function changeDocument(
 function eitherDocument<A, E, R, B, E2, R2>(
   member: Member,
   reference: string,
-  issue: () => Effect.Effect<A, E, R>,
+  issue: Effect.Effect<A, E, R>,
   core: (store: ProjectDocumentStore) => Effect.Effect<B, E2, R2>,
 ) {
   return Effect.gen(function* () {
     const isCore =
       isUuid(reference) &&
       (yield* withStore((store) => isCoreDocumentWith(store, member, reference)));
-    return isCore ? yield* withStore(core) : yield* issue();
+    return isCore ? yield* withStore(core) : yield* issue;
   });
 }
 /** The request suits the other kind of document. */
-const wrongKind = () => Effect.fail(problem(400, "The request contains invalid fields."));
+const wrongKind = (detail = "The request contains invalid fields.") =>
+  Effect.fail(problem(400, detail));
 
 export const readAnyDocument = (member: Member, reference: string) =>
-  eitherDocument(
-    member,
-    reference,
-    () => getDocument(member, reference),
-    (store) => documentWith(store, member, reference),
+  eitherDocument(member, reference, Effect.map(readDocument(member, reference), docDto), (store) =>
+    documentWith(store, member, reference),
   );
 
 export const saveAnyDocument = (
@@ -321,20 +301,21 @@ export const saveAnyDocument = (
   eitherDocument(
     member,
     reference,
-    () =>
-      "baseRevision" in input
-        ? changeDocument(member, reference, input)
-        : Effect.andThen(readDocument(member, reference), wrongKind()),
+    "baseRevision" in input
+      ? changeDocument(member, reference, input)
+      : Effect.andThen(
+          readDocument(member, reference),
+          wrongKind("This is an issue document. Save it with baseRevision."),
+        ),
     (store) =>
-      "baseRevision" in input ? wrongKind() : saveDocumentWith(store, member, reference, input),
+      "baseRevision" in input
+        ? wrongKind("This is a project or initiative document. Save it with its version.")
+        : saveDocumentWith(store, member, reference, input),
   );
 
 export const archiveAnyDocument = (member: Member, reference: string, archive: boolean) =>
-  eitherDocument(
-    member,
-    reference,
-    () => changeDocument(member, reference, archive),
-    (store) => archiveDocumentWith(store, member, reference, archive),
+  eitherDocument(member, reference, changeDocument(member, reference, archive), (store) =>
+    archiveDocumentWith(store, member, reference, archive),
   );
 
 export const listAnyDocumentRevisions = (
@@ -345,7 +326,9 @@ export const listAnyDocumentRevisions = (
   eitherDocument(
     member,
     reference,
-    () => listDocumentRevisions(member, reference, query),
+    withDocumentReads(member, (store) =>
+      listRevisionsWith(store, member.organisationId, reference, query),
+    ),
     (store) => documentRevisionsWith(store, member, reference, query),
   );
 
@@ -358,10 +341,9 @@ export const readAnyDocumentRevision = (
   eitherDocument(
     member,
     reference,
-    () =>
-      typeof revision === "number"
-        ? documentRevision(member, reference, revision)
-        : Effect.andThen(readDocument(member, reference), wrongKind()),
+    typeof revision === "number"
+      ? withDocumentReads(member, (store) => requireRevision(store, reference, revision))
+      : Effect.andThen(readDocument(member, reference), wrongKind()),
     (store) =>
       documentRevisionWith(
         store,
