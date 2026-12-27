@@ -1,9 +1,12 @@
+import { issueEditsPostgres } from "../issue-edits/postgres";
+import { readableIssue } from "../issue-scope/policy";
+import { issueScopeReadsPostgres } from "../issue-scope/postgres";
+import { changeLinkRows } from "./links";
 import { desc, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { postgresLiteralSearch } from "../../db/literal-search";
 import type { Member } from "../../identity";
-import { readableProjectIds } from "../../initiative-policy";
 import { mentionPeople } from "../../mentions";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { readProject } from "../../projects";
@@ -11,15 +14,15 @@ import * as postgres from "../../schema";
 import { lookupDocumentTypePostgres } from "../document-types/postgres";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
-import { projectDocumentVisibility } from "./access";
+import { documentVisibility } from "./access";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
-import { documentUses, projectDocumentQueries, type UseRow } from "./query";
+import { projectDocumentQueries } from "./query";
+import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 type Db = (typeof Database)["Service"];
 
 const {
   initiatives,
-  projectDocumentReferences: links,
   projectDocumentRevisions: revisions,
   projectDocumentTypes: types,
   projectDocuments: documents,
@@ -27,11 +30,7 @@ const {
 } = postgres;
 
 const dialect = {
-  visibility: projectDocumentVisibility(
-    documents,
-    sql`select project_id from unnest(${documents.sourceProjectIds}) as legacy(project_id)`,
-    readableProjectIds,
-  ),
+  visibility: documentVisibility.postgres,
   search: postgresLiteralSearch,
   milliseconds: (time: SQLWrapper) => sql`date_trunc('milliseconds', ${time})`,
   folded: (title: SQLWrapper) => sql`lower(${title} collate "C")`,
@@ -48,6 +47,7 @@ function projectDocumentReadsPostgres(
     actor: member,
     policy,
     project: (reference) => readProject(db, member, reference),
+    issue: (reference) => readableIssue(issueScopeReadsPostgres(db), member, reference),
     requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
     requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
     documents: (filter, order, limit) => {
@@ -72,7 +72,10 @@ function projectDocumentReadsPostgres(
     uses: (ids, limit, after) =>
       ids.length
         ? db
-            .execute<UseRow>(query.uses(ids, limit, after), "objects")
+            .execute<UseRow>(
+              documentUsesQuery(postgres, member.organisationId, policy, ids, { limit, after }),
+              "objects",
+            )
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
     revisions: (documentId, through, limit) =>
@@ -126,19 +129,11 @@ function editsPostgres(
         .pipe(Effect.asVoid),
     updateDocument: (id, changes) =>
       tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
-    attachDocuments: (projectId, ids) =>
+    changeLinks: (target, ids, attach) =>
       tx
-        .insert(links)
-        .values(ids.map((documentId) => ({ organisationId, projectId, documentId })))
-        .onConflictDoNothing()
-        .returning({ id: links.documentId })
+        .execute(changeLinkRows(postgres, organisationId, target, ids, attach), "objects")
         .pipe(Effect.map((rows) => rows.length)),
-    detachDocuments: (projectId, ids) =>
-      tx
-        .delete(links)
-        .where(query.links(projectId, ids))
-        .returning({ id: links.documentId })
-        .pipe(Effect.map((rows) => rows.length)),
+    issueEdits: issueEditsPostgres(tx, member),
     bumpProject: (projectId, version) =>
       tx
         .update(projects)

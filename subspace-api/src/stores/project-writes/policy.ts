@@ -81,6 +81,8 @@ export function createProjectWith(
   return Effect.gen(function* () {
     yield* store.lockIssues(member.organisationId);
     yield* store.requireScopedAdmin(member);
+    if (payload.initiativeId !== undefined)
+      yield* validateProjectInitiativeWith(store, member, payload.initiativeId);
     const leadId = payload.leadId ?? member.id;
     const lead = yield* store.activeLead(member.organisationId, leadId);
     if (!lead) return yield* Effect.fail(problem(400, "Project lead must be an active member."));
@@ -100,8 +102,6 @@ export function createProjectWith(
       member,
       approvalTypes ?? [],
     );
-    if (fields.initiativeId !== undefined)
-      yield* validateProjectInitiativeWith(store, member, fields.initiativeId);
     const project = yield* store.insertProject({
       ...fields,
       requiredHumanApprovalTypes,

@@ -1,3 +1,4 @@
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
@@ -205,7 +206,7 @@ function sqliteBackend(db: SqliteDatabase) {
         return { documents: documents.length, revisions: revisions.length, links: links.length };
       });
     return {
-      store: projectDocumentStoreSqlite(db),
+      store: projectDocumentStoreSqlite(sqliteIssueActivity(db, () => Effect.void)),
       ids: data.ids,
       members: membersById(rows, data.ids.members),
       version: (name: ProjectName) =>

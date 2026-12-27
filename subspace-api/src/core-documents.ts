@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, type HttpApiBuilder } from "effect/http-api";
 import {
   CandidatePage,
@@ -8,6 +8,7 @@ import {
   MoveDocument,
   NewCoreDocument,
   ReferenceChange,
+  ReferenceKind,
   ReferencePage,
   ReferenceQuery,
   RestoreRevision,
@@ -31,10 +32,10 @@ import type { ProjectDocumentStore } from "./stores/project-document-references/
 import {
   documentUsesWith,
   listDocumentsWith,
-  projectReferencesWith,
+  documentReferencesWith,
 } from "./stores/project-document-references/documents";
 import {
-  changeProjectReferencesWith,
+  changeDocumentReferencesWith,
   createDocumentWith,
   moveDocumentWith,
   restoreRevisionWith,
@@ -44,7 +45,7 @@ import { PageQuery, Ref, Uuid } from "./validation";
 const documents = "/documents";
 const document = { reference: Ref };
 const references = "/document-references/:targetKind/:targetId";
-const target = { targetKind: Schema.Literal("project"), targetId: Ref };
+const target = { targetKind: ReferenceKind, targetId: Ref };
 const types = "/document-types";
 
 /**
@@ -150,19 +151,37 @@ export const coreDocumentHandlers = (
       run((store, member) => documentUsesWith(store, member, params.reference, query)),
     )
     .handle("references", ({ params, query }) =>
-      run((store, member) => projectReferencesWith(store, member, params.targetId, query, false)),
+      run((store, member) =>
+        documentReferencesWith(store, member, params.targetKind, params.targetId, query, false),
+      ),
     )
     .handle("candidates", ({ params, query }) =>
-      run((store, member) => projectReferencesWith(store, member, params.targetId, query, true)),
+      run((store, member) =>
+        documentReferencesWith(store, member, params.targetKind, params.targetId, query, true),
+      ),
     )
     .handle("addReferences", ({ params, payload }) =>
       run((store, member) =>
-        changeProjectReferencesWith(store, member, params.targetId, payload, true),
+        changeDocumentReferencesWith(
+          store,
+          member,
+          params.targetKind,
+          params.targetId,
+          payload,
+          true,
+        ),
       ),
     )
     .handle("removeReferences", ({ params, payload }) =>
       run((store, member) =>
-        changeProjectReferencesWith(store, member, params.targetId, payload, false),
+        changeDocumentReferencesWith(
+          store,
+          member,
+          params.targetKind,
+          params.targetId,
+          payload,
+          false,
+        ),
       ),
     )
     .handle("types", ({ query }) =>
