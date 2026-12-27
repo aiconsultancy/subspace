@@ -74,6 +74,7 @@ export function ProjectDocumentPage() {
         projectKey={key}
         page={page}
         document={document}
+        search={search}
       />
     </EditableDocument>
   );

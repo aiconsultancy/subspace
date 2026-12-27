@@ -28,11 +28,7 @@ describe("a project document", () => {
       within(screen.getByRole("navigation", { name: "Breadcrumb" }))
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toStrictEqual([
-      "Projects",
-      "PLAT · Platform API",
-      "Platform API architecture",
-    ]);
+    ).toStrictEqual(["PLAT · Platform API", "Platform API architecture"]);
     await waitFor(() => {
       expect(document.title).toBe("Platform API architecture · Subspace");
     });
@@ -44,9 +40,6 @@ describe("a project document", () => {
 
     const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
 
-    expect(
-      within(trail).getByRole("link", { name: "Projects" }),
-    ).not.toHaveAttribute("aria-current");
     expect(
       within(trail).getByRole("link", { name: "PLAT · Platform API" }),
     ).not.toHaveAttribute("aria-current");

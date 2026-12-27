@@ -1,14 +1,18 @@
+import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { DocumentColumns } from "@/pages/projects/DocumentColumns.tsx";
 import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
+import { useDocumentPath } from "@/pages/projects/use-document-path.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
+import type { DocumentSearch } from "@/lib/document-search.ts";
 
 interface UnplacedDocumentProps {
   readonly document: ProjectDocument;
+  readonly search: DocumentSearch;
   /** What `?revision=` asks for, when that is not the latest. */
   readonly missing: number | string | null;
   readonly refreshFailed: boolean;
@@ -20,10 +24,12 @@ interface UnplacedDocumentProps {
  */
 export function UnplacedDocument({
   document,
+  search,
   missing,
   refreshFailed,
 }: UnplacedDocumentProps) {
   const { title, revisionNumber: revision } = document;
+  const path = useDocumentPath(document, search);
 
   return (
     <>
@@ -34,6 +40,7 @@ export function UnplacedDocument({
           document,
         )}
       />
+      <Breadcrumbs items={path} />
       {document.archivedAt === null ? null : (
         <Callout tone="info" className="mb-4">
           This document is archived.

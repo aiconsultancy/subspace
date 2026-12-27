@@ -9,8 +9,21 @@ shadcn/ui, bundled by Vite.
 
 ## Documents
 
-In the main menu, choose **Documents** to search a project's project
-documents and issue documents. Open a result to read it, then use Back to
+In the main menu, choose **Documents** to read a project's own documents and
+the documents on its issues. The project's documents are
+[a tree of pages](docs/changes/nested-documents/README.md), up to five levels
+deep. Use the arrow beside a page to show its child pages. A search lists the
+matches from every level.
+
+Project leads and administrators choose **New document**, or **New child page**
+in a page's menu or under its text. The new page opens ready to write. Anyone
+who can edit the project's work can put a page under another one with
+**Move under…**, or change its order with **Move up** and **Move down**. The
+pages below it move too. **Archive…** asks what should happen to them. Archived
+documents are listed under **Other documents**, with those that belong to
+another project or initiative.
+
+Open a document to read it, then use Back to
 return to the same project, tab, search and page. Document links open the
 revision listed in the result. Use **Revisions** to compare earlier versions
 and return to the latest. Human approval history belongs to the revision

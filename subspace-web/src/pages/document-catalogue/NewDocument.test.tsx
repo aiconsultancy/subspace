@@ -174,6 +174,12 @@ describe("a new child page", () => {
     await user.type(within(dialog).getByLabelText("Title"), "Late fees{Enter}");
     await screen.findByRole("textbox", { name: "Markdown content" });
     await user.click(screen.getByRole("button", { name: "Close editor" }));
+
+    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+    expect(trail).toHaveTextContent(
+      `WEB · Customer portal/${guide}/Refunds and credit notes/Late fees`,
+    );
     await user.click(screen.getByRole("link", { name: "Back to Documents" }));
     await expect(
       screen.findByRole("link", { name: "Late fees" }),

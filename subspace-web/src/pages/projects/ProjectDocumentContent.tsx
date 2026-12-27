@@ -3,16 +3,19 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
+import { ChildPages } from "./ChildPages.tsx";
 import { ProjectRevisionReader } from "./ProjectRevisionReader.tsx";
+import { useDocumentPath } from "./use-document-path.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
-
+import type { DocumentSearch } from "@/lib/document-search.ts";
 import type { ProjectDocumentState } from "./use-project-document-page.ts";
 
 export interface ProjectDocumentContentProps {
   readonly projectKey: string;
   readonly page: ProjectDocumentState;
   readonly document: ProjectDocument;
+  readonly search: DocumentSearch;
 }
 
 /** A loaded project document: its trail, notices and Markdown. */
@@ -20,8 +23,10 @@ export function ProjectDocumentContent({
   projectKey,
   page,
   document,
+  search,
 }: ProjectDocumentContentProps) {
   const { project, readOnly } = page;
+  const path = useDocumentPath(document, search, projectKey);
 
   const refreshFailed =
     page.document.isRefetchError ||
@@ -29,19 +34,7 @@ export function ProjectDocumentContent({
 
   return (
     <>
-      <Breadcrumbs
-        items={[
-          { label: "Projects", to: "/projects" },
-          {
-            label:
-              project === undefined
-                ? projectKey
-                : `${projectKey} · ${project.name}`,
-            to: `/projects/${projectKey}`,
-          },
-          { label: document.title },
-        ]}
-      />
+      <Breadcrumbs items={path} />
       {readOnly && project ? (
         <ReadOnlyNotice initiative={project.name} />
       ) : null}
@@ -55,6 +48,14 @@ export function ProjectDocumentContent({
         projectKey={projectKey}
         document={document}
         page={page}
+        below={
+          <ChildPages
+            projectKey={projectKey}
+            project={project}
+            document={document}
+            search={search}
+          />
+        }
       />
     </>
   );
