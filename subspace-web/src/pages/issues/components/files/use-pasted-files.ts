@@ -20,6 +20,9 @@ function takesPaste(
 ) {
   const element = target instanceof Element ? target : document.activeElement;
 
+  // An open confirmation covers its page or drawer, and takes no files itself.
+  if (document.querySelector("[role='alertdialog']") !== null) return false;
+
   if (Boolean(element?.closest(dialogs)) !== (where === "dialog")) return false;
 
   const field = element?.closest(fields);

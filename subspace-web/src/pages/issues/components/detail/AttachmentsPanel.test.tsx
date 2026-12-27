@@ -396,6 +396,30 @@ describe("adding files to an issue", () => {
     expect(sent).not.toHaveBeenCalled();
   });
 
+  it("does not take a paste while a confirmation is open", async () => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Remove" }, { timeout: 4000 }),
+    );
+
+    const paste = {
+      clipboardData: { files: [file("late.md")], types: ["Files"] },
+    };
+
+    fireEvent.paste(screen.getByRole("alertdialog"), paste);
+    // A click beside the confirmation leaves focus on the page.
+    fireEvent.paste(document.body, paste);
+    expect(within(panel).queryByText("late.md")).toBeNull();
+    expect(screen.queryByRole("progressbar", { name: /^Adding/u })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.paste(document.body, paste);
+    await expect(
+      within(panel).findByRole("list", { name: "Files being added" }),
+    ).resolves.toHaveTextContent("late.md");
+  });
+
   it("adds a page paste to Attachments when the evidence editor is closed", async () => {
     const name = "page-paste.png";
 
