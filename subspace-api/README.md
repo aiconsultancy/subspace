@@ -2496,7 +2496,9 @@ are deferred to PR B.
     can answer in the project.
   - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
-    comment or its replies).
+    comment or its replies);
+  - list its fleet roles (`GET /api/v1/me/fleets`), which always returns an
+    empty list for a service identity.
 
   Every other endpoint, including the decision counts, issues, fleets and
   ships, enrolment, `/me`, the administrator routes and MCP, answers 403

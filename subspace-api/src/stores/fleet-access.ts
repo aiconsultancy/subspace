@@ -11,6 +11,7 @@ import {
   type FleetRole,
   type FleetServicesSpec,
   type InitialFleetGrants,
+  officerMessagingRoles,
   roleOrder,
   validGrant,
 } from "../fleet-access-schema";
@@ -207,7 +208,7 @@ export function effectiveFleetRole(
   return isAdministrator(member) && role === "admin" ? "fleetAdmin" : access.role;
 }
 
-export function listMyFleets(member: Member) {
+export function readMyFleets(read: Rows, member: Member) {
   return Effect.gen(function* () {
     if (member.agentRank || member.service) return { items: [] };
     const statement = sql`
@@ -216,20 +217,23 @@ export function listMyFleets(member: Member) {
       WHERE f.organisation_id = ${member.organisationId} AND u.id = ${member.id}
       ORDER BY f.name, f.id`;
     type Row = FleetRoleRow & { id: string; name: string };
-    const rows = yield* onBackend({
-      postgres: (db) => postgresRows(db)<Row>(statement),
-      sqlite: ({ db }) => sqliteRows(db)<Row>(statement),
-    });
+    const rows = yield* read<Row>(statement);
     const items = rows.flatMap((row) => {
       const { id, name, fleet_role: grant } = row;
       const role = effectiveFleetRole(member, mapFleetRole(row));
       return role
-        ? [{ id, name, role, canMessage: grant === "admiral" || grant === "fleetAdmin" }]
+        ? [{ id, name, role, canMessage: grant !== null && officerMessagingRoles.includes(grant) }]
         : [];
     });
     return { items };
   });
 }
+
+export const listMyFleets = (member: Member) =>
+  onBackend({
+    postgres: (db) => readMyFleets(postgresRows(db), member),
+    sqlite: ({ db }) => readMyFleets(sqliteRows(db), member),
+  });
 
 function eligiblePeople(rows: Rows, organisationId: string) {
   return rows<{ id: string; name: string }>(sql`

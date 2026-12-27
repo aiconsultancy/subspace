@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { collaborationFixture, decisionStream } from "./decision-collaboration-fixture";
 import { testDatabase } from "./entra-stack";
 import { mcpEvidenceFixture } from "./mcp-evidence-fixture";
 
@@ -115,4 +116,78 @@ for (const engine of ["sqlite", "postgres"] as const) {
     },
     60_000,
   );
+
+  for (const mode of ["organisation", "scoped"] as const) {
+    test.skipIf(engine === "postgres" && !testDatabase)(
+      `streams only the caller's fleet role changes on ${engine} in ${mode} mode`,
+      async () => {
+        const api = await collaborationFixture(engine);
+        const { admin, reader, maker, fleet } = api;
+        try {
+          await api.run("update organisations set initiative_access_mode = $1 where id = $2", [
+            mode,
+            api.org,
+          ]);
+          const initiative = await api.json<{ id: string }>(201, admin, "/initiatives", "POST", {
+            name: "Example initiative",
+            ownerId: admin.id,
+          });
+          const { id: project } = await api.json<{ id: string }>(201, admin, "/projects", "POST", {
+            key: "ACCESS",
+            name: "Example access",
+            initiativeId: initiative.id,
+          });
+          if (mode === "scoped") {
+            await api.json(200, admin, `/projects/${project}/members/${reader.id}`, "PUT", {
+              version: 1,
+              role: "viewer",
+            });
+          } else {
+            await api.run("update users set role = 'admin' where id = $1", [reader.id]);
+            expect(await api.json(200, reader, "/me/fleets")).toEqual({
+              items: [{ id: fleet, name: "Example", role: "fleetAdmin", canMessage: false }],
+            });
+          }
+          const grant = (person: string, version: number) =>
+            api.json(200, admin, `/fleets/${fleet}/access/${person}`, "PUT", {
+              version,
+              role: "admiral",
+              pairing: false,
+              providers: false,
+            });
+          const stream = await decisionStream(api, project, reader);
+          try {
+            expect(await stream.next()).toEqual({ event: "ready", data: null });
+            await grant(maker.id, 0);
+            const issue = await api.json<{ id: string }>(201, admin, "/issues", "POST", {
+              projectId: project,
+              title: "Example issue",
+              summary: "Example issue",
+            });
+            expect(await stream.next()).toMatchObject({
+              event: "issueChanged",
+              data: { issueId: issue.id },
+            });
+            await grant(reader.id, 1);
+            expect(await stream.next()).toEqual({ event: "accessChanged", data: null });
+            expect(await api.json(200, reader, "/me/fleets")).toEqual({
+              items: [
+                {
+                  id: fleet,
+                  name: "Example",
+                  role: mode === "scoped" ? "admiral" : "fleetAdmin",
+                  canMessage: true,
+                },
+              ],
+            });
+          } finally {
+            await stream.close();
+          }
+        } finally {
+          await api.close();
+        }
+      },
+      60_000,
+    );
+  }
 }

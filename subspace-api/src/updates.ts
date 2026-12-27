@@ -20,6 +20,8 @@ import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middlewa
 import { endpointErrors, problem, TooManyRequests } from "./problems";
 import { readSelectedProject } from "./projects";
 import { issues, projects } from "./schema";
+import { readMyFleets } from "./stores/fleet-access";
+import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
@@ -220,15 +222,27 @@ export type Access = {
   readonly externalVersion?: string | number;
 };
 
+function streamFleetRoles(read: Parameters<typeof readMyFleets>[0], member: Member) {
+  return readMyFleets(read, member).pipe(
+    Effect.map(({ items }) =>
+      items
+        .sort((left, right) => left.id.localeCompare(right.id))
+        .map(({ id, role, canMessage }) => [id, role, canMessage]),
+    ),
+  );
+}
+
+type StreamFleetRoles = Effect.Success<ReturnType<typeof streamFleetRoles>>;
+
 function organisationAccess(
-  mode: "organisation",
+  fleetRoles: StreamFleetRoles,
   requested: ReadonlySet<string>,
   update?: Update,
 ): Access {
   return {
-    mode,
+    mode: "organisation",
     isAdmin: true,
-    fingerprint: mode,
+    fingerprint: JSON.stringify(["organisation", fleetRoles]),
     projects: requested,
     readableProjects: requested,
     data: update && update !== "accessChanged" ? update.data : null,
@@ -239,6 +253,7 @@ function scopedAccess<E, R>(
   actor: Member,
   policy: Pick<InitiativePolicy, "grants" | "projectGrants">,
   readable: readonly string[],
+  fleetRoles: StreamFleetRoles,
   requested: ReadonlySet<string>,
   update: Update | undefined,
   visibleUpdate: (
@@ -275,7 +290,7 @@ function scopedAccess<E, R>(
     const access: Access = {
       mode: "scoped",
       isAdmin: admin,
-      fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids]),
+      fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids, fleetRoles]),
       projects: allowed,
       readableProjects,
       data,
@@ -294,8 +309,12 @@ function postgresStreamAccess(
     (tx) =>
       Effect.gen(function* () {
         const mode = yield* initiativeMode(tx, member);
-        if (mode === "organisation") return organisationAccess(mode, requested, update);
-        const actor = yield* currentInitiativeActor(tx, member);
+        const actor =
+          mode === "scoped" || (!member.agentRank && !member.service)
+            ? yield* currentInitiativeActor(tx, member)
+            : member;
+        const fleetRoles = yield* streamFleetRoles(postgresRows(tx), actor);
+        if (mode === "organisation") return organisationAccess(fleetRoles, requested, update);
         const policy = yield* loadInitiativePolicy(tx, actor, undefined, mode);
         const rows = yield* tx
           .select({ id: projects.id })
@@ -313,6 +332,7 @@ function postgresStreamAccess(
           actor,
           policy,
           rows.map(({ id }) => id),
+          fleetRoles,
           requested,
           update,
           (change, visible) =>
@@ -351,15 +371,19 @@ function sqliteStreamAccess(
       Effect.gen(function* () {
         const reads = sqliteInitiativeAuthorisation(tx);
         const mode = yield* reads.mode(member);
+        const actor =
+          mode === "scoped" || (!member.agentRank && !member.service)
+            ? yield* reads.currentActor(member)
+            : member;
+        const fleetRoles = yield* streamFleetRoles(sqliteRows(tx), actor);
         if (mode === "organisation") {
           const externalVersion = yield* sqliteSnapshotVersion(
             tx,
             member.organisationId,
             accessRevision,
           );
-          return { ...organisationAccess(mode, requested, update), externalVersion };
+          return { ...organisationAccess(fleetRoles, requested, update), externalVersion };
         }
-        const actor = yield* reads.currentActor(member);
         const policy = yield* reads.load(actor, undefined, mode);
         const rows = yield* tx
           .select({ id: sqlite.projects.id })
@@ -377,6 +401,7 @@ function sqliteStreamAccess(
           actor,
           policy,
           rows.map(({ id }) => id),
+          fleetRoles,
           requested,
           update,
           (change, visible) =>
