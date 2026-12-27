@@ -12,7 +12,7 @@ import {
 import { commentSeeds, todoSeeds } from "./issues-conversation.ts";
 import { issueEvidenceFixtures } from "./issues-evidence.ts";
 import { relationSeeds } from "./issues-relations.ts";
-import { issueSeeds } from "./issues.ts";
+import { issueIdOf, issueSeeds } from "./issues.ts";
 import { people } from "./people.ts";
 
 const web = issueSeeds.filter(({ key }) => key.startsWith("WEB-"));
@@ -134,17 +134,40 @@ describe("the sample evidence", () => {
     ).toStrictEqual([]);
   });
 
+  it("shows WEB-2 with an agent's pictures and what a person saw", () => {
+    const shown = issueEvidenceFixtures.filter(
+      ({ issueId }) => issueId === issueIdOf("WEB-2"),
+    );
+
+    expect(
+      shown.map(({ createdBy, media }) => [
+        createdBy?.displayName,
+        createdBy?.kind,
+        media.length,
+      ]),
+    ).toStrictEqual([
+      ["Lynx", "agent", 3],
+      ["Jane Adeyemi", "human", 0],
+    ]);
+  });
+
   it("names pull requests that its issue links", () => {
     expect(unlinkedEvidence()).toStrictEqual([]);
   });
 
-  it.each(["PLAT", "MOB", "WEB"])(
-    "covers the finished work of %s but one, for the link to what has none",
-    (project) => {
+  it.each([
+    ["PLAT", "PLAT-8"],
+    ["MOB", "MOB-7"],
+    ["WEB", "WEB-13"],
+  ])(
+    "covers the finished work of %s but %s, for the link to what has none",
+    (project, key) => {
       const finished = issuesIn(project, "done");
 
       expect(finished.length).toBeGreaterThan(1);
-      expect(finished.filter(({ evidence }) => !evidence)).toHaveLength(1);
+      expect(finished.filter(({ evidence }) => !evidence)).toStrictEqual([
+        { key, evidence: false },
+      ]);
     },
   );
 

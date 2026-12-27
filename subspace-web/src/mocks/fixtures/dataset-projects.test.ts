@@ -64,6 +64,7 @@ describe("the keys in the sample texts", () => {
     ["decision", /\bD-\d{5}-(?:LEG|MOB|PLAT|WEB)\b/gu],
     ["document", /\b(?:LEG|MOB|PLAT|WEB)-DOC-\d+\b/gu],
     ["pull request", /\bmarsh\/[a-z-]+#\d+/gu],
+    ["pull request's address", /https:\/\/[^\s"<>()]+\/pull\/\d+/gu],
   ])("lead to a record: %s", (_kind, pattern) => {
     expect(deadKeys(pattern)).toStrictEqual([]);
   });

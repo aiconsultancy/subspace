@@ -66,9 +66,10 @@ const known = new Set([
   ...issueSeeds.map(({ key }) => key),
   ...decisions.map(({ identifier }) => identifier),
   ...revisionCounts.keys(),
-  ...pullRequestCards.map(
-    ({ repository, number }) => `${repository}#${number}`,
-  ),
+  ...pullRequestCards.flatMap(({ repository, number, url }) => [
+    `${repository}#${number}`,
+    url,
+  ]),
 ]);
 
 /** Where a pattern's keys appear without a record behind them. */
@@ -80,13 +81,21 @@ export function deadKeys(pattern: RegExp) {
   );
 }
 
+/** "WEB-DOC-1 revision 3", "WEB-DOC-1, revision 3" and "revision 3 of WEB-DOC-1". */
+const revisionMentions = [
+  /\b(?<key>[A-Z]+-DOC-\d+),? revision (?<number>\d+)/giu,
+  /\brevision (?<number>\d+) of (?<key>[A-Z]+-DOC-\d+)/giu,
+];
+
 /** Where a text names a revision that its document does not have. */
 export function deadRevisions() {
   return [...everyText].flatMap(([path, text]) =>
-    [...text.matchAll(/\b([A-Z]+-DOC-\d+),? revision (\d+)/gu)]
+    revisionMentions
+      .flatMap((pattern) => [...text.matchAll(pattern)])
       .filter(
-        ([, reference = "", number]) =>
-          Number(number) > (revisionCounts.get(reference) ?? 0),
+        ({ groups }) =>
+          Number(groups?.["number"]) >
+          (revisionCounts.get(groups?.["key"] ?? "") ?? 0),
       )
       .map(([mention]) => `${mention} in ${path}`),
   );
