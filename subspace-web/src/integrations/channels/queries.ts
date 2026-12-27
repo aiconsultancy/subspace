@@ -4,7 +4,6 @@ import {
   useInfiniteQuery,
   useQueries,
 } from "@tanstack/react-query";
-import { useEffect } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -17,6 +16,9 @@ import type { ChannelStatus } from "./types.ts";
 
 /** How long the last good statuses stay on screen while refreshes fail. */
 const retentionMs = 10 * 60_000;
+
+/** How soon a history without the channel's last status is read again. */
+const catchUpMs = 5000;
 
 function channelStatusesQuery(api: ApiClient, fleetId: string) {
   return queryOptions({
@@ -123,8 +125,9 @@ function channelHistoryQuery(
 /**
  * The revisions before `revision`, the channel's current one, newest first.
  * A new current revision puts the last one into the history, so every loaded
- * page is read again. The old pages stay until all the new ones are in, so
- * nobody loses their place and pages of two histories never mix.
+ * page is read again, until the history has caught up. The old pages stay
+ * until all the new ones are in, so nobody loses their place and pages of two
+ * histories never mix.
  */
 export function useChannelHistory(
   fleetId: string,
@@ -132,15 +135,13 @@ export function useChannelHistory(
   revision: number | null,
 ) {
   const { api } = useServices();
-  const history = useInfiniteQuery(channelHistoryQuery(api, fleetId, shipId));
-  const { data, refetch } = history;
-  // The channel's current revision when its history was read.
-  const known = data?.pages[0]?.current?.revision ?? null;
 
-  useEffect(() => {
-    // Restarts a read already under way, which may be older than `revision`.
-    if (known !== revision) void refetch();
-  }, [known, revision, refetch]);
-
-  return history;
+  return useInfiniteQuery({
+    ...channelHistoryQuery(api, fleetId, shipId),
+    refetchInterval: ({ state: { data } }) =>
+      data === undefined ||
+      (data.pages[0]?.current?.revision ?? null) === revision
+        ? false
+        : catchUpMs,
+  });
 }

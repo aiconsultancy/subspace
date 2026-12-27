@@ -1,24 +1,26 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { exampleFleet, ships } from "@/mocks/fixtures/fleets.ts";
+import { ships } from "@/mocks/fixtures/fleets.ts";
 import {
   channelPath,
   failReads,
   findHeadline,
-  holdOlderRevisions,
   main,
   openChannels,
-  postStatus,
   refreshStatuses,
-  withholdRecentRevisions,
 } from "@/test/channels-page.ts";
-import { countRequests } from "@/test/live-transport.ts";
+import {
+  holdOlderRevisions,
+  postStatus,
+  withholdRecentRevisions,
+} from "@/test/harbour-status.ts";
 import { server } from "@/test/msw-server.ts";
 
-const historyPath = `/api/v1/fleets/${exampleFleet.id}/channel-status`;
+import type { UserEvent } from "@testing-library/user-event";
+import type { Services } from "@/app/services.ts";
 
 describe("Status history", () => {
   it("lists earlier revisions and loads older ones", async () => {
@@ -63,59 +65,6 @@ describe("Status history", () => {
     expect(main().queryByRole("alert")).toBeNull();
   });
 
-  it("keeps every loaded revision while it adds the one a new status replaced", async () => {
-    const user = userEvent.setup();
-
-    const { services } = await openChannels(
-      `${channelPath(ships.harbour)}?tab=history`,
-    );
-
-    const list = await main().findByRole("list", { name: "Earlier statuses" });
-    await user.click(main().getByRole("button", { name: "Older revisions" }));
-    await within(list).findByRole("heading", { name: "Soak run 1 passed" });
-
-    const { promise, resolve } = Promise.withResolvers<void>();
-    await postStatus(promise);
-    const reads = countRequests(server.events, historyPath);
-    await refreshStatuses(services);
-    await waitFor(() => {
-      expect(reads()).toBe(1);
-    });
-    expect(main().queryByText("Loading status history…")).toBeNull();
-    expect(within(list).getAllByRole("listitem")).toHaveLength(23);
-
-    resolve();
-    await within(list).findByRole("heading", {
-      name: "The comment limit is holding under load",
-    });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(24);
-  });
-
-  it("does not miss a status posted while older revisions load", async () => {
-    const user = userEvent.setup();
-
-    const { services } = await openChannels(
-      `${channelPath(ships.harbour)}?tab=history`,
-    );
-
-    const { promise, resolve } = Promise.withResolvers<void>();
-
-    holdOlderRevisions(promise);
-    await user.click(
-      await main().findByRole("button", { name: "Older revisions" }),
-    );
-    await postStatus(Promise.resolve());
-    const reads = countRequests(server.events, historyPath);
-    await refreshStatuses(services);
-    await waitFor(() => {
-      expect(reads()).toBeGreaterThan(0);
-    });
-    resolve();
-    await main().findByRole("heading", {
-      name: "The comment limit is holding under load",
-    });
-  });
-
   it("offers another try at a history it could not read", async () => {
     failReads("channel-status");
     const user = userEvent.setup();
@@ -153,6 +102,108 @@ describe("Status history", () => {
     expect(main().queryByRole("list", { name: "Earlier statuses" })).toBeNull();
     await user.click(older);
     await main().findByRole("heading", { name: "Soak run 3 passed" });
+  });
+});
+
+describe("a status history behind the channel's current status", () => {
+  const replaced = "The comment limit is holding under load";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Opens Harbour's history and waits for its first page. */
+  async function openHistory() {
+    const { services } = await openChannels(
+      `${channelPath(ships.harbour)}?tab=history`,
+    );
+
+    const list = await main().findByRole("list", { name: "Earlier statuses" });
+
+    return { services, list: within(list), user: userEvent.setup() };
+  }
+
+  /** The time after which a history that is behind is read again. */
+  function letCatchUp() {
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+  }
+
+  async function pressOlder(user: UserEvent) {
+    await user.click(main().getByRole("button", { name: "Older revisions" }));
+  }
+
+  /** A new status arrives, but the history cannot be read again. */
+  async function failToCatchUp(services: Services) {
+    await postStatus();
+    failReads("channel-status");
+    await refreshStatuses(services);
+    letCatchUp();
+    await main().findByText(/the latest could not be read/u);
+
+    server.resetHandlers();
+    await postStatus();
+  }
+
+  it("keeps every loaded revision while it adds the replaced status", async () => {
+    const { services, list, user } = await openHistory();
+    await pressOlder(user);
+    await list.findByRole("heading", { name: "Soak run 1 passed" });
+
+    const { promise, resolve } = Promise.withResolvers<void>();
+    await postStatus(promise);
+    await refreshStatuses(services);
+    letCatchUp();
+    expect(main().queryByText("Loading status history…")).toBeNull();
+    expect(list.getAllByRole("listitem")).toHaveLength(23);
+
+    resolve();
+    await list.findByRole("heading", { name: replaced });
+    expect(list.getAllByRole("listitem")).toHaveLength(24);
+  });
+
+  it("tries again after a read that failed", async () => {
+    const { services, list } = await openHistory();
+    await failToCatchUp(services);
+
+    letCatchUp();
+    await expect(
+      list.findByRole("heading", { name: replaced }),
+    ).resolves.toBeVisible();
+    expect(main().queryByText(/the latest could not be read/u)).toBeNull();
+  });
+
+  it("still catches up when older revisions load after a read that failed", async () => {
+    const { services, list, user } = await openHistory();
+    await failToCatchUp(services);
+
+    await pressOlder(user);
+    await list.findByRole("heading", { name: "Soak run 1 passed" });
+    letCatchUp();
+    await list.findByRole("heading", { name: replaced });
+    expect(list.getAllByRole("listitem")).toHaveLength(24);
+  });
+
+  it("loads the older revisions asked for before it catches up", async () => {
+    const { services, list, user } = await openHistory();
+    const { promise, resolve } = Promise.withResolvers<void>();
+
+    holdOlderRevisions(promise);
+    await pressOlder(user);
+    await postStatus();
+    await refreshStatuses(services);
+    letCatchUp();
+    resolve();
+    await list.findByRole("heading", { name: "Soak run 1 passed" });
+
+    letCatchUp();
+    await list.findByRole("heading", { name: replaced });
+    expect(list.getAllByRole("listitem")).toHaveLength(24);
   });
 });
 
