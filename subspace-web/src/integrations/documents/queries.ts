@@ -6,6 +6,7 @@ import { isApiError } from "@/lib/api/errors.ts";
 import {
   fetchApprovalStatus,
   fetchDocument,
+  fetchDocumentPlace,
   fetchDraft,
   fetchProjectDocument,
   fetchProjectDocuments,
@@ -70,6 +71,17 @@ export function useDocument(reference: string) {
   const { api } = useServices();
 
   return useQuery(documentQuery(api, reference));
+}
+
+/** Where to read the document with this ID; pass `enabled: false` for a key. */
+export function useDocumentPlace(id: string, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: documentKeys.place(id),
+    queryFn: async () => fetchDocumentPlace(api, id),
+    enabled,
+  });
 }
 
 export function useRevisions(reference: string, enabled: boolean) {

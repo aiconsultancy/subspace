@@ -31,6 +31,11 @@ export function readDocumentSearch(
   };
 }
 
+/** Whether `/documents/<reference>` names a document by its ID, not a key. */
+export function isDocumentId(reference: string) {
+  return /^[\da-f-]{36}$/iu.test(reference.trim());
+}
+
 export function revisionSearch(previous: DocumentSearch, revision?: number) {
   return {
     revision,

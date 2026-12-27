@@ -19,6 +19,7 @@ export const documentKeys = {
   projectDocument: projectDocumentKey,
   document: (reference: string) =>
     ["document", reference.toUpperCase()] as const,
+  place: (id: string) => ["document", id.toUpperCase(), "place"] as const,
   latest: (reference: string) =>
     ["document", reference.toUpperCase(), "latest"] as const,
   revisions: (reference: string) =>
