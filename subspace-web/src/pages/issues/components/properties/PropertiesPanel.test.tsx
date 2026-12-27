@@ -449,6 +449,9 @@ describe("the Properties panel", () => {
     await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
 
     expect(router.state.location.pathname).toBe("/issues/PLAT-31");
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "My issues" })).toHaveFocus();
+    });
 
     await user.click(screen.getByRole("link", { name: "My issues" }));
     await user.click(
