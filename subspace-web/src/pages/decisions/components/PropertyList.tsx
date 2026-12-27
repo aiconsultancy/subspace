@@ -46,15 +46,13 @@ function agentLine(decision: DecisionDetail) {
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
-/** What a named approver has said so far, for the line under their name. */
-function voteLine(decision: DecisionDetail, userId: string) {
-  const progress = decision.approvalProgress;
+/** Whether a named approver has approved, when every one of them must. */
+function voteLine({ approvalProgress }: DecisionDetail, userId: string) {
+  const vote = approvalProgress?.approvedBy.includes(userId)
+    ? "Approved"
+    : "Not approved yet";
 
-  if (progress?.approvedBy.includes(userId)) return "Approved";
-
-  return decision.status === "proposed" && progress?.mode === "all"
-    ? "Not answered yet"
-    : undefined;
+  return approvalProgress?.mode === "all" ? vote : undefined;
 }
 
 /** The decision's properties, as a definition list. */
