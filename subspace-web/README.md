@@ -256,9 +256,9 @@ Without an API, in mock mode:
 mise run dev:mock
 ```
 
-Mock mode serves the API from the browser with MSW and sample data. Mock
-code is only in mock builds; the production build is checked for it. The
-address takes mock-only parameters:
+Mock mode serves the API from the browser with MSW and
+[sample data](docs/sample-data.md). Mock code is only in mock builds; the
+production build is checked for it. The address takes mock-only parameters:
 
 | Parameter               | Effect                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------ |
