@@ -123,8 +123,8 @@ export class ChatClient {
     // A server tells a new connection about every channel, but says nothing
     // to one that joins a channel its account is already in.
     if (added.length > 0 && this.wire !== null) {
-      this.setStatus({ state: "connecting" });
       this.reconnect();
+      this.setStatus({ state: "connecting" });
     } else this.notify();
   }
 

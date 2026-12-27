@@ -29,6 +29,13 @@ interface HistoryRequest {
 const pageLines = 100;
 const missedLines = 500;
 
+/**
+ * Asked what came after a message it no longer has, the server gives an empty
+ * page, as if nothing had been said. A fleet's server keeps messages for 90
+ * days, so after an older one than this the newest page is asked for instead.
+ */
+const oldMs = 30 * 24 * 60 * 60_000;
+
 /** A time as `CHATHISTORY` and `MARKREAD` have it. */
 export const timestamp = (milliseconds: number) =>
   `timestamp=${new Date(milliseconds).toISOString()}`;
@@ -41,7 +48,7 @@ function query(page: WantedPage): readonly [string, string, number] {
   if (page.place === "older")
     return ["BEFORE", selector(page.before), pageLines];
 
-  return page.after === null
+  return page.after === null || page.after.time < Date.now() - oldMs
     ? ["LATEST", "*", pageLines]
     : ["LATEST", selector(page.after), missedLines];
 }
@@ -119,10 +126,13 @@ export class HistoryRequests {
       channel,
       wanted: page,
       lines,
-      oldest: first
-        ? { id: first.tags.get("msgid") ?? null, time: messageTime(first, now) }
-        : null,
-      complete: messages.length < limit,
+      before:
+        first === undefined || messages.length < limit
+          ? null
+          : {
+              id: first.tags.get("msgid") ?? null,
+              time: messageTime(first, now),
+            },
     });
 
     for (const change of reactions)

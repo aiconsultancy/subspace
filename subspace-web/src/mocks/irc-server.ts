@@ -319,10 +319,11 @@ export class FakeIrcServer {
         (record) =>
           foldName(record.channel) === foldName(channel) &&
           (selector === "*" ||
-            point === undefined ||
-            (subcommand === "BEFORE"
-              ? record.time < point
-              : record.time > point)),
+            // Of a message it does not have, the server knows nothing.
+            (point !== undefined &&
+              (subcommand === "BEFORE"
+                ? record.time < point
+                : record.time > point))),
       )
       .toSorted((a, b) => a.time - b.time)
       .slice(-Number(limit));
