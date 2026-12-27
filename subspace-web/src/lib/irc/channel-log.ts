@@ -126,8 +126,7 @@ export class ChannelLog {
       }
 
       case "historyFailed": {
-        // Another page may have brought the same by now.
-        this.page = this.hasMore() ? "failed" : "idle";
+        this.page = "failed";
         break;
       }
 
@@ -238,12 +237,18 @@ export class ChannelLog {
     // Since it was asked for, what is held began again from another page.
     if (wanted.place === "older" && wanted.before !== this.before) return;
 
-    // More was said than one page holds. Keep only what goes with the page,
-    // so that what lies between is not left out unnoticed but loads as older.
-    const kept =
-      wanted.place === "latest" && before !== null
-        ? this.lines.filter(({ line }) => line.time >= before.time)
-        : this.lines;
+    const gapTime =
+      wanted.place === "latest" ? (this.gap?.after?.time ?? 0) : 0;
+
+    // More was said since the gap than one page holds.
+    const startsAnew =
+      wanted.place === "latest" && before !== null && before.time >= gapTime;
+
+    // Keep only what goes with the page then, so that what lies between is
+    // not left out unnoticed but loads as older.
+    const kept = startsAnew
+      ? this.lines.filter(({ line }) => line.time >= before.time)
+      : this.lines;
 
     const known = new Map(kept.map((held) => [lineKey(held.line), held]));
 
@@ -257,11 +262,10 @@ export class ChannelLog {
 
     const rest = kept.filter(({ line }) => !page.has(lineKey(line)));
 
+    if (wanted.place === "older" || startsAnew) this.before = before;
+
     // Of the same millisecond, the page came after what was held at the gap,
     // and before anything else.
-    const gapTime =
-      wanted.place === "latest" ? (this.gap?.after?.time ?? 0) : 0;
-
     this.hold(
       [
         ...rest.filter(({ line }) => line.time <= gapTime),
@@ -269,9 +273,6 @@ export class ChannelLog {
         ...rest.filter(({ line }) => line.time > gapTime),
       ].toSorted((a, b) => a.line.time - b.line.time),
     );
-
-    if (wanted.place === "older" || before !== null)
-      this.before = this.lines.length < mostLines ? before : null;
 
     if (wanted.place === "latest") this.gap = null;
   }
@@ -282,6 +283,10 @@ export class ChannelLog {
 
   private hold(lines: readonly HeldLine[]) {
     this.lines = lines.slice(-mostLines);
+
+    // There is no room for older ones.
+    if (this.lines.length === mostLines) this.before = null;
+
     this.said = null;
   }
 
@@ -293,7 +298,10 @@ export class ChannelLog {
   }
 
   private getOlder(): ChannelView["older"] {
-    if (this.page !== "idle") return this.page;
+    if (this.page === "loading") return "loading";
+
+    // Another page may have brought the same, or there is no room for it.
+    if (this.page === "failed" && this.hasMore()) return "failed";
 
     return this.before === null ? "none" : "available";
   }

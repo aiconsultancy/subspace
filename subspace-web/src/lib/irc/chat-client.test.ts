@@ -187,6 +187,26 @@ describe("the chat client", () => {
     expect(client.getChannel(channel)?.unread).toBe(0);
   });
 
+  it("offers no older messages once it holds as many as it can", async () => {
+    const { client, network } = await connected(
+      Array.from({ length: 9999 }, (_, index) =>
+        said(`m${index}`, "Good morning", 1),
+      ),
+    );
+
+    expect(client.getChannel(channel)).toMatchObject({ older: "available" });
+    client.loadOlder(channel);
+    network.latest.receive(
+      ":irc.test FAIL CHATHISTORY MESSAGE_ERROR BEFORE #ops :Try later",
+    );
+    expect(client.getChannel(channel)).toMatchObject({ older: "failed" });
+    network.latest.receive(said("last", "Just in", 9));
+    expect(client.getChannel(channel)).toMatchObject({ older: "none" });
+    network.latest.receive(said("m10000", "And another", 9));
+    expect(texts(client)).toHaveLength(10_000);
+    expect(texts(client)?.at(-1)).toBe("And another");
+  });
+
   it("leaves no gap unnoticed when the line drops before the first page", async () => {
     const { client, network } = setUp();
 
@@ -205,6 +225,37 @@ describe("the chat client", () => {
 
     expect(client.getChannel(channel)).toMatchObject({ older: "available" });
     expect(texts(client)).toStrictEqual(["Nearly", "Now"]);
+  });
+
+  it("keeps what it held when the newest page goes back that far", async () => {
+    const { client, network } = await connected([
+      said("m1", "Good morning", 1),
+      said("m2", "See you", 2),
+      said("m3", "Bye", 3),
+    ]);
+
+    vi.setSystemTime(Date.UTC(2026, 11, 20));
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.receive(
+      welcome,
+      ":irc.test 005 mira CHATHISTORY=3 :are supported",
+      joined,
+      ...history(
+        said("m2", "See you", 2),
+        said("m3", "Bye", 3),
+        said("m9", "Back", 8),
+      ),
+    );
+
+    expect(client.getChannel(channel)).toMatchObject({ older: "none" });
+    expect(texts(client)).toStrictEqual([
+      "Good morning",
+      "See you",
+      "Bye",
+      "Back",
+    ]);
   });
 
   it("asks for the newest page when its last message may be gone from the server", async () => {
