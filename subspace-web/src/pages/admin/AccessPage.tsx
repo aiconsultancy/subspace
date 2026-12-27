@@ -20,7 +20,6 @@ export function AccessPage() {
   return (
     <>
       <AdminHeader
-        current="/admin/access"
         title="Initiatives and access"
         description="Who can see each initiative’s projects, and whether they can change them."
       />

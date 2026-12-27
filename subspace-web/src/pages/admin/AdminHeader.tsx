@@ -10,8 +10,8 @@ import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
 import type { AdminPage } from "./admin-pages.ts";
 
 export interface AdminHeaderProps extends Omit<PageHeaderProps, "width"> {
-  /** The page this header is on. */
-  readonly current: AdminPage["to"];
+  /** The page this header is on, by its title in the list of pages. */
+  readonly title: AdminPage["title"];
   /** Every page has one: without it the bar is shorter and the tabs move up. */
   readonly description: string;
 }
@@ -21,12 +21,7 @@ export interface AdminHeaderProps extends Omit<PageHeaderProps, "width"> {
  * under Fleets, between the fleet pages, which keep the chosen fleet. Every
  * page has the same width, so the tabs stay in place.
  */
-export function AdminHeader({
-  current,
-  title,
-  description,
-  actions,
-}: AdminHeaderProps) {
+export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
   const { me } = useIdentity();
   const { fleet } = useSearch({ strict: false });
 
@@ -37,8 +32,8 @@ export function AdminHeader({
     fleet: tab === "Fleets" ? fleet : undefined,
   }));
 
-  const currentTab = pages.find(({ to }) => to === current)?.tab;
-  const siblings = pages.filter(({ tab }) => tab === currentTab);
+  const current = pages.find(({ label }) => label === title);
+  const siblings = pages.filter(({ tab }) => tab === current?.tab);
 
   // A tab opens the first of its pages.
   const tabs = pages.filter(({ tab }, index) => pages[index - 1]?.tab !== tab);
@@ -55,10 +50,14 @@ export function AdminHeader({
         <AdminTabRow
           label="Admin"
           tabs={tabs.map((page) => ({ ...page, label: page.tab }))}
-          current={siblings[0]?.to ?? current}
+          current={siblings[0]?.to}
         />
-        {currentTab && siblings.length > 1 ? (
-          <AdminTabRow label={currentTab} tabs={siblings} current={current} />
+        {current && siblings.length > 1 ? (
+          <AdminTabRow
+            label={current.tab}
+            tabs={siblings}
+            current={current.to}
+          />
         ) : null}
       </div>
     </>

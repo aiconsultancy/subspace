@@ -36,7 +36,6 @@ export function FleetActivityPage() {
   return (
     <>
       <AdminHeader
-        current="/admin/fleet-activity"
         title="Fleet activity"
         description="Repository checkouts and other events on a fleet."
         actions={
