@@ -1,3 +1,4 @@
+import { FiltersButton } from "@/components/patterns/FiltersButton.tsx";
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { IndentGlyph } from "@/pages/issues/components/IndentGlyph.tsx";
@@ -16,6 +17,7 @@ export interface IssueToolbarProps {
   readonly search: SearchDraft;
   readonly filtersOpen: boolean;
   readonly onToggleFilters: () => void;
+  readonly onClearFilters: () => void;
   /** Filters set (not the search), for the badge. */
   readonly filterCount: number;
   readonly subIssuesShown: boolean;
@@ -31,12 +33,13 @@ export function IssueToolbar({
   search,
   filtersOpen,
   onToggleFilters,
+  onClearFilters,
   filterCount,
   subIssuesShown,
   onToggleSubIssues,
 }: IssueToolbarProps) {
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="@container flex flex-wrap items-center gap-x-4 gap-y-2">
       {tabs}
       <div className="ml-auto flex flex-wrap items-center gap-2">
         {before}
@@ -48,20 +51,13 @@ export function IssueToolbar({
           className="w-[280px] max-w-full"
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            aria-controls="issue-filters"
-            aria-expanded={filtersOpen}
-            onClick={onToggleFilters}
-          >
-            Filters
-            {filterCount > 0 ? (
-              <span className="inline-flex min-w-4.5 items-center justify-center rounded-full bg-primary px-1 text-[11px] leading-4.5 text-primary-foreground tabular-nums">
-                {filterCount}
-              </span>
-            ) : null}
-          </Button>
+          <FiltersButton
+            controls="issue-filters"
+            open={filtersOpen}
+            onToggle={onToggleFilters}
+            count={filterCount}
+            onClear={filtersOpen ? undefined : onClearFilters}
+          />
           {onToggleSubIssues ? (
             <Button variant="outline" size="sm" onClick={onToggleSubIssues}>
               <IndentGlyph />

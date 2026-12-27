@@ -46,6 +46,15 @@ function agentLine(decision: DecisionDetail) {
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
+/** Whether a named approver has approved, when every one of them must. */
+function voteLine({ approvalProgress }: DecisionDetail, userId: string) {
+  const vote = approvalProgress?.approvedBy.includes(userId)
+    ? "Approved"
+    : "Not approved yet";
+
+  return approvalProgress?.mode === "all" ? vote : undefined;
+}
+
 /** The decision's properties, as a definition list. */
 export function PropertyList({
   decision,
@@ -93,7 +102,11 @@ export function PropertyList({
         >
           <div className="flex flex-wrap gap-2">
             {decision.requiredApprovers.map((person) => (
-              <PersonChip key={person.userId} person={chip(person)} />
+              <PersonChip
+                key={person.userId}
+                person={chip(person)}
+                details={voteLine(decision, person.userId)}
+              />
             ))}
           </div>
         </PropertyRow>
