@@ -126,7 +126,7 @@ describe("Fleet access", () => {
     expect(screen.queryByRole("button", { name: /Remove/u })).toBeNull();
   });
 
-  it("keeps the same former recipient label when a different grant disappears", async () => {
+  it("keeps a former member's label when another grant goes, and confirms that theirs is revoked", async () => {
     const former = {
       role: "observer",
       pairing: false,
@@ -135,17 +135,24 @@ describe("Fleet access", () => {
     };
 
     let subjects = [people.rui.id, people.jonas.id];
+
+    const access = () =>
+      HttpResponse.json({
+        ...former,
+        version: 3 - subjects.length,
+        canManage: true,
+        services: exampleFleet.services,
+        grants: subjects.map((subject) => ({ ...former, subject })),
+        people: [],
+      });
+
     server.use(
-      http.get("*/api/v1/fleets/:fleetId/access", () =>
-        HttpResponse.json({
-          ...former,
-          version: 3 - subjects.length,
-          canManage: true,
-          services: exampleFleet.services,
-          grants: subjects.map((subject) => ({ ...former, subject })),
-          people: [],
-        }),
-      ),
+      http.get("*/api/v1/fleets/:fleetId/access", access),
+      http.put("*/api/v1/fleets/:fleetId/access/:subject", () => {
+        subjects = [];
+
+        return access();
+      }),
     );
     await renderApp(pagePath);
     const user = await openRow("Former member 2");
@@ -155,11 +162,16 @@ describe("Fleet access", () => {
     await waitFor(() => {
       expect(grantRows()).not.toContain("Former member 1");
     });
-    expect(
+    await user.click(
       screen.getByRole("button", {
         name: "Remove the grant for Former member 2",
       }),
-    ).toBeEnabled();
+    );
+    await user.click(screen.getByRole("button", { name: /^Remove$/u }));
+    await expect(screen.findByText("Grant revoked.")).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("option", { name: /^Former member/u }),
+    ).toBeNull();
   });
 
   it("grants a human optional capabilities and revokes their direct role", async () => {

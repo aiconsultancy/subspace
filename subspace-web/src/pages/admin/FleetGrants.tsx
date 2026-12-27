@@ -63,14 +63,9 @@ export function FleetGrants({
       ? "All members"
       : (names.get(id) ?? `Former member ${recipients.indexOf(id) + 1}`);
 
-  const subjects = [
-    ...new Set([
-      ...names.keys(),
-      ...access.grants.map((grant) => grant.subject),
-    ]),
-  ]
-    .filter((id) => id !== allMembers)
-    .toSorted((a, b) => compareNames(nameOf(a), nameOf(b)));
+  const subjects = [...new Set([...names.keys(), ...recipients])].toSorted(
+    (a, b) => compareNames(nameOf(a), nameOf(b)),
+  );
 
   const selected =
     subject === allMembers || subjects.includes(subject) ? subject : "";
@@ -80,7 +75,7 @@ export function FleetGrants({
 
   const grant = grantFor(selected);
 
-  // Someone being given access has a row before they have a grant.
+  // The open row stays without a grant: before one is given, or after it goes.
   const rows = [allMembers, ...subjects].filter(
     (id) => id === selected || grantFor(id) !== undefined,
   );
@@ -160,7 +155,10 @@ export function FleetGrants({
         {editor}
       </FleetGrantsTable>
       <FleetGrantAdd
-        subjects={[allMembers, ...subjects].filter((id) => !rows.includes(id))}
+        subjects={[
+          allMembers,
+          ...subjects.filter((id) => names.has(id)),
+        ].filter((id) => !rows.includes(id))}
         nameOf={nameOf}
         unavailable={subject !== selected}
         busy={busy}
