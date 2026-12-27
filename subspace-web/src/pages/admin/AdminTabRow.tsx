@@ -2,13 +2,10 @@ import { Link } from "@tanstack/react-router";
 
 import { tabClass } from "@/components/patterns/classes.ts";
 
+import type { AdminPage } from "./admin-pages.ts";
+
 export interface AdminTab {
-  readonly to:
-    | "/admin/access"
-    | "/admin/document-types"
-    | "/admin/fleet-access"
-    | "/admin/fleet-activity"
-    | "/admin/people";
+  readonly to: AdminPage["to"];
   readonly label: string;
   /** The chosen fleet, kept between the fleet pages. */
   readonly fleet?: string | undefined;

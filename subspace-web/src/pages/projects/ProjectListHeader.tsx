@@ -67,7 +67,7 @@ export function ProjectListHeader({
           </>
         }
       />
-      {showTypes && isAdmin ? (
+      {linked && isAdmin ? (
         <Navigate to="/admin/document-types" replace />
       ) : null}
       {showTypes && !isAdmin ? <DocumentTypes /> : null}
