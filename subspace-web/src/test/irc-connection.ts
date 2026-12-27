@@ -1,15 +1,15 @@
+import { fleetCapabilities } from "@/mocks/irc-server.ts";
+
 import type { LineEvents, OpenLines } from "@/lib/irc/lines-transport.ts";
 
 /** One connection a client opened, with the test as the server. */
 export class TestConnection {
-  public readonly address: string;
   /** What the client sent and the test has not taken yet. */
   private readonly sent: string[] = [];
   private readonly events: LineEvents;
   private open = true;
 
-  public constructor(address: string, events: LineEvents) {
-    this.address = address;
+  public constructor(events: LineEvents) {
     this.events = events;
   }
 
@@ -32,12 +32,12 @@ export class TestConnection {
   }
 
   /** Lets the client in as a fleet's server does, but for its welcome. */
-  public signIn(capabilities = fleetCapabilities) {
-    const names = capabilities.replaceAll(/[=]\S+/gu, "");
+  public signIn() {
+    const names = fleetCapabilities.replaceAll(/[=]\S+/gu, "");
 
     this.events.onOpen();
     this.receive(
-      `:irc.test CAP * LS :${capabilities}`,
+      `:irc.test CAP * LS :${fleetCapabilities}`,
       `:irc.test CAP * ACK :${names}`,
       "AUTHENTICATE +",
       ":irc.test 903 * :Authentication successful",
@@ -56,16 +56,12 @@ export class TestConnection {
   }
 }
 
-/** What a fleet's IRC server offers. */
-export const fleetCapabilities =
-  "account-tag batch draft/chathistory draft/event-playback draft/multiline=max-bytes=4096,max-lines=100 draft/read-marker echo-message labeled-response message-tags sasl=PLAIN server-time standard-replies";
-
 /** Stands in for the network: keeps every connection a client opens. */
 export function testNetwork() {
   const connections: TestConnection[] = [];
 
-  const open: OpenLines = (address, events) => {
-    const connection = new TestConnection(address, events);
+  const open: OpenLines = (_address, events) => {
+    const connection = new TestConnection(events);
 
     connections.push(connection);
 

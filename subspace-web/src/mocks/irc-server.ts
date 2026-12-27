@@ -28,8 +28,9 @@ interface Connection {
 
 const serverName = "irc.example.test";
 
-const capabilities =
-  "account-tag batch draft/chathistory draft/event-playback draft/multiline=max-bytes=4096,max-lines=100 draft/read-marker echo-message labeled-response message-tags sasl=PLAIN server-time standard-replies";
+/** What a fleet's IRC server offers. */
+export const fleetCapabilities =
+  "account-tag away-notify batch draft/chathistory draft/event-playback draft/multiline=max-bytes=4096,max-lines=100 draft/read-marker echo-message labeled-response message-tags sasl=PLAIN server-time standard-replies";
 
 const iso = (time: number) => new Date(time).toISOString();
 
@@ -77,14 +78,11 @@ export class FakeIrcServer {
   private readonly records: StoredRecord[] = [];
   private readonly topics = new Map<string, string>();
   private readonly people = new Map<string, readonly string[]>();
+  /** The folded nicks of those who are away. */
+  private readonly away = new Set<string>();
   private readonly readMarkers = new Map<string, number>();
   private readonly passwords = new Map<string, string>();
-  private readonly now: () => number;
   private issued = 0;
-
-  public constructor(now: () => number = Date.now) {
-    this.now = now;
-  }
 
   public issuePassword(account: string) {
     this.issued += 1;
@@ -100,6 +98,17 @@ export class FakeIrcServer {
   public openChannel(name: string, topic: string, people: readonly string[]) {
     this.topics.set(foldName(name), topic);
     this.people.set(foldName(name), people);
+  }
+
+  /** Someone goes away, or comes back. */
+  public setAway(nick: string, away: boolean) {
+    if (away) this.away.add(foldName(nick));
+    else this.away.delete(foldName(nick));
+
+    for (const connection of this.connections)
+      connection.send(
+        `:${nick}!${nick}@example.test AWAY${away ? " :Away" : ""}`,
+      );
   }
 
   /** Records what someone says, tells everyone in the channel, and returns its ID. */
@@ -153,6 +162,7 @@ export class FakeIrcServer {
       for (const channel of (params[0] ?? "").split(","))
         this.join(connection, account, channel, reply);
     else if (command === "CHATHISTORY") this.history(connection, params);
+    else if (command === "WHO") this.who(account, params[0] ?? "", reply);
     else if (command === "MARKREAD")
       this.markRead(account, params[0] ?? "", params[1] ?? "");
     else if (
@@ -166,7 +176,7 @@ export class FakeIrcServer {
           command,
           text: command === "TAGMSG" ? "" : (params[1] ?? ""),
           tags: clientTags(message),
-          time: this.now(),
+          time: Date.now(),
         },
         connection,
         message.tags.get("label"),
@@ -181,7 +191,7 @@ export class FakeIrcServer {
     const [first = "", second = ""] = params;
 
     if (command === "CAP" && first === "LS")
-      reply("CAP", "*", "LS", capabilities);
+      reply("CAP", "*", "LS", fleetCapabilities);
     else if (command === "CAP" && first === "REQ")
       reply("CAP", "*", "ACK", second);
     else if (command === "AUTHENTICATE" && first === "PLAIN")
@@ -212,6 +222,9 @@ export class FakeIrcServer {
     const key = foldName(channel);
     const people = new Set([...(this.people.get(key) ?? []), account]);
 
+    // As the real server, which says nothing to someone who is already in.
+    if (connection.channels.has(key)) return;
+
     connection.channels.add(key);
     connection.send(`:${account}!${account}@example.test JOIN ${channel}`);
     reply("332", account, channel, this.topics.get(key) ?? "");
@@ -225,6 +238,30 @@ export class FakeIrcServer {
       channel,
       marker === undefined ? "*" : `timestamp=${iso(marker)}`,
     );
+  }
+
+  private who(
+    account: string,
+    channel: string,
+    reply: (name: string, ...rest: readonly string[]) => void,
+  ) {
+    for (const nick of this.people.get(foldName(channel)) ?? []) {
+      const flag = this.away.has(foldName(nick)) ? "G" : "H";
+
+      reply(
+        "352",
+        account,
+        channel,
+        nick,
+        "example.test",
+        serverName,
+        nick,
+        flag,
+        `0 ${nick}`,
+      );
+    }
+
+    reply("315", account, channel, "End of WHO list");
   }
 
   private markRead(account: string, channel: string, marker: string) {

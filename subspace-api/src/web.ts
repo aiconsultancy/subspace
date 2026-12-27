@@ -222,19 +222,16 @@ const desktopPairingPage = (
  *
  * Hashed assets are cached for a year; `index.html` and the unhashed public files are
  * revalidated on every use, so a new build is picked up at the next load. Every answer carries
- * `headers`, the app's security headers for the fleets' WebSocket origins.
+ * the app's security headers, with the fleets' WebSocket origins.
  */
-export function webAppRoutes(
-  directory: string,
-  headers: (fleetOrigins: readonly string[]) => Record<string, string>,
-  desktopPairing: boolean,
-  teamsFiles: boolean,
-) {
+export function webAppRoutes(directory: string, options: Config) {
   return Layer.effectDiscard(
     Effect.gen(function* () {
       const router = yield* HttpRouter.HttpRouter;
       const files = yield* HttpStaticServer.make({ root: directory, index: undefined });
-      const appPageHeaders = Effect.map(yield* fleetWebsocketOrigins, headers);
+      const appPageHeaders = Effect.map(yield* fleetWebsocketOrigins, (origins) =>
+        appHeaders(options, origins),
+      );
       const handler = Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = request.url.split("?", 1)[0]!;
@@ -247,11 +244,11 @@ export function webAppRoutes(
         // even when an older web build lacks the tab.
         if (path === "/teams-files.html") {
           const missing = () => HttpServerResponse.text("Not Found", { status: 404 });
-          if (!teamsFiles) return missing();
+          if (options.teamsFiles === null) return missing();
           const response = yield* files.pipe(
             Effect.catchIf(isRouteNotFound, () => Effect.succeed(missing())),
           );
-          const tabHeaders = headers([]);
+          const tabHeaders = appHeaders(options);
           delete tabHeaders["X-Frame-Options"];
           tabHeaders["Content-Security-Policy"] = [
             "default-src 'self'",
@@ -287,7 +284,7 @@ export function webAppRoutes(
         });
       });
       yield* router.add("GET", "/*", handler);
-      if (desktopPairing) {
+      if (options.web.pairingUrl !== null) {
         const fs = yield* FileSystem.FileSystem;
         const index = fs.readFileString(join(directory, "index.html")).pipe(Effect.orDie);
         yield* router.add("POST", "/pair", desktopPairingPage(index, appPageHeaders));

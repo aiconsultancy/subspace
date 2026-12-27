@@ -407,7 +407,8 @@ The desktop app has its own client in Rust. Both must show the same thing:
   here, and `conversations.rs` of `subspace-irc-core` runs them in the desktop
   app. The desktop app decides what is right. To change a conversation, edit
   its steps, set new `expect` steps to `null`, and let the desktop app write
-  them, in `subspace-desktop/`:
+  them, in `subspace-desktop/`. Then run `pnpm format` here, for the desktop app
+  lays the files out in its own way:
 
   ```sh
   UPDATE_CONVERSATIONS=1 cargo test -p subspace-irc-core conversations

@@ -27,6 +27,7 @@ import type {
   SendResult,
   SessionEvent,
   TypingState,
+  WantedPage,
 } from "./model.ts";
 import type { Identity } from "./read-line.ts";
 import type { Credential } from "./sign-in.ts";
@@ -35,16 +36,29 @@ export interface SessionOptions {
   readonly credential: Credential;
   /** The channels to be in; everything about others is ignored. */
   readonly channels: readonly string[];
-  /** What is already held of each channel, by folded name. */
-  readonly anchors: ReadonlyMap<string, Anchor>;
+  /** The page of a channel's history to ask for on entering it. */
+  readonly wantedPage: (channel: string) => WantedPage | null;
   readonly send: (line: string) => void;
   readonly emit: (event: SessionEvent) => void;
-  readonly now?: () => number;
 }
 
 interface HistoryRequest {
+  readonly channel: Channel;
+  readonly subcommand: "BEFORE" | "LATEST";
+  /** Where the page starts; `*` for the newest one. */
+  readonly selector: string;
   readonly place: HistoryPage["place"];
   readonly limit: number;
+}
+
+/** What a connection knows of one channel. */
+interface Channel {
+  /** Spelt as the fleet's directory has it. */
+  readonly name: string;
+  /** Everyone in it, by folded nick. */
+  members: Map<string, string>;
+  /** Names still arriving, until the server ends the list. */
+  arriving: Map<string, string>;
 }
 
 /** A page of history, and the most lines asked for after an absence. */
@@ -54,8 +68,17 @@ const missedLines = 500;
 /** `JOIN` names several channels at once, within one line. */
 const joinLength = 400;
 
+/** The selector of a channel's newest page. */
+const newest = "*";
+
 const time = (milliseconds: number) =>
   `timestamp=${new Date(milliseconds).toISOString()}`;
+
+const selectorOf = (anchor: Anchor | null) => {
+  if (anchor === null) return newest;
+
+  return anchor.id === null ? time(anchor.time) : `msgid=${anchor.id}`;
+};
 
 /** Replies to a `JOIN` that say the channel stays closed to us. */
 const refusedJoins = new Set(["403", "405", "471", "473", "474", "475", "477"]);
@@ -68,15 +91,15 @@ const refusedJoins = new Set(["403", "405", "471", "473", "474", "475", "477"]);
  */
 export class IrcSession {
   /** Without the password, which only the sign-in holds, and only once. */
-  private readonly options: Omit<SessionOptions, "credential">;
+  private readonly options: Omit<SessionOptions, "channels" | "credential">;
   private readonly signIn: SignIn;
   private readonly batches = new Batches();
-  /** Our channels by folded name, spelt as the fleet's directory has them. */
-  private readonly channels = new Map<string, string>();
-  private readonly members = new Map<string, Map<string, string>>();
-  /** Names still arriving, until the server ends the list. */
-  private readonly names = new Map<string, Map<string, string>>();
-  private readonly history = new Map<string, HistoryRequest[]>();
+  /** By folded name. */
+  private readonly channels: ReadonlyMap<string, Channel>;
+  /** What was asked and not answered yet; the server answers in order. */
+  private readonly requests: HistoryRequest[] = [];
+  /** The folded nicks of those the server says are away. */
+  private readonly away = new Set<string>();
   private readonly sends = new Map<string, (result: SendResult) => void>();
   private me: Identity;
   private stage: "ended" | "registered" | "signedIn" | "signingIn" =
@@ -84,13 +107,20 @@ export class IrcSession {
   private historyLimit = Infinity;
   private references = 0;
 
-  public constructor({ credential, ...options }: SessionOptions) {
+  public constructor({ credential, channels, ...options }: SessionOptions) {
     this.options = options;
     this.signIn = new SignIn(credential, options.send);
     this.me = { nick: credential.account, account: credential.account };
-
-    for (const channel of options.channels)
-      this.channels.set(foldName(channel), channel);
+    this.channels = new Map(
+      channels.map((name) => [
+        foldName(name),
+        {
+          name,
+          members: new Map(),
+          arriving: new Map(),
+        },
+      ]),
+    );
   }
 
   public start() {
@@ -115,27 +145,6 @@ export class IrcSession {
     for (const settle of this.sends.values()) settle({ status: "unconfirmed" });
 
     this.sends.clear();
-  }
-
-  public join(channels: readonly string[]) {
-    for (const channel of channels)
-      this.channels.set(foldName(channel), channel);
-
-    if (this.stage !== "registered") return;
-
-    let names: string[] = [];
-
-    for (const channel of channels) {
-      if ([...names, channel].join(",").length > joinLength) {
-        this.options.send(formatMessage("JOIN", [names.join(",")]));
-        names = [];
-      }
-
-      names.push(channel);
-    }
-
-    if (names.length > 0)
-      this.options.send(formatMessage("JOIN", [names.join(",")]));
   }
 
   /** Sends `text` as one message, and tells how that ended. */
@@ -198,16 +207,26 @@ export class IrcSession {
       this.options.send(formatMessage("MARKREAD", [channel, time(until)]));
   }
 
-  /** Asks for a page before `before`; false when that is not possible now. */
-  public loadOlder(channel: string, before: number) {
-    if (this.stage !== "registered") return false;
+  /** Asks for a page of a channel's history. */
+  public loadHistory(name: string, { place, anchor }: WantedPage) {
+    const channel = this.channel(name);
 
-    this.requestHistory(channel, "BEFORE", time(before), {
-      place: "older",
-      limit: pageLines,
-    });
+    if (this.stage === "registered" && channel !== undefined)
+      this.requestHistory({
+        channel,
+        subcommand: place === "older" && anchor !== null ? "BEFORE" : "LATEST",
+        selector: selectorOf(anchor),
+        place,
+        limit: place === "older" ? pageLines : missedLines,
+      });
+  }
 
-    return true;
+  /** Goes back into a channel that was left, on this device or another. */
+  public join(name: string) {
+    const channel = this.channel(name);
+
+    if (this.stage === "registered" && channel !== undefined)
+      this.options.send(formatMessage("JOIN", [channel.name]));
   }
 
   private tag(channel: string, tags: Readonly<Record<string, string>>) {
@@ -215,24 +234,15 @@ export class IrcSession {
       this.options.send(formatMessage("TAGMSG", [channel], tags));
   }
 
-  private requestHistory(
-    channel: string,
-    subcommand: "BEFORE" | "LATEST",
-    selector: string,
-    request: HistoryRequest,
-  ) {
-    const key = foldName(channel);
-    const limit = Math.min(request.limit, this.historyLimit);
+  private requestHistory(wanted: HistoryRequest) {
+    const limit = Math.min(wanted.limit, this.historyLimit);
 
-    this.history.set(key, [
-      ...(this.history.get(key) ?? []),
-      { ...request, limit },
-    ]);
+    this.requests.push({ ...wanted, limit });
     this.options.send(
       formatMessage("CHATHISTORY", [
-        subcommand,
-        channel,
-        selector,
+        wanted.subcommand,
+        wanted.channel.name,
+        wanted.selector,
         limit.toString(),
       ]),
     );
@@ -266,7 +276,28 @@ export class IrcSession {
     this.stage = "registered";
     this.me = { ...this.me, nick };
     this.options.emit({ type: "welcome" });
-    this.join(this.options.channels);
+    this.joinChannels();
+  }
+
+  /** Joins every channel, as many at once as fit in a line. */
+  private joinChannels() {
+    let names: string[] = [];
+
+    const send = () => {
+      if (names.length > 0)
+        this.options.send(formatMessage("JOIN", [names.join(",")]));
+    };
+
+    for (const { name } of this.channels.values()) {
+      if ([...names, name].join(",").length > joinLength) {
+        send();
+        names = [];
+      }
+
+      names.push(name);
+    }
+
+    send();
   }
 
   private take(message: IrcMessage) {
@@ -313,7 +344,7 @@ export class IrcSession {
     );
   }
 
-  /** The channel a name means, as the fleet spells it; undefined for others. */
+  /** One of our channels; undefined for any other name. */
   private channel(name: string | undefined) {
     return this.channels.get(foldName(name ?? ""));
   }
@@ -337,6 +368,12 @@ export class IrcSession {
 
     if (/^\d/u.test(command)) {
       this.reply(message);
+
+      return;
+    }
+
+    if (command === "AWAY") {
+      this.awayChanged(message);
 
       return;
     }
@@ -368,73 +405,90 @@ export class IrcSession {
 
     if (channel === undefined) return;
 
-    const key = foldName(channel);
     const last = params.at(-1) ?? "";
 
     if (command === "331" || command === "332")
       this.options.emit({
         type: "topic",
-        channel,
+        channel: channel.name,
         topic: command === "332" ? last : "",
       });
-    else if (command === "353") {
-      const names = this.names.get(key) ?? new Map<string, string>();
-
+    else if (command === "353")
       for (const name of last.split(" ").filter(Boolean)) {
         const nick = name.replace(/^[~&@%+]+/u, "");
 
-        names.set(foldName(nick), nick);
+        channel.arriving.set(foldName(nick), nick);
       }
-
-      this.names.set(key, names);
-    } else if (command === "366") {
-      this.members.set(key, this.names.get(key) ?? new Map<string, string>());
-      this.names.delete(key);
+    else if (command === "366") {
+      channel.members = channel.arriving;
+      channel.arriving = new Map();
       this.reportMembers(channel);
-    } else if (refusedJoins.has(command))
-      this.options.emit({ type: "left", channel, reason: last });
+      this.options.send(formatMessage("WHO", [channel.name]));
+    } else if (command === "352")
+      this.setAway(params[5] ?? "", params[6]?.startsWith("G") ?? false);
+    else if (command === "315") this.reportAway(channel);
+    else if (refusedJoins.has(command))
+      this.options.emit({ type: "left", channel: channel.name, reason: last });
   }
 
-  private reportMembers(channel: string) {
+  private reportMembers({ name, members }: Channel) {
     this.options.emit({
       type: "members",
-      channel,
-      nicks: [...(this.members.get(foldName(channel))?.values() ?? [])],
+      channel: name,
+      nicks: [...members.values()],
     });
+  }
+
+  private setAway(nick: string, away: boolean) {
+    if (away) this.away.add(foldName(nick));
+    else this.away.delete(foldName(nick));
+  }
+
+  private reportAway({ name, members }: Channel) {
+    this.options.emit({
+      type: "away",
+      channel: name,
+      nicks: [...members].flatMap(([key, nick]) =>
+        this.away.has(key) ? [nick] : [],
+      ),
+    });
+  }
+
+  /** `AWAY` with a reason when someone goes, and without one when they return. */
+  private awayChanged(message: IrcMessage) {
+    const nick = senderNick(message) ?? "";
+
+    this.setAway(nick, message.params.length > 0);
+
+    for (const channel of this.channels.values())
+      if (channel.members.has(foldName(nick))) this.reportAway(channel);
   }
 
   /** A quit or a new nick concerns every channel the person is in. */
   private everywhere(message: IrcMessage) {
-    const nick = senderNick(message) ?? "";
-    const old = foldName(nick);
+    const old = foldName(senderNick(message) ?? "");
     const next = message.command === "NICK" ? message.params[0] : undefined;
 
     if (next !== undefined && old === foldName(this.me.nick))
       this.me = { ...this.me, nick: next };
 
-    for (const [key, members] of this.members) {
-      const channel = this.channel(key);
+    for (const channel of this.channels.values()) {
+      if (!channel.members.delete(old)) continue;
 
-      if (channel === undefined || !members.delete(old)) continue;
-
-      if (next !== undefined) members.set(foldName(next), next);
+      if (next !== undefined) channel.members.set(foldName(next), next);
 
       this.line(message, channel);
       this.reportMembers(channel);
     }
   }
 
-  private line(message: IrcMessage, channel: string) {
-    const line = readLine(message, this.me, this.now());
+  private line(message: IrcMessage, { name }: Channel) {
+    const line = readLine(message, this.me, Date.now());
 
-    if (line !== null) this.options.emit({ type: "line", channel, line });
+    if (line !== null) this.options.emit({ type: "line", channel: name, line });
   }
 
-  private now() {
-    return (this.options.now ?? Date.now)();
-  }
-
-  private inChannel(message: IrcMessage, channel: string) {
+  private inChannel(message: IrcMessage, channel: Channel) {
     const nick = senderNick(message) ?? "";
     const { params } = message;
 
@@ -458,7 +512,11 @@ export class IrcSession {
 
       case "TOPIC": {
         this.line(message, channel);
-        this.options.emit({ type: "topic", channel, topic: params[1] ?? "" });
+        this.options.emit({
+          type: "topic",
+          channel: channel.name,
+          topic: params[1] ?? "",
+        });
         break;
       }
 
@@ -466,7 +524,11 @@ export class IrcSession {
         const marker = Date.parse(params[1]?.replace("timestamp=", "") ?? "");
 
         if (!Number.isNaN(marker))
-          this.options.emit({ type: "readMarker", channel, time: marker });
+          this.options.emit({
+            type: "readMarker",
+            channel: channel.name,
+            time: marker,
+          });
 
         break;
       }
@@ -482,11 +544,9 @@ export class IrcSession {
     }
   }
 
-  private joined(message: IrcMessage, channel: string, nick: string) {
-    const key = foldName(channel);
-
+  private joined(message: IrcMessage, channel: Channel, nick: string) {
     if (!isOwn(message, this.me)) {
-      this.members.get(key)?.set(foldName(nick), nick);
+      channel.members.set(foldName(nick), nick);
       this.line(message, channel);
       this.reportMembers(channel);
 
@@ -495,42 +555,31 @@ export class IrcSession {
 
     // The server says so to every new connection, so it makes no line here:
     // the channel's history holds the times we really joined.
-    this.options.emit({ type: "joined", channel });
+    this.options.emit({ type: "joined", channel: channel.name });
 
-    const anchor = this.options.anchors.get(key);
+    const page = this.options.wantedPage(channel.name);
 
-    if (anchor === undefined)
-      this.requestHistory(channel, "LATEST", "*", {
-        place: "older",
-        limit: pageLines,
-      });
-    else
-      this.requestHistory(
-        channel,
-        "LATEST",
-        anchor.id === null ? time(anchor.time) : `msgid=${anchor.id}`,
-        { place: "missed", limit: missedLines },
-      );
+    if (page !== null) this.loadHistory(channel.name, page);
   }
 
-  private gone(channel: string, nick: string, reason: string | null) {
+  private gone(channel: Channel, nick: string, reason: string | null) {
     if (foldName(nick) === foldName(this.me.nick)) {
-      this.members.delete(foldName(channel));
-      this.options.emit({ type: "left", channel, reason });
+      channel.members.clear();
+      this.options.emit({ type: "left", channel: channel.name, reason });
     } else {
-      this.members.get(foldName(channel))?.delete(foldName(nick));
+      channel.members.delete(foldName(nick));
       this.reportMembers(channel);
     }
   }
 
-  private tagged(message: IrcMessage, channel: string, nick: string) {
+  private tagged(message: IrcMessage, { name }: Channel, nick: string) {
     const change = readReaction(message, this.me, {
-      now: this.now(),
+      now: Date.now(),
       live: true,
     });
 
     if (change !== null)
-      this.options.emit({ type: "reaction", channel, change });
+      this.options.emit({ type: "reaction", channel: name, change });
 
     const state = message.tags.get("+typing");
 
@@ -538,30 +587,37 @@ export class IrcSession {
       (state === "active" || state === "paused" || state === "done") &&
       !isOwn(message, this.me)
     )
-      this.options.emit({ type: "typing", channel, nick, state });
+      this.options.emit({ type: "typing", channel: name, nick, state });
   }
 
-  /** The oldest request a channel's history answers. */
-  private answered(key: string) {
-    const [request, ...rest] = this.history.get(key) ?? [];
+  /** Takes the request that an answer about `channel`, or about none, is to. */
+  private answered(channel: Channel | undefined) {
+    const index =
+      channel === undefined
+        ? 0
+        : this.requests.findIndex((request) => request.channel === channel);
 
-    this.history.set(key, rest);
-
-    return request;
+    return index === -1 ? undefined : this.requests.splice(index, 1)[0];
   }
 
   private deliverHistory(batch: Batch) {
     const channel = this.channel(batch.params[0]);
+    const request = channel && this.answered(channel);
 
-    if (channel === undefined) return;
+    if (request === undefined) return;
 
-    const request = this.answered(foldName(channel));
+    const { name } = request.channel;
     const lines: ChatLine[] = [];
     const reactions: ReactionChange[] = [];
-    const now = this.now();
+    const now = Date.now();
 
-    for (const item of batch.items) {
-      const message = isBatch(item) ? joinMultiline(item) : item;
+    const messages = batch.items.map((item) =>
+      isBatch(item) ? joinMultiline(item) : item,
+    );
+
+    const [first] = messages;
+
+    for (const message of messages) {
       const line = readLine(message, this.me, now);
 
       if (line !== null) lines.push(line);
@@ -577,45 +633,39 @@ export class IrcSession {
 
     this.options.emit({
       type: "history",
-      channel,
-      place: request?.place ?? "missed",
+      channel: name,
+      place: request.place,
       lines,
-      complete: batch.items.length < (request?.limit ?? Infinity),
+      oldest: first
+        ? { id: first.tags.get("msgid") ?? null, time: messageTime(first, now) }
+        : null,
+      complete: messages.length < request.limit,
     });
 
     for (const change of reactions)
-      this.options.emit({ type: "reaction", channel, change });
+      this.options.emit({ type: "reaction", channel: name, change });
   }
 
   /**
-   * `FAIL CHATHISTORY <code> [context…] :<description>` ends the requests
-   * of the channels its context names, or every one when it names none.
+   * `FAIL CHATHISTORY <code> [context…] :<description>` ends the oldest
+   * request for the channel its context names, or of all when it names none.
    */
   private failHistory(params: readonly string[]) {
-    const named = new Set(params.slice(2, -1).map((name) => foldName(name)));
-    const waiting = [...this.history.keys()];
-    const failed = waiting.filter((key) => named.has(key));
+    const [named] = params
+      .slice(2, -1)
+      .flatMap((name) => this.channel(name) ?? []);
 
-    for (const key of failed.length > 0 ? failed : waiting) {
-      const channel = this.channel(key);
-      const request = this.answered(key);
+    const request = this.answered(named);
 
-      if (channel === undefined || request === undefined) continue;
+    if (request === undefined) return;
 
-      // What we held may be gone from the server: start from its newest page.
-      if (request.place === "missed")
-        this.requestHistory(channel, "LATEST", "*", {
-          place: "missed",
-          limit: pageLines,
-        });
-      else
-        this.options.emit({
-          type: "history",
-          channel,
-          place: "older",
-          lines: [],
-          complete: false,
-        });
-    }
+    // What we held may be gone from the server: start from its newest page.
+    if (request.place === "missed" && request.selector !== newest)
+      this.requestHistory({ ...request, selector: newest, limit: pageLines });
+    else
+      this.options.emit({
+        type: "historyFailed",
+        channel: request.channel.name,
+      });
   }
 }

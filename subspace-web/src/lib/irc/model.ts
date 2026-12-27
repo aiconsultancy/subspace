@@ -33,10 +33,12 @@ export interface ChatLine {
   readonly own: boolean;
   /** Names our nick as a whole word. */
   readonly mention: boolean;
+  /** Asks something of us, by the rule that tells whom a request is for. */
+  readonly addressed: boolean;
 }
 
 /** Whether a line is something said, and not an event such as a join. */
-export function isMessage({ kind }: ChatLine) {
+export function isMessage({ kind }: Pick<ChatLine, "kind">) {
   return kind === "message" || kind === "notice" || kind === "action";
 }
 
@@ -53,7 +55,7 @@ export interface ReactionChange {
   readonly live: boolean;
 }
 
-/** The newest line held of a channel, so a new connection asks only for later ones. */
+/** A message in the server's history, before or after which more is asked for. */
 export interface Anchor {
   readonly id: string | null;
   readonly time: number;
@@ -68,6 +70,9 @@ export type SendResult =
 /** What happened in one channel. */
 export type ChannelEvent = { readonly channel: string } & (
   | HistoryPage
+  | { readonly type: "historyFailed" }
+  /** Who of those in the channel is away. */
+  | { readonly type: "away"; readonly nicks: readonly string[] }
   | {
       readonly type: "left";
       /** Why, when it was not our own choice. */
@@ -95,6 +100,13 @@ export type SessionEvent =
 
 export type TypingState = "active" | "done" | "paused";
 
+/** Which page of history to ask for. */
+export interface WantedPage {
+  readonly place: HistoryPage["place"];
+  /** What the page comes before or after; null for the newest page. */
+  readonly anchor: Anchor | null;
+}
+
 /** A page of history, oldest line first. */
 export interface HistoryPage {
   readonly type: "history";
@@ -104,6 +116,8 @@ export interface HistoryPage {
    */
   readonly place: "missed" | "older";
   readonly lines: readonly ChatLine[];
+  /** The first thing on the page, which can also be one that makes no line. */
+  readonly oldest: Anchor | null;
   /** The server had no more to give than this. */
   readonly complete: boolean;
 }

@@ -36,19 +36,20 @@ function setUp(getCredential?: () => Promise<never>) {
   return { client, network, credential };
 }
 
-/** A client that is signed in and in the channel, with one line held. */
-async function connected() {
+/** A page of the channel's history. */
+const history = (...lines: readonly string[]) => [
+  ":irc.test BATCH +1 chathistory #ops",
+  ...lines.map((line) => `@batch=1;${line.slice(1)}`),
+  ":irc.test BATCH -1",
+];
+
+/** A client that is signed in and in the channel, with these lines held. */
+async function connected(lines = [said("m1", "Good morning", 1)]) {
   const all = setUp();
 
   await vi.advanceTimersByTimeAsync(0);
   all.network.latest.signIn();
-  all.network.latest.receive(
-    welcome,
-    joined,
-    ":irc.test BATCH +1 chathistory #ops",
-    `@batch=1;${said("m1", "Good morning", 1).slice(1)}`,
-    ":irc.test BATCH -1",
-  );
+  all.network.latest.receive(welcome, joined, ...history(...lines));
 
   return all;
 }
@@ -100,16 +101,21 @@ describe("the chat client", () => {
   });
 
   it("says why there is no password and asks again later", async () => {
-    const { client, network } = setUp(async () => {
-      throw new Error("This server does not sign people in there.");
+    const refuse = vi.fn<() => Promise<never>>(async () => {
+      throw new Error("No account sign-in for this server");
     });
+
+    const { client, network } = setUp(refuse);
 
     await vi.advanceTimersByTimeAsync(0);
 
     expect(client.getStatus()).toStrictEqual({
       state: "offline",
-      reason: "This server does not sign people in there.",
+      reason: "No account sign-in for this server",
     });
+    expect(refuse).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refuse).toHaveBeenCalledTimes(2);
     expect(network.connections).toHaveLength(0);
   });
 
@@ -129,10 +135,10 @@ describe("the chat client", () => {
     );
     network.latest.receive(
       said("m3", "Live already", 3),
-      ":irc.test BATCH +1 chathistory #ops",
-      `@batch=1;${said("m2", "While you were away", 2).slice(1)}`,
-      `@batch=1;${said("m3", "Live already", 3).slice(1)}`,
-      ":irc.test BATCH -1",
+      ...history(
+        said("m2", "While you were away", 2),
+        said("m3", "Live already", 3),
+      ),
     );
     expect(texts(client)).toStrictEqual([
       "Good morning",
@@ -152,10 +158,7 @@ describe("the chat client", () => {
       ":irc.test 005 mira CHATHISTORY=2 :are supported",
       joined,
       said("m10", "Just in", 9),
-      ":irc.test BATCH +1 chathistory #ops",
-      `@batch=1;${said("m8", "Nearly", 8).slice(1)}`,
-      `@batch=1;${said("m9", "Now", 9).slice(1)}`,
-      ":irc.test BATCH -1",
+      ...history(said("m8", "Nearly", 8), said("m9", "Now", 9)),
     );
 
     expect(client.getChannel(channel)).toMatchObject({ older: "available" });
@@ -163,7 +166,7 @@ describe("the chat client", () => {
     network.latest.takeSent();
     client.loadOlder(channel);
     expect(network.latest.takeSent()).toStrictEqual([
-      "CHATHISTORY BEFORE #ops timestamp=2026-11-13T09:08:00.000Z 2",
+      "CHATHISTORY BEFORE #ops msgid=m8 2",
     ]);
   });
 
@@ -182,6 +185,80 @@ describe("the chat client", () => {
     expect(network.latest.takeSent()).toStrictEqual([
       "CHATHISTORY LATEST #ops * 100",
     ]);
+    // It does not go on asking a server that has no history to give.
+    network.latest.receive(
+      ":irc.test FAIL CHATHISTORY MESSAGE_ERROR LATEST #ops :Try later",
+    );
+    expect(network.latest.takeSent()).toStrictEqual([]);
+  });
+
+  it("puts older pages before what it holds, each message once", async () => {
+    const { client, network } = await connected([
+      said("m8", "Newest", 8),
+      ...Array.from({ length: 99 }, (_, index) =>
+        said(`f${index}`, "Filler", 7),
+      ),
+    ]);
+
+    const page = (...lines: readonly string[]) => {
+      client.loadOlder(channel);
+      expect(client.getChannel(channel)?.older).toBe("loading");
+      network.latest.receive(...lines);
+
+      return client.getChannel(channel)?.older;
+    };
+
+    expect(client.getChannel(channel)?.older).toBe("available");
+    expect(
+      page(":irc.test FAIL CHATHISTORY MESSAGE_ERROR BEFORE #ops :Try later"),
+    ).toBe("failed");
+    expect(
+      page(...history(said("m1", "Oldest", 1), said("f0", "Filler", 7))),
+    ).toBe("none");
+    expect(texts(client)?.slice(0, 2)).toStrictEqual(["Oldest", "Filler"]);
+    expect(texts(client)).toHaveLength(101);
+  });
+
+  it("shows why it is out of a channel, and what it missed once back", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(
+      "@time=2026-11-13T09:02:00.000Z :tavi!u@example.test KICK #ops mira :Wrong room",
+    );
+    expect(client.getChannel(channel)).toMatchObject({
+      joined: false,
+      refusal: "Wrong room",
+      people: [],
+    });
+    network.latest.takeSent();
+    network.latest.receive(joined);
+    expect(network.latest.takeSent()).toStrictEqual([
+      "CHATHISTORY LATEST #ops msgid=m1 500",
+    ]);
+    network.latest.receive(...history(said("m3", "While you were out", 3)));
+    expect(client.getChannel(channel)).toMatchObject({
+      joined: true,
+      refusal: null,
+    });
+    expect(texts(client)).toStrictEqual([
+      "Good morning",
+      "kicked mira (Wrong room)",
+      "While you were out",
+    ]);
+  });
+
+  it("shows why the server keeps it out of a channel", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(
+      ":mira!u@example.test PART #ops",
+      ":irc.test 473 mira #ops :Invite only",
+    );
+
+    expect(client.getChannel(channel)).toMatchObject({
+      joined: false,
+      refusal: "Invite only",
+    });
   });
 
   it("waits longer after each failure, and not at all once back online", async () => {
@@ -205,14 +282,177 @@ describe("the chat client", () => {
     const { client, network } = await connected();
 
     network.latest.takeSent();
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(45_000);
     expect(network.latest.takeSent()).toStrictEqual(["PING subspace"]);
     network.latest.receive(":irc.test PONG irc.test subspace");
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(45_000);
     expect(client.getStatus().state).toBe("connected");
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(client.getStatus().state).toBe("offline");
     expect(network.connections[0]?.isOpen).toBe(false);
+  });
+
+  it("makes sure of its connection when the page is shown again", async () => {
+    const { client, network } = await connected();
+
+    network.latest.takeSent();
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    expect(network.latest.takeSent()).toStrictEqual(["PING subspace"]);
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(client.getStatus().state).toBe("offline");
+  });
+
+  it("gives up a password or a sign-in that does not come", async () => {
+    const { client, network } = setUp(
+      async () => Promise.withResolvers<never>().promise,
+    );
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(client.getStatus().state).toBe("offline");
+
+    const silent = setUp();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(silent.client.getStatus().state).toBe("offline");
+    expect(silent.network.connections[0]?.isOpen).toBe(false);
+    expect(network.connections).toHaveLength(0);
+  });
+
+  it("says when the browser refuses the address", async () => {
+    const client = new ChatClient({
+      address: "ws://chat.example.com",
+      channels: [channel],
+      open: () => {
+        throw new DOMException("An insecure address", "SecurityError");
+      },
+      getCredential: async () => ({ account: "mira", password }),
+    });
+
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(client.getStatus()).toStrictEqual({
+      state: "offline",
+      reason: "The browser cannot use this fleet’s chat address.",
+    });
+    client.close();
+  });
+
+  it("stays offline between attempts, until it is let in", async () => {
+    const { client, network } = await connected();
+    const states: string[] = [];
+
+    client.subscribe(() => {
+      states.push(client.getStatus().state);
+    });
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(2000);
+    network.latest.signIn();
+    network.latest.receive(welcome);
+
+    expect(new Set(states)).toStrictEqual(new Set(["offline", "connected"]));
+  });
+
+  it("asks again for what was missed when the line drops before it came", async () => {
+    const { client, network } = await connected();
+
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.receive(welcome, joined, said("m3", "Just in", 3));
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(2000);
+    network.latest.signIn();
+    network.latest.takeSent();
+    network.latest.receive(welcome, joined);
+    expect(network.latest.takeSent()).toContain(
+      "CHATHISTORY LATEST #ops msgid=m1 500",
+    );
+    network.latest.receive(
+      ...history(said("m2", "Nearly lost", 2), said("m3", "Just in", 3)),
+    );
+
+    expect(texts(client)).toStrictEqual([
+      "Good morning",
+      "Nearly lost",
+      "Just in",
+    ]);
+  });
+
+  it("takes a failure that names no channel for the oldest request", async () => {
+    const { client, network } = await connected();
+
+    client.setChannels([channel, "#design"]);
+    await vi.advanceTimersByTimeAsync(0);
+    network.latest.signIn();
+    network.latest.receive(
+      welcome,
+      ":mira!u@example.test JOIN #design",
+      joined,
+      ":irc.test FAIL CHATHISTORY MESSAGE_ERROR LATEST :Try later",
+    );
+
+    expect(client.getChannel("#design")?.older).toBe("failed");
+    expect(client.getChannel(channel)?.older).toBe("loading");
+    network.latest.takeSent();
+    client.loadOlder("#design");
+    expect(network.latest.takeSent()).toStrictEqual([
+      "CHATHISTORY LATEST #design * 100",
+    ]);
+  });
+
+  it("goes on past a page that holds only reactions", async () => {
+    const { client, network } = await connected(
+      Array.from(
+        { length: 100 },
+        (_, index) =>
+          `@account=tavi;msgid=r${index};time=2026-11-13T09:01:00.000Z;+draft/react=ok;+draft/reply=m0 :tavi!u@example.test TAGMSG #ops`,
+      ),
+    );
+
+    network.latest.takeSent();
+    expect(client.getChannel(channel)).toMatchObject({
+      lines: [],
+      older: "available",
+    });
+    client.loadOlder(channel);
+
+    expect(network.latest.takeSent()).toStrictEqual([
+      "CHATHISTORY BEFORE #ops msgid=r0 100",
+    ]);
+  });
+
+  it("marks nothing as read while no device can be told", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(said("m2", "News", 2));
+    network.latest.drop();
+    client.markRead(channel);
+
+    expect(client.getChannel(channel)?.unread).toBe(1);
+  });
+
+  it("knows who is away", async () => {
+    const { client, network } = await connected();
+    const away = () => client.getChannel(channel)?.away;
+
+    network.latest.receive(
+      ":irc.test 353 mira = #ops :mira tavi lark",
+      ":irc.test 366 mira #ops :End of NAMES list",
+      ":irc.test 352 mira #ops u example.test irc.test tavi G :0 Tavi",
+      ":irc.test 352 mira #ops u example.test irc.test lark H :0 Lark",
+      ":irc.test 315 mira #ops :End of WHO list",
+    );
+    expect(away()).toStrictEqual(["tavi"]);
+    network.latest.receive(
+      ":tavi!u@example.test AWAY",
+      ":lark!u@example.test AWAY :Offline",
+    );
+
+    expect(away()).toStrictEqual(["lark"]);
   });
 
   it("tells how a send ended", async () => {
@@ -293,16 +533,32 @@ describe("the chat client", () => {
     ]);
   });
 
-  it("follows a changed set of channels without a new connection", async () => {
+  it("connects again for a new channel, and goes on where it was", async () => {
+    const { client, network } = await connected();
+    const [first] = network.connections;
+
+    client.setChannels([channel, "#design"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first?.isOpen).toBe(false);
+    network.latest.signIn();
+    network.latest.takeSent();
+    network.latest.receive(welcome, joined);
+
+    expect(network.latest.takeSent()).toStrictEqual([
+      "JOIN #ops,#design",
+      "CHATHISTORY LATEST #ops msgid=m1 500",
+    ]);
+    expect(texts(client)).toStrictEqual(["Good morning"]);
+  });
+
+  it("stops following a channel without a new connection", async () => {
     const { client, network } = await connected();
 
-    network.latest.takeSent();
-    client.setChannels(["#design"]);
-
-    expect(network.latest.takeSent()).toStrictEqual(["JOIN #design"]);
-    expect(client.getChannel(channel)).toBeNull();
+    client.setChannels([]);
     network.latest.receive(said("m2", "Nobody listens", 2));
+
     expect(client.getChannel(channel)).toBeNull();
+    expect(network.connections).toHaveLength(1);
   });
 
   it("forgets everything when it closes, also a password on its way", async () => {

@@ -1,3 +1,5 @@
+import { backoffMs } from "@/lib/backoff.ts";
+
 import { ChannelLog, typingMs } from "./channel-log.ts";
 import { foldName, formatMessage } from "./message.ts";
 import { IrcSession } from "./session.ts";
@@ -8,8 +10,9 @@ import type { SendResult, SessionEvent, TypingState } from "./model.ts";
 import type { Credential } from "./sign-in.ts";
 
 export type ChatStatus =
+  /** `connecting` for the first time, or for a moment to follow a new channel. */
   | { readonly state: "closed" | "connected" | "connecting" }
-  /** Not connected; another attempt follows. */
+  /** The connection was lost, or did not come; until one is made again. */
   | { readonly state: "offline"; readonly reason: string };
 
 export interface ChatClientOptions {
@@ -22,17 +25,23 @@ export interface ChatClientOptions {
   readonly random?: () => number;
 }
 
-const firstRetryMs = 1000;
 const longestRetryMs = 60_000;
 
-/** A quiet connection is asked for a sign of life, then given up. */
-const quietMs = 120_000;
-const answerMs = 60_000;
+/** How long signing in may take, the password included. */
+const signInMs = 30_000;
+
+/**
+ * A quiet connection is asked for a sign of life, then given up. Proxies
+ * often end one that is quiet for a minute.
+ */
+const quietMs = 45_000;
+const answerMs = 15_000;
 
 /** A person who keeps typing says so again after this long. */
 const typingRepeatMs = 3000;
 
 const unreachable = "The chat server cannot be reached.";
+const unusable = "The browser cannot use this fleet’s chat address.";
 
 /**
  * One fleet's chat: keeps a connection to its IRC server and what was said
@@ -53,7 +62,8 @@ export class ChatClient {
   private attempt = 0;
   private failures = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
-  private quietTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends an attempt, or a connection, from which nothing is heard. */
+  private patienceTimer: ReturnType<typeof setTimeout> | undefined;
 
   public constructor(options: ChatClientOptions) {
     this.options = options;
@@ -78,13 +88,16 @@ export class ChatClient {
   public start() {
     if (this.status.state !== "closed") return;
 
-    globalThis.addEventListener("online", this.retryNow);
+    globalThis.addEventListener("online", this.checkNow);
+    globalThis.addEventListener("visibilitychange", this.checkNow);
+    this.setStatus({ state: "connecting" });
     void this.connect();
   }
 
   /** Ends the connection and forgets everything that was said. */
   public close() {
-    globalThis.removeEventListener("online", this.retryNow);
+    globalThis.removeEventListener("online", this.checkNow);
+    globalThis.removeEventListener("visibilitychange", this.checkNow);
     this.disconnect();
     clearTimeout(this.retryTimer);
     this.logs.clear();
@@ -102,16 +115,15 @@ export class ChatClient {
     for (const key of this.logs.keys())
       if (!wanted.has(key)) this.logs.delete(key);
 
-    for (const channel of added) {
-      const log = new ChannelLog(channel);
+    for (const channel of added)
+      this.logs.set(foldName(channel), new ChannelLog(channel));
 
-      if (this.status.state === "connected") log.connected(this.attempt);
-
-      this.logs.set(foldName(channel), log);
-    }
-
-    this.session?.join(added);
-    this.notify();
+    // A server tells a new connection about every channel, but says nothing
+    // to one that joins a channel its account is already in.
+    if (added.length > 0 && this.session !== null) {
+      this.setStatus({ state: "connecting" });
+      this.reconnect();
+    } else this.notify();
   }
 
   public async send(
@@ -157,8 +169,10 @@ export class ChatClient {
     this.session?.setTyping(channel, state);
   }
 
-  /** Marks what is held of a channel as read, on every device. */
+  /** Marks what is held of a channel as read, on every device; so not offline. */
   public markRead(channel: string) {
+    if (this.status.state !== "connected") return;
+
     const until = this.logs.get(foldName(channel))?.markRead() ?? null;
 
     if (until === null) return;
@@ -167,20 +181,36 @@ export class ChatClient {
     this.notify();
   }
 
+  /** Asks for the page before the held messages, or again for one that failed. */
   public loadOlder(channel: string) {
     if (this.status.state !== "connected") return;
 
-    const before = this.logs.get(foldName(channel))?.startOlder() ?? null;
+    const page = this.logs.get(foldName(channel))?.startPage() ?? null;
 
-    if (before === null) return;
+    if (page === null) return;
 
-    this.session?.loadOlder(channel, before);
+    this.session?.loadHistory(channel, page);
     this.notify();
   }
 
-  private readonly retryNow = () => {
-    if (this.status.state === "offline") void this.connect();
+  /** Goes back into a channel that the person left, perhaps on another device. */
+  public join(channel: string) {
+    this.session?.join(channel);
+  }
+
+  /**
+   * Tries at once to connect, or makes sure that a connection still works:
+   * after the computer slept, or the page was hidden, it may not.
+   */
+  public readonly checkNow = () => {
+    if (this.status.state === "offline") this.reconnect();
+    else if (this.status.state === "connected") this.askForLife();
   };
+
+  private reconnect() {
+    this.disconnect();
+    void this.connect();
+  }
 
   private async connect() {
     clearTimeout(this.retryTimer);
@@ -188,7 +218,7 @@ export class ChatClient {
 
     const { attempt } = this;
 
-    this.setStatus({ state: "connecting" });
+    this.retryAfter(signInMs);
 
     let credential: Credential;
 
@@ -205,8 +235,9 @@ export class ChatClient {
 
     const session = new IrcSession({
       credential,
-      channels: [...this.logs.values()].map((log) => log.name),
-      anchors: this.anchors(),
+      channels: [...this.logs.values()].map(({ name }) => name),
+      wantedPage: (channel) =>
+        this.logs.get(foldName(channel))?.startNextPage() ?? null,
       send: (line) => {
         this.lines?.send(line);
       },
@@ -216,29 +247,25 @@ export class ChatClient {
     });
 
     this.session = session;
-    this.watchQuiet();
-    this.lines = this.options.open(this.options.address, {
-      onOpen: () => {
-        session.start();
-      },
-      onLine: (line) => {
-        this.watchQuiet();
-        session.receive(line);
-      },
-      onClose: () => {
-        this.retry(unreachable);
-      },
-    });
-  }
 
-  private anchors() {
-    return new Map(
-      [...this.logs].flatMap(([key, log]) => {
-        const anchor = log.getAnchor();
+    try {
+      this.lines = this.options.open(this.options.address, {
+        onOpen: () => {
+          session.start();
+        },
+        onLine: (line) => {
+          if (this.status.state === "connected") this.watchQuiet();
 
-        return anchor === null ? [] : [[key, anchor] as const];
-      }),
-    );
+          session.receive(line);
+        },
+        onClose: () => {
+          this.retry(unreachable);
+        },
+      });
+    } catch {
+      // A browser refuses an insecure address on a secure page.
+      this.retry(unusable);
+    }
   }
 
   private apply(event: SessionEvent) {
@@ -249,6 +276,7 @@ export class ChatClient {
       for (const log of this.logs.values()) log.connected(this.attempt);
 
       this.setStatus({ state: "connected" });
+      this.watchQuiet();
     } else {
       const log = this.logs.get(foldName(event.channel));
 
@@ -273,33 +301,42 @@ export class ChatClient {
     this.typingTimers.add(timer);
   }
 
+  private retryAfter(delay: number) {
+    clearTimeout(this.patienceTimer);
+    this.patienceTimer = setTimeout(() => {
+      this.retry(unreachable);
+    }, delay);
+  }
+
   /** Gives a connection up that has been silent for too long. */
   private watchQuiet() {
-    clearTimeout(this.quietTimer);
-    this.quietTimer = setTimeout(() => {
-      this.lines?.send(formatMessage("PING", ["subspace"]));
-      this.quietTimer = setTimeout(() => {
-        this.retry(unreachable);
-      }, answerMs);
+    clearTimeout(this.patienceTimer);
+    this.patienceTimer = setTimeout(() => {
+      this.askForLife();
     }, quietMs);
+  }
+
+  private askForLife() {
+    this.lines?.send(formatMessage("PING", ["subspace"]));
+    this.retryAfter(answerMs);
   }
 
   private retry(reason: string) {
     this.disconnect();
-
-    const wait = Math.min(longestRetryMs, firstRetryMs * 2 ** this.failures);
-    const random = this.options.random ?? Math.random;
-
+    this.retryTimer = setTimeout(
+      () => {
+        void this.connect();
+      },
+      backoffMs(this.failures, longestRetryMs, this.options.random),
+    );
     this.failures += 1;
-    // Many people lose a server at once; they should not all come back at once.
-    this.retryTimer = setTimeout(this.retryNow, wait * (0.8 + random() * 0.4));
     this.setStatus({ state: "offline", reason });
   }
 
   private disconnect() {
     // From here on nothing of this attempt counts.
     this.attempt += 1;
-    clearTimeout(this.quietTimer);
+    clearTimeout(this.patienceTimer);
 
     for (const timer of this.typingTimers) clearTimeout(timer);
 

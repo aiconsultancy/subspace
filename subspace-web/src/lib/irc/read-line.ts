@@ -1,4 +1,6 @@
+import { addressees } from "./address.ts";
 import { foldName, senderNick } from "./message.ts";
+import { isMessage } from "./model.ts";
 import { nickPattern } from "./nicks.ts";
 
 import type { IrcMessage } from "./message.ts";
@@ -122,8 +124,9 @@ export function readLine(
 
   const [kind, text] = described;
   const { tags } = message;
-  const said = kind === "message" || kind === "notice" || kind === "action";
+  const said = isMessage({ kind });
   const own = isOwn(message, me);
+  const nick = foldName(me.nick);
 
   const marker = (tag: string) => {
     const value = said ? tags.get(tag) : undefined;
@@ -143,6 +146,7 @@ export function readLine(
     text,
     own,
     mention: said && !own && nickPattern(me.nick).test(text),
+    addressed: said && !own && addressees(text).includes(nick),
   };
 }
 

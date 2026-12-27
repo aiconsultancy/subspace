@@ -21,6 +21,7 @@ const required = [
 ];
 
 const optional = [
+  "away-notify",
   "draft/event-playback",
   "draft/multiline",
   "draft/read-marker",

@@ -4,7 +4,6 @@ import { openWebSocket } from "@/lib/irc/lines-transport.ts";
 import { issueChatCredential } from "./credential.ts";
 
 import type { Services } from "@/app/services.ts";
-import type { OpenLines } from "@/lib/irc/lines-transport.ts";
 
 /** A fleet whose IRC server a browser can reach. */
 export interface ChatFleet {
@@ -33,16 +32,12 @@ const serverOf = ({ address, host, port }: ChatFleet) =>
  */
 export class FleetChats {
   private readonly services: Pick<Services, "accessResets" | "api">;
-  private readonly open: OpenLines;
   private readonly listeners = new Set<() => void>();
   private chats: ReadonlyMap<string, OpenChat> = new Map();
+  private started = false;
 
-  public constructor(
-    services: Pick<Services, "accessResets" | "api">,
-    open: OpenLines = openWebSocket,
-  ) {
+  public constructor(services: Pick<Services, "accessResets" | "api">) {
     this.services = services;
-    this.open = open;
   }
 
   /** Listens for chats that open or close. */
@@ -62,9 +57,12 @@ export class FleetChats {
 
     const unregister = this.services.accessResets.register(close);
 
+    this.started = true;
+
     return () => {
       unregister();
       close();
+      this.started = false;
     };
   }
 
@@ -74,6 +72,8 @@ export class FleetChats {
 
   /** Has a chat open for each of these fleets, and for no other. */
   public follow(fleets: readonly ChatFleet[]) {
+    if (!this.started) return;
+
     const previous = this.chats;
 
     this.chats = new Map(
@@ -103,7 +103,7 @@ export class FleetChats {
     const client = new ChatClient({
       address,
       channels,
-      open: this.open,
+      open: openWebSocket,
       getCredential: async () =>
         issueChatCredential(this.services.api, { host, port }),
     });

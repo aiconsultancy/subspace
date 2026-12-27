@@ -16,9 +16,13 @@ export const handlers = [
       const [account = ""] = (signedInPerson().username ?? "").split("@");
 
       if (server === undefined)
-        return problem(404, "This server does not sign people in there.");
+        return problem(404, "No account sign-in for this server");
 
-      if (account === "") return problem(409, "You have no username.");
+      if (account === "")
+        return problem(
+          409,
+          "This account has no username yet. Sign in again shortly.",
+        );
 
       return HttpResponse.json({
         account,

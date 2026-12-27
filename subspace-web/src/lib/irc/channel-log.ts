@@ -1,8 +1,14 @@
 import { isMessage } from "./model.ts";
 import { Reactions } from "./reactions.ts";
-import { readRequests } from "./requests.ts";
+import { askedOf, readRequests } from "./requests.ts";
 
-import type { Anchor, ChannelEvent, ChatLine, HistoryPage } from "./model.ts";
+import type {
+  Anchor,
+  ChannelEvent,
+  ChatLine,
+  HistoryPage,
+  WantedPage,
+} from "./model.ts";
 import type { ReactionGroup } from "./reactions.ts";
 import type { HeldLine, RequestProgress } from "./requests.ts";
 
@@ -21,6 +27,8 @@ export interface ChannelView {
   readonly topic: string;
   /** The nicks of everyone in the channel. */
   readonly people: readonly string[];
+  /** Those of them who are away. */
+  readonly away: readonly string[];
   /** Oldest first, without the notices that `requests` shows. */
   readonly lines: readonly ChatLine[];
   /** The progress of requests, by the message ID of the request. */
@@ -32,8 +40,8 @@ export interface ChannelView {
   readonly unread: number;
   /** How many of the unread messages name us. */
   readonly mentions: number;
-  /** Whether older messages are to be had, or on their way. */
-  readonly older: "available" | "loading" | "none";
+  /** Whether more messages are to be had, are on their way, or did not come. */
+  readonly older: "available" | "failed" | "loading" | "none";
   readonly typing: readonly string[];
 }
 
@@ -54,8 +62,21 @@ export class ChannelLog {
   private refusal: string | null = null;
   private topic = "";
   private people: readonly string[] = [];
+  private away: readonly string[] = [];
   private readUntil: number | null = null;
-  private older: ChannelView["older"] = "loading";
+  /** Whether the first page of history has come. */
+  private loaded = false;
+  private asking = true;
+  private failed = false;
+  private hasOlder = true;
+  /** The start of the oldest page we have; null while that holds nothing. */
+  private oldest: Anchor | null = null;
+  /** Whether something may have passed unseen since `missedAfter`. */
+  private missing = true;
+  private missedAfter: Anchor | null = null;
+  /** What takes long to work out, kept until it changes. */
+  private said: ReturnType<typeof readRequests> | null = null;
+  private reacted: ChannelView["reactions"] | null = null;
   private view: ChannelView | null = null;
 
   public constructor(name: string) {
@@ -64,17 +85,27 @@ export class ChannelLog {
 
   public getView = () => (this.view ??= this.buildView());
 
-  /** The newest message, after which a new connection continues. */
-  public getAnchor(): Anchor | null {
-    const newest =
-      this.lines.findLast(({ line }) => isMessage(line) && line.id !== null) ??
-      this.lines.at(-1);
+  /** Starts on more history; null while a page is on its way, or without more. */
+  public startPage(): WantedPage | null {
+    return this.asking || !(this.hasOlder || this.failed)
+      ? null
+      : this.startNextPage();
+  }
 
-    return newest ? { id: newest.line.id, time: newest.line.time } : null;
+  /** Starts on what was missed, else on what is older. */
+  public startNextPage(): WantedPage {
+    this.asking = true;
+    this.failed = false;
+    this.view = null;
+
+    return this.loaded && this.missing
+      ? { place: "missed", anchor: this.missedAfter }
+      : { place: "older", anchor: this.oldest };
   }
 
   public connected(connection: number) {
     this.connection = connection;
+    this.said = null;
     this.view = null;
   }
 
@@ -82,10 +113,10 @@ export class ChannelLog {
     this.connection = null;
     this.joined = false;
     this.typing.clear();
-
-    if (this.older === "loading" && this.lines.length > 0)
-      this.older = "available";
-
+    this.miss();
+    // The first page is asked for again as soon as we are back.
+    this.asking = !this.loaded;
+    this.said = null;
     this.view = null;
   }
 
@@ -93,6 +124,17 @@ export class ChannelLog {
     switch (event.type) {
       case "history": {
         this.addHistory(event);
+        break;
+      }
+
+      case "historyFailed": {
+        this.asking = false;
+        this.failed = true;
+        break;
+      }
+
+      case "away": {
+        this.away = event.nicks;
         break;
       }
 
@@ -106,6 +148,7 @@ export class ChannelLog {
         this.joined = false;
         this.refusal = event.reason;
         this.people = [];
+        this.miss();
         break;
       }
 
@@ -123,6 +166,7 @@ export class ChannelLog {
 
       case "reaction": {
         this.reactions.apply(event.change);
+        this.reacted = null;
         break;
       }
 
@@ -155,18 +199,6 @@ export class ChannelLog {
     this.view = null;
   }
 
-  /** Starts on the page before the held lines; null when there is none to get. */
-  public startOlder() {
-    const oldest = this.lines[0]?.line.time;
-
-    if (this.older !== "available" || oldest === undefined) return null;
-
-    this.older = "loading";
-    this.view = null;
-
-    return oldest;
-  }
-
   /** Marks everything held as read; null when it already was. */
   public markRead() {
     const newest = this.lines.at(-1)?.line.time;
@@ -179,18 +211,25 @@ export class ChannelLog {
     return newest;
   }
 
-  private addHistory({ place, lines, complete }: HistoryPage) {
-    if (place === "older") {
-      this.hold([...this.unseen(lines, false), ...this.lines]);
-      this.older =
-        complete || this.lines.length >= mostLines ? "none" : "available";
-    } else if (complete)
-      this.hold(
-        [...this.lines, ...this.unseen(lines, false)].toSorted(
-          (a, b) => a.line.time - b.line.time,
-        ),
-      );
-    else {
+  /** From now on things may be said that we do not see. */
+  private miss() {
+    // What came after an earlier gap does not close it.
+    if (this.missing) return;
+
+    const newest =
+      this.lines.findLast(({ line }) => isMessage(line) && line.id !== null) ??
+      this.lines.at(-1);
+
+    this.missing = true;
+    this.missedAfter = newest
+      ? { id: newest.line.id, time: newest.line.time }
+      : null;
+  }
+
+  private addHistory({ place, lines, oldest, complete }: HistoryPage) {
+    this.asking = false;
+
+    if (place === "missed" && !complete) {
       // More was said than one page holds. Start again from the page, so
       // that what is between is not left out unnoticed but loads as older.
       const arrived = this.lines.flatMap(({ line, live, connection }) =>
@@ -199,8 +238,22 @@ export class ChannelLog {
 
       this.seen.clear();
       this.hold([...this.unseen(lines, false), ...this.unseen(arrived, true)]);
-      this.older = "available";
+    } else
+      this.hold(
+        [...this.lines, ...this.unseen(lines, false)].toSorted(
+          (a, b) => a.line.time - b.line.time,
+        ),
+      );
+
+    if (place === "older" || !complete) {
+      this.oldest = oldest ?? this.oldest;
+      this.hasOlder = !complete && this.lines.length < mostLines;
     }
+
+    // Only the first page, or what was missed, reaches up to now.
+    if (place === "missed" || !this.loaded) this.missing = false;
+
+    this.loaded = true;
   }
 
   /** The lines among `lines` that are not held yet. */
@@ -212,7 +265,9 @@ export class ChannelLog {
 
       this.seen.add(key);
 
-      return [{ line, live, connection: this.connection ?? 0 }];
+      return [
+        { line, live, connection: this.connection ?? 0, asks: askedOf(line) },
+      ];
     });
   }
 
@@ -223,6 +278,7 @@ export class ChannelLog {
       this.seen.delete(lineKey(line));
 
     this.lines = extra > 0 ? lines.slice(extra) : lines;
+    this.said = null;
   }
 
   /** Without a marker only what was said while we listened is new. */
@@ -232,8 +288,19 @@ export class ChannelLog {
     return this.readUntil === null ? live : line.time > this.readUntil;
   }
 
+  private getOlder(): ChannelView["older"] {
+    if (this.asking) return "loading";
+
+    if (this.failed) return "failed";
+
+    return this.hasOlder ? "available" : "none";
+  }
+
   private buildView(): ChannelView {
-    const { progress, rest } = readRequests(this.lines, this.connection);
+    this.said ??= readRequests(this.lines, this.connection);
+    this.reacted ??= this.reactions.groups();
+
+    const { progress, rest, lines } = this.said;
     const unread = rest.filter((held) => this.isUnread(held));
 
     return {
@@ -242,13 +309,14 @@ export class ChannelLog {
       refusal: this.refusal,
       topic: this.topic,
       people: this.people,
-      lines: rest.map(({ line }) => line),
+      away: this.away,
+      lines,
       requests: progress,
-      reactions: this.reactions.groups(),
+      reactions: this.reacted,
       readUntil: this.readUntil,
       unread: unread.length,
       mentions: unread.filter(({ line }) => line.mention).length,
-      older: this.older,
+      older: this.getOlder(),
       typing: [...this.typing.keys()],
     };
   }

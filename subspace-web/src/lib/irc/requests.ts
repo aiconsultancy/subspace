@@ -26,14 +26,21 @@ interface Phase {
   readonly stage: RequestStage;
   /** The officer is at work, and not queued or waiting. */
   readonly active?: true;
+  /** It can rightly stay like this for a long time. */
+  readonly lasts?: true;
   readonly outcome?: RequestOutcome;
 }
 
 const unconfirmed: Phase = { label: "Receipt unconfirmed", stage: "accepted" };
 const accepted: Phase = { label: "Accepted", stage: "accepted" };
-const queued: Phase = { label: "Queued", stage: "accepted" };
+const queued: Phase = { label: "Queued", stage: "accepted", lasts: true };
 const thinking: Phase = { label: "Thinking", stage: "working", active: true };
-const waiting: Phase = { label: "Waiting for an answer", stage: "waiting" };
+
+const waiting: Phase = {
+  label: "Waiting for an answer",
+  stage: "waiting",
+  lasts: true,
+};
 
 const writing: Phase = {
   label: "Writing a reply",
@@ -89,6 +96,10 @@ function readMarker({ progress, result }: ChatLine): Marker | null {
   return { phase, uncertain: uncertain !== undefined };
 }
 
+/** What a believed notice says, such as `Using a tool`. */
+export const noticeLabel = (notice: ChatLine) =>
+  readMarker(notice)?.phase.label ?? notice.text;
+
 /** What one officer last reported on a request. */
 export interface OfficerProgress {
   readonly officer: string;
@@ -121,32 +132,26 @@ export interface HeldLine {
   readonly live: boolean;
   /** The connection that brought it. */
   readonly connection: number;
+  /** The folded nicks it asks something of; none when it is no request. */
+  readonly asks: readonly string[];
 }
 
-/** One of several officers may go quiet unnoticed, so its progress ages. */
-const sharedProgressMs = 5 * 60_000;
-
-const parsedRequests = new WeakMap<ChatLine, readonly string[]>();
+/**
+ * Progress ages when an officer may have gone quiet unnoticed: one of several,
+ * or any whose report came from history and not as it was said.
+ */
+const progressAgesMs = 5 * 60_000;
 
 /** The folded nicks a line asks something of; none when it is no request. */
-function asked(line: ChatLine) {
-  const known = parsedRequests.get(line);
-
-  if (known !== undefined) return known;
-
+export function askedOf(line: ChatLine): readonly string[] {
   const sender = new Set([
     foldName(line.from ?? ""),
     foldName(line.account ?? ""),
   ]);
 
-  const nicks =
-    line.id !== null && (line.kind === "message" || line.kind === "action")
-      ? addressees(line.text).filter((nick) => !sender.has(nick))
-      : [];
-
-  parsedRequests.set(line, nicks);
-
-  return nicks;
+  return line.id !== null && (line.kind === "message" || line.kind === "action")
+    ? addressees(line.text).filter((nick) => !sender.has(nick))
+    : [];
 }
 
 interface Notice {
@@ -167,7 +172,7 @@ function standing(notices: readonly Notice[]) {
 }
 
 function officerProgress(
-  request: ChatLine,
+  { line: request, asks }: HeldLine,
   { held, marker }: Notice,
   connection: number | null,
 ): OfficerProgress {
@@ -175,8 +180,7 @@ function officerProgress(
   const { line } = held;
   const ended = phase.outcome !== undefined;
   const stale = !ended && (marker.uncertain || held.connection !== connection);
-  const shared = asked(request).length > 1;
-  const ages = shared && !ended && phase !== queued && phase !== waiting;
+  const ages = (asks.length > 1 || !held.live) && !ended && !phase.lasts;
   const took = line.time - request.time;
 
   return {
@@ -189,7 +193,7 @@ function officerProgress(
     active: phase.active ?? false,
     reported: line.time,
     stale,
-    staleFrom: ages && !stale ? line.time + sharedProgressMs : null,
+    staleFrom: ages && !stale ? line.time + progressAgesMs : null,
     outcome: phase.outcome ?? null,
     took: ended && took >= 0 ? took : null,
   };
@@ -205,12 +209,13 @@ export function readRequests(
   connection: number | null,
 ) {
   const requests = new Map(
-    lines.flatMap(({ line }) =>
-      line.id !== null && asked(line).length > 0 ? [[line.id, line]] : [],
+    lines.flatMap((held) =>
+      held.line.id !== null && held.asks.length > 0
+        ? [[held.line.id, { held, notices: new Array<Notice>() }]]
+        : [],
     ),
   );
 
-  const believed = new Map<string, Notice[]>();
   const rest: HeldLine[] = [];
 
   for (const held of lines) {
@@ -219,28 +224,24 @@ export function readRequests(
     const marker =
       line.kind === "notice" && !line.own ? readMarker(line) : null;
 
-    const id = line.replyTo ?? "";
-    const request = requests.get(id);
+    const request = requests.get(line.replyTo ?? "");
 
     if (
       marker !== null &&
-      request !== undefined &&
-      asked(request).includes(foldName(line.account ?? ""))
+      request?.held.asks.includes(foldName(line.account ?? ""))
     )
-      believed.set(id, [...(believed.get(id) ?? []), { held, marker }]);
+      request.notices.push({ held, marker });
     else rest.push(held);
   }
 
   const progress = new Map<string, RequestProgress>();
 
-  for (const [id, notices] of believed) {
-    const request = requests.get(id);
+  for (const [id, { held: request, notices }] of requests) {
+    if (notices.length === 0) continue;
 
     const byOfficer = Map.groupBy(notices, ({ held }) =>
       foldName(held.line.account ?? ""),
     );
-
-    if (request === undefined) continue;
 
     progress.set(id, {
       officers: [...byOfficer]
@@ -251,5 +252,5 @@ export function readRequests(
     });
   }
 
-  return { progress, rest };
+  return { progress, rest, lines: rest.map(({ line }) => line) };
 }
