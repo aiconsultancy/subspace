@@ -7,17 +7,12 @@ import { NativeSelect } from "@/components/ui/input.tsx";
 import { FleetGroup } from "./FleetGroup.tsx";
 import { listCaptionClass, listRowClass } from "./list-row.ts";
 import { RequestCount } from "./RequestCount.tsx";
-import { openRequests } from "./requests.ts";
 import { useChannels } from "./use-channels.ts";
 
 /** Every channel the person can open, by fleet, with what each needs from them. */
 export function ChannelList({ className }: { readonly className?: string }) {
-  const { listed = [], filters, filter, statuses } = useChannels();
+  const { listed = [], requests, filters, filter, statuses } = useChannels();
   const navigate = useNavigate();
-
-  const requests = listed.flatMap((fleet) =>
-    openRequests(statuses.get(fleet.id)?.items ?? []),
-  );
 
   return (
     <nav

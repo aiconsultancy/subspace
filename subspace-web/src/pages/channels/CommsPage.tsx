@@ -5,24 +5,19 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { ChannelHeading } from "./ChannelHeading.tsx";
 import { RequestRow } from "./RequestRow.tsx";
-import { compareRequests, openRequests } from "./requests.ts";
+import { compareRequests } from "./requests.ts";
 import { useChannels } from "./use-channels.ts";
 
 /** Every request that needs the person, across the listed fleets. */
 export function CommsPage() {
-  const { listed = [], statuses } = useChannels();
+  const { listed = [], requests, statuses } = useChannels();
   const reads = listed.flatMap(({ id }) => statuses.get(id) ?? []);
   const unread = reads.filter(({ items }) => items === undefined);
   const refused = unread.find(({ error }) => error !== null);
 
-  const rows = listed
-    .flatMap((fleet) =>
-      openRequests(statuses.get(fleet.id)?.items ?? []).map((request) => ({
-        fleet,
-        request,
-      })),
-    )
-    .toSorted((left, right) => compareRequests(left.request, right.request));
+  const rows = requests.toSorted((left, right) =>
+    compareRequests(left.request, right.request),
+  );
 
   return (
     <>

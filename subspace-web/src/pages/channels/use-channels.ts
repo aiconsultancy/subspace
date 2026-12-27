@@ -10,6 +10,7 @@ import {
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { fleetChannels } from "./channels.ts";
+import { openRequests } from "./requests.ts";
 
 const route = getRouteApi("/_shell/channels");
 
@@ -44,6 +45,11 @@ export function useChannels() {
 
   const filter = filters.find((initiative) => initiative.id === selected);
 
+  const listed =
+    filter === undefined
+      ? fleets
+      : fleets?.filter((fleet) => filter.effectiveFleetIds?.includes(fleet.id));
+
   return {
     /** Known to operate no fleet, so Channels is closed to the person. */
     closed: operated.data?.length === 0,
@@ -51,12 +57,14 @@ export function useChannels() {
     retry: async () => Promise.all([operated.refetch(), directory.refetch()]),
     fleets,
     /** The fleets the initiative filter leaves in the list. */
-    listed:
-      filter === undefined
-        ? fleets
-        : fleets?.filter((fleet) =>
-            filter.effectiveFleetIds?.includes(fleet.id),
-          ),
+    listed,
+    /** What needs the person in the listed fleets, fleet by fleet. */
+    requests: (listed ?? []).flatMap((fleet) =>
+      openRequests(statuses.get(fleet.id)?.items ?? []).map((request) => ({
+        fleet,
+        request,
+      })),
+    ),
     filters,
     filter,
     statuses,
