@@ -53,6 +53,21 @@ async function editor() {
 }
 
 describe("project repository choices", () => {
+  it.each(["viewer", "contributor", "owner"] as const)(
+    "shows the %s persona which repositories the project uses, without controls",
+    async (persona) => {
+      await renderApp("/projects/PLAT/settings", { persona });
+
+      const panel = within(
+        await screen.findByRole("region", { name: "GitHub repositories" }),
+      );
+
+      await expect(panel.findByText(linked)).resolves.toBeVisible();
+      expect(panel.queryByRole("checkbox")).toBeNull();
+      expect(panel.queryByRole("button")).toBeNull();
+    },
+  );
+
   it("retries an initial catalogue failure and blocks a reverted edit", async () => {
     failRead(catalogue);
 
