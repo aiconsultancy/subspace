@@ -31,7 +31,16 @@ export interface PeopleTableProps {
   readonly onChange: (person: PersonRow) => void;
 }
 
-/** Everyone who has signed in, with what each reaches. */
+/** A cell; in a narrow region, a row stacks into a block of lines. */
+const stackedCellClass = `${cellClass} @max-[720px]:border-t-0 @max-[720px]:p-0`;
+
+/** One that takes a line of its own there. */
+const lineCellClass = `${stackedCellClass} @max-[720px]:col-span-full`;
+
+/**
+ * Everyone who has signed in, with what each reaches. In a narrow region each
+ * row stacks: the name and its action, then a line for each other column.
+ */
 export function PeopleTable({
   projectAccess,
   people,
@@ -51,8 +60,8 @@ export function PeopleTable({
 
   return (
     <ScrollRegion label={label} className={scrollRegionClass}>
-      <table className="w-full min-w-[720px] border-collapse text-left">
-        <thead>
+      <table className="w-full border-collapse text-left @max-[720px]:block">
+        <thead className="@max-[720px]:sr-only">
           <tr>
             <th scope="col" className={headCellClass}>
               Name
@@ -71,18 +80,25 @@ export function PeopleTable({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="@max-[720px]:block">
           {people.map((person) => {
             const grant = projectAccess?.get(person.id);
             const admin = adminIds.has(person.id);
 
             return (
-              <tr key={person.id}>
-                <td className={cellClass}>
+              <tr
+                key={person.id}
+                className="@max-[720px]:grid @max-[720px]:grid-cols-[minmax(0,1fr)_auto] @max-[720px]:items-center @max-[720px]:gap-x-3 @max-[720px]:gap-y-1.5 @max-[720px]:border-t @max-[720px]:border-line @max-[720px]:px-4 @max-[720px]:py-3"
+              >
+                <td className={stackedCellClass}>
                   <PersonChip person={{ name: person.displayName }} />
                 </td>
-                <td className={cellClass}>{person.username ?? "—"}</td>
-                <td className={cellClass}>
+                <td
+                  className={`${lineCellClass} wrap-anywhere @max-[720px]:text-[13px] @max-[720px]:text-muted-foreground ${person.username ? "" : "@max-[720px]:hidden"}`}
+                >
+                  {person.username ?? "—"}
+                </td>
+                <td className={lineCellClass}>
                   {grant ? (
                     <>
                       <strong>{grant.role}</strong>
@@ -98,7 +114,9 @@ export function PeopleTable({
                     />
                   )}
                 </td>
-                <td className={`${cellClass} whitespace-nowrap`}>
+                <td
+                  className={`${lineCellClass} whitespace-nowrap @max-[720px]:text-xs @max-[720px]:text-muted-foreground @max-[720px]:before:content-['Last_active:_']`}
+                >
                   {person.lastActiveAt === null ||
                   person.lastActiveAt === undefined ? (
                     "Never"
@@ -106,7 +124,9 @@ export function PeopleTable({
                     <DateText value={person.lastActiveAt} />
                   )}
                 </td>
-                <td className={`${cellClass} text-right`}>
+                <td
+                  className={`${stackedCellClass} text-right @max-[720px]:col-start-2 @max-[720px]:row-start-1`}
+                >
                   {readOnlyAdminIds.has(person.id) ? null : (
                     <Button
                       type="button"

@@ -17,11 +17,13 @@ export function ProjectWorkPanels({
   return (
     <>
       {project.initiativeId && overview.hasInitiativeRepositories ? (
-        <ProjectRepositories
-          initiativeId={project.initiativeId}
-          projectKey={project.key}
-          editable={overview.canManageRepositories}
-        />
+        <div className="mb-4">
+          <ProjectRepositories
+            initiativeId={project.initiativeId}
+            projectKey={project.key}
+            editable={overview.canManageRepositories}
+          />
+        </div>
       ) : null}
       <TrackersPanel projectName={project.name} query={overview.trackers} />
       <DocumentsPanel

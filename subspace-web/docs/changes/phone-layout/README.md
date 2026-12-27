@@ -1,0 +1,35 @@
+# Pages that fit a phone
+
+Every signed-in page now fits a screen 320 px wide without scrolling
+sideways.
+
+- **Top bar.** Where the bar is narrow, one page action stays beside the
+  title. Two or more take a row of their own under it, where they can wrap.
+  Before, they pushed the title out, and on the project overview they made
+  the whole page 466 px wide.
+- **Projects and People.** Each table row stacks into a block where the
+  columns do not fit. Before, more than half of each table was out of sight
+  to the right on a phone. The start date is left out of the stacked project
+  row; the project page has it.
+- **Initiative members.** The role goes under the person's name.
+- **Settings links.** Each section stops clear of the taller top bar.
+
+The top bar and the tables go by the room they have, not the width of the
+screen, so they also fit a phone turned sideways or a tablet with the menu
+open beside the page.
+
+It also spaces the project overview's repositories panel from the one below
+it, and gives the inbox's header button the size the other pages use.
+
+`e2e/phone-layout.test.ts` opens every signed-in page at 320 px. It checks
+the page width, the tables and that field text is 16 px, because iOS zooms the page in to anything smaller (see
+[Installable web app](../installable-app/README.md)). Pages with several
+actions are also checked for a whole title, upright and sideways.
+
+The captures are from mock mode in Chromium at 393 × 660. The cards compare
+Projects ([dark](evidence/card-projects-dark.png),
+[light](evidence/card-projects-light.png)), the project overview
+([dark](evidence/card-project-dark.png),
+[light](evidence/card-project-light.png)) and People
+([dark](evidence/card-people-dark.png),
+[light](evidence/card-people-light.png)).

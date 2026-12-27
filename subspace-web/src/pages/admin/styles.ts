@@ -14,5 +14,6 @@ export const pillClass =
 /** A small muted note beside a value. */
 export const noteClass = "text-xs text-muted-foreground";
 
-/** A table's `ScrollRegion`: it scrolls sideways on narrow screens. */
-export const scrollRegionClass = "relative overflow-x-auto rounded-b-lg";
+/** A table's `ScrollRegion`: tables stack their rows where it is narrow. */
+export const scrollRegionClass =
+  "@container relative overflow-x-auto rounded-b-lg";
