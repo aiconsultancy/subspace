@@ -1,0 +1,12 @@
+{
+  "title": "Account menu while live updates fail · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "dark-before.png"
+    },
+    {
+      "image": "dark-after.png"
+    }
+  ]
+}

@@ -5,9 +5,11 @@ import type { ReferenceKind as ReferenceKindSchema, Uses } from "../../core-docu
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
 import type { documentRevisions, documents, projects } from "../../schema";
+import type { DocumentReadStore } from "../document-reads/contract";
 import type { DocumentType, DocumentTypeLookup } from "../document-types/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueEditStore } from "../issue-edits/contract";
+import type { Place } from "../sibling-ranks";
 import type { ScopedIssue } from "../issue-scope/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
 import type { homeKinds } from "./access";
@@ -34,6 +36,7 @@ export type DocumentSummary = {
   readonly savedAt: Date;
   readonly savedById: string | null;
   readonly homeName: string | null;
+  readonly childCount: number;
   /** Whether the document is linked to the target that `DocumentFilter.host` names. */
   readonly linked: boolean;
 };
@@ -44,6 +47,7 @@ export type DocumentFilter = {
   /** A target whose links are read. With `linked`, only documents with or without that link. */
   readonly host?: ReferenceTarget & { readonly linked?: boolean };
   readonly home?: DocumentHome;
+  readonly parentId?: string | null;
   readonly savedById?: string;
   /** Literal text to find in the current title, or in the current title and content. */
   readonly search?: { readonly text: string; readonly in: "title" | "titleAndContent" };
@@ -52,6 +56,7 @@ export type DocumentFilter = {
 /** `after` is the last row of the page before, by the sort's own key. */
 export type DocumentOrder = { readonly direction: "asc" | "desc" } & (
   | { readonly sort: "updatedAt"; readonly after?: { readonly key: Date; readonly id: string } }
+  | { readonly sort: "position"; readonly after?: { readonly key: number; readonly id: string } }
   | { readonly sort: "title"; readonly after?: { readonly key: string; readonly id: string } }
 );
 
@@ -94,6 +99,8 @@ export type ProjectDocumentReads = DocumentRevisionReads & {
     order?: DocumentOrder,
     limit?: number,
   ) => Query<DocumentSummary[]>;
+  /** The page and its ancestors, from the top. */
+  readonly path: (id: string) => Query<readonly { id: string; title: string }[]>;
   readonly countDocuments: (filter: DocumentFilter) => Query<number>;
   /** The first `limit` uses of each document, after the target when one is given. */
   readonly uses: (
@@ -113,7 +120,9 @@ export type DocumentPlace = Pick<
 export type DocumentStorage = {
   /** Returns the creation time. */
   readonly insertDocument: (
-    values: DocumentPlace & Pick<DocumentRow, "id" | "typeId">,
+    values: DocumentPlace &
+      Pick<DocumentRow, "id" | "typeId"> &
+      Partial<Pick<DocumentRow, "parentId" | "rank">>,
   ) => Query<Date>;
   readonly insertRevision: (
     values: Pick<
@@ -125,14 +134,39 @@ export type DocumentStorage = {
     id: string,
     changes: Partial<
       DocumentPlace &
-        Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
+        Pick<
+          DocumentRow,
+          | "parentId"
+          | "rank"
+          | "version"
+          | "revisionNumber"
+          | "typeId"
+          | "archivedAt"
+          | "archivedById"
+        >
     >,
   ) => Query<void>;
+};
+
+/** A page of a subtree, which starts at level 1. */
+export type SubtreePage = Pick<DocumentRow, "id" | "version" | "revisionNumber"> & {
+  readonly level: number;
+  readonly active: boolean;
 };
 
 /** The reads and writes of one change, inside the transaction that holds the write lock. */
 export type ProjectDocumentEdits = ProjectDocumentReads &
   DocumentStorage & {
+    /** An issue document that the caller can read, which has no place in a tree. */
+    readonly issueDocument: DocumentReadStore["document"];
+    readonly allocateRank: (
+      home: DocumentHome,
+      parentId: string | null,
+      place?: Place,
+      movingId?: string,
+    ) => Query<number>;
+    /** The page and every page below it, a level at a time. */
+    readonly subtree: (id: string) => Query<readonly SubtreePage[]>;
     readonly ownsInitiative: (id: string) => Query<boolean>;
     readonly documentType: DocumentTypeLookup;
     /** Changes the links, returning how many were added or removed. */

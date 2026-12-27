@@ -163,6 +163,12 @@ checks each visible project, including archived projects, for links.
 The server also blocks removal if a project outside your view uses the repository.
 Unlink it from those projects before confirming removal from the catalogue.
 
+## Account menu
+
+The dark mode switch, live status and **Sign out** are in the account menu,
+at the top right. If live updates fail, the account button is marked until
+they are back. See the [change record](docs/changes/account-menu/README.md).
+
 ## Fleet access
 
 In **People → Fleet access**, choose a person with the Admiral or Fleet

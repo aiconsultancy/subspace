@@ -327,6 +327,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "globalSearch",
         "documents",
         "documentHomes",
+        "documentNesting",
         "documentIssueLinks",
         "issueDocuments",
       ],

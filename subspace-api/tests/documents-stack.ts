@@ -21,6 +21,9 @@ export type Doc = Versioned & {
   lastSavedAt: string;
   archivedAt: string | null;
   home: Place | null;
+  parentId: string | null;
+  childCount: number;
+  path: { id: string; title: string }[];
 };
 export type Saved = { document: Doc; outcome: string };
 export type Page<T> = { items: T[]; nextCursor: string | null; totalCount: number };

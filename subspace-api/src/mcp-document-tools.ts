@@ -1,5 +1,11 @@
 import { Effect, Schema } from "effect";
-import { ReferenceQuery, SaveDocument } from "./core-documents/schemas";
+import {
+  ArchiveDocumentQuery,
+  CoreDocumentQuery,
+  ReferenceQuery,
+  SaveDocument,
+  SetDocumentParent,
+} from "./core-documents/schemas";
 import type { SelectedDatabase } from "./db/selected";
 import {
   archiveAnyDocument,
@@ -18,20 +24,35 @@ import { tool } from "./mcp-tool";
 import { withStore } from "./project-documents/records";
 import { listTypes, TypeQuery } from "./project-documents/types";
 import { readSelectedProject } from "./projects";
-import { documentReferencesWith } from "./stores/documents/documents";
-import { createDocumentWith } from "./stores/documents/edits";
-import { PageQuery, Ref } from "./validation";
+import { documentReferencesWith, listDocumentsWith } from "./stores/documents/documents";
+import { createDocumentWith, setDocumentParentWith } from "./stores/documents/edits";
+import { PageQuery, Ref, Uuid } from "./validation";
 
 const issue = { issue: Ref };
 const document = { document: Ref };
 const project = { project: Ref };
+const { version: _version, ...text } = SaveDocument.fields;
+const ChildDocument = Schema.Struct({ ...text, parentId: Uuid });
 
 export const documentTools = {
   subspace_list_documents: tool(
-    "List documents attached to an issue.",
+    "List documents attached to an issue when issue is provided. Otherwise list project and initiative documents. Use parentId (a UUID or none) and sort=position to browse sibling pages.",
     true,
-    Schema.Struct({ ...issue, ...DocumentQuery.fields }),
-    (member, { issue, ...query }) => listDocuments(member, issue, query),
+    Schema.Union([Schema.Struct({ ...issue, ...DocumentQuery.fields }), CoreDocumentQuery]),
+    (member, args): Effect.Effect<unknown, unknown, SelectedDatabase> => {
+      if ("issue" in args) {
+        const { issue, ...query } = args;
+        return listDocuments(member, issue, query);
+      }
+      return withStore((store) => listDocumentsWith(store, member, args));
+    },
+    {
+      advertisedSchema: Schema.Struct({
+        ...CoreDocumentQuery.fields,
+        issue: Schema.optionalKey(Ref),
+        type: DocumentQuery.fields.type,
+      }),
+    },
   ),
   subspace_get_document: tool(
     "Read an issue document by reference or UUID, or a project or initiative document by UUID. Pass a revision number for an earlier revision.",
@@ -61,10 +82,10 @@ export const documentTools = {
     (member, { document, ...input }) => saveAnyDocument(member, document, input),
   ),
   subspace_archive_document: tool(
-    "Archive an issue, project or initiative document. When signed officer document writes are enabled, captains ask the rear admiral to archive an issue document. A person archives a document that requires human approval. An organisation administrator can archive any project or initiative document; otherwise it takes the lead of the project, or the owner of the initiative, that is its home.",
+    "Archive an issue, project or initiative document. When signed officer document writes are enabled, captains ask the rear admiral to archive an issue document. A person archives a document that requires human approval. An organisation administrator can archive any project or initiative document; otherwise it takes the lead of the project, or the owner of the initiative, that is its home. For a page with active children, send children=archive or children=moveUp.",
     false,
-    Schema.Struct(document),
-    (member, { document }) => archiveAnyDocument(member, document, true),
+    Schema.Struct({ ...document, ...ArchiveDocumentQuery.fields }),
+    (member, { document, children }) => archiveAnyDocument(member, document, true, children),
   ),
   subspace_unarchive_document: tool(
     "Restore an archived document. When signed officer document writes are enabled, captains ask the rear admiral to use their signed connection for an issue document. A project or initiative document needs the same rights as archiving it.",
@@ -86,18 +107,36 @@ export const documentTools = {
       withStore((store) => documentReferencesWith(store, member, "project", project, query, false)),
   ),
   subspace_create_project_document: tool(
-    "Create a Markdown document in a project, by key or UUID, without an issue. title is one line of at most 200 characters and content at most 200,000. version is the project's: read it first with subspace_list_project_documents or subspace_get_project, and again before the next document, as each one raises it. For a type, use documentTypeId from subspace_list_project_document_types. Requires the human project lead or an organisation administrator.",
+    "Create a Markdown document in a project, by key or UUID, without an issue. title is one line of at most 200 characters and content at most 200,000. version is the project's: read it first with subspace_list_project_documents or subspace_get_project, and again before the next document, as each one raises it. For a type, use documentTypeId from subspace_list_project_document_types. Requires the project's lead, the initiative's owner or an organisation administrator. To create a child page, send parentId instead of project and version: the page takes its parent's project or initiative home.",
     false,
-    Schema.Struct({ ...project, ...SaveDocument.fields }),
-    (member, { project, version, ...input }) =>
-      Effect.flatMap(readSelectedProject(member, project), ({ project: { id } }) =>
+    Schema.Union([Schema.Struct({ ...project, ...SaveDocument.fields }), ChildDocument]),
+    (member, args) => {
+      if ("parentId" in args) return withStore((store) => createDocumentWith(store, member, args));
+      const { project, version, ...input } = args;
+      return Effect.flatMap(readSelectedProject(member, project), ({ project: { id } }) =>
         withStore((store) =>
           createDocumentWith(store, member, {
             ...input,
             referenceContext: { target: { kind: "project", id }, version },
           }),
         ),
-      ),
+      );
+    },
+    {
+      advertisedSchema: Schema.Struct({
+        ...ChildDocument.fields,
+        parentId: Schema.optionalKey(Uuid),
+        project: Schema.optionalKey(Ref),
+        version: Schema.optionalKey(Version),
+      }),
+    },
+  ),
+  subspace_set_document_parent: tool(
+    "Move or reorder a project or initiative document within its home. Send its current version and a parent UUID, or null for a top-level page. Position is optional, with before or after a sibling UUID, or at first or last.",
+    false,
+    Schema.Struct({ ...document, ...SetDocumentParent.fields }),
+    (member, { document, ...input }) =>
+      withStore((store) => setDocumentParentWith(store, member, document, input)),
   ),
   subspace_update_project_document: tool(
     "Save a new revision of a project or initiative document, by UUID. Read it first with subspace_get_document, then send its version with the whole title and content: they replace the current ones. Leave out documentTypeId to keep the type, or pass null to clear it. Requires Contributor access to its project or initiative.",

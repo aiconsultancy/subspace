@@ -1986,6 +1986,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/{reference}/parent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["coreDocuments.setParent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents/{reference}/references": {
         parameters: {
             query?: never;
@@ -4524,6 +4540,8 @@ export interface components {
                 id: string;
                 name: string;
             } | null;
+            parentId: string | null;
+            childCount: number;
             usedIn: components["schemas"]["DocumentUses"];
         };
         SavedDocument: {
@@ -4557,14 +4575,37 @@ export interface components {
                 id: string;
                 name: string;
             } | null;
+            parentId: string | null;
+            childCount: number;
             /** Format: uuid */
             orgId: string;
             content: string;
             createdAt: string;
             createdBy: components["schemas"]["Person"];
             archivedBy: components["schemas"]["Person"] | null;
+            path: {
+                /** Format: uuid */
+                id: string;
+                title: string;
+            }[];
             mentions: unknown[];
             media: unknown[];
+        };
+        DocumentPosition: {
+            /** Format: uuid */
+            before: string;
+            after?: unknown;
+            at?: unknown;
+        } | {
+            /** Format: uuid */
+            after: string;
+            before?: unknown;
+            at?: unknown;
+        } | {
+            /** @enum {string} */
+            at: "first" | "last";
+            before?: unknown;
+            after?: unknown;
         };
         CoreDocumentRevision: {
             /** Format: uuid */
@@ -23333,7 +23374,9 @@ export interface operations {
     };
     "documents.archive": {
         parameters: {
-            query?: never;
+            query?: {
+                children?: "archive" | "moveUp";
+            };
             header?: never;
             path: {
                 reference: string;
@@ -24018,8 +24061,9 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
-                sort?: "updatedAt" | "title";
                 direction?: "asc" | "desc";
+                sort?: "updatedAt" | "title" | "position";
+                parentId?: string | "none";
                 q?: string;
                 updatedBy?: string;
                 includeArchived?: "true" | "false";
@@ -24143,6 +24187,8 @@ export interface operations {
                         /** Format: uuid */
                         initiativeId: string;
                     };
+                    /** Format: uuid */
+                    parentId?: string;
                     referenceContext?: {
                         target: {
                             /** @enum {string} */
@@ -24364,6 +24410,108 @@ export interface operations {
                         initiativeId: string;
                     };
                     version: number;
+                };
+            };
+        };
+        responses: {
+            /** @description SavedDocument */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedDocument"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "coreDocuments.setParent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    version: number;
+                    parentId: string | null;
+                    position?: components["schemas"]["DocumentPosition"];
                 };
             };
         };
@@ -24721,6 +24869,8 @@ export interface operations {
                                 id: string;
                                 name: string;
                             } | null;
+                            parentId: string | null;
+                            childCount: number;
                             usedIn: components["schemas"]["DocumentUses"];
                             alreadyAttached: boolean;
                         }[];

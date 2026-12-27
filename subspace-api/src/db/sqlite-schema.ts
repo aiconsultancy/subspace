@@ -2412,6 +2412,8 @@ export const documents = sqliteTable(
     homeProjectId: uuid("home_project_id"),
     homeInitiativeId: uuid("home_initiative_id"),
     homeIssueId: uuid("home_issue_id"),
+    parentId: uuid("parent_id").references((): AnySQLiteColumn => documents.id),
+    rank: integer("rank").notNull().default(0),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().notNull().default(1),
@@ -2432,6 +2434,7 @@ export const documents = sqliteTable(
       t.homeInitiativeId,
       t.homeIssueId,
       t.archivedById,
+      t.parentId,
     ),
     unique().on(t.organisationId, t.id),
     jsonCheck("project_documents", t.sourceProjectIds, "array"),
@@ -2446,6 +2449,7 @@ export const documents = sqliteTable(
     index("project_documents_home_issue_idx")
       .on(t.organisationId, t.homeIssueId)
       .where(sql`${t.homeIssueId} is not null`),
+    index("project_documents_sibling_idx").on(t.organisationId, t.parentId, t.rank, t.id),
     index("project_documents_core_idx")
       .on(t.organisationId, t.id)
       .where(sql`${t.homeIssueId} is null`),
