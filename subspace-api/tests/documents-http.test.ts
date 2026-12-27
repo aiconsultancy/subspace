@@ -180,6 +180,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         media: [],
         documentType,
         home,
+        parentId: null,
+        childCount: 0,
+        path: [],
       };
       expect(created).toEqual({
         document: first,
@@ -235,6 +238,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         usedIn,
         documentType,
         home,
+        parentId: null,
+        childCount: 0,
       };
       expect(await get<unknown>(`/documents?homeKind=project&homeId=${nav.id}`)).toEqual({
         items: [row],

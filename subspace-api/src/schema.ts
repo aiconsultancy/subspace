@@ -3,6 +3,7 @@ import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rule
 import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
 import type { AnswerProvenance } from "./decision-provenance";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -2058,6 +2059,10 @@ export const documents = pgTable(
     homeProjectId: uuid("home_project_id"),
     homeInitiativeId: uuid("home_initiative_id"),
     homeIssueId: uuid("home_issue_id"),
+    // The writes keep a parent in its page's organisation. SQLite adds a column with a key on that
+    // column alone, and a composite key would rebuild the table.
+    parentId: uuid("parent_id").references((): AnyPgColumn => documents.id),
+    rank: bigint("rank", { mode: "number" }).notNull().default(0),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().default(1).notNull(),
@@ -2080,6 +2085,7 @@ export const documents = pgTable(
     index("project_documents_home_issue_idx")
       .on(t.organisationId, t.homeIssueId)
       .where(sql`${t.homeIssueId} is not null`),
+    index("project_documents_sibling_idx").on(t.organisationId, t.parentId, t.rank, t.id),
     index("project_documents_core_idx")
       .on(t.organisationId, t.id)
       .where(sql`${t.homeIssueId} is null`),

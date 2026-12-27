@@ -19,7 +19,11 @@ const messages = {
   referenceContext: "Name a project or issue by its UUID, with its version.",
   documentIds: "Choose 1 to 50 different documents.",
   updatedBy: "Use the person's UUID.",
-  sort: "Use updatedAt or title.",
+  sort: "Use updatedAt or title. GET /documents also takes position.",
+  parentId:
+    "Use a document UUID. The top level is none in GET /documents and null in a parent change.",
+  position: "Choose before or after a sibling by UUID, or at first or last.",
+  children: "Use archive or moveUp.",
   direction: "Use asc or desc.",
   q: "Use 1 to 200 characters.",
 } as const;
@@ -55,6 +59,8 @@ export function malformedDocumentRequest(
   }
   if (group === "coreDocuments" && first === "targetKind")
     return problem(400, "Target kind must be project or issue.");
+  if (group === "documents" && endpoint === "archive" && first === "children")
+    return documentFieldProblem("children");
   let field = group === "coreDocuments" ? first : undefined;
   // A save shares its path with an issue document's edit, whose missing `baseRevision` comes first.
   // A body with neither `baseRevision` nor `version` could be meant for either, so it names nothing.

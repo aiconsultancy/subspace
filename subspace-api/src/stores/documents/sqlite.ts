@@ -28,6 +28,8 @@ import type {
   ProjectDocumentStore,
 } from "./contract";
 import { documentRevisionQueries, projectDocumentQueries } from "./query";
+import { documentReadStoreSqlite } from "../document-reads/sqlite";
+import { documentPath, treeEdits } from "./tree-queries";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 const {
@@ -102,6 +104,7 @@ function projectDocumentReadsSqlite(
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
+    path: (id) => tx.all(documentPath(member.organisationId, id)),
     countDocuments: (filter) =>
       tx
         .select(query.count)
@@ -158,6 +161,8 @@ function editsSqlite(
   const query = projectDocumentQueries(sqlite, documentDialect, member, policy);
   return {
     ...projectDocumentReadsSqlite(tx, member, policy),
+    ...treeEdits(organisationId, (statement) => tx.all(statement)),
+    issueDocument: documentReadStoreSqlite(tx, member).document,
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
