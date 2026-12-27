@@ -13,6 +13,7 @@ export interface RefLinkProps {
   readonly className: string;
   readonly children: ReactNode;
   readonly describedBy?: string | undefined;
+  readonly tabIndex?: number | undefined;
   readonly linkRef?: Ref<HTMLAnchorElement>;
   readonly onClick?: () => void;
 }
@@ -30,6 +31,7 @@ export function RefLink({
   className,
   children,
   describedBy,
+  tabIndex,
   linkRef,
   onClick,
 }: RefLinkProps) {
@@ -47,6 +49,7 @@ export function RefLink({
         rel="noreferrer"
         className={className}
         aria-describedby={describedBy}
+        tabIndex={tabIndex}
         onClick={onClick}
       >
         {children}
@@ -63,6 +66,7 @@ export function RefLink({
           params={{ issueKey: refKey }}
           className={className}
           aria-describedby={describedBy}
+          tabIndex={tabIndex}
           onClick={onClick}
         >
           {children}
@@ -78,6 +82,7 @@ export function RefLink({
           params={{ decisionId: refKey }}
           className={className}
           aria-describedby={describedBy}
+          tabIndex={tabIndex}
           onClick={onClick}
         >
           {children}
@@ -94,6 +99,7 @@ export function RefLink({
           search={revision === null ? {} : { revision: String(revision) }}
           className={className}
           aria-describedby={describedBy}
+          tabIndex={tabIndex}
           onClick={onClick}
         >
           {children}

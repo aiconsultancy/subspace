@@ -51,13 +51,13 @@ async function openComms() {
     expect(main().queryByText(/^Loading/u)).toBeNull();
   });
 
-  say("joe", "The one that ends in 4242.", 2, question);
+  const answer = say("joe", "The one that ends in 4242.", 2, question);
 
   const mention = say("rui", "@ada Can you sign the release plan?");
 
   await messages().findByRole("link", { name: /^Mention/u });
 
-  return { user, question, mention, ...opened };
+  return { user, answer, mention, ...opened };
 }
 
 const messages = () =>
@@ -92,8 +92,8 @@ describe("the messages in Comms", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("opens a reply in its thread, beside the channel, and both are then read", async () => {
-    const { user, router, question } = await openComms();
+  it("opens a thread at the reply, beside the channel, and both are then read", async () => {
+    const { user, router, answer } = await openComms();
 
     await user.click(messages().getByRole("link", { name: /^Reply/u }));
     await waitFor(() => {
@@ -102,9 +102,18 @@ describe("the messages in Comms", () => {
     expect(router.state.location.search).toMatchObject({
       tab: "messages",
       details: "thread",
-      thread: question,
+      thread: answer,
     });
     await main().findByRole("link", { name: "Comms, 7 requests" });
+  });
+
+  it("shows a text without the codes and characters that nobody should see", async () => {
+    await openComms();
+    say("rui", "@ada \u0002Sign\u0002 the \u202Eplan");
+
+    await expect(
+      messages().findByText("@ada Sign the plan"),
+    ).resolves.toBeVisible();
   });
 
   it("filters by kind, and by what is unread", async () => {

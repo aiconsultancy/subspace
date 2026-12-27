@@ -5,7 +5,8 @@ const nearEnd = 16;
 
 /**
  * Keeps an area that scrolls at its end for as long as the reader is there.
- * `toEnd` takes the reader there with what comes next.
+ * `toEnd` takes the reader there with what comes next, and `goTo` to one of
+ * the things in it.
  */
 export function useFollowEnd() {
   const region = useRef<HTMLElement>(null);
@@ -39,5 +40,16 @@ export function useFollowEnd() {
     follows.current = true;
   };
 
-  return { region, toEnd };
+  const goTo = (item: HTMLElement) => {
+    const area = region.current;
+
+    if (area === null) return;
+
+    follows.current = false;
+    area.scrollTop =
+      item.offsetTop - Math.max(0, area.clientHeight - item.offsetHeight) / 2;
+    item.focus({ preventScroll: true });
+  };
+
+  return { region, toEnd, goTo };
 }

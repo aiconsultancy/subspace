@@ -9,6 +9,7 @@ import { showConversation } from "@/test/show-conversation.tsx";
 
 import { RequestLine } from "./RequestLine.tsx";
 
+import type { SendResult } from "@/lib/irc/model.ts";
 import type { ChatRecord } from "@/mocks/irc-server.ts";
 import type { OpenedConversation } from "@/test/chat.ts";
 
@@ -20,7 +21,12 @@ const show = async (opened: OpenedConversation) =>
     conversation.view.lines
       .slice(0, 1)
       .map((line) => (
-        <RequestLine key={line.id} conversation={conversation} line={line} />
+        <RequestLine
+          key={line.id}
+          conversation={conversation}
+          line={line}
+          tabIndex={0}
+        />
       )),
   );
 
@@ -127,20 +133,31 @@ describe("RequestLine", () => {
     opened.chat.close();
   });
 
-  it("tells of the reader's replies that did not arrive", async () => {
+  it("tells the reader's replies that were refused from those that may have arrived", async () => {
     const opened = await openConversation([request("Good morning", 1)]);
     const { services } = await show(opened);
 
-    await act(async () => {
-      await chatDraftsFor(services).send(
-        chatDraftKey(exampleFleet.id, "#example-starbase", "message-1"),
-        "Good morning to you",
-        async () => ({ status: "unconfirmed" }),
-      );
-    });
+    const reply = async (result: SendResult) =>
+      act(async () => {
+        await chatDraftsFor(services).send(
+          chatDraftKey(exampleFleet.id, "#example-starbase", "message-1"),
+          "Good morning to you",
+          async () => result,
+        );
+      });
 
+    await reply({ status: "unconfirmed" });
     expect(
-      screen.getByRole("link", { name: "1 reply not sent, open the thread" }),
+      screen.getByRole("link", {
+        name: "1 reply not confirmed, open the thread",
+      }),
+    ).toBeVisible();
+
+    await reply({ status: "refused", reason: "Too long." });
+    expect(
+      screen.getByRole("link", {
+        name: "1 reply not sent · 1 reply not confirmed, open the thread",
+      }),
     ).toBeVisible();
     opened.chat.close();
   });

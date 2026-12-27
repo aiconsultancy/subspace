@@ -64,12 +64,25 @@ describe("what is unread in the list", () => {
         name: "Comms, 7 requests, 1 message for you",
       }),
     ).toHaveTextContent(/8/u);
-    expect(
-      within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+    // The menu loads this item by itself.
+    await expect(
+      within(screen.getByRole("list", { name: "Work" })).findByRole("link", {
         name: /^Channels/u,
       }),
-    ).toHaveTextContent("Channels8 waiting: 7 requests, 1 message for you");
+    ).resolves.toHaveTextContent(
+      "Channels8 waiting: 7 requests, 1 message for you",
+    );
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("shows a topic without the codes and characters that nobody should see", async () => {
+    await openChannels(`${channelPath(ships.beacon)}?tab=messages`);
+    await waitFor(() => {
+      expect(list().getAllByText("Connected")).toHaveLength(2);
+    });
+    say("rui", "\u000304Fix\u0003 the \u202Elogin", { command: "TOPIC" });
+
+    await expect(screen.findByText("Fix the login")).resolves.toBeVisible();
   });
 
   it("puts the focus back on the channel just left, on a phone", async () => {

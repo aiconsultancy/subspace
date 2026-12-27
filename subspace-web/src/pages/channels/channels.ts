@@ -87,6 +87,9 @@ function shipChannel(
   };
 }
 
+/** False for a ship without one, which goes by its own name. */
+export const isIrcChannel = ({ name }: Channel) => name.startsWith("#");
+
 function chatOf(
   { id, irc }: Fleet,
   channels: readonly Channel[],
@@ -100,9 +103,8 @@ function chatOf(
     address,
     host,
     port,
-    // A ship without a channel goes by its name, which is no channel.
-    channels: channels.flatMap(({ name }) =>
-      name.startsWith("#") ? [name] : [],
+    channels: channels.flatMap((channel) =>
+      isIrcChannel(channel) ? [channel.name] : [],
     ),
   };
 }

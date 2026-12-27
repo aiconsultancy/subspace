@@ -2,9 +2,9 @@ import { cn } from "cn";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { useReadRecord } from "@/integrations/chat/read-record.ts";
-import { plainText } from "@/lib/irc/address.ts";
 
 import { CommsRow } from "./CommsRow.tsx";
+import { readableText } from "./messages/readable-text.ts";
 
 import type { FleetMessage } from "./use-comms.ts";
 
@@ -30,7 +30,11 @@ export function CommsMessageRow({
       search={{
         tab: "messages",
         ...(line.id !== null && { message: line.id }),
-        ...(thread !== null && { details: "thread", thread }),
+        // By the reply itself, so that the thread opens at it.
+        ...(thread !== null && {
+          details: "thread",
+          thread: line.id ?? thread,
+        }),
       }}
       onOpen={() => {
         record.see(fleet.id, channel.name, [line]);
@@ -49,7 +53,7 @@ export function CommsMessageRow({
           unread && "font-semibold text-strong",
         )}
       >
-        {plainText(line.text)}
+        {readableText(line.text)}
       </p>
     </CommsRow>
   );

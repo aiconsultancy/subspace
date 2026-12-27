@@ -19,7 +19,10 @@ export interface MessageRowProps {
   readonly continues: boolean;
   /** In its thread's panel, which shows the progress and replies itself. */
   readonly inThread?: boolean;
-  /** -1 for all but one in a list where the arrow keys go from one to the next. */
+  /**
+   * -1 for all but one in a list where the arrow keys go from one to the
+   * next; what is in the message has the same.
+   */
   readonly tabIndex?: -1 | 0;
 }
 
@@ -71,16 +74,21 @@ export function MessageRow({
         )}
         {continues ? null : <MessageHeading sender={sender} time={time} />}
         <div className={cn(line.kind === "action" && "italic")}>
-          <MessageText fleet={fleet} text={line.text} />
+          <MessageText fleet={fleet} text={line.text} tabIndex={tabIndex} />
         </div>
         <Reactions
           officers={fleet.officers}
           groups={groups}
           onReact={onReact}
           isOffline={!view.joined}
+          tabIndex={tabIndex}
         />
         {inThread ? null : (
-          <RequestLine conversation={conversation} line={line} />
+          <RequestLine
+            conversation={conversation}
+            line={line}
+            tabIndex={tabIndex}
+          />
         )}
       </div>
     </article>

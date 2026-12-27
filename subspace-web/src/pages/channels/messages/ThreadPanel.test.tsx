@@ -1,4 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { afterEach, describe, expect, it } from "vitest";
@@ -45,6 +51,15 @@ const box = () => screen.getByRole("textbox", { name: "Reply in the thread" });
 
 const minute = 60_000;
 
+/** Moss's replies to the first message: `Report 1.`, `Report 2.` and so on. */
+const reports = (count: number, start: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    nick: "example-moss",
+    text: `Report ${index + 1}.`,
+    time: start + (index + 1) * 1000,
+    ...replyTo(idOf(1)),
+  }));
+
 describe("a thread", () => {
   afterEach(() => {
     for (const { chat } of chats.splice(0)) chat.close();
@@ -84,6 +99,7 @@ describe("a thread", () => {
     expect(
       thread()
         .getAllByRole("listitem")
+        .slice(0, 3)
         .map(({ textContent }) => textContent.replace(/\d\d:\d\d$/u, "")),
     ).toStrictEqual(["Accepted", "Using a tool", "Done in 2 min"]);
     expect(thread().getByText(/It is ready\./u)).toBeVisible();
@@ -138,12 +154,7 @@ describe("a thread", () => {
     const { show, user, say } = await showThread(
       [
         { nick: reader, text: "How is it going?", time: start },
-        ...Array.from({ length: 45 }, (_, index) => ({
-          nick: "example-moss",
-          text: `Report ${index + 1}.`,
-          time: start + (index + 1) * 1000,
-          ...replyTo(idOf(1)),
-        })),
+        ...reports(45, start),
       ],
       idOf(1),
     );
@@ -160,6 +171,121 @@ describe("a thread", () => {
     );
     expect(thread().getAllByText(/Report \d+\./u)).toHaveLength(46);
     expect(screen.getByRole("region", { name: "Thread" })).toHaveFocus();
+  });
+
+  it("reads out what others answer, and nothing that was there before", async () => {
+    const start = Date.now() - 60 * minute;
+
+    const { show, user, say } = await showThread(
+      [
+        { nick: reader, text: "How is it going?", time: start },
+        ...reports(45, start),
+      ],
+      idOf(1),
+    );
+
+    show();
+
+    const announced = screen.getByRole("status");
+
+    await user.click(
+      thread().getByRole("button", { name: "Show earlier replies" }),
+    );
+    await user.type(box(), "Thank you{Enter}");
+    await expect(thread().findByText(/Thank you/u)).resolves.toBeVisible();
+    expect(announced).toHaveTextContent("");
+
+    say("example-moss", "All done.", replyTo(idOf(1)));
+    await waitFor(() => {
+      expect(announced).toHaveTextContent("Moss: All done.");
+    });
+  });
+
+  it("opens at the reply it was asked for, however many came after it", async () => {
+    const start = Date.now() - 60 * minute;
+
+    const { show, say } = await showThread(
+      [
+        { nick: reader, text: "How is it going?", time: start },
+        ...reports(45, start),
+      ],
+      idOf(4),
+    );
+
+    show();
+
+    const wanted = thread().getByText("Report 3.").closest("article");
+
+    expect(wanted).toHaveFocus();
+    expect(thread().getAllByText(/Report \d+\./u)).toHaveLength(43);
+    expect(thread().getByText(/How is it going\?/u)).toBeVisible();
+
+    act(() => {
+      box().focus();
+    });
+    say("example-moss", "Report 46.", replyTo(idOf(1)));
+    await expect(thread().findByText("Report 46.")).resolves.toBeVisible();
+    expect(box()).toHaveFocus();
+  });
+
+  it("lets Tab stop at one reply, and moves among them with the arrow keys", async () => {
+    const start = Date.now() - 60 * minute;
+
+    const { show, user } = await showThread(
+      [
+        { nick: reader, text: "How is it going?", time: start },
+        ...reports(5, start),
+      ],
+      idOf(1),
+    );
+
+    show();
+
+    const report = (number: number) =>
+      thread().getByText(`Report ${number}.`).closest("article");
+
+    act(() => {
+      report(5)?.focus();
+    });
+    await user.keyboard("{ArrowUp}");
+    expect(report(4)).toHaveFocus();
+    await user.tab();
+    expect(report(4)).toContainElement(document.activeElement as HTMLElement);
+    await user.tab();
+    expect(box()).toHaveFocus();
+    await user.tab({ shift: true });
+    await user.tab({ shift: true });
+    expect(report(4)).toHaveFocus();
+  });
+
+  it("forgets a reply that nobody confirmed once the thread holds it", async () => {
+    const { show, user, cut, mend, chat } = await showThread(
+      [
+        {
+          nick: "example-moss",
+          text: "Ready?",
+          time: Date.now() - minute,
+        },
+      ],
+      idOf(1),
+    );
+
+    show();
+    await user.type(box(), "Nearly");
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    cut();
+    await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
+      "Not confirmed",
+    );
+    mend();
+    chat.checkNow();
+
+    await expect(
+      thread().findByText("Nearly", { selector: "article *" }),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
   });
 
   it("loads a first message that is missing, and keeps the draft with the thread", async () => {

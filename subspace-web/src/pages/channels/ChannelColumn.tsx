@@ -37,7 +37,8 @@ export function ChannelColumn({
       <ChannelTabs tabs={tabs} current={tab} />
       {tab === "messages" ? (
         <MessagesTab
-          hasAddress={fleet.chat !== null}
+          fleet={fleet}
+          channel={channel}
           conversation={conversation}
         />
       ) : (

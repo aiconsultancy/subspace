@@ -23,6 +23,8 @@ export interface ReactionsProps {
   readonly onReact: OnReact | null;
   /** No reaction can be sent just now. */
   readonly isOffline: boolean;
+  /** The message's own, as these follow it in the order of Tab. */
+  readonly tabIndex: -1 | 0;
 }
 
 /** The reactions on a message. Pressing one adds the reader's, or takes it back. */
@@ -31,6 +33,7 @@ export function Reactions({
   groups,
   onReact,
   isOffline,
+  tabIndex,
 }: ReactionsProps) {
   const shown = groups.filter(({ reaction }) => reactionText(reaction) !== "");
 
@@ -74,6 +77,7 @@ export function Reactions({
             aria-pressed={own}
             aria-disabled={isOffline}
             title={people}
+            tabIndex={tabIndex}
             onClick={({ currentTarget }) => {
               if (isOffline) return;
 

@@ -3,10 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
+import { readableText } from "./messages/readable-text.ts";
+
 import type { ReactNode } from "react";
 
 export interface ChannelHeadingProps {
   readonly name: string;
+  /** As the server has it. */
   readonly topic?: string | null | undefined;
   /** Buttons at the end of the row. */
   readonly children?: ReactNode;
@@ -14,7 +17,7 @@ export interface ChannelHeadingProps {
 
 /** What is open beside the list; on a phone, with the way back to the list. */
 export function ChannelHeading({ name, topic, children }: ChannelHeadingProps) {
-  const hasTopic = (topic ?? "") !== "";
+  const shownTopic = readableText(topic ?? "");
 
   return (
     <div className="flex min-h-12 shrink-0 items-center gap-2 px-2 md:px-5">
@@ -32,11 +35,11 @@ export function ChannelHeading({ name, topic, children }: ChannelHeadingProps) {
       <h2 className="min-w-0 truncate text-[15px] font-semibold text-strong">
         {name}
       </h2>
-      {hasTopic ? (
+      {shownTopic === "" ? null : (
         <p className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground max-md:hidden">
-          {topic}
+          {shownTopic}
         </p>
-      ) : null}
+      )}
       <div className="ml-auto flex shrink-0 empty:hidden">{children}</div>
     </div>
   );

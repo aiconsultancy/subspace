@@ -1,27 +1,20 @@
-import { Fragment, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
-import { DateText } from "@/components/patterns/DateText.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-import { MessageRow } from "./MessageRow.tsx";
 import { PanelSection } from "./PanelSection.tsx";
-import { RequestSteps } from "./RequestSteps.tsx";
-import { readTimeline } from "./timeline.ts";
+import { ReplyList } from "./ReplyList.tsx";
 import { useThreadRead } from "./use-thread-read.ts";
 
-import type { ChatLine } from "@/lib/irc/model.ts";
-import type { Conversation } from "./conversation.ts";
+import type { ReplyListProps } from "./ReplyList.tsx";
 
-export interface ThreadRepliesProps {
-  readonly conversation: Conversation;
-  /** When the thread began; null while its first message is not loaded. */
-  readonly began: number | null;
-  /** At least one, oldest first. */
-  readonly replies: readonly ChatLine[];
+export interface ThreadRepliesProps extends ReplyListProps {
+  /** The ID of the message the thread was opened at, which can be a reply. */
+  readonly opened: string;
   readonly onShowEarlier: () => void;
 }
 
-/** How many replies a thread opens with. */
+/** How many replies a thread opens with, unless it opens at an older one. */
 const mostReplies = 40;
 
 /** The newest replies of a thread, those since, and on request the rest. */
@@ -29,11 +22,20 @@ export function ThreadReplies({
   conversation,
   began,
   replies,
+  opened,
   onShowEarlier,
 }: ThreadRepliesProps) {
   const { fleet, channel } = conversation;
+  /** The first of the newest replies; undefined to show them all. */
   const [from, setFrom] = useState(() => replies.at(-mostReplies));
-  const start = from === undefined ? 0 : Math.max(0, replies.indexOf(from));
+
+  const start = Math.max(
+    0,
+    replies.findIndex(
+      (line) => from === undefined || line === from || line.id === opened,
+    ),
+  );
+
   const shown = useMemo(() => replies.slice(start), [replies, start]);
 
   useThreadRead(fleet, channel.name, shown);
@@ -53,30 +55,7 @@ export function ThreadReplies({
           Show earlier replies
         </Button>
       ) : null}
-      {readTimeline(shown).map((row) => {
-        if (row.type === "event") return null;
-
-        if (row.type === "message")
-          return (
-            <Fragment key={row.key}>
-              <MessageRow
-                conversation={conversation}
-                line={row.line}
-                continues={row.continues}
-                inThread
-              />
-              <RequestSteps conversation={conversation} line={row.line} />
-            </Fragment>
-          );
-
-        // Replies of the day the thread began need no date.
-        return new Date(began ?? 0).toDateString() ===
-          new Date(row.time).toDateString() ? null : (
-          <p key={row.key} className="mt-2 text-xs text-muted-foreground">
-            <DateText value={new Date(row.time).toISOString()} />
-          </p>
-        );
-      })}
+      <ReplyList conversation={conversation} began={began} replies={shown} />
     </PanelSection>
   );
 }

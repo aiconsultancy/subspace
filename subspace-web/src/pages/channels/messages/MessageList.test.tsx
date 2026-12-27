@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { replyTag } from "@/lib/irc/read-line.ts";
+import { reactTag, replyTag } from "@/lib/irc/read-line.ts";
 import { openConversation } from "@/test/chat.ts";
 import { listEnd, scrollList, sizeLists } from "@/test/list-size.ts";
 import {
@@ -289,6 +289,51 @@ describe("MessageList", () => {
 
     expect(loadOlder).toHaveBeenCalledWith("#example-starbase");
     expect(list).toHaveFocus();
+    opened.chat.close();
+  });
+
+  it("lets Tab stop at one message and what is in it, and then leave the list", async () => {
+    const opened = await openConversation(
+      messages(40).flatMap(({ nick, time }, index) => {
+        const answers = { [replyTag]: `message-${index * 3 + 1}` };
+
+        return [
+          { nick, time, text: `See https://example.com/${index + 1}` },
+          { nick, time: time + 1, text: "Seen", tags: answers },
+          {
+            nick,
+            time: time + 2,
+            text: "",
+            command: "TAGMSG" as const,
+            tags: { ...answers, [reactTag]: "🎉" },
+          },
+        ];
+      }),
+    );
+
+    const list = await showMessageList(opened);
+
+    await user.tab();
+    expect(list).toHaveFocus();
+    await user.tab();
+
+    const newest = messageOf("https://example.com/40");
+
+    expect(newest).toHaveFocus();
+
+    for (const [role, name] of [
+      ["button", "Thumbs up for Rowan"],
+      ["link", "Reply to Rowan"],
+      ["link", "https://example.com/40"],
+      ["button", /^🎉/u],
+      ["link", /^1 reply/u],
+    ] as const) {
+      await user.tab();
+      expect(within(newest).getByRole(role, { name })).toHaveFocus();
+    }
+
+    await user.tab();
+    expect(list).not.toContainElement(document.activeElement as HTMLElement);
     opened.chat.close();
   });
 

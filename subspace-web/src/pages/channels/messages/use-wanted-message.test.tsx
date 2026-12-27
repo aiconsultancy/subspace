@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,6 +6,9 @@ import { replyTag } from "@/lib/irc/read-line.ts";
 import { openConversation } from "@/test/chat.ts";
 import { sizeLists } from "@/test/list-size.ts";
 import { messageOf, messages, showMessageList } from "@/test/message-list.tsx";
+import { showConversation } from "@/test/show-conversation.tsx";
+
+import { MessageList } from "./MessageList.tsx";
 
 const user = userEvent.setup();
 
@@ -55,6 +58,45 @@ describe("useWantedMessage", () => {
     await waitFor(() => {
       expect(messageOf("Message 20")).toHaveFocus();
     });
+    opened.chat.close();
+  });
+
+  it("loads nothing for a reply that its open thread shows", async () => {
+    const opened = await openConversation([...messages(250), reply]);
+    const loadOlder = vi.spyOn(opened.chat, "loadOlder");
+
+    const { router } = await showConversation(
+      opened,
+      (conversation) => <MessageList conversation={conversation} />,
+      "/?details=thread&message=message-251",
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/?details=thread");
+    });
+    expect(loadOlder).not.toHaveBeenCalled();
+    expect(screen.queryByText(/not found/u)).not.toBeInTheDocument();
+    opened.chat.close();
+  });
+
+  it("says so in a status element that was there before", async () => {
+    const opened = await openConversation(messages(3));
+
+    const { router } = await showConversation(opened, (conversation) => (
+      <MessageList conversation={conversation} />
+    ));
+
+    const [status] = screen.getAllByRole("status");
+
+    expect(status).toBeEmptyDOMElement();
+
+    act(() => {
+      router.history.push("/?message=lost");
+    });
+
+    const notice = await screen.findByText(/The message was not found/u);
+
+    expect(status).toContainElement(notice);
     opened.chat.close();
   });
 

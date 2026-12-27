@@ -40,7 +40,7 @@ export function useWantedMessage(
   const pages = useRef(0);
   const [isMissing, setIsMissing] = useState(false);
 
-  const { joined, older } = view;
+  const { joined, lines, older } = view;
   const index = message === undefined ? -1 : rowOf(view, rows, message);
 
   useEffect(() => {
@@ -70,6 +70,9 @@ export function useWantedMessage(
           ?.focus({ preventScroll: true });
 
       finish(true);
+    } else if (details === "thread" && lines.some(({ id }) => id === message)) {
+      // A reply to a message further back, which its open thread shows.
+      finish(true);
     } else if (
       older === "none" ||
       (older === "failed" && pages.current > 0) ||
@@ -86,6 +89,7 @@ export function useWantedMessage(
     index,
     focusedIndex,
     joined,
+    lines,
     older,
     rows,
     chat,
