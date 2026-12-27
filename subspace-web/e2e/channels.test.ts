@@ -195,7 +195,7 @@ test("shows the list and the channel as separate screens on a phone", async ({
 });
 
 for (const theme of ["dark", "light"] as const)
-  for (const width of [1440, 1100, 820, 390])
+  for (const width of [1440, 1100, 820, 390, 320])
     test(`never scrolls sideways at ${width} px in the ${theme} theme`, async ({
       page,
     }) => {
