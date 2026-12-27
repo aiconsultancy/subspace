@@ -313,7 +313,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await refused(400, `${documents}/plan`);
     });
 
-    test("finds documents by their current text and pages them by ID", async () => {
+    test("finds documents by their current text and pages them, newest first", async () => {
       const made: IssueDoc[] = [];
       for (const [title, body] of [
         ["Über voyage %_", "Old landmark"],
@@ -323,7 +323,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
         made.push(await stack.add(issue, { title, body }));
       const [byTitle, byBody, other] = made as [IssueDoc, IssueDoc, IssueDoc];
       await stack.change(byTitle, { body: "New landmark" });
-      const inOrder = (...docs: IssueDoc[]) => docs.map(({ id }) => id).sort();
+      const inOrder = (...docs: IssueDoc[]) =>
+        docs
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
+          .map(({ id }) => id);
       const search = async (q: string) =>
         ids(await list(`?${new URLSearchParams({ q, limit: "200" })}`));
       expect(await search("  über voyage %_ ")).toEqual(inOrder(byTitle, byBody));

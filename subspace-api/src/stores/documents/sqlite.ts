@@ -38,7 +38,7 @@ const {
   projects,
 } = sqlite;
 
-const dialect = {
+export const documentDialect = {
   visibility: documentVisibility.sqlite,
   search: sqliteRawLiteralSearch,
   milliseconds: (time: SQLWrapper) => time,
@@ -80,7 +80,7 @@ function projectDocumentReadsSqlite(
   member: Member,
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
-  const query = projectDocumentQueries(sqlite, dialect, member, policy);
+  const query = projectDocumentQueries(sqlite, documentDialect, member, policy);
   const authorisation = sqliteInitiativeAuthorisation(tx);
   return {
     actor: member,
@@ -155,7 +155,7 @@ function editsSqlite(
   publishAfterCommit: IssueActivityPublisher,
 ): ProjectDocumentEdits {
   const { organisationId } = member;
-  const query = projectDocumentQueries(sqlite, dialect, member, policy);
+  const query = projectDocumentQueries(sqlite, documentDialect, member, policy);
   return {
     ...projectDocumentReadsSqlite(tx, member, policy),
     ownsInitiative: (id) =>

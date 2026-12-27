@@ -36,7 +36,7 @@ const {
   projects,
 } = postgres;
 
-const dialect = {
+export const documentDialect = {
   visibility: documentVisibility.postgres,
   search: postgresLiteralSearch,
   milliseconds: (time: SQLWrapper) => sql`date_trunc('milliseconds', ${time})`,
@@ -75,7 +75,7 @@ function projectDocumentReadsPostgres(
   member: Member,
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
-  const query = projectDocumentQueries(postgres, dialect, member, policy);
+  const query = projectDocumentQueries(postgres, documentDialect, member, policy);
   const authorisation = postgresInitiativeAuthorisation(db);
   return {
     actor: member,
@@ -145,7 +145,7 @@ function editsPostgres(
   policy: InitiativePolicy | null,
 ): ProjectDocumentEdits {
   const { organisationId } = member;
-  const query = projectDocumentQueries(postgres, dialect, member, policy);
+  const query = projectDocumentQueries(postgres, documentDialect, member, policy);
   return {
     ...projectDocumentReadsPostgres(tx, member, policy),
     ownsInitiative: (id) =>

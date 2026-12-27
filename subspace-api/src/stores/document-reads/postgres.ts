@@ -1,6 +1,5 @@
 import { readProject } from "../../projects";
-import { postgresLiteralSearch } from "../../db/literal-search";
-import { and, asc, inArray, sql } from "drizzle-orm";
+import { and, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
@@ -22,7 +21,7 @@ import {
   postgresInitiativeAuthorisation,
 } from "../initiative-access/postgres";
 import { currentRevisionPostgres } from "../documents/current-revision";
-import { documentRevisionReadsPostgres } from "../documents/postgres";
+import { documentDialect, documentRevisionReadsPostgres } from "../documents/postgres";
 import type { DocumentReadStore } from "./contract";
 import { documentQueries } from "./queries";
 
@@ -37,7 +36,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
   const query = documentQueries(
     { documents: stored, issueDocuments, documentRevisions, issues, projectDocumentTypes, users },
     organisationId,
-    postgresLiteralSearch,
+    documentDialect,
   );
   const scoped = <A, E>(use: (policy: InitiativePolicy | null) => Effect.Effect<A, E>) =>
     Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), use);
@@ -82,11 +81,9 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
         const { project, policy } = yield* readProject(db, member, reference);
-        const created = sql`date_trunc('milliseconds', ${stored.createdAt})`;
-        const page = query.projectDocuments(project.id, visible(policy), created, anchor, search);
         const rows = yield* documents(query.documentMetadata)
-          .where(page.where)
-          .orderBy(...page.order)
+          .where(query.projectDocuments(project.id, visible(policy), anchor, search))
+          .orderBy(...query.newestFirst)
           .limit(take);
         return { rows };
       }),
@@ -95,7 +92,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
         const rows = documents(query.documentMetadata).where(
           query.issueDocuments(issueId, filter, visible(policy), page?.after),
         );
-        return page ? rows.orderBy(asc(stored.id)).limit(page.take) : rows;
+        return page ? rows.orderBy(...query.newestFirst).limit(page.take) : rows;
       }),
     revisions: (documentId, number) => scoped((policy) => revisions(policy, documentId, number)),
     revisionMetadata: (documentId) =>

@@ -728,7 +728,7 @@ new client.
 
 | Route under `/api/v1/issues/{issue}/issue-documents` | What it does                                                                                                          |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `GET`                                                | Lists the issue's documents, in the order of their IDs.                                                               |
+| `GET`                                                | Lists the issue's documents, newest first.                                                                            |
 | `POST`                                               | Creates a document from `title`, `body` and `systemTypeId`, with an optional `customSubtypeId`, `subtype` and `note`. |
 | `GET /{id}`                                          | Reads a document with its Markdown in `body`.                                                                         |
 | `PUT /{id}`                                          | Makes one change. Send the `version` you read.                                                                        |
@@ -753,8 +753,9 @@ A `PUT` sends exactly one of these beside `version`:
   with, so another type answers 400.
 
 The answer has the `document` and an `outcome`, as for project documents. A stale
-`version` returns 409 with `currentVersion`, before any other conflict. A change
-to a document leaves the issue's own `version` as it is.
+`version` returns 409 with `currentVersion`, even when the document, its issue or
+its project is archived. A change to a document leaves the issue's own `version`
+as it is.
 
 Every document has one of four built-in types, which have the same `systemTypeId`
 in every organisation. Compare `systemTypeKey`: `system:specification`,

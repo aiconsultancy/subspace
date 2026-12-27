@@ -66,7 +66,7 @@ const revisionDto = (row: RevisionRow) => ({
   content: row.rev.content,
 });
 
-const documentKey = ({ doc }: DocumentMetadataRow) =>
+export const documentKey = ({ doc }: DocumentMetadataRow) =>
   `${String(Number.MAX_SAFE_INTEGER - doc.createdAt.valueOf()).padStart(16, "0")}:${doc.id}`;
 const revisionKey = ({ rev }: RevisionMetadataRow) =>
   String(2147483647 - rev.number).padStart(10, "0");

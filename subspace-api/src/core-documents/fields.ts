@@ -22,7 +22,6 @@ const messages = {
   sort: "Use updatedAt or title.",
   direction: "Use asc or desc.",
   q: "Use 1 to 200 characters.",
-  query: "Use only the parameters of this route, each of them once.",
 } as const;
 type DocumentField = keyof typeof messages;
 
@@ -48,7 +47,10 @@ export function malformedDocumentRequest(
   if (group === "issueDocuments") {
     const unknown = issues.some(({ message }) => message === "Expected no excess property");
     if (query && (unknown || query.getAll(String(first)).length > 1))
-      return documentFieldProblem("query");
+      return validationProblem(
+        "query",
+        "Use only the parameters of this route, each of them once.",
+      );
     return isDocumentField(first) ? documentFieldProblem(first) : undefined;
   }
   if (group === "coreDocuments" && first === "targetKind")

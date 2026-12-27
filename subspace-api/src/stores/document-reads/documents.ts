@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import type { IssueDocumentQuery, IssueDocumentReviewQuery } from "../../issue-documents/schemas";
 import { systemTypes } from "../../issue-documents/types";
 import type { Member } from "../../identity";
-import { cursorAfter, cursorAnchor } from "../../paging";
+import { cursorAfter, readInboxCursor } from "../../paging";
 import { problem } from "../../problems";
 import { dateTime } from "../../validation";
 import type { RevisionRow } from "../documents/contract";
@@ -13,7 +13,7 @@ import type {
   DocumentRecord,
   DocumentRow,
 } from "./contract";
-import { requireDocument, requireIssue } from "./policy";
+import { documentKey, requireDocument, requireIssue } from "./policy";
 
 type PageOptions = Pick<typeof IssueDocumentReviewQuery.Type, "limit" | "cursor">;
 
@@ -65,7 +65,7 @@ export const issueDocumentWith = (store: DocumentReadStore, reference: string, i
     issueDocumentDetail(store, row),
   );
 
-/** The issue's documents by ID, which stays the same however they change. */
+/** The issue's documents, newest first. */
 export function listIssueDocumentsWith(
   store: DocumentReadStore,
   member: Member,
@@ -81,7 +81,7 @@ export function listIssueDocumentsWith(
       search: query.q,
     };
     const scope = { ...filter, org: member.organisationId, issueDocuments: issue.id };
-    const after = yield* cursorAnchor(scope, cursor);
+    const after = yield* readInboxCursor(scope, cursor);
     const found = yield* store.issueDocuments(issue.id, filter, { after, take: limit + 1 });
     const rows = found.slice(0, limit);
     const people = yield* peopleNamed(
@@ -91,7 +91,7 @@ export function listIssueDocumentsWith(
     const last = rows.at(-1);
     return {
       items: rows.map((row) => documentSummary(row, people)),
-      nextCursor: last && found.length > limit ? cursorAfter(scope, last.doc.id) : null,
+      nextCursor: last && found.length > limit ? cursorAfter(scope, documentKey(last)) : null,
     };
   });
 }

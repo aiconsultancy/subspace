@@ -29,7 +29,7 @@ type Tables = LinkTables &
   >;
 
 /** What the two engines spell differently. */
-type Dialect = {
+export type Dialect = {
   readonly visibility: typeof documentVisibility.postgres;
   readonly search: (text: string) => (column: SQLWrapper) => SQL;
   /** A revision's time to the millisecond, which is what the API serves and a cursor holds. */

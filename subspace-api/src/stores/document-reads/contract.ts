@@ -1,5 +1,6 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
+import type { InboxCursorAnchor } from "../../paging";
 import type { problem } from "../../problems";
 import type {
   documentRevisions,
@@ -59,17 +60,17 @@ export type DocumentReadStore = {
   readonly projectDocuments: (
     reference: string,
     search: string,
-    anchor: { createdAt: Date; id: string } | undefined,
+    anchor: InboxCursorAnchor | undefined,
     take: number,
   ) => Query<{
     rows: readonly (DocumentMetadataRow & { issueReference: string })[];
   }>;
   readonly document: (reference: string) => Query<DocumentRow | undefined>;
-  /** Every match, or with a page, `take` of them in ID order from the one after `after`. */
+  /** Every match, or with a page, `take` of them, newest first, from the one after `after`. */
   readonly issueDocuments: (
     issueId: string,
     filter: DocumentFilter,
-    page?: { readonly after?: string; readonly take: number },
+    page?: { readonly after?: InboxCursorAnchor; readonly take: number },
   ) => Query<DocumentMetadataRow[]>;
   readonly revisions: (documentId: string, number: number) => Query<RevisionRow[]>;
   readonly revisionMetadata: (documentId: string) => Query<RevisionMetadataRow[]>;

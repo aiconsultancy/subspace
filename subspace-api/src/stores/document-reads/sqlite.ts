@@ -1,6 +1,5 @@
 import { readProjectSqlite } from "../../projects";
-import { sqliteRawLiteralSearch } from "../../db/literal-search";
-import { and, inArray, sql } from "drizzle-orm";
+import { and, inArray, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -12,7 +11,7 @@ import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
-import { documentRevisionReadsSqlite } from "../documents/sqlite";
+import { documentDialect, documentRevisionReadsSqlite } from "../documents/sqlite";
 import type { DocumentReadStore } from "./contract";
 import { documentQueries } from "./queries";
 
@@ -28,7 +27,7 @@ const canonical = (id: string) => id.toLowerCase();
  */
 export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadStore {
   const organisation = canonical(member.organisationId);
-  const query = documentQueries(sqlite, organisation, sqliteRawLiteralSearch);
+  const query = documentQueries(sqlite, organisation, documentDialect);
   const {
     documents: stored,
     documentRevisions,
@@ -47,7 +46,10 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
         )
       : undefined;
   /** Each document with its issue and current revision. Lists leave out the text. */
-  const documents = <R extends typeof documentRevisions | typeof query.documentMetadata>(rev: R) =>
+  const documents = <R extends typeof documentRevisions | typeof query.documentMetadata>(
+    rev: R,
+    where: SQL | undefined,
+  ) =>
     db
       .select({
         doc: query.document,
@@ -62,7 +64,8 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
       .innerJoin(users, query.authorJoin)
       // CROSS JOIN starts from the documents, so SQLite never reads every revision.
       .crossJoin(documentRevisions)
-      .leftJoin(projectDocumentTypes, query.typeJoin);
+      .leftJoin(projectDocumentTypes, query.typeJoin)
+      .where(and(query.currentRevision, where));
   const revisions = (policy: InitiativePolicy | null, documentId: string, number?: number) =>
     db
       .select({ rev: documentRevisions, author: users })
@@ -76,32 +79,28 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
       ),
     document: (reference) =>
       scoped((policy) =>
-        documents(documentRevisions)
-          .where(and(query.currentRevision, query.byReference(reference, visible(policy))))
-          .pipe(Effect.map(([row]) => row)),
+        documents(documentRevisions, query.byReference(reference, visible(policy))).pipe(
+          Effect.map(([row]) => row),
+        ),
       ),
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
         const { project, policy } = yield* readProjectSqlite(db, member, reference);
-        const created = stored.createdAt;
-        const page = query.projectDocuments(project.id, visible(policy), created, anchor, search);
-        const rows = yield* documents(query.documentMetadata)
-          .where(and(query.currentRevision, page.where))
-          .orderBy(...page.order)
+        const rows = yield* documents(
+          query.documentMetadata,
+          query.projectDocuments(project.id, visible(policy), anchor, search),
+        )
+          .orderBy(...query.newestFirst)
           .limit(take);
         return { rows };
       }),
     issueDocuments: (issueId, filter, page) =>
       scoped((policy) => {
-        const rows = documents(query.documentMetadata).where(
-          and(
-            query.currentRevision,
-            query.issueDocuments(issueId, filter, visible(policy), page?.after),
-          ),
+        const rows = documents(
+          query.documentMetadata,
+          query.issueDocuments(issueId, filter, visible(policy), page?.after),
         );
-        // The plus sign keeps SQLite on the issue's index. To avoid a sort, it would otherwise walk
-        // every document in the organisation.
-        return page ? rows.orderBy(sql`+${stored.id}`).limit(page.take) : rows;
+        return page ? rows.orderBy(...query.newestFirst).limit(page.take) : rows;
       }),
     revisions: (documentId, number) => scoped((policy) => revisions(policy, documentId, number)),
     revisionMetadata: (documentId) =>

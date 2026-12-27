@@ -1,20 +1,8 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  isNull,
-  lt,
-  or,
-  sql,
-  type SQL,
-  type SQLWrapper,
-} from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { column } from "../../db/column";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
-import { currentDocumentRevision } from "../documents/query";
+import { currentDocumentRevision, type Dialect } from "../documents/query";
 import {
   homeIssueId,
   homeIssueJoin,
@@ -22,6 +10,7 @@ import {
   type IssueDocumentTables,
 } from "../documents/issue-home";
 import { documentReference } from "./policy";
+import type { InboxCursorAnchor } from "../../paging";
 import type { DocumentFilter } from "./contract";
 
 type Tables = IssueDocumentTables &
@@ -33,7 +22,7 @@ type Tables = IssueDocumentTables &
 export function documentQueries<S extends Tables>(
   schema: S,
   organisationId: string,
-  search: (text: string) => (value: SQLWrapper) => SQL,
+  { search, milliseconds }: Pick<Dialect, "search" | "milliseconds">,
 ) {
   const docs = column(schema, "documents");
   const metadata = column(schema, "issueDocuments");
@@ -45,6 +34,11 @@ export function documentQueries<S extends Tables>(
   const types = column(schema, "projectDocumentTypes");
   const title = sql`${revs.title}`.mapWith(revs.title);
   const createdAt = sql`${revs.createdAt}`.mapWith(revs.createdAt);
+  const created = milliseconds(docs.createdAt);
+  const olderThan = ({ createdAt, id }: InboxCursorAnchor) => {
+    const time = sql.param(createdAt, docs.createdAt);
+    return or(lt(created, time), and(eq(created, time), gt(docs.id, id)));
+  };
   return {
     documentMetadata: {
       title,
@@ -75,6 +69,7 @@ export function documentQueries<S extends Tables>(
       updatedAt: column(metadata, "updatedAt"),
     },
     metadataJoin,
+    newestFirst: [desc(created), asc(docs.id)],
     currentRevision: currentDocumentRevision(schema),
     typeJoin: and(eq(types.organisationId, docs.organisationId), eq(types.id, docs.typeId)),
     authorJoin: and(eq(users.organisationId, organisationId), eq(users.id, docs.authorId)),
@@ -103,37 +98,30 @@ export function documentQueries<S extends Tables>(
     projectDocuments: (
       projectId: string,
       visible: SQL | undefined,
-      created: SQLWrapper,
-      anchor: { createdAt: Date; id: string } | undefined,
+      anchor: InboxCursorAnchor | undefined,
       text: string,
     ) => {
       const matches = text ? search(text) : undefined;
-      const after = anchor && sql.param(anchor.createdAt, docs.createdAt);
-      return {
-        where: and(
-          scope,
-          eq(issues.projectId, projectId),
-          visible,
-          anchor &&
-            after &&
-            or(lt(created, after), and(eq(created, after), gt(docs.id, anchor.id))),
-          matches &&
-            or(
-              matches(revs.title),
-              matches(metadata.reference),
-              matches(issues.identifier),
-              matches(metadata.subtype),
-              matches(metadata.type),
-            ),
-        ),
-        order: [desc(created), asc(docs.id)],
-      };
+      return and(
+        scope,
+        eq(issues.projectId, projectId),
+        visible,
+        anchor && olderThan(anchor),
+        matches &&
+          or(
+            matches(revs.title),
+            matches(metadata.reference),
+            matches(issues.identifier),
+            matches(metadata.subtype),
+            matches(metadata.type),
+          ),
+      );
     },
     issueDocuments: (
       issueId: string,
       filter: DocumentFilter,
       visible: SQL | undefined,
-      after?: string,
+      after?: InboxCursorAnchor,
     ) => {
       const matches = filter.search ? search(filter.search) : undefined;
       return and(
@@ -143,7 +131,7 @@ export function documentQueries<S extends Tables>(
         filter.documentTypeId ? eq(docs.typeId, filter.documentTypeId.toLowerCase()) : undefined,
         filter.includeArchived ? undefined : isNull(docs.archivedAt),
         matches && or(matches(revs.title), matches(revs.content)),
-        after === undefined ? undefined : gt(docs.id, after),
+        after && olderThan(after),
         visible,
       );
     },

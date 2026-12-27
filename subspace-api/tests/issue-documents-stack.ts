@@ -26,6 +26,7 @@ export type IssueDoc = Versioned & {
   revisionId: string;
   revisionNumber: number;
   lastSavedAt: string;
+  createdAt: string;
   archived: boolean;
 };
 export type SavedIssueDoc = { document: IssueDoc; outcome: string };
