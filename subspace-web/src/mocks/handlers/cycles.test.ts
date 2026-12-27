@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { setPersona } from "@/mocks/state.ts";
+import { cyclesByProject } from "@/mocks/fixtures/cycles.ts";
+import { onLive, setPersona } from "@/mocks/state.ts";
 import { call, send } from "@/test/mock-requests.ts";
 
 const path = "/projects/PLAT/cycle-settings";
@@ -98,5 +99,47 @@ describe("cycle settings", () => {
     await expect(
       call(settings, { method, body: { ...off, version: 2 } }),
     ).resolves.toMatchObject({ body: { changes: { issuesReleased: 0 } } });
+  });
+
+  it("tells the history and the open pages about each released issue", async () => {
+    const events: { event: string; data: unknown }[] = [];
+
+    onLive((event) => {
+      events.push(event);
+    });
+
+    const before = await call<{ version: number }>("/issues/WEB-3");
+
+    await call("/projects/WEB/cycle-settings", {
+      method: "PUT",
+      body: { ...body, enabled: false },
+    });
+
+    await expect(call("/issues/WEB-3")).resolves.toMatchObject({
+      body: { version: before.body.version + 1 },
+    });
+    await expect(call("/issues/WEB-3/activity")).resolves.toMatchObject({
+      body: {
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "issue.changed",
+            data: {
+              fields: ["cycleId"],
+              previousCycleId: cyclesByProject["WEB"]?.[1]?.id,
+              cycleId: null,
+            },
+          }),
+        ]),
+      },
+    });
+
+    const changes = events.filter(({ event }) => event === "issueChanged");
+
+    expect(changes).toHaveLength(8);
+    expect(changes).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({ identifier: "WEB-3" }),
+      }),
+    );
   });
 });
