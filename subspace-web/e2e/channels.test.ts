@@ -17,11 +17,12 @@ const roles = [
   ["viewer", []],
 ] as const;
 
+/** Each screen's address, and text of its own that shows once it has loaded. */
 const screens = [
-  "/channels",
-  "/channels/comms",
-  `/channels/${fleet}/${beacon}`,
-  `/channels/${fleet}/${harbour}?tab=history`,
+  ["/channels", ", 6 requests"],
+  ["/channels/comms", "Rotate agent API tokens every 30 days"],
+  [`/channels/${fleet}/${beacon}`, "Rotate agent API tokens every 30 days"],
+  [`/channels/${fleet}/${harbour}?tab=history`, "Soak run 23 passed"],
 ] as const;
 
 function headline(page: Page, name: string) {
@@ -186,12 +187,12 @@ for (const theme of ["dark", "light"] as const)
       }, theme);
       await page.setViewportSize({ width, height: 900 });
 
-      for (const address of screens) {
+      for (const [address, content] of screens) {
         await page.goto(
           `${address}${address.includes("?") ? "&" : "?"}${mock}`,
         );
         await expectTheme(page, theme);
-        await expect(page.getByText(/request/u).first()).toBeAttached();
+        await expect(page.getByRole("main").getByText(content)).toBeVisible();
         expect(await sideways(page), address).toBe(0);
       }
     });
