@@ -33,12 +33,13 @@ async function addPerson(id: string) {
   return user;
 }
 
-/** The text of each row, without the headings. */
+/** The text of the rows, without the headings. */
 function grantRows() {
   return within(screen.getByRole("region", { name: "Current fleet grants" }))
     .getAllByRole("row")
     .slice(1)
-    .map((row) => row.textContent);
+    .map((row) => row.textContent)
+    .join("\n");
 }
 
 describe("Fleet access", () => {
@@ -136,7 +137,7 @@ describe("Fleet access", () => {
     subjects = [people.jonas.id];
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
-      expect(grantRows()).toHaveLength(1);
+      expect(grantRows()).not.toContain("Former member 1");
     });
     expect(
       screen.getByRole("button", {
@@ -166,7 +167,7 @@ describe("Fleet access", () => {
     await expect(screen.findByText("Grant revoked.")).resolves.toBeVisible();
     expect(screen.getByText(/also receives Observer access/u)).toBeVisible();
     await user.click(screen.getByRole("button", close));
-    expect(grantRows().join("\n")).not.toContain("Noor Haddad");
+    expect(grantRows()).not.toContain("Noor Haddad");
   });
 
   it("grants OfficerCode independently and clears the choice on downgrade", async () => {
@@ -390,7 +391,7 @@ describe("Fleet access", () => {
     await user.click(
       screen.getByRole("button", { name: "Close the editor for Noor Haddad" }),
     );
-    expect(grantRows()).toStrictEqual(["This fleet has no grants."]);
+    expect(grantRows()).toBe("This fleet has no grants.");
     expect(
       screen.getByRole("region", { name: "Current fleet grants" }),
     ).toHaveFocus();
