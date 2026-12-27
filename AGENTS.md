@@ -201,11 +201,13 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
 
 ## Pull request reviews
 
-Run an independent
+Every change to code needs an independent
 [thermo-nuclear code quality review](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
-on each PR's final diff before merging. The skill is Cursor's guide, kept in
-this repository under its MIT licence; this policy authorises agents to run the
-pass without a separate request.
+of the PR's final diff before it merges. This holds in every project folder and
+whatever the change's size, urgency or author; only the exceptions below are
+exempt. The skill is Cursor's guide, kept in this repository under its MIT
+licence; this policy authorises agents to run the pass without a separate
+request.
 
 - **Independent reviewer:** the reviewer may be a different GitHub identity, or
   a fresh ephemeral sub-session or separate agent session operating under the
@@ -215,8 +217,12 @@ pass without a separate request.
   reviewed head commit (full SHA), the independent reviewer or ephemeral
   session (including agent/model when applicable), the findings, and how the PR
   resolved them.
-- **Advisory reviews:** reviews (including `CHANGES_REQUESTED`) from other
-  agents or reviewers are advisory and never block merging on GitHub.
+- **Findings:** fix every finding in the same PR. When one is wrong, or its fix
+  would make the code worse, record the reason and the evidence in the
+  attestation instead. When a fix changes the diff, have the new head reviewed
+  before merging.
+- **Advisory reviews:** any further reviews (including `CHANGES_REQUESTED`)
+  from other agents or reviewers are advisory and never block merging on GitHub.
 - **Updating from `main`:** if `main` moves and the branch is updated to take
   it in, re-run project checks. If the diff changed, rerun the independent
   quality review and record a fresh attestation for the new head before
@@ -295,11 +301,11 @@ race and turn `main` red as the price of speed.
   break on `main` in a project without postsubmit is found by the next
   pre-push check or by a person, and is fixed forward in the same way.
 - **Before merging:**
-  - Confirm the independent thermo-nuclear review attestation (or the
-    documentation-only exception) covers the current PR head. If `main` moved
-    and the branch was updated with no change to the diff, confirm the short
-    confirmation is recorded on the PR; if the diff changed, rerun the review
-    and post a fresh attestation first.
+  - Confirm the independent thermo-nuclear review attestation (or a listed
+    exception) covers the current PR head. If `main` moved and the branch was
+    updated with no change to the diff, confirm the short confirmation is
+    recorded on the PR; if the diff changed, rerun the review and post a fresh
+    attestation first.
   - For a change to agent instructions, hooks, workflows or task runners,
     confirm that a maintainer's read is recorded in the pull request.
   - Query `gh pr view` for `isDraft`, `mergeable` and `mergeStateStatus`.
