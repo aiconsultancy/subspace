@@ -8,7 +8,7 @@ across the configured services.
 
 ## Behaviour
 
-The client writes every document request for the shared routes. NETT takes
+The client writes these requests for the shared routes. NETT takes
 them under the organisation's prefix. A Subspace API takes them when it lists
 `documents` in the features of `/me`, and `issueDocuments` for the documents
 of an issue. The client reads `/me` before each request. For an older Subspace
@@ -26,8 +26,8 @@ server's reason. The person decides whether to try again.
 
 An issue's document with a key, such as `NAV-DOC-4`, opens by that key, as a
 link to it does. Only Subspace has these keys, and a link can name a revision.
-Any other opens from its issue. The list of a project's issue documents is
-Subspace's own.
+Any other opens from its issue. Reading by key and listing a project's issue
+documents use Subspace's own routes.
 
 ## Verification
 

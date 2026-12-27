@@ -1,15 +1,15 @@
-//! The documents of an issue, on each kind of server.
+//! The documents of an issue, on the shared routes.
 
 use serde_json::{Value, json};
 
 use super::{DOCUMENT, Exchange, ISSUE, SHARED, Service, TITLE, reads::CURSOR, run};
-use crate::{Client, Error, documents::DocumentTarget};
+use crate::{Client, documents::DocumentTarget};
 
-fn page(item: Value) -> Value {
+pub(super) fn page(item: Value) -> Value {
     json!({"items":[item], "nextCursor":CURSOR})
 }
 
-fn list(client: &Client, kind: &str, reference: Option<&str>) {
+pub(super) fn list(client: &Client, kind: &str, reference: Option<&str>) {
     let page = client.issue_documents(ISSUE, Some(CURSOR)).unwrap();
     assert_eq!(page.next_cursor.as_deref(), Some(CURSOR));
     let [document] = &page.items[..] else {
@@ -26,14 +26,10 @@ fn list(client: &Client, kind: &str, reference: Option<&str>) {
 fn both_services_read_issue_documents_from_the_shared_routes() {
     let route = format!("/issues/{ISSUE}/issue-documents");
     for service in SHARED {
-        let mut item = json!({"id":DOCUMENT, "issueId":ISSUE, "title":TITLE, "version":5,
-            "systemTypeKey":"system:specification", "systemTypeName":"Specification",
-            "customSubtypeName":null, "revisionNumber":4, "archived":true});
         let reference = (service == Service::Subspace).then_some("NAV-DOC-4");
-        if let Some(reference) = reference {
-            item["reference"] = json!(reference);
-            item["subtype"] = json!("Sign-in");
-        }
+        let item = json!({"id":DOCUMENT, "reference":reference, "issueId":ISSUE, "title":TITLE,
+            "version":5, "systemTypeKey":"system:specification", "systemTypeName":"Specification",
+            "customSubtypeName":null, "revisionNumber":4, "archived":true});
         let mut document = item.clone();
         document["body"] = json!("## Review");
         let exchanges = vec![
@@ -50,26 +46,7 @@ fn both_services_read_issue_documents_from_the_shared_routes() {
     }
 }
 
-#[test]
-fn an_api_without_the_shared_issue_routes_lists_from_its_own() {
-    let item = json!({"id":DOCUMENT, "reference":"NAV-DOC-4", "title":TITLE, "revision":4,
-        "type":"spec", "archived":true});
-    for service in [Service::ProjectsOnly, Service::Older] {
-        let exchanges = vec![Exchange::get(
-            format!("/issues/{ISSUE}/documents"),
-            &[("cursor", CURSOR)],
-            page(item.clone()),
-        )];
-        run(service, exchanges, |client| {
-            list(&client, "spec", Some("NAV-DOC-4"));
-            // Its documents have a key, which opens them.
-            let read = client.read_document(&target());
-            assert!(matches!(read, Err(Error::Unsupported)));
-        });
-    }
-}
-
-fn target() -> DocumentTarget {
+pub(super) fn target() -> DocumentTarget {
     DocumentTarget::Issue {
         issue: ISSUE.into(),
         document: DOCUMENT.into(),

@@ -116,7 +116,7 @@ impl Client {
                     ..Default::default()
                 })?
             }
-            _ => return Err(Error::NotFound),
+            DocumentTarget::Reference(_) => return Err(Error::NotFound),
         };
         self.current()?;
         Ok(content)

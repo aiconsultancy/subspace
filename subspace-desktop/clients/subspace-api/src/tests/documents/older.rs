@@ -2,8 +2,10 @@
 
 use serde_json::json;
 
+use crate::Error;
+
 use super::{
-    DOCUMENT, Exchange, PROJECT, Service, TITLE, TYPE,
+    DOCUMENT, Exchange, ISSUE, PROJECT, Service, TITLE, TYPE, issues,
     reads::{CURSOR, read_everything, references, type_page, with},
     row, run,
     writes::{type_changes, write_everything},
@@ -75,4 +77,23 @@ fn an_older_api_writes_documents_on_its_own_routes() {
     ];
     exchanges.extend(type_changes("/project-document-types"));
     run(Service::Older, exchanges, write_everything);
+}
+
+#[test]
+fn an_api_without_the_shared_issue_routes_lists_from_its_own() {
+    let item = json!({"id":DOCUMENT, "reference":"NAV-DOC-4", "title":TITLE, "revision":4,
+        "type":"spec", "archived":true});
+    for service in [Service::ProjectsOnly, Service::Older] {
+        let exchanges = vec![Exchange::get(
+            format!("/issues/{ISSUE}/documents"),
+            &[("cursor", CURSOR)],
+            issues::page(item.clone()),
+        )];
+        run(service, exchanges, |client| {
+            issues::list(&client, "spec", Some("NAV-DOC-4"));
+            // Its documents have a key, which opens them.
+            let read = client.read_document(&issues::target());
+            assert!(matches!(read, Err(Error::Unsupported)));
+        });
+    }
 }
