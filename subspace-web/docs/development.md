@@ -383,7 +383,9 @@ in the runtime-config module.
   5179 so it never reuses another server on 5173 and needs no API. Tests sign
   in with `?as=<persona>&latency=0`. `e2e/shell.test.ts` runs axe
   (`@axe-core/playwright`) over the shell in both themes and walks the
-  keyboard paths.
+  keyboard paths. The `demo` project runs `e2e/demo.test.ts` against a demo
+  build in a folder, served by `scripts/serve-demo.ts` on the first port plus
+  1,000. Its tests fail on any request outside that folder.
 
 ## Hooks
 
