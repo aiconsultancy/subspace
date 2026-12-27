@@ -31,6 +31,9 @@ export function useDecisionFilters() {
     filters,
     search,
     change,
+    handleStatusChange: (status: DecisionFilters["status"]) => {
+      change({ status }, { replace: false });
+    },
     handleClearFilters: () => {
       search.clear();
       change(
