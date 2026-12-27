@@ -1,0 +1,28 @@
+# Any document opens by its ID
+
+`/documents/<ID>` opened only an issue's document. For a project's or an
+initiative's it said that the document was not found, even to people who could
+read it. A result or link that holds nothing but an ID had nowhere to go.
+
+The address now finds where the document is read:
+
+- **An issue's document** opens as before.
+- **A project's document** opens in its home project, at the revision that the
+  address asks for. The address by ID leaves no step of its own in the history.
+- **An initiative's document** opens in a project that links to it and is not
+  archived.
+- **A document in no project that the person can open** is read there, without
+  editing. The page shows only the latest revision, and says so when the
+  address asks for another. It also says when the document is archived.
+
+A document that the person may not read is still reported as not found, whether
+or not it exists. If the document or the project list does not load, the page
+offers to try again.
+
+The captures are from mock mode in Chromium: a project's document by its ID
+([dark](evidence/card-project-dark.png),
+[light](evidence/card-project-light.png)), and an archived document that no
+project links to, asked for at revision 7
+([dark](evidence/card-alone-dark.png), [light](evidence/card-alone-light.png)).
+The sample data has no document of the second kind, so for that capture the
+sample answer was changed to one.
