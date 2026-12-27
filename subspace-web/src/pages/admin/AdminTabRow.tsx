@@ -10,8 +10,11 @@ export interface AdminTab {
     | "/admin/fleet-activity"
     | "/admin/people";
   readonly label: string;
-  /** The chosen fleet, kept between the fleet pages. */
-  readonly fleet?: string | undefined;
+  /** The chosen fleet, kept between the fleet pages, and what to show of it. */
+  readonly search?: {
+    readonly fleet?: string | undefined;
+    readonly outcome?: "failed";
+  };
 }
 
 export interface AdminTabRowProps {
@@ -26,11 +29,11 @@ export function AdminTabRow({ label, tabs, current }: AdminTabRowProps) {
   return (
     <nav aria-label={label}>
       <ul className="flex flex-wrap gap-1">
-        {tabs.map(({ to, label: text, fleet }) => (
+        {tabs.map(({ to, label: text, search = {} }) => (
           <li key={to}>
             <Link
               to={to}
-              search={fleet === undefined ? {} : { fleet }}
+              search={search}
               aria-current={to === current ? "page" : undefined}
               className={tabClass(to === current)}
             >

@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { http, HttpResponse } from "msw";
@@ -38,17 +38,66 @@ function mockActivityPages() {
   return actorId;
 }
 
+/** One failure, older than a success. */
+function mockFailure() {
+  server.use(
+    http.get("*/api/v1/fleets/:fleetId/activity", ({ request }) => {
+      const outcome = new URL(request.url).searchParams.get("outcome");
+
+      return HttpResponse.json({
+        items: ["ready", "failed"]
+          .filter((entry) => outcome === null || outcome === entry)
+          .map((entry) => ({
+            id: crypto.randomUUID(),
+            actorId: "00000000-0000-4000-8000-000000000042",
+            actorName: null,
+            occurredAt: "2026-01-02T03:04:05.000Z",
+            kind: "repository.checkout",
+            outcome: entry,
+            subject: null,
+            summary: `Checkout: ${entry}.`,
+          })),
+        nextCursor: null,
+      });
+    }),
+  );
+}
+
+/** The outcome whose activity shows. */
+function shownOutcome() {
+  return within(screen.getByRole("group", { name: "Outcome" })).getByRole(
+    "button",
+    { pressed: true },
+  );
+}
+
+const onlyFailed = /^Showing failed activity only/u;
+
 describe("Fleet activity", () => {
+  it("opens on failures from Fleet access and shows the rest in one step", async () => {
+    const user = userEvent.setup();
+    mockFailure();
+    const { container } = await renderApp("/admin/fleet-access");
+    await user.click(
+      await screen.findByRole("link", { name: "Fleet activity" }),
+    );
+    await screen.findByText("Checkout: failed.");
+    expect(shownOutcome()).toHaveAccessibleName("Failed");
+    expect(screen.getByText(onlyFailed)).toBeVisible();
+    expect(screen.queryByText("Checkout: ready.")).toBeNull();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+    await user.click(screen.getByRole("button", { name: "All activity" }));
+    await screen.findByText("Checkout: ready.");
+    expect(screen.queryByText(onlyFailed)).toBeNull();
+  });
+
   it("lists and filters repository checkout activity for the selected fleet", async () => {
     const user = userEvent.setup();
     const { container } = await renderApp("/admin/fleet-activity");
     await expect(
       screen.findByRole("list", { name: "Fleet events" }),
     ).resolves.toHaveTextContent("GitHub denied read access.");
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Outcome" }),
-      "ready",
-    );
+    await user.click(screen.getByRole("button", { name: "Waiting" }));
     await expect(
       screen.findByText("No activity matches these filters."),
     ).resolves.toBeVisible();
@@ -64,7 +113,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("combobox", { name: "Event type" })).toHaveValue(
       "",
     );
-    expect(screen.getByRole("combobox", { name: "Outcome" })).toHaveValue("");
+    expect(shownOutcome()).toHaveAccessibleName("All activity");
     const repository = screen.getByRole("textbox", { name: "Repository" });
     expect(repository).toHaveValue("");
     await user.type(repository, "example/draft");
@@ -84,9 +133,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("combobox", { name: "Event type" })).toHaveValue(
       "repository.checkout",
     );
-    expect(screen.getByRole("combobox", { name: "Outcome" })).toHaveValue(
-      "failed",
-    );
+    expect(shownOutcome()).toHaveAccessibleName("Failed");
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => {
       expect(router.state.location.searchStr).toBe(
@@ -170,10 +217,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("textbox", { name: "Repository" })).toHaveValue(
       "example/project",
     );
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Outcome" }),
-      "failed",
-    );
+    await user.click(screen.getByRole("button", { name: "Failed" }));
     await waitFor(() => {
       expect(router.state.location.search.repository).toBe("example/project");
       expect(router.state.location.searchStr).not.toContain("subject");

@@ -31,13 +31,18 @@ export function AdminHeader({
   const fleets: AdminTab[] = [];
 
   if (supportsFleetAccess(me))
-    fleets.push({ to: "/admin/fleet-access", label: "Fleet access", fleet });
+    fleets.push({
+      to: "/admin/fleet-access",
+      label: "Fleet access",
+      search: { fleet },
+    });
 
+  // Failures first: the page says so, and how to see the rest.
   if (me.isAdmin)
     fleets.push({
       to: "/admin/fleet-activity",
       label: "Fleet activity",
-      fleet,
+      search: { fleet, outcome: "failed" },
     });
 
   const [firstFleet] = fleets;

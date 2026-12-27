@@ -60,7 +60,10 @@ describe("the administration tabs", () => {
       await expect(row("Fleets")).resolves.toStrictEqual({
         links: [
           ["Fleet access", `/admin/fleet-access?fleet=${trainingFleet.id}`],
-          ["Fleet activity", `/admin/fleet-activity?fleet=${trainingFleet.id}`],
+          [
+            "Fleet activity",
+            `/admin/fleet-activity?fleet=${trainingFleet.id}&outcome=failed`,
+          ],
         ],
         current: ["Fleet access"],
       });

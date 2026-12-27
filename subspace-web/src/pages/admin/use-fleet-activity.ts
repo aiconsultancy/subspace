@@ -10,9 +10,9 @@ import { useFleetSelection } from "./use-fleet-selection.ts";
 import type { ActivityQuery } from "@/integrations/fleets/queries.ts";
 
 export const outcomes = {
-  ready: "Ready",
-  waiting: "Waiting",
   failed: "Failed",
+  waiting: "Waiting",
+  ready: "Ready",
   info: "Information",
 };
 
@@ -135,3 +135,5 @@ export function useFleetActivity() {
     refresh,
   };
 }
+
+export type FleetActivity = ReturnType<typeof useFleetActivity>;
