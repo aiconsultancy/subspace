@@ -77,6 +77,11 @@ export function IssueListSection({
     setSubIssues(true);
   }, [setSubIssues]);
 
+  function handleClearFilters() {
+    search.clear();
+    onChange(noFilters);
+  }
+
   return (
     <>
       <IssueToolbar
@@ -87,6 +92,7 @@ export function IssueListSection({
         searchLabel={trackersOnly ? "Search trackers" : "Search issues"}
         filtersOpen={controls.filtersOpen}
         onToggleFilters={controls.handleToggleFilters}
+        onClearFilters={handleClearFilters}
         filterCount={activeCount}
         subIssuesShown={controls.subIssues}
         onToggleSubIssues={
@@ -101,10 +107,7 @@ export function IssueListSection({
         <FiltersPanel
           filters={filters}
           onChange={onChange}
-          onClear={() => {
-            search.clear();
-            onChange(noFilters);
-          }}
+          onClear={handleClearFilters}
           labels={labels.data ?? []}
           assignees={people.assignees}
           owners={people.owners}
