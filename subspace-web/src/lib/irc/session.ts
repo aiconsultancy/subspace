@@ -7,23 +7,19 @@ import {
 } from "./message.ts";
 import {
   isOwn,
-  messageTime,
   reactTag,
   readLine,
   readReaction,
   replyTag,
   unreactTag,
 } from "./read-line.ts";
+import { HistoryRequests, timestamp } from "./history-requests.ts";
 import { SignIn } from "./sign-in.ts";
 import { multilineLimits, outgoingLines } from "./split-text.ts";
 
 import type { Batch } from "./batches.ts";
 import type { IrcMessage } from "./message.ts";
 import type {
-  Anchor,
-  ChatLine,
-  HistoryPage,
-  ReactionChange,
   SendResult,
   SessionEvent,
   TypingState,
@@ -42,15 +38,6 @@ export interface SessionOptions {
   readonly emit: (event: SessionEvent) => void;
 }
 
-interface HistoryRequest {
-  readonly channel: Channel;
-  readonly subcommand: "BEFORE" | "LATEST";
-  /** Where the page starts; `*` for the newest one. */
-  readonly selector: string;
-  readonly place: HistoryPage["place"];
-  readonly limit: number;
-}
-
 /** What a connection knows of one channel. */
 interface Channel {
   /** Spelt as the fleet's directory has it. */
@@ -61,27 +48,11 @@ interface Channel {
   arriving: Map<string, string>;
 }
 
-/** A page of history, and the most lines asked for after an absence. */
-const pageLines = 100;
-const missedLines = 500;
-
 /** How long the server may take to answer a send or a request for history. */
 const patienceMs = 30_000;
 
 /** `JOIN` names several channels at once, within one line. */
 const joinLength = 400;
-
-/** The selector of a channel's newest page. */
-const newest = "*";
-
-const time = (milliseconds: number) =>
-  `timestamp=${new Date(milliseconds).toISOString()}`;
-
-const selectorOf = (anchor: Anchor | null) => {
-  if (anchor === null) return newest;
-
-  return anchor.id === null ? time(anchor.time) : `msgid=${anchor.id}`;
-};
 
 /** Replies to a `JOIN` that say the channel stays closed to us. */
 const refusedJoins = new Set(["403", "405", "471", "473", "474", "475", "477"]);
@@ -99,8 +70,7 @@ export class IrcSession {
   private readonly batches = new Batches();
   /** By folded name. */
   private readonly channels: ReadonlyMap<string, Channel>;
-  /** What was asked and not answered yet; the server answers in order. */
-  private readonly requests: HistoryRequest[] = [];
+  private readonly history: HistoryRequests;
   /** The folded nicks of those the server says are away. */
   private readonly away = new Set<string>();
   private readonly sends = new Map<string, (result: SendResult) => void>();
@@ -108,11 +78,16 @@ export class IrcSession {
   private me: Identity;
   private stage: "ended" | "registered" | "signedIn" | "signingIn" =
     "signingIn";
-  private historyLimit = Infinity;
   private references = 0;
 
   public constructor({ credential, channels, ...options }: SessionOptions) {
     this.options = options;
+    this.history = new HistoryRequests({
+      ...options,
+      afterPatience: (giveUp) => {
+        this.afterPatience(giveUp);
+      },
+    });
     this.signIn = new SignIn(credential, options.send);
     this.me = { nick: credential.account, account: credential.account };
     this.channels = new Map(
@@ -215,21 +190,15 @@ export class IrcSession {
       this.stage === "registered" &&
       this.signIn.capabilities.has("draft/read-marker")
     )
-      this.options.send(formatMessage("MARKREAD", [channel, time(until)]));
+      this.options.send(formatMessage("MARKREAD", [channel, timestamp(until)]));
   }
 
   /** Asks for a page of a channel's history. */
-  public loadHistory(name: string, { place, anchor }: WantedPage) {
+  public loadHistory(name: string, page: WantedPage) {
     const channel = this.channel(name);
 
     if (this.stage === "registered" && channel !== undefined)
-      this.requestHistory({
-        channel,
-        subcommand: place === "older" && anchor !== null ? "BEFORE" : "LATEST",
-        selector: selectorOf(anchor),
-        place,
-        limit: place === "older" ? pageLines : missedLines,
-      });
+      this.history.ask(channel.name, page);
   }
 
   /** Goes back into a channel that was left, on this device or another. */
@@ -243,33 +212,6 @@ export class IrcSession {
   private tag(channel: string, tags: Readonly<Record<string, string>>) {
     if (this.stage === "registered")
       this.options.send(formatMessage("TAGMSG", [channel], tags));
-  }
-
-  private requestHistory(wanted: HistoryRequest) {
-    const limit = Math.min(wanted.limit, this.historyLimit);
-    const request = { ...wanted, limit };
-
-    this.requests.push(request);
-    this.afterPatience(() => {
-      const index = this.requests.indexOf(request);
-
-      if (index === -1) return;
-
-      this.requests.splice(index, 1);
-      this.reportFailure(request);
-    });
-    this.options.send(
-      formatMessage("CHATHISTORY", [
-        wanted.subcommand,
-        wanted.channel.name,
-        wanted.selector,
-        limit.toString(),
-      ]),
-    );
-  }
-
-  private reportFailure({ channel }: HistoryRequest) {
-    this.options.emit({ type: "historyFailed", channel: channel.name });
   }
 
   /** Gives up on an answer that does not come, unless the connection ends first. */
@@ -340,7 +282,8 @@ export class IrcSession {
     if (whole === null) return;
 
     if (!isBatch(whole)) this.live(whole);
-    else if (whole.type.endsWith("chathistory")) this.deliverHistory(whole);
+    else if (whole.type.endsWith("chathistory"))
+      this.history.deliver(whole, this.me);
     else this.liveBatch(whole);
   }
 
@@ -389,13 +332,13 @@ export class IrcSession {
     const { command, params } = message;
 
     if (command === "005") {
-      this.readLimits(params);
+      this.history.readLimit(params);
 
       return;
     }
 
     if (command === "FAIL" && params[0] === "CHATHISTORY") {
-      this.failHistory(params);
+      this.history.fail(params);
 
       return;
     }
@@ -421,16 +364,6 @@ export class IrcSession {
     const channel = this.channel(params[0]);
 
     if (channel !== undefined) this.inChannel(message, channel);
-  }
-
-  /** `005`: of the server's limits, only the longest history page matters. */
-  private readLimits(params: readonly string[]) {
-    for (const param of params) {
-      const limit = /^(?:draft\/)?CHATHISTORY=(\d+)$/u.exec(param)?.[1];
-
-      if (limit !== undefined && Number(limit) > 0)
-        this.historyLimit = Number(limit);
-    }
   }
 
   /** Numbered replies: topics, names and refused joins. */
@@ -622,80 +555,5 @@ export class IrcSession {
       !isOwn(message, this.me)
     )
       this.options.emit({ type: "typing", channel: name, nick, state });
-  }
-
-  /** Takes the request that an answer about `channel`, or about none, is to. */
-  private answered(channel: Channel | undefined) {
-    const index =
-      channel === undefined
-        ? 0
-        : this.requests.findIndex((request) => request.channel === channel);
-
-    return index === -1 ? undefined : this.requests.splice(index, 1)[0];
-  }
-
-  private deliverHistory(batch: Batch) {
-    const channel = this.channel(batch.params[0]);
-    const request = channel && this.answered(channel);
-
-    if (request === undefined) return;
-
-    const { name } = request.channel;
-    const lines: ChatLine[] = [];
-    const reactions: ReactionChange[] = [];
-    const now = Date.now();
-
-    const messages = batch.items.map((item) =>
-      isBatch(item) ? joinMultiline(item) : item,
-    );
-
-    const [first] = messages;
-
-    for (const message of messages) {
-      const line = readLine(message, this.me, now);
-
-      if (line !== null) lines.push(line);
-      else if (message.command === "TAGMSG") {
-        const change = readReaction(message, this.me, {
-          now: messageTime(message, now),
-          live: false,
-        });
-
-        if (change !== null) reactions.push(change);
-      }
-    }
-
-    this.options.emit({
-      type: "history",
-      channel: name,
-      place: request.place,
-      lines,
-      oldest: first
-        ? { id: first.tags.get("msgid") ?? null, time: messageTime(first, now) }
-        : null,
-      complete: messages.length < request.limit,
-    });
-
-    for (const change of reactions)
-      this.options.emit({ type: "reaction", channel: name, change });
-  }
-
-  /**
-   * `FAIL CHATHISTORY <code> [context…] :<description>` ends the oldest
-   * request for the channel its context names, or of all when it names none.
-   */
-  private failHistory(params: readonly string[]) {
-    const [named] = params
-      .slice(2, -1)
-      .flatMap((name) => this.channel(name) ?? []);
-
-    const request = this.answered(named);
-
-    if (request === undefined) return;
-
-    // What we held may be gone from the server: start from its newest page.
-    if (request.place === "missed" && request.selector !== newest)
-      this.requestHistory({ ...request, selector: newest, limit: pageLines });
-    else this.reportFailure(request);
   }
 }
