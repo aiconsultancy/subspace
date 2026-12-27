@@ -40,6 +40,28 @@ export function useDecisionList(filters: DecisionFilters) {
   return useInfiniteQuery(decisionListQuery(api, filters));
 }
 
+/** The log's filters for a project's open decisions: its Proposed tab. */
+export function openDecisions(project: string): DecisionFilters {
+  return {
+    status: "proposed",
+    project,
+    maker: null,
+    assignedToMe: false,
+    assigneeId: null,
+    q: "",
+  };
+}
+
+/** A project's open decisions, newest first, from the log's first page. */
+export function useOpenDecisions(projectKey: string) {
+  const { api } = useServices();
+
+  return useInfiniteQuery({
+    ...decisionListQuery(api, openDecisions(projectKey)),
+    select: ({ pages }) => pages.flatMap(({ items }) => items),
+  });
+}
+
 export function decisionCountsQuery(api: ApiClient, filters: DecisionFilters) {
   const { status: _status, ...rest } = filters;
 

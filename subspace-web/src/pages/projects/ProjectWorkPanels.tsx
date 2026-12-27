@@ -1,3 +1,4 @@
+import { DecisionsPanel } from "./components/DecisionsPanel.tsx";
 import { DocumentsPanel } from "./components/DocumentsPanel.tsx";
 import { ProjectAttachmentsPanel } from "./components/ProjectAttachmentsPanel.tsx";
 import { TrackersPanel } from "./components/TrackersPanel.tsx";
@@ -15,6 +16,7 @@ export function ProjectWorkPanels({
 }) {
   return (
     <>
+      <DecisionsPanel projectKey={project.key} />
       <TrackersPanel projectName={project.name} query={overview.trackers} />
       <DocumentsPanel
         projectKey={project.key}
