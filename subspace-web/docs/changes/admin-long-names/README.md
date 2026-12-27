@@ -10,8 +10,8 @@ they scrolled sideways. The members table did so even with short names. On a
 phone, a long name ran under the button beside it.
 
 - **Names, usernames and role pills wrap** instead of widening the table or
-  being hidden. Each column keeps a minimum width, so most words and ordinary
-  usernames stay whole.
+  being hidden. The name, username and access columns keep a minimum width, so
+  most words and ordinary usernames stay whole.
 - **Both tables stack a little earlier**, where those columns stop fitting:
   People below 780 px instead of 720, and the members below 500 instead of 400.
 - **The question before a removal** leaves the person's name room when the

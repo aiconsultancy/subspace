@@ -40,12 +40,9 @@ export interface AccessMembersProps {
 const rowClass =
   "@max-members-table:grid @max-members-table:grid-cols-[minmax(9rem,1fr)_auto] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
 
-const stackedCellClass = `${cellClass} @max-members-table:border-t-0 @max-members-table:p-0`;
-
-/** The name wraps in its chip: set here, that would break wide initials. */
-const personCellClass = `${stackedCellClass} @members-table:min-w-48`;
-const roleCellClass = `${stackedCellClass} wrap-anywhere @max-members-table:col-span-full`;
-const actionCellClass = `${stackedCellClass} text-right wrap-anywhere @max-members-table:col-start-2 @max-members-table:row-start-1`;
+const personCellClass = `${cellClass} @max-members-table:border-t-0 @max-members-table:p-0`;
+const roleCellClass = `${personCellClass} @max-members-table:col-span-full`;
+const actionCellClass = `${personCellClass} text-right @max-members-table:col-start-2 @max-members-table:row-start-1`;
 
 /**
  * One initiative's people by the access rule: owners above (contributors
@@ -78,7 +75,7 @@ export function AccessMembers({
       <table className="w-full border-collapse text-left @max-members-table:block">
         <thead className="@max-members-table:sr-only">
           <tr>
-            <th scope="col" className={headCellClass}>
+            <th scope="col" className={`${headCellClass} min-w-48`}>
               Person
             </th>
             <th scope="col" className={headCellClass}>

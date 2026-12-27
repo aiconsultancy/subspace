@@ -4,8 +4,9 @@
 export const headCellClass =
   "px-3 py-2 text-left text-[11px] font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase";
 
-/** A table's body cell. */
-export const cellClass = "border-t border-line px-3 py-2.5 align-middle";
+/** A table's body cell. Long names and usernames wrap in it. */
+export const cellClass =
+  "border-t border-line px-3 py-2.5 align-middle wrap-anywhere";
 
 /** A pill for a role: "Platform launch · Viewer". */
 export const pillClass =

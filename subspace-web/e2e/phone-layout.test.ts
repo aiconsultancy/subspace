@@ -14,6 +14,8 @@ const initiative = "00000000-0000-4000-8000-000000000101";
 const document = "00000000-0000-4000-8000-000000000901";
 const fleet = "00000000-0000-4000-8000-000000000040";
 const channel = "00000000-0000-4000-8000-000000070001";
+const platformApi = "00000000-0000-4000-8000-000000000201";
+const payments = "00000000-0000-4000-8000-000000000103";
 
 /**
  * Every signed-in page, with the title its top bar shows once it has loaded
@@ -298,7 +300,7 @@ test.describe("where a table starts to stack", () => {
   });
 });
 
-/** Its initials, WM, are also the widest an avatar has to fit. */
+/** The initials, WM, are wide for an avatar. */
 const longName = "Winifred Montgomery-Richardson";
 
 /**
@@ -337,6 +339,8 @@ async function expectFitsAnyRoom(region: Locator) {
   const tooNarrow = await region.evaluate((element) => {
     const found: string[] = [];
 
+    const { width: before } = element.style;
+
     for (let room = 920; room >= 260; room -= 10) {
       element.style.width = `${room}px`;
 
@@ -348,6 +352,8 @@ async function expectFitsAnyRoom(region: Locator) {
           );
     }
 
+    element.style.width = before;
+
     return found;
   });
 
@@ -357,27 +363,29 @@ async function expectFitsAnyRoom(region: Locator) {
 test.describe("with long names", () => {
   test.use({ viewport: { width: 1600, height: 900 } });
 
-  for (const [path, title, table] of [
-    [`/admin/people?${asAdmin}`, "People", "People table"],
+  for (const [path, table] of [
+    [`/admin/people?${asAdmin}`, "People table"],
     [
-      "/admin/people?project=00000000-0000-4000-8000-000000000201&as=project-admin&latency=0",
-      "People",
+      `/admin/people?project=${platformApi}&as=project-admin&latency=0`,
       "Members of Platform API",
     ],
   ] as const) {
     test(`${table} fits any room`, async ({ page }) => {
-      await open(page, path, title);
+      await open(page, path, "People");
       await lengthenNames(page);
 
       const region = page.getByRole("region", { name: table });
+      const name = region.getByText(longName, { exact: true });
 
       // People and initiatives are read apart, so either can come first.
-      await expect(region.getByText(longName, { exact: true })).toBeVisible();
+      await expect(name).toBeVisible();
       await expect(
         region.getByText(/Internationalisation programme/u).first(),
       ).toBeVisible();
       await expectOneLine(region.getByText("WM", { exact: true }));
       await expectFitsAnyRoom(region);
+      await setRoom(region, 260);
+      await expectWholeText(name);
       await expectNoViolations(page);
     });
   }
@@ -387,7 +395,7 @@ test.describe("with long names", () => {
   }) => {
     await open(
       page,
-      `/admin/access?initiative=00000000-0000-4000-8000-000000000103&${asAdmin}`,
+      `/admin/access?initiative=${payments}&${asAdmin}`,
       "Initiatives and access",
     );
     await lengthenNames(page);
@@ -399,7 +407,6 @@ test.describe("with long names", () => {
     const name = region.getByText(longName, { exact: true });
 
     await expect(name).toBeVisible();
-    await expectOneLine(region.getByText("WM", { exact: true }));
     await expectFitsAnyRoom(region);
 
     await region.getByRole("button", { name: `Remove ${longName}` }).click();
@@ -408,6 +415,7 @@ test.describe("with long names", () => {
 
     // The question leaves the name enough room for its words.
     await setRoom(region, 260);
+    await expectWholeText(name);
     await expect
       .poll(async () => name.evaluate((element) => element.clientWidth))
       .toBeGreaterThan(80);

@@ -37,17 +37,10 @@ const stackedCellClass = `${cellClass} @max-people-table:border-t-0 @max-people-
 /** One that takes a line of its own there. */
 const lineCellClass = `${stackedCellClass} @max-people-table:col-span-full`;
 
-/*
- * Long values wrap, in columns wide enough to keep most words whole. The name
- * wraps in its chip: set on the cell, that would also break wide initials.
- */
-const nameClass = "@people-table:min-w-48";
-const usernameClass = "wrap-anywhere @people-table:min-w-60";
-const accessClass = "wrap-anywhere @people-table:min-w-48";
-
 /**
  * Everyone who has signed in, with what each reaches. In a narrow region each
  * row stacks: the name and its action, then a line for each other column.
+ * Otherwise long values wrap, in columns that keep most words whole.
  */
 export function PeopleTable({
   projectAccess,
@@ -71,13 +64,13 @@ export function PeopleTable({
       <table className="w-full border-collapse text-left @max-people-table:block">
         <thead className="@max-people-table:sr-only">
           <tr>
-            <th scope="col" className={headCellClass}>
+            <th scope="col" className={`${headCellClass} min-w-48`}>
               Name
             </th>
-            <th scope="col" className={headCellClass}>
+            <th scope="col" className={`${headCellClass} min-w-60`}>
               Username
             </th>
-            <th scope="col" className={headCellClass}>
+            <th scope="col" className={`${headCellClass} min-w-48`}>
               {projectAccess ? "Effective access" : "Access"}
             </th>
             <th scope="col" className={headCellClass}>
@@ -98,15 +91,15 @@ export function PeopleTable({
                 key={person.id}
                 className="@max-people-table:grid @max-people-table:grid-cols-[minmax(0,1fr)_auto] @max-people-table:items-center @max-people-table:gap-x-3 @max-people-table:gap-y-1.5 @max-people-table:border-t @max-people-table:border-line @max-people-table:px-4 @max-people-table:py-3"
               >
-                <td className={`${stackedCellClass} ${nameClass}`}>
+                <td className={stackedCellClass}>
                   <PersonChip person={{ name: person.displayName }} wrap />
                 </td>
                 <td
-                  className={`${lineCellClass} ${usernameClass} @max-people-table:text-[13px] @max-people-table:text-muted-foreground ${person.username ? "" : "@max-people-table:sr-only"}`}
+                  className={`${lineCellClass} @max-people-table:text-[13px] @max-people-table:text-muted-foreground ${person.username ? "" : "@max-people-table:sr-only"}`}
                 >
                   {person.username ?? "—"}
                 </td>
-                <td className={`${lineCellClass} ${accessClass}`}>
+                <td className={lineCellClass}>
                   {grant ? (
                     <>
                       <strong>{grant.role}</strong>
