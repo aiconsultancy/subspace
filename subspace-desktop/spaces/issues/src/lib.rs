@@ -49,7 +49,7 @@ use subspace_api_client::model::Project;
 use subspace_framework::dashboard::menu::{Menu, MenuAnchors};
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::settings::{BoardSettings, SettingsEditorFactory};
-use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
+use subspace_framework::dashboard::workspace::{Docks, SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{
     AgentContext, BoardArtwork, Dashboard, DashboardEvent, Detail, Group, KeyHelp, ListDashboard,
     ListState, Modal, Row, RowMenu,
@@ -138,7 +138,7 @@ pub struct Issues {
     menu_anchors: MenuAnchors,
     menu: Option<Entity<Menu>>,
     /// Whether the navigator and the inspector are chosen to show.
-    docks: docks::Docks,
+    docks: Docks,
     /// The window's width at the last render, which decides which docks
     /// fit, and so the pane's width.
     width: f32,
@@ -381,7 +381,7 @@ impl Dashboard for Issues {
     }
 
     fn toggle_dock(&mut self, dock: SpaceDock, _window: &mut Window, cx: &mut Context<Self>) {
-        Issues::toggle_dock(self, dock.into(), cx);
+        Issues::toggle_dock(self, dock, cx);
     }
 
     fn busy(&self, _cx: &App) -> bool {

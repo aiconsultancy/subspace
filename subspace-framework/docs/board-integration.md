@@ -223,9 +223,12 @@ line ([Strips line up, exactly](design-guide.md#the-rules)).
   the Space has none, such as an inspector with nothing to inspect), and
   flip and store one in `Dashboard::toggle_dock`. The shell draws the
   switches in the status bar (`workspace::dock_switch`) and redraws it after
-  a toggle. While the navigator is hidden, start the toolbar with an
-  `action::menu_button` that names the current view, so the views stay
-  reachable.
+  a toggle. `workspace::Docks` does this for a Space: `Docks::saved` reads
+  both choices, `Docks::switch` flips and stores one, and `Docks::fit` holds
+  a dock back while the window is too narrow for it. Draw and report the
+  docks that `fit` returns. While the navigator does not show, start the
+  toolbar with an `action::menu_button` that names the current view, so the
+  views stay reachable.
 - Show selection through the row's own fill, never a leading bar.
 - A toolbar has at most one primary action, the Space's main one, at its
   trailing end, built with `action::main_action`; its other actions are
