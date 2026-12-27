@@ -12,6 +12,16 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { fleetChannels, requestChannel } from "./channels.ts";
 import { openRequests } from "./requests.ts";
 
+import type { ChannelRequest } from "@/integrations/channels/types.ts";
+import type { Channel, FleetChannels } from "./channels.ts";
+
+/** A request, with the channel that shows it. */
+export interface FleetRequest {
+  readonly fleet: FleetChannels;
+  readonly channel: Channel;
+  readonly request: ChannelRequest;
+}
+
 const route = getRouteApi("/_shell/channels");
 
 /** While Channels is open, its statuses are read this often. */
@@ -67,7 +77,7 @@ export function useChannels() {
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
-    requests: (listed ?? []).flatMap((fleet) => {
+    requests: (listed ?? []).flatMap((fleet): FleetRequest[] => {
       const items = statuses.get(fleet.id)?.items ?? [];
 
       return openRequests(items).map((request) => ({

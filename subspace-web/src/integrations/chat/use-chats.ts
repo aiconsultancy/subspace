@@ -3,16 +3,15 @@ import {
   use,
   useCallback,
   useEffect,
-  useMemo,
   useSyncExternalStore,
 } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
-import { FleetChats } from "./fleet-chats.ts";
+import { fleetChatsFor } from "./fleet-chats.ts";
 
 import type { ChatClient } from "@/lib/irc/chat-client.ts";
-import type { ChatFleet } from "./fleet-chats.ts";
+import type { ChatFleet, FleetChats } from "./fleet-chats.ts";
 
 const stop = () => null;
 
@@ -28,8 +27,8 @@ export const ChatsContext = createContext<FleetChats | null>(null);
  * person's fleets were read anew.
  */
 export function useFleetChats(fleets: readonly ChatFleet[], readAt: number) {
-  const services = useServices();
-  const chats = useMemo(() => new FleetChats(services), [services]);
+  const chats = fleetChatsFor(useServices());
+
   useEffect(() => chats.start(), [chats]);
 
   useEffect(() => {
@@ -64,14 +63,14 @@ export function useChannelView(chat: ChatClient | null, channel: string) {
   );
 }
 
-/** Every open chat, for a component that shows several; renders on any change. */
+/**
+ * Every open chat, for a component that shows several; renders on any change.
+ * The menu, which is outside the pages that open them, reads them here too.
+ */
 export function useAllChats() {
-  const chats = use(ChatsContext);
+  const chats = fleetChatsFor(useServices());
 
-  useSyncExternalStore(
-    chats?.subscribe ?? none,
-    () => chats?.getVersion() ?? 0,
-  );
+  useSyncExternalStore(chats.subscribe, chats.getVersion);
 
   return chats;
 }
