@@ -12,7 +12,7 @@ import { renderApp } from "@/test/render.tsx";
 const backlog = "/issues?project=PLAT&view=backlog";
 
 function button(name: string) {
-  return screen.findByRole("button", { name }, { timeout: 4000 });
+  return screen.findByRole("button", { name });
 }
 
 function trackWrites() {
