@@ -48,10 +48,6 @@ describe("a project's overview", () => {
     expect(
       within(screen.getByRole("list", { name: "Status" })).getByText("Started"),
     ).toHaveAttribute("aria-current", "step");
-    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
-      "href",
-      "/issues?project=PLAT",
-    );
     await waitFor(() => {
       expect(document.title).toBe("Platform API · Subspace");
     });
@@ -85,7 +81,7 @@ describe("a project's overview", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("shows an archived project's properties and its issues", async () => {
+  it("shows an archived project's properties", async () => {
     await renderApp("/projects/LEG");
 
     const aside = await screen.findByRole("complementary", {
@@ -94,10 +90,6 @@ describe("a project's overview", () => {
 
     expect(within(aside).getByText("No priority")).toBeVisible();
     expect(within(aside).getByText("No update")).toBeVisible();
-    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
-      "href",
-      "/issues?project=LEG",
-    );
     expect(screen.queryByRole("note")).toBeNull();
   });
 

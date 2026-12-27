@@ -2,8 +2,8 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
+import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 import { useDecisionLog } from "./use-decision-log.ts";
 import { DecisionList } from "./components/DecisionList.tsx";
 import { FilterBar } from "./components/FilterBar.tsx";
@@ -34,7 +34,9 @@ export function DecisionsPage() {
 
   return (
     <>
-      <PageHeader
+      <ProjectPageHeader
+        projectKey={filters.project}
+        current="Decisions"
         title="Decisions"
         description="What was decided, by whom and why, for the projects you can see."
         actions={

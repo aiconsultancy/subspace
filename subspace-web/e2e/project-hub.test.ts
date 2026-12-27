@@ -1,0 +1,51 @@
+import { expect, test } from "@playwright/test";
+
+import { expectNoViolations } from "./helpers.ts";
+
+import type { Page } from "@playwright/test";
+
+const asAdmin = "as=admin&latency=0";
+
+const tabs = (page: Page) =>
+  page
+    .getByRole("navigation", { name: "Platform API pages" })
+    .getByRole("link");
+
+for (const theme of ["dark", "light"] as const) {
+  test(`a project's tabs work by keyboard in the ${theme} theme`, async ({
+    page,
+  }) => {
+    await page.addInitScript((stored) => {
+      globalThis.localStorage.setItem("subspace.theme", stored);
+    }, theme);
+    await page.goto(`/projects/PLAT?${asAdmin}`);
+    await expect(page.getByRole("region", { name: "Trackers" })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expectNoViolations(page);
+
+    await tabs(page).filter({ hasText: "Issues" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(tabs(page).filter({ hasText: "Decisions" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/decisions\?project=PLAT$/u);
+    await expect(
+      tabs(page).and(page.locator("[aria-current=page]")),
+    ).toHaveText("Decisions");
+    await expectNoViolations(page);
+  });
+}
+
+for (const [name, viewport] of [
+  ["a narrow phone", { width: 320, height: 700 }],
+  ["a phone turned sideways", { width: 667, height: 375 }],
+] as const) {
+  test(`every tab is on screen on ${name}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto(`/projects/PLAT/settings?${asAdmin}`);
+    await expect(tabs(page)).toHaveCount(6, { timeout: 15_000 });
+
+    for (const tab of await tabs(page).all())
+      await expect(tab).toBeInViewport({ ratio: 1 });
+  });
+}

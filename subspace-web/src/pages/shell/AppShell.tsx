@@ -31,7 +31,7 @@ export function AppShell() {
   useShellSync();
 
   const signOut = useSignOut();
-  const { chrome, context, setActionsSlot } = usePageChrome();
+  const { chrome, context, setActionsSlot, setTabsSlot } = usePageChrome();
 
   const {
     phone,
@@ -95,6 +95,10 @@ export function AppShell() {
             menuRef={menuRef}
             actionsRef={setActionsSlot}
             onSignOut={onSignOut}
+          />
+          <div
+            ref={setTabsSlot}
+            className="border-b border-line px-4 py-2 empty:hidden sm:px-6"
           />
           <main
             id="main"

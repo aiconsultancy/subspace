@@ -1,4 +1,4 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 
 import { ProjectEvidenceContent } from "./ProjectEvidenceContent.tsx";
 import { ProjectEvidenceFilters } from "./ProjectEvidenceFilters.tsx";
@@ -11,7 +11,11 @@ export function ProjectEvidencePage() {
 
   return (
     <>
-      <PageHeader
+      <ProjectPageHeader
+        projectKey={
+          selection.status === "selected" ? selection.project.key : null
+        }
+        current="Evidence"
         title="Project evidence"
         description="Screenshots and notes that show each issue was solved, project by project."
         width="full"

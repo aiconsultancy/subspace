@@ -1,7 +1,7 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
+import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 import { ProjectSelectionProblem } from "@/pages/projects/ProjectSelectionProblem.tsx";
 
@@ -21,7 +21,11 @@ export function DocumentCataloguePage() {
 
   return (
     <>
-      <PageHeader title="Documents" width="wide" />
+      <ProjectPageHeader
+        projectKey={project?.key}
+        current="Documents"
+        title="Documents"
+      />
       <div className="flex flex-col gap-4">
         {selection.status === "selected" || selection.status === "missing" ? (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

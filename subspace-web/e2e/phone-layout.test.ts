@@ -111,8 +111,6 @@ test.describe("on the narrowest phone", () => {
 
   for (const [path, title] of [
     [`/projects?${asAdmin}`, "Projects"],
-    [`/projects/PLAT?${asAdmin}`, "Platform API"],
-    [`/projects/PLAT/settings?${asAdmin}`, "Project settings"],
     [`/admin/people?${asAdmin}`, "People"],
   ] as const) {
     test(`several actions leave room for the title “${title}”, either way up`, async ({
