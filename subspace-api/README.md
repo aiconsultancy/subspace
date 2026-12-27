@@ -3937,6 +3937,14 @@ migrations and records the baseline in the same migration transaction. Keep a
 backup of the existing database before upgrading. `bun run db:migrate --check`
 reports pending migrations without applying them.
 
+The issue document storage upgrade moves issue documents and their revisions
+into the shared document tables. Stop every API instance using the database
+and take a backup. Run `bun run db:migrate` with the new release against that
+database, then start the new API instances. PostgreSQL takes exclusive locks
+on the affected tables. SQLite holds the write lock while it rebuilds its
+tables. The previous API release cannot use the upgraded schema. To roll
+back to that release, restore the pre-upgrade backup before starting it.
+
 See [OpenAPI](openapi.json) for versioned routes, request shapes, status codes and
 responses. The running server serves its enabled contract at `/openapi.json`.
 Initiatives own the GitHub repository list and the checkout setting for each
