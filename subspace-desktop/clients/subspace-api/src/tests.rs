@@ -14,6 +14,7 @@ mod configuration;
 mod decision_comments;
 mod decision_writes;
 pub(crate) mod decisions;
+mod documents;
 mod hub;
 mod initiatives;
 mod irc_credential;
