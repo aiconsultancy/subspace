@@ -2,14 +2,17 @@
 //! and are independent of the issue's uploaded files.
 
 mod links;
+mod older;
 #[cfg(feature = "gpui")]
 pub mod previews;
 mod projects;
+mod requests;
 pub use links::{DocumentLink, link_markdown, linked_markdown};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,
     ProjectDocuments, TypeChange,
 };
+pub use requests::{DocumentRefusal, DocumentWriteError};
 
 use crate::{
     Backend, Client, Error, PageRequest,
@@ -108,7 +111,11 @@ impl Client {
                 self.get(&["issues", issue, "issue-documents", document], &[])?
             }
             DocumentTarget::Project { project, document } => {
-                self.project_document(project, document)?
+                self.read_documents(requests::Request {
+                    path: vec!["documents", document],
+                    project: Some(project),
+                    ..Default::default()
+                })?
             }
             _ => return Err(Error::NotFound),
         };
@@ -161,18 +168,5 @@ impl Client {
         }
         self.current()?;
         Ok(images)
-    }
-
-    fn project_document(&self, project: &str, document: &str) -> Result<DocumentContent, Error> {
-        match self.service() {
-            Backend::Subspace => self.get(&["projects", project, "documents", document], &[]),
-            Backend::Nett => self.get(
-                &["documents", document],
-                &[
-                    ("referenceTargetKind".into(), "project".into()),
-                    ("referenceTargetId".into(), project.into()),
-                ],
-            ),
-        }
     }
 }

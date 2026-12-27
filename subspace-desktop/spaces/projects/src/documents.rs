@@ -12,8 +12,7 @@ pub(crate) use view::render;
 use gpui_kit::{AppContext as _, Context, ScrollHandle, Task, Window};
 use subspace_api_client::{
     Client, Error,
-    documents::{DocumentContent, DocumentTarget, ProjectDocuments},
-    projects::PlanningWriteError,
+    documents::{DocumentContent, DocumentTarget, DocumentWriteError, ProjectDocuments},
     signed_in_generation,
 };
 use subspace_framework::dashboard::{DashboardEvent, ReturnLocation, Toast};
@@ -184,7 +183,6 @@ impl Projects {
                 this.documents.list = Some(ProjectDocuments {
                     version: 1,
                     can_change_references: false,
-                    can_create: None,
                     items: vec![subspace_api_client::documents::ProjectDocument {
                         id: "fixture-notes".into(),
                         title: "Fixture notes".into(),
@@ -248,7 +246,7 @@ impl Projects {
                             previous.next_cursor = page.next_cursor;
                         } else {
                             if !candidates
-                                && page.can_create.unwrap_or(page.can_change_references)
+                                && page.can_change_references
                                 && let Some(form) = docs.form.as_mut()
                             {
                                 form.version = Some(page.version);
@@ -269,7 +267,7 @@ impl Projects {
         let Some(page) = self.documents.list.as_ref() else {
             return;
         };
-        if !page.can_create.unwrap_or(page.can_change_references) {
+        if !page.can_change_references {
             return;
         }
         let version = page.version;
@@ -336,12 +334,12 @@ impl Projects {
                     cx.emit(DashboardEvent::Toast(Toast::info("Document created.")));
                 }
                 Err(error) => {
-                    if matches!(error, PlanningWriteError::Conflict)
+                    if error.is_conflict()
                         && let Some(form) = this.documents.form.as_mut()
                     {
                         form.version = None;
                     }
-                    this.documents.uncertain = matches!(error, PlanningWriteError::Unconfirmed);
+                    this.documents.uncertain = matches!(error, DocumentWriteError::Unconfirmed);
                     this.documents.error = Some(error.to_string());
                 }
             },
