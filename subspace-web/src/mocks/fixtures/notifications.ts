@@ -56,6 +56,7 @@ function item(
     actionUrl: actionUrl(issueId, decision, comment),
     issueId,
     decisionId: decision,
+    documentId: null,
     commentId: comment,
     actorUserId: people.ada.id,
     actorKind: "human",

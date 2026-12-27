@@ -183,6 +183,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         parentId: null,
         childCount: 0,
         path: [],
+        subscription: { subscribed: true, explicitChoice: false },
       };
       expect(created).toEqual({
         document: first,
@@ -191,7 +192,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       } as never);
       const { id } = created.document;
       const path = `/documents/${id}`;
-      expect(await get(path)).toEqual(created.document);
+      expect(await stack.call(200, path, lead)).toEqual(created.document as never);
 
       const saved = await stack.put(
         path,
@@ -313,7 +314,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         home: { kind: "initiative", initiativeId: initiative.id },
         version: 3,
       });
-      const inAtlas = { ...third, version: 4, home: atlas };
+      // A move is no edit, so whoever makes it does not follow the document.
+      const subscription = { subscribed: false, explicitChoice: false };
+      const inAtlas = { ...third, version: 4, home: atlas, subscription };
       expect(moved).toEqual({
         document: inAtlas,
         outcome: "updated",

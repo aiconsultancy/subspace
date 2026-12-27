@@ -19,6 +19,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { ChatAnswerSource, DecisionChoices } from "../decision-choices";
 import type { AnswerProvenance } from "../decision-provenance";
+import type { Passage } from "../document-comments";
 import { issueEvidenceSources } from "../issue-evidence-sources";
 import { notificationTypes } from "../notification-types";
 
@@ -2203,7 +2204,8 @@ export const issueNotifications = sqliteTable(
     userId: uuid("user_id").notNull(),
     issueId: uuid("issue_id"),
     decisionId: uuid("decision_id"),
-    projectId: uuid("project_id").notNull(),
+    documentId: uuid("document_id"),
+    projectId: uuid("project_id"),
     commentId: uuid("comment_id"),
     actorUserId: uuid("actor_user_id"),
     changeId: uuid("change_id").notNull(),
@@ -2222,6 +2224,7 @@ export const issueNotifications = sqliteTable(
       t.userId,
       t.issueId,
       t.decisionId,
+      t.documentId,
       t.projectId,
       t.commentId,
       t.actorUserId,
@@ -2250,9 +2253,14 @@ export const issueNotifications = sqliteTable(
       columns: [t.organisationId, t.decisionId],
       foreignColumns: [decisions.organisationId, decisions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
     check(
       "issue_notifications_target",
-      sql`${t.issueId} is not null or ${t.decisionId} is not null`,
+      sql`${t.documentId} is not null or
+          (${t.projectId} is not null and (${t.issueId} is not null or ${t.decisionId} is not null))`,
     ),
   ],
 );
@@ -2511,6 +2519,81 @@ export const documentRevisions = sqliteTable(
     foreignKey({
       columns: [t.organisationId, t.documentId],
       foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const documentComments = sqliteTable(
+  "document_comments",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    parentCommentId: uuid("parent_comment_id"),
+    authorId: uuid("author_id").notNull(),
+    body: text("body").notNull(),
+    passage: json<Passage>("passage"),
+    version: integer("version").default(1).notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at"),
+    deletedAt: timestamp("deleted_at"),
+    resolvedAt: timestamp("resolved_at"),
+    resolvedById: uuid("resolved_by_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids(
+      "document_comments",
+      t.id,
+      t.organisationId,
+      t.documentId,
+      t.parentCommentId,
+      t.authorId,
+      t.resolvedById,
+    ),
+    jsonCheck("document_comments", t.passage, "object"),
+    unique().on(t.organisationId, t.documentId, t.id),
+    index("document_comments_thread_idx").on(t.organisationId, t.documentId, t.parentCommentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId, t.parentCommentId],
+      foreignColumns: [t.organisationId, t.documentId, t.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.resolvedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const documentSubscriptions = sqliteTable(
+  "document_subscriptions",
+  {
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    subscribed: bool("subscribed").notNull().default(true),
+    explicitChoice: bool("explicit_choice").notNull().default(false),
+  },
+  (t) => [
+    ...canonicalUuids("document_subscriptions", t.organisationId, t.documentId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.documentId, t.userId] }),
+    boolCheck("document_subscriptions", t.subscribed),
+    boolCheck("document_subscriptions", t.explicitChoice),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
     }).onDelete("cascade"),
   ],
 );

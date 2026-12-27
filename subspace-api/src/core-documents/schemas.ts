@@ -1,5 +1,6 @@
 import { Schema, SchemaGetter } from "effect";
 import { Version } from "../initiative-contract";
+import { IssueSubscriptionState } from "../issue-contract";
 import { TypeSummary } from "../project-documents/types";
 import { Person } from "../projects";
 import {
@@ -67,6 +68,8 @@ export const CoreDocument = Schema.Struct({
   path: Schema.Array(Schema.Struct({ id: Uuid, title: Line(200) })),
   mentions: NoItems,
   media: NoItems,
+  /** Whether the caller follows the document. */
+  subscription: IssueSubscriptionState,
 }).annotate({ identifier: "CoreDocument" });
 export const SavedDocument = Schema.Struct({
   document: CoreDocument,
