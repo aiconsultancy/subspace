@@ -1,14 +1,14 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useRouter } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { useGlobalSearch } from "@/integrations/search/queries.ts";
-import { rememberSearch } from "@/lib/search-recents.ts";
 
 import { SearchField } from "./SearchField.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { SearchRows } from "./SearchRows.tsx";
 import { resultGroups } from "./groups.ts";
+import { openGiveAccess, openRecord } from "./open-row.ts";
 import { usePaletteStart } from "./use-palette-start.ts";
 
 import type { KeyboardEvent } from "react";
@@ -19,8 +19,8 @@ interface SearchPaletteProps {
   /** The API can be asked for documents alone. */
   readonly documents: boolean;
   readonly onClose: () => void;
-  /** Called once focus is back on the page, for the drawer to return it to. */
-  readonly onNewIssue: () => void;
+  /** Starts an issue in the chosen project; empty when none is chosen. */
+  readonly onNewIssue: (project: string) => void;
   readonly restoreFocus: (event: Event) => void;
 }
 
@@ -54,14 +54,15 @@ export function SearchPalette({
   onNewIssue,
   restoreFocus,
 }: SearchPaletteProps) {
-  const navigate = useNavigate();
+  const router = useRouter();
   const id = useId();
   const [text, setText] = useState("");
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SearchFilter>("all");
   const [project, setProject] = useState("");
   const [selected, setSelected] = useState(0);
-  const newIssueNext = useRef(false);
+  // An action opens a drawer, which returns focus to what has it by then.
+  const afterClose = useRef<() => void>(undefined);
 
   const { projects, recent, offers } = usePaletteStart(user);
   const input = text.trim();
@@ -88,7 +89,7 @@ export function SearchPalette({
       ? recent
       : recent.filter((record) => record.projectKey === project),
     offers,
-    project !== "",
+    project,
   );
 
   const rows = groups.flatMap((group) => group.rows);
@@ -118,46 +119,13 @@ export function SearchPalette({
   function choose(row: SearchRow) {
     onClose();
 
-    if (row.type === "page") {
-      void navigate({ to: row.to });
-
-      return;
-    }
-
-    if (row.type === "action") {
-      if (row.id === "newIssue") newIssueNext.current = true;
-      else void navigate({ to: "/admin/people", search: { grant: true } });
-
-      return;
-    }
-
-    const { record } = row;
-
-    if (row.type === "record") rememberSearch(user, record);
-
-    if (record.kind === "issue")
-      void navigate({
-        to: "/issues/$issueKey",
-        params: { issueKey: record.key },
-      });
-
-    if (record.kind === "decision")
-      void navigate({
-        to: "/decisions/$decisionId",
-        params: { decisionId: record.key },
-      });
-
-    if (record.kind === "document")
-      void navigate({
-        to: "/documents/$reference",
-        params: { reference: record.key },
-      });
-
-    if (record.kind === "project")
-      void navigate({
-        to: "/projects/$projectKey",
-        params: { projectKey: record.key },
-      });
+    if (row.type === "page") void router.navigate({ to: row.to });
+    else if (row.type === "action")
+      afterClose.current = () => {
+        if (row.id === "newIssue") onNewIssue(project);
+        else void openGiveAccess(router);
+      };
+    else void openRecord(router, user, row);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -192,7 +160,7 @@ export function SearchPalette({
         onCloseAutoFocus={(event) => {
           restoreFocus(event);
 
-          if (newIssueNext.current) onNewIssue();
+          afterClose.current?.();
         }}
         className="fixed inset-x-3 top-[8dvh] z-50 mx-auto flex max-h-[84dvh] max-w-xl flex-col rounded-lg border border-line bg-card text-foreground shadow-2xl outline-none sm:inset-x-6"
       >

@@ -123,6 +123,39 @@ describe("documents in search", () => {
     expect(searchRows("Recent")).toStrictEqual(["Release checklist"]);
   });
 
+  it("opens a document in the project chosen in search", async () => {
+    const { router } = await renderApp("/issues/mine");
+    const { user, input } = await openSearch();
+    const id = "00000000-0000-4000-8000-000000000902";
+
+    // MOB links to this document, whose home is PLAT.
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({
+          issues: empty,
+          decisions: empty,
+          projects: empty,
+          documents: {
+            items: [{ id, title: "Release checklist" }],
+            hasMore: false,
+          },
+        }),
+      ),
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Search project" }),
+      "MOB",
+    );
+    await user.type(input, "checklist");
+    await user.click(
+      await screen.findByRole("option", { name: "Release checklist" }),
+    );
+    await screen.findByRole("article", { name: "Release checklist" });
+    expect(router.state.location.pathname).toBe(
+      `/projects/MOB/documents/${id}`,
+    );
+  });
+
   it("asks for documents alone with the Documents filter", async () => {
     await renderApp("/issues/mine");
 

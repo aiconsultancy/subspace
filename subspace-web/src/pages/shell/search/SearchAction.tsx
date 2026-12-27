@@ -19,6 +19,12 @@ const NewIssue = lazy(async () => {
   return { default: Drawer };
 });
 
+interface NewIssueState {
+  readonly open: boolean;
+  /** The project chosen in search, or empty. */
+  readonly project: string;
+}
+
 /**
  * Opens workspace search only when the signed-in API advertises the endpoint,
  * and the New issue drawer when search is asked for it.
@@ -28,7 +34,7 @@ export function SearchAction() {
   const supported = me.features.includes("globalSearch");
   const { open, onOpenChange, restoreFocus } = useSearchModal(supported);
   // Undefined until New issue is first asked for.
-  const [creating, setCreating] = useState<boolean>();
+  const [newIssue, setNewIssue] = useState<NewIssueState>();
 
   if (!supported) return null;
 
@@ -55,18 +61,24 @@ export function SearchAction() {
             onClose={() => {
               onOpenChange(false);
             }}
-            onNewIssue={() => {
-              setCreating(true);
+            onNewIssue={(project) => {
+              setNewIssue({ open: true, project });
             }}
             restoreFocus={restoreFocus}
           />
         </Suspense>
       ) : null}
-      {creating === undefined ? null : (
+      {newIssue ? (
         <Suspense fallback={null}>
-          <NewIssue open={creating} onOpenChange={setCreating} />
+          <NewIssue
+            open={newIssue.open}
+            project={newIssue.project}
+            onOpenChange={(next) => {
+              setNewIssue({ ...newIssue, open: next });
+            }}
+          />
         </Suspense>
-      )}
+      ) : null}
     </Dialog.Root>
   );
 }

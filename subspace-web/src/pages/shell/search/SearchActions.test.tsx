@@ -66,6 +66,35 @@ describe("New issue from search", () => {
     expect(searchButton()).toHaveFocus();
   });
 
+  it("starts in the project chosen in search", async () => {
+    await renderApp("/decisions?project=PLAT");
+
+    const search = await openSearch();
+
+    await search.user.selectOptions(
+      screen.getByRole("combobox", { name: "Search project" }),
+      "MOB",
+    );
+
+    const drawer = await newIssue(search);
+
+    expect(
+      drawer.getByRole("combobox", { name: "Project" }),
+    ).toHaveDisplayValue(/^MOB/u);
+  });
+
+  // The Inbox has no project of its own, so its route does not read one.
+  it.each(["123", "true", "[1]"])(
+    "opens on a page whose address says project=%s",
+    async (project) => {
+      await renderApp(`/inbox?project=${encodeURIComponent(project)}`);
+
+      const drawer = await newIssue(await openSearch());
+
+      expect(drawer.getByRole("textbox", { name: "Title" })).toBeVisible();
+    },
+  );
+
   it("asks before leaving the page drops a new issue, then closes it", async () => {
     const { router } = await renderApp("/decisions");
     const search = await openSearch();
@@ -105,6 +134,23 @@ describe("Give access from search", () => {
     expect(drawer.getByRole("combobox", { name: "Initiative" })).toBeVisible();
     await waitFor(() => {
       expect(router.state.location.href).toBe("/admin/people");
+    });
+  });
+
+  it("keeps the project People is showing, and adds no step to Back", async () => {
+    const { router } = await renderApp("/admin/people?project=PLAT");
+    const { user, input } = await openSearch();
+    const steps = router.history.length;
+
+    await user.type(input, "give{Enter}");
+    await screen.findByRole("dialog", { name: "Give access" });
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/admin/people?project=PLAT");
+    });
+    expect(router.history).toHaveLength(steps);
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(searchButton()).toHaveFocus();
     });
   });
 });

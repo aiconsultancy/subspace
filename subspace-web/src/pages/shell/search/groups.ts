@@ -20,12 +20,15 @@ export const filters = [
   { id: "project", label: "Projects" },
 ] as const;
 
+/** A record that search found, or a typed key that nothing has confirmed. */
+export interface RecordRow {
+  readonly type: "record" | "open";
+  readonly record: SearchPick;
+  readonly context?: string;
+}
+
 export type SearchRow =
-  | {
-      readonly type: "record" | "open";
-      readonly record: SearchPick;
-      readonly context?: string;
-    }
+  | RecordRow
   | ({ readonly type: "page" } & PageOffer)
   | ({ readonly type: "action" } & ActionOffer);
 
@@ -97,10 +100,10 @@ export function resultGroups(
   data: SearchResults | undefined,
   recent: readonly SearchPick[],
   offers: Offers,
-  scopedProject: boolean,
+  project: string,
 ) {
   const groups: ResultGroup[] = [];
-  const direct = scopedProject ? undefined : directReference(text, filter);
+  const direct = project === "" ? directReference(text, filter) : undefined;
   const wants = (kind: SearchKind) => filter === "all" || filter === kind;
 
   const append = (
@@ -193,7 +196,12 @@ export function resultGroups(
       "Documents",
       data?.documents?.items.map(({ id, title }) => ({
         type: "record",
-        record: { kind: "document", key: id, title, projectKey: null },
+        record: {
+          kind: "document",
+          key: id,
+          title,
+          projectKey: project === "" ? null : project,
+        },
       })) ?? [],
       data?.documents?.hasMore,
     );

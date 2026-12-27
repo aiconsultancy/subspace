@@ -4,7 +4,7 @@ export interface SearchPick {
   readonly kind: SearchKind;
   readonly key: string;
   readonly title: string;
-  /** Null for a document found by search, which names no project. */
+  /** Null for a document found with no project chosen: search names none. */
   readonly projectKey: string | null;
 }
 

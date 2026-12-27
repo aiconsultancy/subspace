@@ -158,16 +158,32 @@ test("creates an issue from any page by keyboard", async ({ page }) => {
 });
 
 test("gives access from any page", async ({ page }) => {
-  await page.goto(start, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Search workspace" }).click();
-  await page.getByRole("combobox", { name: /Search issues/u }).fill("give");
-  await page.keyboard.press("Enter");
-
+  const trigger = page.getByRole("button", { name: "Search workspace" });
   const drawer = page.getByRole("dialog", { name: "Give access" });
 
-  await expect(drawer).toBeVisible();
-  await expect(page).toHaveURL(/\/admin\/people$/u);
-  await expectNoViolations(page);
+  const openDrawer = async () => {
+    await trigger.focus();
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox", { name: /Search issues/u }).fill("give");
+    await page.keyboard.press("Enter");
+    await expect(drawer).toBeVisible();
+    await expect(page).toHaveURL(/\/admin\/people$/u);
+  };
+
+  await page.goto(start, { waitUntil: "domcontentloaded" });
+
+  // The first opening leaves My issues. The second starts on People.
+  for (const from of ["My issues", "People"]) {
+    await test.step(`closes the drawer opened from ${from}`, async () => {
+      await openDrawer();
+      await expectNoViolations(page);
+      await page.keyboard.press("Escape");
+      await expect(drawer).toBeHidden();
+      await expect(trigger).toBeFocused();
+    });
+  }
+
+  await openDrawer();
   await drawer.getByRole("combobox", { name: "Person" }).selectOption({
     label: "Mei Lin (mei.lin@example.test)",
   });
