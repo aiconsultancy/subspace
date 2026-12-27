@@ -1,4 +1,4 @@
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 import type { Officer, Rank } from "@/pages/channels/channels.ts";

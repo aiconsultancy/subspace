@@ -1,5 +1,6 @@
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 
+import type { Services } from "@/app/services.ts";
 import type { SendResult } from "@/lib/irc/model.ts";
 
 /** Names the box for a channel's messages, or the one for a thread's replies. */
@@ -134,4 +135,22 @@ export function createChatDrafts() {
       };
     },
   };
+}
+
+type ChatDrafts = ReturnType<typeof createChatDrafts>;
+
+const sessions = new WeakMap<Services, ChatDrafts>();
+
+/** The drafts of these services, which end with the person's session. */
+export function chatDraftsFor(services: Services) {
+  const existing = sessions.get(services);
+
+  if (existing !== undefined) return existing;
+
+  const drafts = createChatDrafts();
+
+  services.sessionResets.register(drafts.clear);
+  sessions.set(services, drafts);
+
+  return drafts;
 }

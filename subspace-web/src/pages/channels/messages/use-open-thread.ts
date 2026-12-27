@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { chatDraftKey } from "@/integrations/chat/drafts.ts";
+import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 
 import { readThreads } from "./threads.ts";
 
@@ -32,7 +32,7 @@ export function useOpenThread(
   { fleet, channel, view: { lines } }: Conversation,
   opened: string,
 ) {
-  const { chatDrafts } = useServices();
+  const chatDrafts = chatDraftsFor(useServices());
   const thread = useMemo(() => findThread(lines, opened), [lines, opened]);
   const { root, replies } = thread;
 

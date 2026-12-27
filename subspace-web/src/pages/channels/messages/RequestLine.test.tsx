@@ -1,7 +1,7 @@
 import { act, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { chatDraftKey } from "@/integrations/chat/drafts.ts";
+import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 import { replyTag } from "@/lib/irc/read-line.ts";
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { openConversation, reader } from "@/test/chat.ts";
@@ -132,7 +132,7 @@ describe("RequestLine", () => {
     const { services } = await show(opened);
 
     await act(async () => {
-      await services.chatDrafts.send(
+      await chatDraftsFor(services).send(
         chatDraftKey(exampleFleet.id, "#example-starbase", "message-1"),
         "Good morning to you",
         async () => ({ status: "unconfirmed" }),

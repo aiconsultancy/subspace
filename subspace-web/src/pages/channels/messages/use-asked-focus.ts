@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { chatDraftsFor } from "@/integrations/chat/drafts.ts";
 
 import type { RefObject } from "react";
 
@@ -9,7 +10,7 @@ export function useAskedFocus(
   field: RefObject<HTMLTextAreaElement | null>,
   key: string,
 ) {
-  const { chatDrafts } = useServices();
+  const chatDrafts = chatDraftsFor(useServices());
 
   useEffect(() => {
     const takeFocus = () => {

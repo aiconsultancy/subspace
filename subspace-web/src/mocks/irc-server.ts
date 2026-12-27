@@ -1,5 +1,6 @@
 import { Batches, isBatch, joinMultiline } from "@/lib/irc/batches.ts";
-import { foldName, formatMessage, parseMessage } from "@/lib/irc/message.ts";
+import { formatMessage, parseMessage } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 import { reactTag, unreactTag } from "@/lib/irc/read-line.ts";
 
 import type { IrcMessage, Tags } from "@/lib/irc/message.ts";

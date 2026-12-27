@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { chatDraftKey, createChatDrafts } from "./drafts.ts";
+import { createTestServices } from "@/test/services.ts";
+
+import { chatDraftKey, chatDraftsFor, createChatDrafts } from "./drafts.ts";
 
 import type { SendResult } from "@/lib/irc/model.ts";
 
@@ -57,15 +59,17 @@ describe("chat drafts", () => {
   });
 
   it("brings nothing back once the session has ended", async () => {
-    const drafts = createChatDrafts();
+    const services = createTestServices();
+    const drafts = chatDraftsFor(services);
     const { promise, resolve } = pendingSend();
     const sending = drafts.send(channel, "Hello", async () => promise);
 
     drafts.set(channel, "And");
-    drafts.clear();
+    services.sessionResets.run();
     resolve(refused);
     await sending;
 
+    expect(chatDraftsFor(services)).toBe(drafts);
     expect(drafts.get(channel)).toBe("");
     expect(drafts.getUnsent(channel)).toStrictEqual([]);
   });

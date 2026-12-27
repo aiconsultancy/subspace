@@ -1,5 +1,6 @@
 import { addressees } from "./address.ts";
-import { foldName, senderNick } from "./message.ts";
+import { senderNick } from "./message.ts";
+import { foldName } from "./names.ts";
 import { isMessage } from "./model.ts";
 import { nickPattern } from "./nicks.ts";
 

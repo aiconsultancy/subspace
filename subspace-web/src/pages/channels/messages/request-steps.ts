@@ -1,4 +1,4 @@
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 import { noticeLabel } from "@/lib/irc/requests.ts";
 
 import type { OfficerProgress, RequestProgress } from "@/lib/irc/requests.ts";

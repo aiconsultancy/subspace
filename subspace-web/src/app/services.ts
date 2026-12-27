@@ -15,18 +15,27 @@ import { createQueryClient } from "@/lib/query-client.ts";
 import { loadRuntimeConfig } from "@/lib/runtime-config.ts";
 import { noteAccessRequired } from "@/integrations/identity/queries.ts";
 
-import { forgetRecordReads } from "./access-reads.ts";
-import { createHeldData } from "./held-data.ts";
+import { createCatalogueTrail, forgetRecordReads } from "./access-reads.ts";
+import { createAccessResets } from "./access-resets.ts";
 import { liveCacheOptions, watchStreamScope } from "./live-cache.ts";
 
+import type { AccessResets } from "./access-resets.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { AuthSessionOptions } from "@/lib/auth/session.ts";
-import type { HeldData } from "./held-data.ts";
 
 type QueryClient = ReturnType<typeof createQueryClient>;
 
-export interface Services extends HeldData {
+export interface Services {
   readonly auth: AuthSession;
+  /** Forget data held under old access; see `access-resets.ts`. */
+  readonly accessResets: AccessResets;
+  /**
+   * Forget what belongs to the person's session, such as files still being
+   * sent: these run when a session ends or a different account signs in,
+   * but not on an access change.
+   */
+  readonly sessionResets: AccessResets;
+  readonly catalogueTrail: ReturnType<typeof createCatalogueTrail>;
   readonly api: ApiClient;
   readonly live: LiveUpdates;
   readonly queryClient: QueryClient;
@@ -44,8 +53,10 @@ export interface ServicesOptions {
 
 export function createServices(options: ServicesOptions = {}): Services {
   const queryClient = options.queryClient ?? createQueryClient();
-  const held = createHeldData();
-  const { accessResets, sessionResets } = held;
+  const accessResets = createAccessResets();
+  const sessionResets = createAccessResets();
+  const catalogueTrail = createCatalogueTrail();
+  accessResets.register(catalogueTrail.clear);
 
   const auth = new AuthSession({
     loadConfig: options.loadConfig ?? (async () => loadRuntimeConfig()),
@@ -119,5 +130,13 @@ export function createServices(options: ServicesOptions = {}): Services {
     live.refresh();
   });
 
-  return { ...held, auth, api, live, queryClient };
+  return {
+    auth,
+    accessResets,
+    sessionResets,
+    catalogueTrail,
+    api,
+    live,
+    queryClient,
+  };
 }

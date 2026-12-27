@@ -1,10 +1,6 @@
 import { Batches, isBatch, joinMultiline } from "./batches.ts";
-import {
-  foldName,
-  formatMessage,
-  parseMessage,
-  senderNick,
-} from "./message.ts";
+import { formatMessage, parseMessage, senderNick } from "./message.ts";
+import { foldName } from "./names.ts";
 import {
   isOwn,
   reactTag,

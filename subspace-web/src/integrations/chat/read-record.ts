@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { readStored, writeStored } from "@/lib/storage.ts";
 

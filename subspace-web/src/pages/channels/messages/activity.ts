@@ -1,4 +1,4 @@
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 
 import { isHere, nameOf } from "./people.ts";
 import { isStale } from "./request-label.ts";

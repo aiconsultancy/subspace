@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 import { textLinkClass } from "@/components/patterns/classes.ts";
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 
 import type { FleetChannels } from "@/pages/channels/channels.ts";
 

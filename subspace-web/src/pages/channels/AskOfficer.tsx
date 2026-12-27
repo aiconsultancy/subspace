@@ -3,7 +3,7 @@ import { getRouteApi } from "@tanstack/react-router";
 import { useServices } from "@/app/services-context.ts";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { chatDraftKey } from "@/integrations/chat/drafts.ts";
+import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 
 import type { Channel, FleetChannels } from "./channels.ts";
 
@@ -18,7 +18,7 @@ const route = getRouteApi("/_shell/channels/$fleet/$channel");
 
 /** Opens Messages with the start of a question about a status. */
 export function AskOfficer({ fleet, channel, revision }: AskOfficerProps) {
-  const { chatDrafts } = useServices();
+  const chatDrafts = chatDraftsFor(useServices());
   const navigate = route.useNavigate();
   const { officer, officerNick: nick } = channel;
 

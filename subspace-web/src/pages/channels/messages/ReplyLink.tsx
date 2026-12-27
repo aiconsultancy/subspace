@@ -1,5 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
-import { chatDraftKey } from "@/integrations/chat/drafts.ts";
+import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 
 import { ThreadLink } from "./ThreadLink.tsx";
 
@@ -22,7 +22,7 @@ export function ReplyLink({
   tabIndex,
   className,
 }: ReplyLinkProps) {
-  const { chatDrafts } = useServices();
+  const chatDrafts = chatDraftsFor(useServices());
 
   return (
     <ThreadLink

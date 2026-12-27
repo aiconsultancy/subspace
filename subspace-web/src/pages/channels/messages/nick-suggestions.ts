@@ -1,5 +1,5 @@
 import { addressees } from "@/lib/irc/address.ts";
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 
 import type { Suggestion } from "@/components/patterns/comment-mentions/suggestions.tsx";
 import type { Officer } from "@/pages/channels/channels.ts";

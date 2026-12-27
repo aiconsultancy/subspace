@@ -2,6 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
+import { chatDraftsFor } from "./drafts.ts";
 import { fleetChatsFor } from "./fleet-chats.ts";
 
 import type { ChatClient } from "@/lib/irc/chat-client.ts";
@@ -63,7 +64,7 @@ export function useAllChats() {
 
 /** The message being written under `key`, and how to change it. */
 export function useChatDraft(key: string) {
-  const { chatDrafts } = useServices();
+  const chatDrafts = chatDraftsFor(useServices());
 
   const text = useSyncExternalStore(chatDrafts.subscribe, () =>
     chatDrafts.get(key),

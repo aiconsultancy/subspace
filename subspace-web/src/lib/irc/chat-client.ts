@@ -1,7 +1,8 @@
 import { backoffMs } from "@/lib/backoff.ts";
 
 import { ChannelLog, typingMs } from "./channel-log.ts";
-import { foldName, formatMessage } from "./message.ts";
+import { formatMessage } from "./message.ts";
+import { foldName } from "./names.ts";
 import { IrcSession } from "./session.ts";
 
 import type { ChannelView } from "./channel-log.ts";

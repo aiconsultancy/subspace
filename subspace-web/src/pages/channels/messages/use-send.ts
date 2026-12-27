@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { chatDraftKey, joinTexts } from "@/integrations/chat/drafts.ts";
+import {
+  chatDraftKey,
+  chatDraftsFor,
+  joinTexts,
+} from "@/integrations/chat/drafts.ts";
 import { useChatStatus } from "@/integrations/chat/use-chats.ts";
 
 import type { UnsentMessage } from "@/integrations/chat/drafts.ts";
@@ -24,7 +28,7 @@ export function useUnsent(
   { fleet, channel }: Conversation,
   thread: string | null,
 ) {
-  const { chatDrafts } = useServices();
+  const chatDrafts = chatDraftsFor(useServices());
   const key = chatDraftKey(fleet.id, channel.name, thread);
 
   return useSyncExternalStore(chatDrafts.subscribe, () =>
@@ -35,7 +39,7 @@ export function useUnsent(
 /** Sends from the box of a channel, or of the thread that `thread` starts. */
 export function useSend(conversation: Conversation, thread: string | null) {
   const { fleet, channel, chat } = conversation;
-  const { chatDrafts } = useServices();
+  const chatDrafts = chatDraftsFor(useServices());
   const key = chatDraftKey(fleet.id, channel.name, thread);
   const waiting = useWaiting(conversation);
 

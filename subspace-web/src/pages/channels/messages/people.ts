@@ -1,4 +1,4 @@
-import { foldName } from "@/lib/irc/message.ts";
+import { foldName } from "@/lib/irc/names.ts";
 
 import { findOfficer } from "./sender.ts";
 
