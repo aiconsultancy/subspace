@@ -28,11 +28,11 @@ export function InboxPage() {
           page.markMatchingRead();
         }}
       />
-      <div className="flex flex-col gap-3">
+      <div className="@container flex flex-col gap-3">
         <InboxFilters
           busy={busy}
           groups={page.groups}
-          filtered={filtered}
+          filterCount={page.filterCount}
           onClear={() => {
             page.changeFilters(
               { ...(!unread && { view: "all" }), important: false },

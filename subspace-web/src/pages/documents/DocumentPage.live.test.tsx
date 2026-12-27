@@ -13,34 +13,27 @@ import type { ResolvedRef } from "@/integrations/refs/types.ts";
 const platTwelve = issueIdOf("PLAT-12");
 
 describe("an issue document, live", () => {
-  it(
-    "reads the document again when its issue changes",
-    { timeout: 15_000 },
-    async () => {
-      const reads = countRequests(
-        server.events,
-        "/api/v1/documents/PLAT-DOC-4",
-      );
+  it("reads the document again when its issue changes", async () => {
+    const reads = countRequests(server.events, "/api/v1/documents/PLAT-DOC-4");
 
-      const { live } = await renderLive("/documents/PLAT-DOC-4");
+    const { live } = await renderLive("/documents/PLAT-DOC-4");
 
-      await waitFor(
-        () => {
-          expect(live.watched()).toContain("PLAT");
-          expect(reads()).toBeGreaterThan(0);
-        },
-        { timeout: 10_000 },
-      );
+    await waitFor(
+      () => {
+        expect(live.watched()).toContain("PLAT");
+        expect(reads()).toBeGreaterThan(0);
+      },
+      { timeout: 10_000 },
+    );
 
-      const before = reads();
+    const before = reads();
 
-      live.change("PLAT", platTwelve, "PLAT-12");
+    live.change("PLAT", platTwelve, "PLAT-12");
 
-      await waitFor(() => {
-        expect(reads()).toBeGreaterThan(before);
-      });
-    },
-  );
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(before);
+    });
+  });
 
   it("renames an issue tile when the issue changes", async () => {
     const { live, services } = await renderLive("/documents/PLAT-DOC-4");
