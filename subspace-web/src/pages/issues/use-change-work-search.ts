@@ -8,16 +8,18 @@ const workPaths = ["/issues", "/trackers"] as const;
 /**
  * Changes the search of the Issues or Trackers page. The address changes
  * before the next page is on screen, so a choice made on the way from one
- * to the other goes to the page being opened, not back to this one.
+ * to the other goes to the page being opened, not back to this one. Other
+ * pages do not read this search: on the way to one of them, the choice
+ * still applies to this page and returns the person to it.
  */
-export function useWorkSearch(own: (typeof workPaths)[number]) {
+export function useChangeWorkSearch(ownPath: (typeof workPaths)[number]) {
   const router = useRouter();
 
   return (patch: IssuesSearch, replace = false) => {
     const { pathname } = router.state.location;
 
     void router.navigate({
-      to: workPaths.find((path) => path === pathname) ?? own,
+      to: workPaths.find((path) => path === pathname) ?? ownPath,
       search: (previous) => ({ ...previous, ...patch }),
       replace,
     });
