@@ -8,7 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { failNext } from "@/mocks/state.ts";
@@ -370,6 +370,30 @@ describe("adding files to an issue", () => {
     expect(
       within(panel).queryByRole("button", { name: /^Remove/u }),
     ).not.toBeInTheDocument();
+  });
+
+  it("uploads nothing a viewer drops or pastes", async () => {
+    const sent = vi.fn<() => Response>(() =>
+      HttpResponse.json({}, { status: 500 }),
+    );
+
+    server.use(http.post("*/api/v1/issues/PLAT-31/attachments", sent));
+
+    const { panel } = await attachmentsOf("PLAT-31", "viewer");
+
+    const tile = await within(panel).findByRole("button", {
+      name: /^budget\.xlsx/u,
+    });
+
+    const files = { files: [file("notes.md")], types: ["Files"] };
+
+    fireEvent.dragEnter(tile, { dataTransfer: files });
+    // The browser would open the file if the page left the drop alone.
+    expect(fireEvent.drop(tile, { dataTransfer: files })).toBe(false);
+    fireEvent.paste(document.body, { clipboardData: files });
+    expect(within(panel).queryByText("Drop to add the files.")).toBeNull();
+    expect(screen.queryByRole("progressbar", { name: /^Adding/u })).toBeNull();
+    expect(sent).not.toHaveBeenCalled();
   });
 
   it("adds a page paste to Attachments when the evidence editor is closed", async () => {

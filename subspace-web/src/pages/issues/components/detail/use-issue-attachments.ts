@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useAttachments } from "@/integrations/issues/queries.ts";
-import { usePageFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
+import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
 import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
 /**
@@ -31,13 +31,10 @@ export function useIssueAttachments(
   else if (!inUse && attachments.isSuccess && attachments.data.length === 0)
     view = "empty";
 
-  // The whole page stands in for the drop zone while that is not showing.
-  const dragging = usePageFileDrop(
-    canEdit && view !== "panel",
-    uploads.handleFiles,
-  );
+  // The Add row stands in for the panel's drop zone while that is hidden.
+  const rowDrop = useFileDrop(canEdit && view === "empty", uploads.handleFiles);
 
-  return { attachments, uploads, view, dragging, removedOpen, setRemovedOpen };
+  return { attachments, uploads, view, rowDrop, removedOpen, setRemovedOpen };
 }
 
 export type IssueAttachments = ReturnType<typeof useIssueAttachments>;

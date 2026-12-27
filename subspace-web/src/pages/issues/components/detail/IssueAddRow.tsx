@@ -4,19 +4,19 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { addIds } from "./use-moving-focus.ts";
 
-type Action = (() => void) | undefined;
+import type { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
 
 /** An action without a handler is left out. */
 export interface IssueAddRowProps {
   readonly id: string | undefined;
-  /** Files are being dragged over the page, which takes them. */
-  readonly dragging: boolean;
+  /** Takes files dropped on the row while it offers "Add files". */
+  readonly drop: ReturnType<typeof useFileDrop>;
   /** The form for the first evidence entry is open. */
   readonly evidenceOpen: boolean;
-  readonly onAddDescription: Action;
-  readonly onAddEvidence: Action;
-  readonly onAddFiles: Action;
-  readonly onShowRemoved: Action;
+  readonly onAddDescription: (() => void) | undefined;
+  readonly onAddEvidence: (() => void) | undefined;
+  readonly onAddFiles: (() => void) | undefined;
+  readonly onShowRemoved: (() => void) | undefined;
 }
 
 /**
@@ -25,7 +25,7 @@ export interface IssueAddRowProps {
  */
 export function IssueAddRow({
   id: rowId,
-  dragging,
+  drop,
   evidenceOpen,
   onAddDescription,
   onAddEvidence,
@@ -40,27 +40,40 @@ export function IssueAddRow({
       act: onAddEvidence,
       expanded: evidenceOpen,
     },
-    { id: addIds.files, label: "Add files", act: onAddFiles },
+    {
+      id: addIds.files,
+      label: "Add files",
+      act: onAddFiles,
+    },
     {
       id: addIds.removedFiles,
       label: "Show removed files",
       act: onShowRemoved,
       expanded: false,
     },
-  ];
+  ].filter(({ act }) => act !== undefined);
+
+  if (actions.length === 0) return null;
 
   return (
-    <fieldset
-      id={rowId}
-      aria-label="Add to this issue"
+    // Dropping files is a shortcut for "Add files", which the keyboard reaches.
+    <div
       className={cn(
-        "flex min-w-0 scroll-mt-20 flex-wrap items-center gap-2 empty:hidden",
-        dragging &&
-          "rounded-lg border border-dashed border-primary bg-primary/8 px-4 py-3",
+        "-m-2 rounded-lg p-2",
+        drop.dragging &&
+          "bg-primary/8 outline-1 outline-primary outline-dashed",
       )}
+      onDragEnter={drop.handleDragEnter}
+      onDragOver={drop.handleDragOver}
+      onDragLeave={drop.handleDragLeave}
+      onDrop={drop.handleDrop}
     >
-      {actions.map(({ id, label, act, expanded }) =>
-        act ? (
+      <fieldset
+        id={rowId}
+        aria-label="Add to this issue"
+        className="flex min-w-0 scroll-mt-20 flex-wrap items-center gap-2"
+      >
+        {actions.map(({ id, label, act, expanded }) => (
           <Button
             key={id}
             id={id}
@@ -71,13 +84,13 @@ export function IssueAddRow({
           >
             {label}
           </Button>
-        ) : null,
-      )}
-      {dragging ? (
-        <p className="text-[13px] text-muted-foreground">
-          Drop to add the files.
-        </p>
-      ) : null}
-    </fieldset>
+        ))}
+        {drop.dragging ? (
+          <p className="text-[13px] text-muted-foreground">
+            Drop to add the files.
+          </p>
+        ) : null}
+      </fieldset>
+    </div>
   );
 }

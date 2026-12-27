@@ -7,9 +7,7 @@ import type { RefObject } from "react";
 const fields =
   "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 
-export function inDialog(element: Element | null) {
-  return Boolean(element?.closest("dialog, [role='dialog']"));
-}
+const dialogs = "dialog, [role='dialog']";
 
 /**
  * A paste belongs to its page or dialog. A field keeps the paste unless
@@ -22,7 +20,7 @@ function takesPaste(
 ) {
   const element = target instanceof Element ? target : document.activeElement;
 
-  if (inDialog(element) !== (where === "dialog")) return false;
+  if (Boolean(element?.closest(dialogs)) !== (where === "dialog")) return false;
 
   const field = element?.closest(fields);
 

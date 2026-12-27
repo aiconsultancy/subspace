@@ -1,18 +1,23 @@
 import { AttachmentDropZone } from "./AttachmentDropZone.tsx";
 import { UploadList } from "./UploadList.tsx";
+import { useAttachmentUploads } from "./use-target-uploads.ts";
 
-import type { ReactNode } from "react";
-import type { AttachmentDropZoneProps } from "./AttachmentDropZone.tsx";
-import type { AttachmentUploads } from "./use-target-uploads.ts";
+import type { IssueUploadTarget } from "@/integrations/issues/types.ts";
+import type { ReactNode, RefObject } from "react";
 
-export interface FileDropAreaProps extends Pick<
-  AttachmentDropZoneProps,
-  "buttonId" | "picker"
-> {
-  /** From `useAttachmentUploads`, so that a panel can close and keep them. */
-  readonly uploads: AttachmentUploads;
+export interface FileDropAreaProps {
+  readonly target: Extract<
+    IssueUploadTarget,
+    { kind: "attachment" | "project" }
+  >;
   /** The person may add files: the upload list and drop zone show only then. */
   readonly canEdit: boolean;
+  /** Whether this area owns file pastes on the page. */
+  readonly pasteEnabled: boolean;
+  /** Uploads the caller keeps, else the area has its own. */
+  readonly uploads?: ReturnType<typeof useAttachmentUploads>;
+  readonly buttonId?: string | undefined;
+  readonly picker?: RefObject<HTMLInputElement | null>;
   /** The files already there, above the uploads. */
   readonly children?: ReactNode;
   /** Shown below the drop zone to people who may edit. */
@@ -25,14 +30,17 @@ export interface FileDropAreaProps extends Pick<
  * files, as a shortcut for "Add files", which the keyboard reaches.
  */
 export function FileDropArea({
-  uploads,
+  target,
   canEdit,
+  pasteEnabled,
+  uploads: kept,
   buttonId,
   picker,
   children,
   footer,
 }: FileDropAreaProps) {
-  const { drop } = uploads;
+  const own = useAttachmentUploads(target, canEdit, pasteEnabled);
+  const { drop, ...uploads } = kept ?? own;
 
   return (
     <div

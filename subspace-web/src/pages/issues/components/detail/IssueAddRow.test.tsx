@@ -44,7 +44,7 @@ function actions() {
 async function openEmptyIssue() {
   const opened = await openIssue();
 
-  await row().findByRole("button", { name: "Add evidence" }, patient);
+  await screen.findByRole("button", { name: "Add evidence" }, patient);
 
   return opened;
 }
@@ -295,64 +295,33 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
 });
 
 describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
-  it("takes them anywhere on the page and says so in the row", async () => {
+  it("takes them on the row, which says so", async () => {
     holdUploads();
     await openEmptyIssue();
-    fireEvent.dragOver(document.body, dragOf(notes));
+
+    const add = row().getByRole("button", { name: "Add files" });
+
+    fireEvent.dragEnter(add, dragOf(notes));
     expect(row().getByText("Drop to add the files.")).toBeVisible();
-    fireEvent.dragLeave(document.body, { relatedTarget: null });
+    fireEvent.dragLeave(add, dragOf(notes));
     expect(row().queryByText("Drop to add the files.")).toBeNull();
 
-    fireEvent.dragOver(document.body, dragOf(notes));
-    fireEvent.drop(document.body, dragOf(notes));
+    fireEvent.dragEnter(add, dragOf(notes));
+    fireEvent.drop(add, dragOf(notes));
     await expect(
       screen.findByRole("progressbar", { name: "Adding notes.md" }),
     ).resolves.toBeInTheDocument();
-  });
-
-  it("leaves drops to the evidence form, and drags that start on the page alone", async () => {
-    const { user } = await openEmptyIssue();
-
-    await user.click(row().getByRole("button", { name: "Add evidence" }));
-
-    const form = screen.getByRole("form", { name: "Add evidence" });
-
-    const image = dragOf(
-      new File(["image"], "result.png", { type: "image/png" }),
-    );
-
-    fireEvent.dragOver(form, image);
     expect(row().queryByText("Drop to add the files.")).toBeNull();
-    fireEvent.drop(form, image);
-    await expect(
-      within(form).findByRole("list", { name: "Screenshots to add" }),
-    ).resolves.toHaveTextContent("result.png");
-
-    fireEvent.dragStart(document.body, image);
-    expect(fireEvent.dragOver(document.body, image)).toBe(true);
-    expect(fireEvent.drop(document.body, image)).toBe(true);
-    fireEvent.dragEnd(document.body, image);
-    expect(boxes()).toHaveLength(1);
   });
 
-  it("does not add a file dropped while the drawer is open", async () => {
-    const { user } = await openEmptyIssue();
+  it("leaves files dropped anywhere else on the page alone", async () => {
+    await openEmptyIssue();
 
-    await user.click(row().getByRole("button", { name: "Add description" }));
+    const activity = screen.getByRole("region", { name: "Activity" });
 
-    const drawer = await screen.findByRole("dialog", { name: "Edit issue" });
-
-    await waitFor(() => {
-      expect(drawer).toContainElement(
-        document.activeElement as HTMLElement | null,
-      );
-    });
-    expect(fireEvent.dragOver(drawer, dragOf(notes))).toBe(true);
-    expect(fireEvent.drop(drawer, dragOf(notes))).toBe(true);
-    await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(drawer).not.toBeInTheDocument();
-    });
+    expect(fireEvent.dragOver(activity, dragOf(notes))).toBe(true);
+    expect(row().queryByText("Drop to add the files.")).toBeNull();
+    expect(fireEvent.drop(activity, dragOf(notes))).toBe(true);
     expect(boxes()).toStrictEqual([]);
   });
 });
@@ -376,10 +345,12 @@ describe("reads that have not found a part empty", { timeout: 30_000 }, () => {
       expect(screen.queryByText("Loading attachments…")).toBeNull();
     });
     expect(screen.getByText("Loading evidence…")).toBeVisible();
-    expect(actions()).toStrictEqual([]);
+    expect(
+      screen.queryByRole("group", { name: "Add to this issue" }),
+    ).toBeNull();
 
     evidence.resolve();
-    await row().findByRole("button", { name: "Add description" });
+    await screen.findByRole("button", { name: "Add description" });
     expect(actions()).toHaveLength(4);
     expect(screen.queryByText("Loading evidence…")).toBeNull();
   });
@@ -407,7 +378,7 @@ describe("reads that have not found a part empty", { timeout: 30_000 }, () => {
 
   it("links #issue-evidence to the row while there is no evidence", async () => {
     await openIssue("admin", `/issues/${key}#issue-evidence`);
-    await row().findByRole("button", { name: "Add evidence" }, patient);
+    await screen.findByRole("button", { name: "Add evidence" }, patient);
     expect(document.querySelector("#issue-evidence")).toBe(
       screen.getByRole("group", { name: "Add to this issue" }),
     );

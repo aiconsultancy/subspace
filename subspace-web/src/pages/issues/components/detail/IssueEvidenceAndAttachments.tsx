@@ -98,7 +98,7 @@ export function IssueEvidenceAndAttachments({
       {canEdit ? (
         <IssueAddRow
           id={evidenceClosed ? evidenceId : undefined}
-          dragging={files.dragging}
+          drop={files.rowDrop}
           evidenceOpen={editor !== null}
           onAddDescription={settled ? onAddDescription : undefined}
           onAddEvidence={settled && noEvidence ? handleAddEvidence : undefined}
