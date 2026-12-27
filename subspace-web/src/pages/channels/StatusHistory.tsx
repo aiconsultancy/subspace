@@ -49,9 +49,10 @@ export function StatusHistory({
   return (
     <>
       <RefreshNotice failed={history.isRefetchError} />
-      {entries.length === 0 ? (
+      {entries.length === 0 && !history.hasNextPage ? (
         <p>No earlier status available.</p>
-      ) : (
+      ) : null}
+      {entries.length > 0 ? (
         <ol aria-label="Earlier statuses">
           {entries.map((entry) => (
             <li
@@ -74,7 +75,7 @@ export function StatusHistory({
             </li>
           ))}
         </ol>
-      )}
+      ) : null}
       <ShowMore
         label="Older revisions"
         hasMore={history.hasNextPage}

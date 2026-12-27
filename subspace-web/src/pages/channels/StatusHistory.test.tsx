@@ -13,6 +13,7 @@ import {
   openChannels,
   postStatus,
   refreshStatuses,
+  withholdRecentRevisions,
 } from "@/test/channels-page.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
@@ -136,6 +137,21 @@ describe("Status history", () => {
     await expect(
       main().findByText("No earlier status available."),
     ).resolves.toBeVisible();
+  });
+
+  it("does not deny an earlier status that only an older page has", async () => {
+    await withholdRecentRevisions();
+    const user = userEvent.setup();
+    await openChannels(`${channelPath(ships.harbour)}?tab=history`);
+
+    const older = await main().findByRole("button", {
+      name: "Older revisions",
+    });
+
+    expect(main().queryByText("No earlier status available.")).toBeNull();
+    expect(main().queryByRole("list", { name: "Earlier statuses" })).toBeNull();
+    await user.click(older);
+    await main().findByRole("heading", { name: "Soak run 3 passed" });
   });
 });
 

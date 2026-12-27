@@ -71,15 +71,35 @@ export function holdOlderRevisions(ready: Promise<void>) {
   );
 }
 
+/** The first page of Harbour's history, as the mock API has it. */
+async function harbourHistory() {
+  const { body } = await call<ChannelStatus & { history: ChannelBriefing[] }>(
+    `${fleetPath}/channel-status?shipId=${ships.harbour}`,
+  );
+
+  return body;
+}
+
+/** The API holds back every revision on the first page of Harbour's history, and still names an older page. */
+export async function withholdRecentRevisions() {
+  const page = await harbourHistory();
+
+  server.use(
+    http.get(`*${fleetPath}/channel-status`, ({ request }) =>
+      asksOlder(request)
+        ? undefined
+        : HttpResponse.json({ ...page, history: [] }),
+    ),
+  );
+}
+
 /** Harbour's captain posts a status. Reads of its history then wait until `ready` settles. */
 export async function postStatus(ready: Promise<void>) {
   const { body: statuses } = await call<{ items: ChannelStatus[] }>(
     `${fleetPath}/channel-statuses`,
   );
 
-  const { body: page } = await call<
-    ChannelStatus & { history: ChannelBriefing[] }
-  >(`${fleetPath}/channel-status?shipId=${ships.harbour}`);
+  const page = await harbourHistory();
 
   if (page.current === null) throw new Error("Harbour has no status.");
 
