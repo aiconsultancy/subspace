@@ -1136,10 +1136,10 @@ function routes(
     options.web.directory
       ? webAppRoutes(
           options.web.directory,
-          appHeaders(options),
+          (fleetOrigins) => appHeaders(options, fleetOrigins),
           options.web.pairingUrl !== null,
           options.teamsFiles !== null,
-        )
+        ).pipe(Layer.provide(resources))
       : Layer.empty,
     jobs,
     sharedProblems("A valid Subspace access token is required."),

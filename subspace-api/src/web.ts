@@ -9,7 +9,10 @@ import {
   HttpStaticServer,
 } from "effect/http";
 import type { Config } from "./config";
+import { databaseFailure } from "./middleware";
 import { readPairingInvite } from "./pairing-invites";
+import { FleetReads } from "./stores/fleet-reads/queries";
+import { loopbackHosts } from "./stores/fleet-writes/api-url";
 
 /**
  * The API's own paths. The web app never answers for them, so an unknown API path keeps the
@@ -64,9 +67,52 @@ export function clientConfig(options: Config) {
   return { version: 1, providers, pairing: options.providers.has("pairing") };
 }
 
+const hostLabel = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+/** A DNS name, an IPv4 address or a bracketed IPv6 address, as `URL` writes them. */
+const policyHost = new RegExp(`^(?:${hostLabel}(?:\\.${hostLabel})*|\\[[0-9a-f:]+\\])$`, "u");
+
+/**
+ * The origins of `addresses` that the policy may name, sorted and without repeats: `wss`, or `ws`
+ * on this machine. A URL's host may also hold `;`, `,`, `'` or `*`, which would change the policy,
+ * so an address with any other kind of host is left out.
+ */
+export function websocketOrigins(addresses: readonly string[]): string[] {
+  const origins = addresses.flatMap((address) => {
+    if (!URL.canParse(address)) return [];
+    const { protocol, hostname, host } = new URL(address);
+    const allowed = protocol === "wss:" || (protocol === "ws:" && loopbackHosts.has(hostname));
+    return allowed && policyHost.test(hostname) ? [`${protocol}//${host}`] : [];
+  });
+  return [...new Set(origins)].sort();
+}
+
+/**
+ * Makes the read of the registered fleets' WebSocket origins, shared by every request and
+ * repeated at most once a minute. When the database fails or does not answer, it gives the last
+ * known origins, so the app is still served.
+ */
+export const fleetWebsocketOrigins = Effect.gen(function* () {
+  const fleets = yield* FleetReads;
+  let known: readonly string[] = [];
+  const read = fleets.websocketUrls.pipe(
+    Effect.timeout("5 seconds"),
+    Effect.map((addresses) => {
+      known = websocketOrigins(addresses);
+      return known;
+    }),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "The fleets' WebSocket addresses could not be read.",
+        databaseFailure(error),
+      ).pipe(Effect.as(known)),
+    ),
+  );
+  return yield* Effect.cachedWithTTL(read, "1 minute");
+});
+
 /**
  * The security headers of the app's pages and files. The policy allows the app's own origin and
- * the sign-in hosts the browser itself talks to:
+ * the hosts the browser itself talks to:
  *
  * - AuthKit JS signs in by navigating to the AuthKit host and exchanges codes and refresh tokens
  *   with `fetch` to `https://<host>/user_management/authenticate`: `connect-src`.
@@ -77,8 +123,13 @@ export function clientConfig(options: Config) {
  * - `Cross-Origin-Opener-Policy: same-origin-allow-popups` isolates the app from pages that open
  *   it while keeping the opener link to a sign-in popup the app opens, which MSAL's popup flow
  *   reads; plain `same-origin` would sever it.
+ * - The app opens a WebSocket to each fleet's IRC server: `fleetOrigins` in `connect-src`. The
+ *   policy is served before anyone signs in, so it names every registered fleet's origin.
  */
-export function appHeaders(options: Config): Record<string, string> {
+export function appHeaders(
+  options: Config,
+  fleetOrigins: readonly string[] = [],
+): Record<string, string> {
   const hosts = [
     ...(options.workos ? [`https://${options.web.workosApiHostname ?? workosHost}`] : []),
     ...(options.entra ? [`https://${entraHost}`] : []),
@@ -91,7 +142,7 @@ export function appHeaders(options: Config): Record<string, string> {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self'",
-      `connect-src ${withHosts("'self'")}`,
+      `connect-src ${[withHosts("'self'"), ...fleetOrigins].join(" ")}`,
       `frame-src ${withHosts("'self' blob:")}`,
       "object-src 'none'",
       "base-uri 'none'",
@@ -124,10 +175,13 @@ const isRouteNotFound = (error: HttpServerError.HttpServerError) =>
 
 const inviteFormSize = 78; // "invite=" followed by a 71-character invite.
 
-const desktopPairingPage = (index: Effect.Effect<string>, appHeaders: Record<string, string>) =>
+const desktopPairingPage = (
+  index: Effect.Effect<string>,
+  appHeaders: Effect.Effect<Record<string, string>>,
+) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const headers = { ...appHeaders, "Cache-Control": "no-store" };
+    const headers = { ...(yield* appHeaders), "Cache-Control": "no-store" };
     const refusal = HttpServerResponse.text(
       '<!doctype html><title>Pair this browser</title><p>Open Subspace Desktop to pair this browser, or <a href="/pair">paste a browser invite</a>.</p>',
       { status: 400, headers, contentType: "text/html; charset=utf-8" },
@@ -168,11 +222,11 @@ const desktopPairingPage = (index: Effect.Effect<string>, appHeaders: Record<str
  *
  * Hashed assets are cached for a year; `index.html` and the unhashed public files are
  * revalidated on every use, so a new build is picked up at the next load. Every answer carries
- * `headers`, the app's security headers.
+ * `headers`, the app's security headers for the fleets' WebSocket origins.
  */
 export function webAppRoutes(
   directory: string,
-  headers: Record<string, string>,
+  headers: (fleetOrigins: readonly string[]) => Record<string, string>,
   desktopPairing: boolean,
   teamsFiles: boolean,
 ) {
@@ -180,6 +234,7 @@ export function webAppRoutes(
     Effect.gen(function* () {
       const router = yield* HttpRouter.HttpRouter;
       const files = yield* HttpStaticServer.make({ root: directory, index: undefined });
+      const appPageHeaders = Effect.map(yield* fleetWebsocketOrigins, headers);
       const handler = Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = request.url.split("?", 1)[0]!;
@@ -196,7 +251,7 @@ export function webAppRoutes(
           const response = yield* files.pipe(
             Effect.catchIf(isRouteNotFound, () => Effect.succeed(missing())),
           );
-          const tabHeaders = { ...headers };
+          const tabHeaders = headers([]);
           delete tabHeaders["X-Frame-Options"];
           tabHeaders["Content-Security-Policy"] = [
             "default-src 'self'",
@@ -226,7 +281,7 @@ export function webAppRoutes(
           ),
         );
         return HttpServerResponse.setHeaders(response, {
-          ...headers,
+          ...(yield* appPageHeaders),
           "Cache-Control":
             asset && response.status < 400 && !mermaidAssetPath.test(path) ? immutable : revalidate,
         });
@@ -235,7 +290,7 @@ export function webAppRoutes(
       if (desktopPairing) {
         const fs = yield* FileSystem.FileSystem;
         const index = fs.readFileString(join(directory, "index.html")).pipe(Effect.orDie);
-        yield* router.add("POST", "/pair", desktopPairingPage(index, headers));
+        yield* router.add("POST", "/pair", desktopPairingPage(index, appPageHeaders));
       }
     }),
   );
