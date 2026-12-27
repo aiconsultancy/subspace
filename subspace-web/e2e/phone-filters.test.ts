@@ -39,6 +39,16 @@ const pages = [
     // The project with its tabs, and the button with the search.
     below: 100,
   },
+  {
+    title: "Fleet activity",
+    path: `/admin/fleet-activity?${asAdmin}`,
+    filtered: "&kind=repository.checkout&repository=example/project",
+    count: 2,
+    filter: ["combobox", "Event type"],
+    first: ["list", "Fleet events"],
+    // Both rows of tabs, the fleet, the outcomes, and the button.
+    below: 230,
+  },
 ] as const;
 
 function filters(page: Page) {
