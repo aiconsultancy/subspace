@@ -331,9 +331,10 @@ async function lengthenNames(page: Page) {
 }
 
 /**
- * From a desktop's room to the narrowest phone's, neither the table nor any
- * of its cells is too narrow for what it holds. A cell that is hides part of
- * a name under the next cell.
+ * From a desktop's room to the narrowest phone's, nothing in the table is too
+ * narrow for what it holds. A cell that is hides part of a name under the next
+ * cell, and a label that is cuts it short. Wide initials may touch the border
+ * of their avatar.
  */
 async function expectFitsAnyRoom(region: Locator) {
   const tooNarrow = await region.evaluate((element) => {
@@ -344,8 +345,11 @@ async function expectFitsAnyRoom(region: Locator) {
     for (let room = 920; room >= 260; room -= 10) {
       element.style.width = `${room}px`;
 
-      for (const box of [element, ...element.querySelectorAll("td")])
-        // A cell only screen readers get is 1 px wide.
+      for (const box of [
+        element,
+        ...element.querySelectorAll("tbody :not([data-avatar])"),
+      ])
+        // Text only screen readers get is 1 px wide.
         if (box.clientWidth > 1 && box.scrollWidth > box.clientWidth)
           found.push(
             `${room} px: ${box.tagName} ${box.textContent.slice(0, 40)}`,
@@ -375,17 +379,15 @@ test.describe("with long names", () => {
       await lengthenNames(page);
 
       const region = page.getByRole("region", { name: table });
-      const name = region.getByText(longName, { exact: true });
 
       // People and initiatives are read apart, so either can come first.
-      await expect(name).toBeVisible();
+      await expect(region.getByText(longName, { exact: true })).toBeVisible();
       await expect(
         region.getByText(/Internationalisation programme/u).first(),
       ).toBeVisible();
       await expectOneLine(region.getByText("WM", { exact: true }));
       await expectFitsAnyRoom(region);
       await setRoom(region, 260);
-      await expectWholeText(name);
       await expectNoViolations(page);
     });
   }
@@ -415,10 +417,15 @@ test.describe("with long names", () => {
 
     // The question leaves the name enough room for its words.
     await setRoom(region, 260);
-    await expectWholeText(name);
     await expect
       .poll(async () => name.evaluate((element) => element.clientWidth))
       .toBeGreaterThan(80);
     await expectNoViolations(page);
+
+    // So does a browser set to enlarge small text.
+    await page.addStyleTag({
+      content: "button { font-size: 20px !important }",
+    });
+    await expectNoSidewaysTables(page);
   });
 });

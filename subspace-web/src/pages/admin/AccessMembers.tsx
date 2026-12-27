@@ -35,10 +35,11 @@ export interface AccessMembersProps {
 
 /**
  * In a narrow region a row stacks: person and action, then the role. The
- * person keeps some room while the action asks "Remove <person>?".
+ * action wraps at half the row, so that asking "Remove <person>?" leaves the
+ * person some room.
  */
 const rowClass =
-  "@max-members-table:grid @max-members-table:grid-cols-[minmax(9rem,1fr)_auto] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
+  "@max-members-table:grid @max-members-table:grid-cols-[minmax(0,1fr)_fit-content(50%)] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
 
 const personCellClass = `${cellClass} @max-members-table:border-t-0 @max-members-table:p-0`;
 const roleCellClass = `${personCellClass} @max-members-table:col-span-full`;

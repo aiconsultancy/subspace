@@ -40,7 +40,7 @@ const lineCellClass = `${stackedCellClass} @max-people-table:col-span-full`;
 /**
  * Everyone who has signed in, with what each reaches. In a narrow region each
  * row stacks: the name and its action, then a line for each other column.
- * Otherwise long values wrap, in columns that keep most words whole.
+ * Long values wrap; as columns, they keep most words whole.
  */
 export function PeopleTable({
   projectAccess,
