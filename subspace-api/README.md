@@ -1402,8 +1402,9 @@ pull requests with a durable checkpoint per mapped repository. The integration
 status endpoint at `GET /api/v1/integrations/github/status` reports poll times,
 counts and errors for the caller's organisation. [GitHub App authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app)
 
-Set `GITHUB_WEBHOOK_SECRET` and configure GitHub to send `pull_request` and
-`deployment_status` events to `POST /api/v1/integrations/github/webhook`. Set
+Set `GITHUB_WEBHOOK_SECRET` and configure GitHub to send `pull_request`,
+`pull_request_review` and `deployment_status` events to
+`POST /api/v1/integrations/github/webhook`. Set
 `GITHUB_ORGANISATION_ID` to the internal UUID of the one organisation served by
 this integration. Signed events and polling are scoped to that organisation.
 Its administrators map repositories with `PUT /api/v1/projects/{reference}/repositories`
@@ -1413,6 +1414,9 @@ writes check the installation's accessible repository list, and signed deliverie
 must carry its installation ID. With webhook-only configuration, the trusted
 sender supplies events for the single configured organisation. Unconfigured
 stacks still support project repository links and reverse lookup.
+
+Pull request cards need `pull_request_review` events to show review state.
+Their `review` is null until a review event arrives.
 
 Observed pull requests link issues in mapped projects. Closing references in
 titles and bodies on newly observed merges move eligible issues to the first
@@ -2504,7 +2508,9 @@ are deferred to PR B.
     can answer in the project.
   - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
-    comment or its replies).
+    comment or its replies);
+  - list its fleet roles (`GET /api/v1/me/fleets`), which always returns an
+    empty list for a service identity.
 
   Every other endpoint, including the decision counts, issues, fleets and
   ships, enrolment, `/me`, the administrator routes and MCP, answers 403
@@ -3949,12 +3955,24 @@ verification. File storage supports local disk and private S3-compatible storage
 
 ## Images and files in IRC
 
-Call `subspace_resolve` with `references` to look up 1–50 temporary chat
-upload references at once. Each reference can contain up to 100 characters.
-Like `POST /api/v1/resolve`, the tool returns one card per input in order,
-including duplicates. An `available` card includes upload metadata without
-the file bytes. An `expired` or `missing` card has a null `upload`. A file
-the caller cannot access looks the same as a missing file.
+Call `POST /api/v1/resolve` or `subspace_resolve` with `references` to look up
+1–50 references at once, each up to 160 characters. The result echoes each
+input in order, including duplicates.
+
+- A `chatUpload` card with status `available` includes upload metadata without
+  the file bytes. An `expired` or `missing` card has a null `upload`.
+- A pull request reference uses `owner/name#number`, with case-insensitive
+  repository matching. A `pullRequest` card is `available` when the caller
+  can see an issue with an active link to that pull request under the same
+  access rules as the issue's pull request list. The card includes the
+  repository, number, GitHub URL, title, author login, state, draft flag,
+  head and base branches, review, GitHub update time and last observed time.
+  The review uses each reviewer's latest verdict. Any request for changes
+  gives `changesRequested`. Otherwise an approval of the current head gives
+  `approved`. In other cases the review is null. A `missing` card has a
+  null `pullRequest`.
+
+Inaccessible references have the same status as unknown references.
 
 Use `subspace_read_chat_upload` with a visible `UPL-…` reference to read a
 shared file as the signed-in member or officer. It returns text for a small

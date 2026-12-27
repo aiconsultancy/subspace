@@ -15,11 +15,13 @@ import {
   validContent,
   word,
 } from "./file-validation";
+import { resolvePullRequests } from "./github";
 import { type Member } from "./identity";
 import { issueMediaReference, mediaDescriptor, mediaUrl } from "./issue-media";
 import type { AttachmentInput, ChatUploadInput } from "./media-contract";
 import { ascendingTimeKey, byKey, page } from "./paging";
 import { problem } from "./problems";
+import { parsePullRequestReference } from "./project-repositories";
 import { person } from "./projects";
 import type { uploads } from "./schema";
 import { Storage, storageOperation, uploadObjectKey as objectKey } from "./storage";
@@ -354,38 +356,59 @@ export const readChatUploadWith = (
 export const readChatUpload = (member: Member, ref: string, offset: number) =>
   withStores(({ chats, reads }) => readChatUploadWith(reads, chats, member, ref, offset));
 
-export const resolveUploadsWith = (
+export const resolveChatUploadWith = (
   media: MediaReadStore,
   chats: ChatUploadStore,
   member: Member,
-  refs: readonly string[],
+  reference: string,
 ) =>
-  Effect.gen(function* () {
-    const items = yield* Effect.forEach(refs, (reference) =>
-      readChat(media, chats, member, reference).pipe(
-        Effect.map((row) => ({
+  readChat(media, chats, member, reference).pipe(
+    Effect.map((row) => ({
+      reference,
+      kind: "chatUpload" as const,
+      status: "available" as const,
+      upload: chatDto(row),
+    })),
+    Effect.catchIf(
+      (error) => "status" in error,
+      (error) =>
+        Effect.succeed({
           reference,
           kind: "chatUpload" as const,
-          status: "available" as const,
-          upload: chatDto(row),
-        })),
-        Effect.catchIf(
-          (error) => "status" in error,
-          (error) =>
-            Effect.succeed({
-              reference,
-              kind: "chatUpload" as const,
-              status: error.status === 410 ? ("expired" as const) : ("missing" as const),
-              upload: null,
-            }),
-        ),
-      ),
-    );
-    return { items };
-  });
+          status: error.status === 410 ? ("expired" as const) : ("missing" as const),
+          upload: null,
+        }),
+    ),
+  );
 
-export const resolveUploads = (member: Member, refs: readonly string[]) =>
-  withStores(({ chats, reads }) => resolveUploadsWith(reads, chats, member, refs));
+export const resolveReferences = (member: Member, refs: readonly string[]) =>
+  withStores(({ chats, reads }) =>
+    Effect.gen(function* () {
+      const parsed = refs.map((reference) => ({
+        reference,
+        pull: parsePullRequestReference(reference),
+      }));
+      const cards = yield* resolvePullRequests(
+        member,
+        parsed.flatMap(({ pull }) => (pull ? [pull] : [])),
+      );
+      const pulls = new Map(cards.map((card) => [`${card.repository}#${card.number}`, card]));
+      const items = yield* Effect.forEach(
+        parsed,
+        Effect.fnUntraced(function* ({ reference, pull }) {
+          if (!pull) return yield* resolveChatUploadWith(reads, chats, member, reference);
+          const pullRequest = pulls.get(`${pull.repository}#${pull.number}`) ?? null;
+          return {
+            reference,
+            kind: "pullRequest" as const,
+            status: pullRequest ? ("available" as const) : ("missing" as const),
+            pullRequest,
+          };
+        }),
+      );
+      return { items };
+    }),
+  );
 
 export const deleteChatWith = (
   media: MediaReadStore,

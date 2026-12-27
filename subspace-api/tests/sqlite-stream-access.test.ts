@@ -270,7 +270,7 @@ describe("the SQLite stream access", () => {
 
         const access = yield* readAccess(db, viewer, requested);
         expect(access.projects).toEqual(requested);
-        expect(access.fingerprint).toBe("organisation");
+        expect(access.mode).toBe("organisation");
       }),
     );
   });

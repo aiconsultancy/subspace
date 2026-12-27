@@ -4,7 +4,8 @@ import { FleetRole, FleetSubject } from "./fleet-access-schema";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
-import { getFleetAccess, updateFleetAccess } from "./stores/fleet-access";
+import { ServiceAccess } from "./service-access";
+import { getFleetAccess, listMyFleets, updateFleetAccess } from "./stores/fleet-access";
 import { ircGrants } from "./stores/irc-grants";
 import { Host, Port, Uuid } from "./validation";
 
@@ -39,6 +40,24 @@ const access = Schema.Struct({
 
 export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
   .add(
+    HttpApiEndpoint.get("listMyFleets", "/me/fleets", {
+      success: Schema.Struct({
+        items: Schema.Array(
+          Schema.Struct({
+            id: Uuid,
+            name: Schema.String,
+            role: FleetRole,
+            canMessage: Schema.Boolean,
+          }),
+        ),
+      }),
+      error: endpointErrors,
+    })
+      .annotate(ServiceAccess, true)
+      .annotate(
+        OpenApi.Description,
+        "Returns the caller's fleets and effective roles. Messaging requires a personal admiral or fleet administrator grant.",
+      ),
     HttpApiEndpoint.get("getFleetIrcGrants", "/fleets/:fleetId/irc-grants", {
       params: { fleetId: Uuid },
       query: Schema.Struct({ nonce: Uuid }),
@@ -112,6 +131,7 @@ export const fleetAccessHandlers =
       },
     });
     return handlers
+      .handle("listMyFleets", () => handleDb(Effect.flatMap(CurrentMember, listMyFleets)))
       .handle("getFleetIrcGrants", ({ params: { fleetId }, query: { nonce } }) =>
         handleDb(Effect.flatMap(CurrentMember, (member) => ircGrants(member, fleetId, nonce))),
       )

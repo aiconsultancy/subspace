@@ -29,6 +29,13 @@ require an explicit grant. A manager
 cannot grant themselves a higher role or additional opt-ins, including granting
 all-members observer access when they would gain observer access themselves.
 
+`GET /api/v1/me/fleets` returns the signed-in person's fleets in their
+organisation, sorted by name and ID. Each entry in `items` contains `id`,
+`name`, the effective `role`, and `canMessage`. Only a personal admiral
+or fleet administrator grant sets `canMessage` to true. Fleets where the
+person has no role are omitted. Agents and service identities receive an
+empty list. Clients should read the list again on an `accessChanged` event.
+
 ## Managed IRC
 
 A compatible gateway can use fleet grants instead of a standalone account

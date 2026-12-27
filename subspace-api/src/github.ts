@@ -17,7 +17,7 @@ import { Version } from "./initiative-contract";
 import { lockIssues } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem, Unauthorised } from "./problems";
-import { Repo, ProjectRepository } from "./project-repositories";
+import { Repo, ProjectRepository, type PullRequestReference } from "./project-repositories";
 export { Repo } from "./project-repositories";
 import { Project, ProjectKey } from "./projects";
 import { pullRequestLinks } from "./schema";
@@ -33,6 +33,7 @@ import {
   listDeploymentStatusesWith,
   listPullRequestsWith,
   repoListWith,
+  resolvePullRequestsWith,
   setFleetCheckoutWith,
   setRepositoriesWith,
 } from "./stores/github-read-settings/policy";
@@ -331,6 +332,9 @@ export const listPullRequests = (
   reference: string,
   query: { includeInactive?: boolean; cursor?: string; limit?: number },
 ) => readSettings((store) => listPullRequestsWith(store, member, reference, query));
+
+export const resolvePullRequests = (member: Member, references: readonly PullRequestReference[]) =>
+  readSettings((store) => resolvePullRequestsWith(store, member, references));
 
 function listDeploymentStatuses(
   member: Member,

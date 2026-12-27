@@ -10,7 +10,7 @@ import {
   deleteChatWith,
   digest,
   readChatUploadWith,
-  resolveUploadsWith,
+  resolveChatUploadWith,
 } from "../src/media";
 import { type Member } from "../src/identity";
 import { Database, databaseLayer } from "../src/db";
@@ -479,13 +479,15 @@ function chatUploadStoreTests(open: () => Promise<Store>) {
     const created = await create(fixture.uploader, input(id()));
     const resolve = () =>
       store.run(({ chats, reads }) =>
-        resolveUploadsWith(reads, chats, fixture.uploader, [created.reference, "missing"]),
+        Effect.forEach([created.reference, "missing"], (reference) =>
+          resolveChatUploadWith(reads, chats, fixture.uploader, reference),
+        ),
       );
-    expect((await resolve()).items.map(({ status }) => status)).toEqual(["available", "missing"]);
+    expect((await resolve()).map(({ status }) => status)).toEqual(["available", "missing"]);
 
     setSystemTime(new Date(Date.now() + 31 * dayMilliseconds));
     try {
-      expect((await resolve()).items.map(({ status }) => status)).toEqual(["expired", "missing"]);
+      expect((await resolve()).map(({ status }) => status)).toEqual(["expired", "missing"]);
       await expect(lookup(fixture.uploader, created.reference)).rejects.toMatchObject({
         status: 410,
         detail: "This upload has expired.",

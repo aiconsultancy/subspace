@@ -11,6 +11,7 @@ import {
   type FleetRole,
   type FleetServicesSpec,
   type InitialFleetGrants,
+  officerMessagingRoles,
   roleOrder,
   validGrant,
 } from "../fleet-access-schema";
@@ -41,12 +42,15 @@ type GrantUpdate = Omit<GrantInput, "officerCode"> & {
 };
 type Grant = GrantInput & { readonly role: FleetRole };
 
-type AuthorityRow = {
+type FleetRoleRow = {
   organisation_id: string;
   role: Member["role"];
   token_role: Member["tokenRole"];
   all_members_observer: DbBoolean | null;
   fleet_role: FleetRole | null;
+};
+
+type AuthorityRow = FleetRoleRow & {
   pairing: DbBoolean | null;
   grant_providers: DbBoolean | null;
   grant_officer_code: DbBoolean | null;
@@ -66,6 +70,24 @@ const sqliteRows =
   (db: Pick<Sqlite, "all">): Rows =>
   (statement) =>
     db.all(statement);
+
+const roleColumns = sql`f.organisation_id, u.role, u.token_role, a.all_members_observer,
+  g.role AS fleet_role`;
+const roleTables = sql`
+  FROM fleets f
+  JOIN users u ON u.organisation_id = f.organisation_id AND u.active = true AND u.agent_rank IS NULL
+  LEFT JOIN fleet_access a ON a.fleet_id = f.id
+  LEFT JOIN fleet_access_grants g ON g.fleet_id = f.id AND g.user_id = u.id`;
+
+function mapFleetRole(row: FleetRoleRow) {
+  return {
+    organisationId: row.organisation_id,
+    orgRole: row.role,
+    tokenRole: row.token_role,
+    allMembersObserver: Boolean(row.all_members_observer),
+    role: row.fleet_role ?? (row.all_members_observer ? ("observer" as const) : null),
+  };
+}
 
 function fleetAuditInput(actor: AuditActor, fields: AuditFields, source?: "cli") {
   return "id" in actor
@@ -127,33 +149,26 @@ export function readAuthority(rows: Rows, fleetId: string, actor: Actor) {
       : sql``;
   const userFilter = actor.user ? sql`AND u.id = ${actor.user.toLowerCase()}` : sql``;
   return rows<AuthorityRow>(sql`
-    SELECT f.organisation_id, u.role, u.token_role, a.all_members_observer, a.version,
-      g.role AS fleet_role, g.pairing, g.providers AS grant_providers, g.officer_code AS grant_officer_code,
+    SELECT ${roleColumns}, a.version,
+      g.pairing, g.providers AS grant_providers, g.officer_code AS grant_officer_code,
       c.stargate_origin, c.agentsview_origin, c.officer_code,
       c.providers AS service_providers, c.opencode_roster
-    FROM fleets f
-    JOIN users u ON u.organisation_id = f.organisation_id AND u.active = true AND u.agent_rank IS NULL
+    ${roleTables}
     ${credentialJoin}
-    LEFT JOIN fleet_access a ON a.fleet_id = f.id
-    LEFT JOIN fleet_access_grants g ON g.fleet_id = f.id AND g.user_id = u.id
     LEFT JOIN fleet_service_catalogue c ON c.fleet_id = f.id
     WHERE f.id = ${fleetId.toLowerCase()} ${userFilter}
   `).pipe(
     Effect.map(
       ([row]) =>
         row && {
-          organisationId: row.organisation_id,
-          orgRole: row.role,
-          tokenRole: row.token_role,
+          ...mapFleetRole(row),
           version: row.version ?? 0,
-          allMembersObserver: Boolean(row.all_members_observer),
           grant: {
             role: row.fleet_role,
             pairing: Boolean(row.pairing),
             providers: Boolean(row.grant_providers),
             officerCode: Boolean(row.grant_officer_code),
           },
-          role: row.fleet_role ?? (row.all_members_observer ? ("observer" as const) : null),
           pairing: Boolean(row.pairing),
           providers: Boolean(row.grant_providers),
           officerCode: Boolean(row.grant_officer_code),
@@ -182,7 +197,7 @@ export const fleetAuthority = (fleetId: string, actor: Actor) =>
 /** Inherit only the role. Device and service opt-ins always come from the personal grant. */
 export function effectiveFleetRole(
   member: Member,
-  access: NonNullable<Effect.Success<ReturnType<typeof readAuthority>>>,
+  access: ReturnType<typeof mapFleetRole>,
 ): FleetRole | null {
   if (member.agentRank || member.service || member.organisationId !== access.organisationId)
     return null;
@@ -192,6 +207,33 @@ export function effectiveFleetRole(
   );
   return isAdministrator(member) && role === "admin" ? "fleetAdmin" : access.role;
 }
+
+export function readMyFleets(read: Rows, member: Member) {
+  return Effect.gen(function* () {
+    if (member.agentRank || member.service) return { items: [] };
+    const statement = sql`
+      SELECT f.id, f.name, ${roleColumns}
+      ${roleTables}
+      WHERE f.organisation_id = ${member.organisationId} AND u.id = ${member.id}
+      ORDER BY f.name, f.id`;
+    type Row = FleetRoleRow & { id: string; name: string };
+    const rows = yield* read<Row>(statement);
+    const items = rows.flatMap((row) => {
+      const { id, name, fleet_role: grant } = row;
+      const role = effectiveFleetRole(member, mapFleetRole(row));
+      return role
+        ? [{ id, name, role, canMessage: grant !== null && officerMessagingRoles.includes(grant) }]
+        : [];
+    });
+    return { items };
+  });
+}
+
+export const listMyFleets = (member: Member) =>
+  onBackend({
+    postgres: (db) => readMyFleets(postgresRows(db), member),
+    sqlite: ({ db }) => readMyFleets(sqliteRows(db), member),
+  });
 
 function eligiblePeople(rows: Rows, organisationId: string) {
   return rows<{ id: string; name: string }>(sql`
