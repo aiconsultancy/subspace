@@ -108,7 +108,7 @@ describe("an initiative's page", () => {
 
   it("allows removal from the catalogue once the project releases the repository", async () => {
     const user = userEvent.setup();
-    const { router } = await renderApp("/projects/PLAT");
+    const { router } = await renderApp("/projects/PLAT/settings");
 
     const option = await screen.findByRole("checkbox", {
       name: "example/platform-api",
