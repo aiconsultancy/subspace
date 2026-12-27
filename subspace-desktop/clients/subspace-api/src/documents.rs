@@ -7,12 +7,18 @@ mod older;
 pub mod previews;
 mod projects;
 mod requests;
+mod shared;
 pub use links::{DocumentLink, link_markdown, linked_markdown};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,
     ProjectDocuments, TypeChange,
 };
 pub use requests::{DocumentRefusal, DocumentWriteError};
+pub use shared::{
+    ArchiveChildren, CoreDocument, DocumentEdit, DocumentHome, DocumentHomeKind, DocumentPerson,
+    DocumentReferenceProject, DocumentReferenceTarget, DocumentRevision, DocumentRevisionSummary,
+    DocumentUse, DocumentUses,
+};
 
 use crate::{
     Backend, Client, Error, PageRequest,

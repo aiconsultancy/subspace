@@ -2,7 +2,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ureq::http::StatusCode;
 
-use super::{DocumentWriteError, requests::Request};
+use super::{
+    DocumentWriteError,
+    requests::{Request, WriteMethod},
+};
 use crate::{Backend, Client, Error, model::Page};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -174,7 +177,7 @@ impl Client {
         request: Request<'_>,
         success: StatusCode,
     ) -> Result<(), DocumentWriteError> {
-        let result = self.write_documents::<Value>(request, success, false);
+        let result = self.write_documents::<Value>(request, success, WriteMethod::Post);
         if result.as_ref().is_err_and(DocumentWriteError::is_conflict) {
             let page = self.search_project_documents(project, false, None, "");
             self.current()?;
@@ -226,10 +229,10 @@ impl Client {
         };
         let mut path = vec!["document-types"];
         path.extend(row.as_ref().map(|row| row.choice.id.as_str()));
-        let (success, update) = if row.is_some() {
-            (StatusCode::OK, true)
+        let (success, method) = if row.is_some() {
+            (StatusCode::OK, WriteMethod::Put)
         } else {
-            (StatusCode::CREATED, false)
+            (StatusCode::CREATED, WriteMethod::Post)
         };
         self.write_documents(
             Request {
@@ -238,7 +241,7 @@ impl Client {
                 ..Default::default()
             },
             success,
-            update,
+            method,
         )
     }
 }

@@ -159,7 +159,7 @@ const SERVED_RETRY: Duration = Duration::from_secs(30);
 /// read again still answers until it is.
 #[derive(Clone, Copy)]
 struct Served {
-    bits: u8,
+    bits: u16,
     next: Instant,
     revision: u64,
     /// Reads in a row that failed since it was last read.
