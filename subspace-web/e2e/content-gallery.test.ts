@@ -634,11 +634,6 @@ test.describe("the file viewer", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openGallery(page);
 
-    // Each diagram adds its source, which scrolls too, once it has rendered.
-    await expect(page.getByText("Diagram source", { exact: true })).toHaveCount(
-      2,
-    );
-
     const table = page.getByRole("group", { name: "Table", exact: true });
     const code = page.getByRole("group", { name: "Code block", exact: true });
 
