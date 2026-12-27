@@ -37,6 +37,12 @@ const stackedCellClass = `${cellClass} @max-people-table:border-t-0 @max-people-
 /** One that takes a line of its own there. */
 const lineCellClass = `${stackedCellClass} @max-people-table:col-span-full`;
 
+/** A long value wraps, in a column wide enough to keep most words whole. */
+const valueClass = "wrap-anywhere @people-table:min-w-48";
+
+/** The same for a username, which has no spaces to wrap at. */
+const usernameClass = "wrap-anywhere @people-table:min-w-60";
+
 /**
  * Everyone who has signed in, with what each reaches. In a narrow region each
  * row stacks: the name and its action, then a line for each other column.
@@ -90,15 +96,15 @@ export function PeopleTable({
                 key={person.id}
                 className="@max-people-table:grid @max-people-table:grid-cols-[minmax(0,1fr)_auto] @max-people-table:items-center @max-people-table:gap-x-3 @max-people-table:gap-y-1.5 @max-people-table:border-t @max-people-table:border-line @max-people-table:px-4 @max-people-table:py-3"
               >
-                <td className={stackedCellClass}>
-                  <PersonChip person={{ name: person.displayName }} />
+                <td className={`${stackedCellClass} ${valueClass}`}>
+                  <PersonChip person={{ name: person.displayName }} wrap />
                 </td>
                 <td
-                  className={`${lineCellClass} @max-people-table:wrap-anywhere @max-people-table:text-[13px] @max-people-table:text-muted-foreground ${person.username ? "" : "@max-people-table:sr-only"}`}
+                  className={`${lineCellClass} ${usernameClass} @max-people-table:text-[13px] @max-people-table:text-muted-foreground ${person.username ? "" : "@max-people-table:sr-only"}`}
                 >
                   {person.username ?? "—"}
                 </td>
-                <td className={lineCellClass}>
+                <td className={`${lineCellClass} ${valueClass}`}>
                   {grant ? (
                     <>
                       <strong>{grant.role}</strong>

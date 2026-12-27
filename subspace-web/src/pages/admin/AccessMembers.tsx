@@ -26,7 +26,6 @@ export interface AccessMembersProps {
   readonly busy: string | null;
   /** A name for owners, whom rosters list by ID only. */
   readonly nameOf: (userId: string) => string;
-  /** The heading that names the scrolling region. */
   /** The scroll region's name. */
   readonly label: string;
   readonly onRole: (member: RosterMember, role: MembershipRole) => void;
@@ -34,13 +33,17 @@ export interface AccessMembersProps {
   readonly onSetHere: (member: InheritedMember) => void;
 }
 
-/** In a narrow region a row stacks: person and action, then the role. */
+/**
+ * In a narrow region a row stacks: person and action, then the role. The
+ * person keeps some room while the action asks "Remove <person>?".
+ */
 const rowClass =
-  "@max-members-table:grid @max-members-table:grid-cols-[minmax(0,1fr)_auto] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
+  "@max-members-table:grid @max-members-table:grid-cols-[minmax(9rem,1fr)_auto] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
 
-const personCellClass = `${cellClass} @max-members-table:border-t-0 @max-members-table:p-0`;
-const roleCellClass = `${personCellClass} @max-members-table:col-span-full`;
-const actionCellClass = `${personCellClass} text-right @max-members-table:col-start-2 @max-members-table:row-start-1`;
+const stackedCellClass = `${cellClass} wrap-anywhere @max-members-table:border-t-0 @max-members-table:p-0`;
+const personCellClass = `${stackedCellClass} @members-table:min-w-48`;
+const roleCellClass = `${stackedCellClass} @max-members-table:col-span-full`;
+const actionCellClass = `${stackedCellClass} text-right @max-members-table:col-start-2 @max-members-table:row-start-1`;
 
 /**
  * One initiative's people by the access rule: owners above (contributors
@@ -88,7 +91,7 @@ export function AccessMembers({
           {rows.owners.map((row) => (
             <tr key={`owner-${row.userId}`} className={rowClass}>
               <td className={personCellClass}>
-                <PersonChip person={{ name: nameOf(row.userId) }} />
+                <PersonChip person={{ name: nameOf(row.userId) }} wrap />
               </td>
               <td className={roleCellClass}>
                 Contributor{" "}
@@ -119,7 +122,7 @@ export function AccessMembers({
             return (
               <tr key={`member-${member.userId}`} className={rowClass}>
                 <td className={personCellClass}>
-                  <PersonChip person={{ name: member.displayName }} />
+                  <PersonChip person={{ name: member.displayName }} wrap />
                 </td>
                 <td className={roleCellClass}>
                   <label htmlFor={selectId} className="sr-only">
@@ -159,7 +162,7 @@ export function AccessMembers({
           {rows.inherited.map((member) => (
             <tr key={`inherited-${member.userId}`} className={rowClass}>
               <td className={personCellClass}>
-                <PersonChip person={{ name: member.displayName }} />
+                <PersonChip person={{ name: member.displayName }} wrap />
               </td>
               <td className={roleCellClass}>
                 {roleLabels[member.role]}{" "}

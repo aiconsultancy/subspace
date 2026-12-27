@@ -9,7 +9,7 @@ export const cellClass = "border-t border-line px-3 py-2.5 align-middle";
 
 /** A pill for a role: "Platform launch · Viewer". */
 export const pillClass =
-  "inline-flex items-center gap-1 rounded-full border border-line bg-muted px-2 py-0.5 text-xs text-foreground dark:bg-accent";
+  "inline-block rounded-xl border border-line bg-muted px-2 py-0.5 text-xs text-foreground dark:bg-accent";
 
 /** A small muted note beside a value. */
 export const noteClass = "text-xs text-muted-foreground";
