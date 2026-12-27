@@ -253,6 +253,11 @@ export function statusLine(decision: Decision, clock: Clock): StatusLine {
   }
 }
 
+/** The day the decision was made, as a timestamp or a calendar date. Null while it is proposed. */
+export function decidedAt(decision: Pick<Decision, "status" | "answeredAt" | "decidedOn">) {
+  return decision.status === "proposed" ? null : (decision.answeredAt ?? decision.decidedOn);
+}
+
 /** Short status for list rows. */
 export function statusLabel(decision: Pick<Decision, "status" | "choices" | "selectedOptionId">) {
   const approval = approvalOf(decision);

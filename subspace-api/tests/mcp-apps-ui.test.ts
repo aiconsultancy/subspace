@@ -15,6 +15,7 @@ import {
 } from "../src/mcp-apps/dev/fixtures";
 import {
   answerArguments,
+  decidedAt,
   decisionActions,
   decisionHeading,
   linkedIssue,
@@ -504,6 +505,17 @@ describe("decision card", () => {
     expect(statusLabel(changes)).toBe("Changes requested");
     expect(statusLine(changes, clock).text).toBe("Changes requested");
     expect(statusLabel(fixtureDecision("D-00044-EXA"))).toBe("Proposed");
+  });
+
+  test("dates a decision by its answer, or by its given date when it was logged as decided", () => {
+    const decision = {
+      ...fixtureDecision("D-00039-EXA"),
+      decidedOn: "2026-12-01",
+      answeredAt: "2026-12-09T09:30:00.000Z",
+    };
+    expect(formatDate(decidedAt(decision), clock)).toBe("9 Dec");
+    expect(formatDate(decidedAt({ ...decision, answeredAt: null }), clock)).toBe("1 Dec");
+    expect(decidedAt(fixtureDecision("D-00044-EXA"))).toBeNull();
   });
 
   test("names who recorded it and the linked issue", () => {
