@@ -26,7 +26,13 @@ export function IssuesCell({ name, row }: IssuesCellProps) {
       </>
     );
 
-  if (row.state === "failed" || row.progress.total === 0) return <>—</>;
+  if (row.state === "failed")
+    return (
+      <span className="text-xs text-muted-foreground">Issues unavailable</span>
+    );
+
+  if (row.progress.total === 0)
+    return <span className="text-xs text-muted-foreground">No issues</span>;
 
   return (
     <span className="flex items-center gap-2 @min-projects-table:flex-col @min-projects-table:items-start @min-projects-table:gap-1">

@@ -23,8 +23,8 @@ open beside the page. The room each table needs is named once, in
 
 It also spaces the project overview's repositories panel from the one below
 it, gives the header buttons of the inbox and fleet activity the size the
-other pages use, and says "No lead" or "No initiative" in the projects table
-where a dash would stand alone.
+other pages use, and uses words such as "No lead", "No issues" and
+"Initiative unavailable" in the projects table where a dash would stand alone.
 
 `e2e/phone-layout.test.ts` opens every signed-in page at 320 px. It checks
 the page width, the tables and that field text is 16 px, because iOS zooms

@@ -8,12 +8,26 @@ import { problem } from "@/mocks/http.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-/** Fails the issue counts of the Mobile app project only. */
-function failMobileCounts({ request }: { request: Request }) {
-  if (new URL(request.url).searchParams.get("project") !== "MOB")
-    return undefined;
+/** Fails the issue counts of Mobile app, and empties those of Customer portal. */
+function withoutSomeCounts({ request }: { request: Request }) {
+  switch (new URL(request.url).searchParams.get("project")) {
+    case "MOB": {
+      return problem(500, "Failed.");
+    }
 
-  return HttpResponse.json({ detail: "Failed." }, { status: 500 });
+    case "WEB": {
+      return HttpResponse.json({ groups: [] });
+    }
+
+    default: {
+      return undefined;
+    }
+  }
+}
+
+/** A project's row in the projects table. */
+async function projectRow(name: RegExp) {
+  return within(await screen.findByRole("row", { name }));
 }
 
 describe("the projects list", () => {
@@ -90,22 +104,35 @@ describe("the projects list", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
-  it("shows a dash for a row whose counts did not load", async () => {
-    server.use(http.get("*/api/v1/issues/groups", failMobileCounts));
+  it("tells a project with no issues from one whose counts did not load", async () => {
+    server.use(http.get("*/api/v1/issues/groups", withoutSomeCounts));
     await renderApp("/projects");
 
+    const failed = await projectRow(/^Mobile app/u);
+    const empty = await projectRow(/^Customer portal/u);
+
     await expect(
-      screen.findByRole("progressbar", { name: "Platform API issues done" }),
+      failed.findByRole("cell", { name: "Issues unavailable" }),
     ).resolves.toBeVisible();
+    await expect(
+      empty.findByRole("cell", { name: "No issues" }),
+    ).resolves.toBeVisible();
+    expect(failed.queryByRole("progressbar")).toBeNull();
+  });
 
-    const row = screen.getByRole("link", { name: "Mobile app" }).closest("tr");
+  it("says when a project's initiative cannot be named", async () => {
+    server.use(
+      http.get("*/api/v1/initiatives", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await renderApp("/projects");
 
-    await waitFor(() => {
-      expect(row?.lastElementChild).toHaveTextContent("—");
-    });
+    const row = await projectRow(/^Mobile app/u);
+
     expect(
-      screen.queryByRole("progressbar", { name: "Mobile app issues done" }),
-    ).toBeNull();
+      row.getByRole("cell", { name: "Initiative unavailable" }),
+    ).toBeVisible();
   });
 
   it("says when the projects did not load, and tries again", async () => {
