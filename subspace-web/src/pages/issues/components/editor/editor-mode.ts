@@ -73,6 +73,8 @@ export interface IssueEditorDrawerProps {
   ) => Promise<void>;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;
+  /** Sends focus somewhere other than the opener on closing (see `Drawer`). */
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 
 export function initialStart(mode: EditorMode): EditorStart {

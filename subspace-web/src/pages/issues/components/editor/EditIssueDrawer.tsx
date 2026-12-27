@@ -15,6 +15,7 @@ export interface EditIssueDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly first?: EditorField | undefined;
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 
 /**
@@ -26,6 +27,7 @@ export function EditIssueDrawer({
   open,
   onOpenChange,
   first,
+  onCloseAutoFocus,
 }: EditIssueDrawerProps) {
   const { api, queryClient } = useServices();
   const key = issue.identifier;
@@ -35,6 +37,7 @@ export function EditIssueDrawer({
     <IssueEditorDrawer
       open={open}
       onOpenChange={onOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       mode={{ kind: "edit", issue, first }}
       onSubmit={async (values, _effective, start) => {
         const body = editBody(

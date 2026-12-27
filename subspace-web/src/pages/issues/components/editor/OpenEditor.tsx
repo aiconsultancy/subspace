@@ -25,6 +25,7 @@ export function OpenEditor({
   mode,
   onSubmit,
   onReload,
+  onCloseAutoFocus,
 }: IssueEditorDrawerProps) {
   const edit = mode.kind === "edit";
   const tracker = mode.kind === "create" && mode.tracker === true;
@@ -56,6 +57,7 @@ export function OpenEditor({
       onClose={() => {
         onOpenChange(false);
       }}
+      onCloseAutoFocus={onCloseAutoFocus}
       dirty={open && (filledIn || files.entries.length > 0) && !save.submitting}
       caption={choices.caption}
       title={drawerTitle(mode)}
