@@ -6,6 +6,8 @@ export interface DiscardGuardOptions {
   readonly dirty: boolean;
   /** Closes without asking (a drawer; a page has nothing to close). */
   readonly onClose?: () => void;
+  /** Clears a draft that outlasts leaving, on a page whose address changes. */
+  readonly onDiscard?: () => void;
 }
 
 export interface DiscardGuard {
@@ -34,6 +36,7 @@ export interface DiscardGuard {
 export function useDiscardGuard({
   dirty,
   onClose,
+  onDiscard,
 }: DiscardGuardOptions): DiscardGuard {
   const [confirming, setConfirming] = useState(false);
   // Set once the draft is discarded: nothing is left to lose until the next one.
@@ -62,6 +65,7 @@ export function useDiscardGuard({
     handleDiscard: () => {
       settled.current = true;
       setConfirming(false);
+      onDiscard?.();
 
       if (blocker.status === "blocked") blocker.proceed();
       else onClose?.();

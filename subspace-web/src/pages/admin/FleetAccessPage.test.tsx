@@ -42,6 +42,22 @@ function grantRows() {
     .join("\n");
 }
 
+/** Holds the next write until the returned function runs. */
+function holdSave() {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  server.use(
+    http.put(
+      "*/api/v1/fleets/:fleetId/access/:subject",
+      async () => {
+        await promise;
+      },
+      { once: true },
+    ),
+  );
+
+  return resolve;
+}
+
 describe("Fleet access", () => {
   it("opens from People and limits All members to Observer", async () => {
     const user = userEvent.setup();
@@ -379,6 +395,93 @@ describe("Fleet access", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/people");
     });
+  });
+
+  it("forgets a discarded draft when the link leads back to the same fleet", async () => {
+    await renderApp(pagePath, { persona: "contributor" });
+    const user = await openRow("Rui Barros");
+    const pairing = screen.getByRole("checkbox", { name: "Allow pairing" });
+    await user.click(pairing);
+    await user.click(screen.getByRole("link", { name: "Admin" }));
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(pairing).toBeChecked();
+    });
+    expect(screen.getByRole("button", { name: "Save grant" })).toBeDisabled();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("asks before another fleet, which opens without the row", async () => {
+    await renderApp(`${pagePath}?fleet=${trainingFleet.id}`);
+    const fleet = await screen.findByRole("combobox", { name: "Fleet" });
+    await screen.findByText("This fleet has no grants.");
+    const user = userEvent.setup();
+    await user.selectOptions(fleet, exampleFleet.id);
+    await openRow("Rui Barros");
+    await user.click(screen.getByRole("checkbox", { name: "Allow pairing" }));
+    await user.selectOptions(fleet, trainingFleet.id);
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(fleet).toHaveValue(trainingFleet.id);
+    });
+    expect(grantRows()).toBe("This fleet has no grants.");
+  });
+
+  it("asks nothing about a change that was put back", async () => {
+    await renderApp(pagePath);
+    const user = await openRow("Rui Barros");
+    const pairing = screen.getByRole("checkbox", { name: "Allow pairing" });
+    const save = screen.getByRole("button", { name: "Save grant" });
+    await user.click(pairing);
+    expect(save).toBeEnabled();
+    await user.click(pairing);
+    expect(save).toBeDisabled();
+    await openRow("All members");
+    expect(
+      screen.getByRole("region", { name: "Grant for All members" }),
+    ).toHaveFocus();
+  });
+
+  it("keeps to one row while its grant is saved, and its notice with it", async () => {
+    const release = holdSave();
+    await renderApp(pagePath);
+    const user = await openRow("Rui Barros");
+    await user.selectOptions(
+      screen.getByRole("combobox", addName),
+      people.noor.id,
+    );
+    await user.click(screen.getByRole("checkbox", { name: "Allow pairing" }));
+    await user.click(screen.getByRole("button", { name: "Save grant" }));
+
+    const locked = [
+      screen.getByRole("button", { name: "Change the grant for All members" }),
+      screen.getByRole("button", { name: "Close the editor for Rui Barros" }),
+      screen.getByRole("combobox", addName),
+      screen.getByRole("button", { name: "Add" }),
+    ];
+
+    for (const control of locked) expect(control).toBeDisabled();
+
+    release();
+    await screen.findByText("Grant saved.");
+
+    for (const control of locked) expect(control).toBeEnabled();
+
+    await openRow("All members");
+    expect(screen.queryByText("Grant saved.")).toBeNull();
+  });
+
+  it("does not offer to discard a grant that is being saved", async () => {
+    const release = holdSave();
+    const { router } = await renderApp(pagePath);
+    const user = await openRow("Rui Barros");
+    await user.click(screen.getByRole("checkbox", { name: "Allow pairing" }));
+    await user.click(screen.getByRole("button", { name: "Save grant" }));
+    await user.click(screen.getByRole("link", { name: "People" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/people");
+    });
+    release();
   });
 
   it("closes a row added for someone without giving them anything", async () => {

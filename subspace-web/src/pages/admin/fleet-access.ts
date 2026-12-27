@@ -49,6 +49,19 @@ export function grantSummary(grant: Omit<GrantDraft, "version"> | undefined) {
     .join(" · ");
 }
 
+/** True when saving the draft would change nothing. */
+export function sameGrant(
+  draft: GrantDraft,
+  grant: Omit<GrantDraft, "version"> | undefined,
+) {
+  return (
+    draft.role === (grant?.role ?? null) &&
+    draft.officerCode === (grant?.officerCode ?? false) &&
+    draft.pairing === (grant?.pairing ?? false) &&
+    draft.providers === (grant?.providers ?? false)
+  );
+}
+
 export function withinGrantLimit(draft: GrantDraft, maximum: GrantDraft) {
   return (
     draft.role === null ||

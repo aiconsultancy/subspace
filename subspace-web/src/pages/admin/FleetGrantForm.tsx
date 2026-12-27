@@ -10,6 +10,7 @@ import { StatusNotice } from "./StatusNotice.tsx";
 import {
   allMembers,
   eligibleForOptions,
+  sameGrant,
   withinGrantLimit,
 } from "./fleet-access.ts";
 
@@ -70,13 +71,6 @@ export function FleetGrantForm({
           providers: "providers",
         }).fields;
 
-  const outstanding =
-    draft !== null &&
-    (role !== base.role ||
-      value.officerCode !== base.officerCode ||
-      pairing !== base.pairing ||
-      providers !== base.providers);
-
   const needsReview = draft !== null && (draft.version !== version || conflict);
   const blocked = stale || mutation.isPending || needsReview;
   const optionalGrants = !isAll && eligibleForOptions(role);
@@ -95,7 +89,7 @@ export function FleetGrantForm({
     !blocked &&
     eligible &&
     role !== null &&
-    outstanding &&
+    !sameGrant(value, grant) &&
     withinGrantLimit(value, maximum);
 
   function update(next: Partial<GrantDraft>) {
