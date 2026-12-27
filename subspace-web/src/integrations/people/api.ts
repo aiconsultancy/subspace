@@ -37,12 +37,12 @@ export const pendingAccessPageSize = 50;
 
 export interface PendingAccess {
   /** People waiting for an initiative on the first page, not counting yourself. */
-  readonly count: number;
-  /** More than one page waits: show "<count>+". */
+  readonly people: readonly UserChoice[];
+  /** More than one page waits: show their number as "<count>+". */
   readonly more: boolean;
 }
 
-/** People who belong to no initiative yet, for the People badge. */
+/** People who belong to no initiative yet, for the People badge and Needs you. */
 export async function fetchPendingAccess(
   api: ApiClient,
   selfId: string,
@@ -60,7 +60,7 @@ export async function fetchPendingAccess(
   );
 
   return {
-    count: page.items.filter((person) => person.id !== selfId).length,
+    people: page.items.filter((person) => person.id !== selfId),
     more: page.nextCursor !== null,
   };
 }

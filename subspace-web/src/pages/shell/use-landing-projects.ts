@@ -57,7 +57,8 @@ export function useLandingProjects() {
 
   if (waiting) return { status: "waiting" } as const;
 
-  if (!enabled) return { status: "mine" } as const;
+  if (!enabled)
+    return { status: me.kind === "human" ? "needsYou" : "mine" } as const;
 
   const unconfirmed =
     directory.isError && !directory.isFetching
@@ -88,9 +89,13 @@ export function useLandingProjects() {
   if (saved === allProjects || active.length === 0 || automatic) {
     if (!confirmed) return unconfirmed;
 
-    return saved === allProjects || automatic === undefined
-      ? ({ status: "mine" } as const)
-      : ({ status: "project", key: automatic.key } as const);
+    if (saved !== allProjects && automatic !== undefined)
+      return { status: "project", key: automatic.key } as const;
+
+    // Nothing can wait for someone who can read no project.
+    return {
+      status: directory.data.length === 0 ? "mine" : "needsYou",
+    } as const;
   }
 
   const choose = async ({ id, key }: Project) => {

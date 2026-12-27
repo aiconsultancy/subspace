@@ -8,7 +8,7 @@ import { RailBadge } from "./RailBadge.tsx";
 import { RailBrand } from "./RailBrand.tsx";
 import { RailFoot } from "./RailFoot.tsx";
 import { RailItem } from "./RailItem.tsx";
-import { activeRailItem, homePath } from "./rail-active.ts";
+import { activeRailItem } from "./rail-active.ts";
 import { useRailAccess } from "./use-rail-access.ts";
 
 import type { Ref } from "react";
@@ -119,7 +119,7 @@ export function Rail({
         <RailItem
           collapsed={collapsed}
           onNavigate={onNavigate}
-          to={homePath}
+          to="/issues/mine"
           label="My issues"
           icon="myIssues"
           active={active === "myIssues"}

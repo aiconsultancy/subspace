@@ -88,14 +88,20 @@ describe("contributor landing", () => {
 
   it("honours a saved All projects choice", async () => {
     rememberProject("all");
+    const user = userEvent.setup();
     await renderApp("/", { persona: "many-projects" });
 
     await expect(
-      screen.findByRole("heading", { name: "My issues", level: 1 }),
+      screen.findByRole("heading", { name: "Needs you", level: 1 }),
     ).resolves.toBeVisible();
-    expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(
-      "all",
+    await user.click(
+      within(screen.getByRole("banner")).getByRole("link", {
+        name: "My issues",
+      }),
     );
+    await expect(
+      screen.findByRole("combobox", { name: "Project" }),
+    ).resolves.toHaveValue("all");
   });
 
   it("keeps an explicit project URL through waiting and a grant", async () => {
