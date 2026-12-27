@@ -1,6 +1,7 @@
 import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
+import { fleetActivity } from "@/mocks/fixtures/fleet-activity.ts";
 import { exampleFleet, fleets, listedFleets } from "@/mocks/fixtures/fleets.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 
@@ -114,19 +115,6 @@ function validUpdate(value: unknown): value is FleetAccessUpdate {
     typeof value["providers"] === "boolean"
   );
 }
-
-const repository = "example/project";
-
-const entry = {
-  id: "00000000-0000-4000-8000-000000000041",
-  kind: "repository.checkout",
-  outcome: "failed",
-  subject: repository,
-  summary: "GitHub denied read access.",
-  actorName: "Example officer",
-  actorId: "00000000-0000-4000-8000-000000000042",
-  occurredAt: "2026-01-02T03:04:05.000Z",
-};
 
 export const handlers = [
   http.get(
@@ -255,19 +243,17 @@ export const handlers = [
         return problem(404, "Fleet not found.");
       const url = new URL(request.url);
 
-      const matches = ["kind", "outcome", "subject"].every((field) => {
-        const filter = url.searchParams.get(field);
-
-        return (
-          filter === null ||
-          (field === "kind" && filter === entry.kind) ||
-          (field === "outcome" && filter === entry.outcome) ||
-          (field === "subject" && filter === entry.subject)
-        );
-      });
+      const reported =
+        params["fleetId"] === exampleFleet.id ? fleetActivity : [];
 
       return pageResponse(
-        matches && params["fleetId"] === exampleFleet.id ? [entry] : [],
+        reported.filter((entry) =>
+          (["kind", "outcome", "subject"] as const).every((field) => {
+            const filter = url.searchParams.get(field);
+
+            return filter === null || filter === entry[field];
+          }),
+        ),
         url,
       );
     }),
