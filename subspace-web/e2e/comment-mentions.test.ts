@@ -25,3 +25,23 @@ test("inserts and undoes a mention while keeping its posted name", async ({
     page.locator(".markdown .mention").filter({ hasText: "@Ada Kim" }),
   ).toBeVisible();
 });
+
+test.describe("mentions by touch", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("the painted text matches the field it covers", async ({ page }) => {
+    await page.goto("/issues/PLAT-2?as=admin&latency=0");
+    const box = page.getByRole("textbox", { name: "Add a comment" });
+    await box.fill("Thanks @Ada");
+    await page
+      .getByRole("option", { name: /Ada Kim/u })
+      .first()
+      .tap();
+
+    await expect(box).toHaveCSS("font-size", "16px");
+    await expect(page.locator(".mention-editor__paint")).toHaveCSS(
+      "font-size",
+      "16px",
+    );
+  });
+});

@@ -1,11 +1,11 @@
 # Installable web app
 
 The web app can be installed from the browser: **Add to Home Screen** in
-Safari on iPhone and iPad, or **Install** in the browser's menu elsewhere. It
-opens in its own window with the Subspace icon. It is the same website, so it
-needs the same connection, and nothing is stored for use offline. On iPhone
-and iPad, pair inside the installed app: its storage is separate from
-Safari's.
+Safari on iPhone and iPad, **File > Add to Dock** in Safari on a Mac, or
+**Install** in the menu of Chrome or Edge. It opens in its own window with
+the Subspace icon. It is the same website, so it needs the same connection,
+and nothing is stored for use offline. On iPhone and iPad, pair inside the
+installed app: its storage is separate from Safari's.
 
 On touch screens, field text is now 16 px. Below that size iOS zooms the page
 in when a field is tapped, and an installed app stays zoomed on every page.

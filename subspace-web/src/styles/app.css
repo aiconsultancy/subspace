@@ -113,13 +113,15 @@
 
 /*
  * iOS zooms the page in to a focused field whose text is under 16 px, and an
- * installed app leaves it zoomed. Outside a layer, so it beats `text-sm`.
+ * installed app leaves it zoomed. Outside a layer, so it beats `text-sm`. The
+ * mention editor paints its text over its field, so the two sizes must match.
  */
 @media (pointer: coarse) {
   input,
   select,
   textarea,
-  [contenteditable="true"] {
+  [contenteditable="true"],
+  .mention-editor__paint {
     font-size: 16px;
   }
 }

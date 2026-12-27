@@ -344,10 +344,11 @@ says that pairing has changed; with no answer, the key is kept too.
 ## Installing
 
 Install the app from the browser: on iPhone or iPad with **Add to Home
-Screen** in Safari's share sheet, elsewhere with **Install** in the browser's
-menu. It is the same website, so keep the connection the website needs, such
-as Tailscale, turned on. On iPhone and iPad, pair inside the installed app,
-because its storage is separate from Safari's.
+Screen** in Safari's share sheet, on a Mac with **File > Add to Dock** in
+Safari, or with **Install** in the menu of Chrome or Edge. It is the same
+website, so keep the connection the website needs, such as Tailscale, turned
+on. On iPhone and iPad, pair inside the installed app, because its storage is
+separate from Safari's.
 
 ## Global search
 
