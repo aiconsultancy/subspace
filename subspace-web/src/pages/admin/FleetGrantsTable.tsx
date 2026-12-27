@@ -1,9 +1,11 @@
 import { cn } from "cn";
 import { useEffect, useRef } from "react";
 
+import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
+import { allMembers } from "./fleet-access.ts";
 import { cellClass, headCellClass, scrollRegionClass } from "./styles.ts";
 
 import type { ReactNode } from "react";
@@ -66,7 +68,10 @@ export function FleetGrantsTable({
       <table className="w-full border-collapse text-left @max-grants-table:block">
         <thead className="@max-grants-table:sr-only">
           <tr>
-            <th scope="col" className={`${headCellClass} w-1/4`}>
+            <th
+              scope="col"
+              className={`${headCellClass} w-1/4 @grants-table:min-w-48`}
+            >
               Name
             </th>
             <th scope="col" className={headCellClass}>
@@ -85,14 +90,12 @@ export function FleetGrantsTable({
 
             return (
               <tr key={subject} className={rowClass}>
-                <td
-                  className={cn(
-                    stackedCellClass,
-                    "font-medium wrap-anywhere text-strong",
-                    align,
-                  )}
-                >
-                  {name}
+                <td className={cn(stackedCellClass, align)}>
+                  <PersonChip
+                    person={subject === allMembers ? null : { name }}
+                    emptyLabel={name}
+                    wrap
+                  />
                 </td>
                 <td
                   className={`${stackedCellClass} @max-grants-table:col-span-full`}
