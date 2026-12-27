@@ -1,180 +1,144 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { desc, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
+import { readProjectSqlite } from "../../projects";
 import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
 import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
-import { readProjectSqlite } from "../../projects";
-import { decodeSqliteProject } from "../project-lookup/sqlite";
-import { newDocumentHome, projectDocumentVisibility } from "./access";
+import { mentionPeopleSqlite } from "../mention-people/sqlite";
+import { projectDocumentVisibility } from "./access";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
-import { type DocumentFields, projectDocumentQueries } from "./query";
+import { documentUses, projectDocumentQueries, type UseRow } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
-const documents = sqlite.projectDocuments;
-const revisions = sqlite.projectDocumentRevisions;
-const links = sqlite.projectDocumentReferences;
-const types = sqlite.projectDocumentTypes;
-const projects = sqlite.projects;
+const {
+  initiatives,
+  projectDocumentReferences: links,
+  projectDocumentRevisions: revisions,
+  projectDocumentTypes: types,
+  projectDocuments: documents,
+  projects,
+} = sqlite;
 
-const visibility = projectDocumentVisibility(
-  documents,
-  sql`select value as project_id from json_each(${documents.sourceProjectIds})`,
-  readableProjectIdsSqlite,
-);
+const dialect = {
+  visibility: projectDocumentVisibility(
+    documents,
+    sql`select value as project_id from json_each(${documents.sourceProjectIds})`,
+    readableProjectIdsSqlite,
+  ),
+  search: sqliteRawLiteralSearch,
+  milliseconds: (time: SQLWrapper) => time,
+  folded: (title: SQLWrapper) => sql`lower(${title})`,
+};
 
-export function projectDocumentReadsSqlite(
-  tx: SqliteTransaction,
-  member: Member,
-): ProjectDocumentReads {
-  const organisation = canonical(member.organisationId);
-  const query = projectDocumentQueries(sqlite, organisation);
-  const documentRows = <T extends DocumentFields<typeof sqlite>>(fields: T, revision?: number) =>
-    tx
-      .select({ document: documents, documentType: types, ...fields })
-      .from(documents)
-      .innerJoin(revisions, query.revisionJoin(revision))
-      .leftJoin(types, query.typeJoin);
+function projectDocumentReadsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentReads {
+  const query = projectDocumentQueries(sqlite, dialect, member);
+  const authorisation = sqliteInitiativeAuthorisation(tx);
   return {
-    scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
-    requireInitiativeWrite: (id) =>
-      sqliteInitiativeAuthorisation(tx).requireInitiativeWrite(member, id),
+    actor: member,
+    scope: () => authorisation.scoped(member),
     project: (reference) => readProjectSqlite(tx, member, reference),
-    listed: (projectId, candidates, policy, search) =>
-      documentRows({ title: revisions.title, linkedDocumentId: links.documentId })
-        .leftJoin(links, query.linkJoin(canonical(projectId)))
-        .where(
-          and(
-            query.listed(candidates, visibility(member, policy)),
-            search ? sqliteRawLiteralSearch(search)(revisions.title) : undefined,
-          ),
-        ),
-    read: (projectId, documentId, policy, revision) =>
-      documentRows(
-        {
-          title: revisions.title,
-          content: revisions.content,
-          createdAt: revisions.createdAt,
-          authorId: revisions.authorId,
-        },
-        revision,
-      )
-        .innerJoin(links, query.linkJoin(canonical(projectId)))
-        .where(query.read(canonical(documentId), visibility(member, policy)))
-        .pipe(Effect.map(([row]) => row)),
-    revisions: (projectId, documentId, policy, limit, before) =>
-      tx
-        .select({
-          number: revisions.number,
-          title: revisions.title,
-          createdAt: revisions.createdAt,
-          authorId: revisions.authorId,
-          latestRevisionNumber: documents.revisionNumber,
-        })
+    requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
+    requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
+    documents: (filter, order, limit) => {
+      const rows = tx
+        .select(query.fields(filter.host))
         .from(documents)
-        .innerJoin(revisions, query.historyJoin(before))
-        .innerJoin(links, query.linkJoin(canonical(projectId)))
-        .where(query.read(canonical(documentId), visibility(member, policy)))
+        .innerJoin(revisions, query.currentRevision)
+        .leftJoin(types, query.type)
+        .leftJoin(projects, query.homeProject)
+        .leftJoin(initiatives, query.homeInitiative)
+        .where(query.page(filter, order))
+        .orderBy(...query.ordering(order));
+      return limit === undefined ? rows : rows.limit(limit);
+    },
+    countDocuments: (filter) =>
+      tx
+        .select(query.count)
+        .from(documents)
+        .innerJoin(revisions, query.currentRevision)
+        .where(query.matches(filter))
+        .pipe(Effect.map(([row]) => row?.count ?? 0)),
+    uses: (ids, policy, limit, after) =>
+      ids.length
+        ? tx
+            .all<UseRow>(query.uses(ids, policy, limit, after))
+            .pipe(Effect.map((rows) => documentUses(rows, limit)))
+        : Effect.succeed(new Map()),
+    revisions: (documentId, through, limit) =>
+      tx
+        .select(query.revisionFields)
+        .from(revisions)
+        .where(query.revisions(documentId, through))
         .orderBy(desc(revisions.number))
         .limit(limit),
-    recent: (projectId, policy) =>
-      documentRows({ title: revisions.title, edited: revisions.createdAt })
-        .innerJoin(links, query.linkJoin(canonical(projectId)))
-        .where(query.recent(visibility(member, policy)))
-        .orderBy(desc(revisions.createdAt), desc(documents.id))
-        .limit(10),
+    revision: (documentId, key) =>
+      tx
+        .select({ ...query.revisionFields, content: revisions.content })
+        .from(revisions)
+        .where(query.revision(documentId, key))
+        .pipe(Effect.map(([row]) => row)),
+    revisionIds: (documentId, numbers) =>
+      tx
+        .select({ id: revisions.id, number: revisions.number })
+        .from(revisions)
+        .where(query.revisionNumbers(documentId, numbers))
+        .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.number, row.id])))),
+    people: (ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
   };
 }
 
-function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdits {
-  const organisation = canonical(member.organisationId);
-  const query = projectDocumentQueries(sqlite, organisation);
+export function projectDocumentEditsSqlite(
+  tx: SqliteTransaction,
+  member: Member,
+): ProjectDocumentEdits {
+  const { organisationId } = member;
+  const query = projectDocumentQueries(sqlite, dialect, member);
   return {
-    scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
-    project: (reference) => readProjectSqlite(tx, member, reference),
-    lockProject: (projectId) =>
+    ...projectDocumentReadsSqlite(tx, member),
+    ownsInitiative: (id) =>
       tx
-        .select()
-        .from(projects)
-        .where(
-          and(eq(projects.organisationId, organisation), eq(projects.id, canonical(projectId))),
-        )
-        .pipe(
-          Effect.flatMap(([row]) => (row ? decodeSqliteProject(row) : Effect.succeed(undefined))),
-        ),
-    requireProjectWrite: (project) =>
-      sqliteInitiativeAuthorisation(tx).requireProjectWrite(member, project),
+        .select({ id: initiatives.id })
+        .from(initiatives)
+        .where(query.ownedInitiative(id))
+        .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypeSqlite(tx),
-    createDocument: (input) =>
-      Effect.gen(function* () {
-        const projectId = canonical(input.projectId);
-        const [document] = yield* tx
-          .insert(documents)
-          .values({
-            organisationId: organisation,
-            authorId: canonical(input.authorId),
-            typeId: input.typeId === undefined ? undefined : canonical(input.typeId),
-            ...newDocumentHome(projectId),
-          })
-          .returning();
-        if (!document) return undefined;
-        yield* tx.insert(revisions).values({
-          organisationId: organisation,
-          documentId: document.id,
-          number: 1,
-          authorId: canonical(input.authorId),
-          title: input.title,
-          content: input.content,
-        });
-        yield* tx.insert(links).values({
-          organisationId: organisation,
-          projectId,
-          documentId: document.id,
-        });
-        return document;
-      }),
-    lockDocuments: (ids, activeOnly, policy) =>
+    insertDocument: (values) =>
       tx
-        .select({ id: documents.id })
-        .from(documents)
-        .where(query.locked(ids.map(canonical), activeOnly, visibility(member, policy)))
-        .pipe(Effect.map((rows) => rows.length)),
+        .insert(documents)
+        .values({ organisationId, authorId: member.id, ...values })
+        .pipe(Effect.asVoid),
+    insertRevision: (values) =>
+      tx
+        .insert(revisions)
+        .values({ organisationId, authorId: member.id, ...values })
+        .pipe(Effect.asVoid),
+    updateDocument: (id, changes) =>
+      tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
     attachDocuments: (projectId, ids) =>
       tx
         .insert(links)
-        .values(
-          ids.map((documentId) => ({
-            organisationId: organisation,
-            projectId: canonical(projectId),
-            documentId: canonical(documentId),
-          })),
-        )
+        .values(ids.map((documentId) => ({ organisationId, projectId, documentId })))
         .onConflictDoNothing()
         .returning({ id: links.documentId })
         .pipe(Effect.map((rows) => rows.length)),
     detachDocuments: (projectId, ids) =>
       tx
         .delete(links)
-        .where(
-          and(query.linkScope(canonical(projectId)), inArray(links.documentId, ids.map(canonical))),
-        )
+        .where(query.links(projectId, ids))
         .returning({ id: links.documentId })
         .pipe(Effect.map((rows) => rows.length)),
     bumpProject: (projectId, version) =>
       tx
         .update(projects)
         .set({ version, updatedAt: sqlite.epochMilliseconds })
-        .where(
-          and(eq(projects.organisationId, organisation), eq(projects.id, canonical(projectId))),
-        )
+        .where(query.project(projectId))
         .pipe(Effect.asVoid),
   };
 }
@@ -183,6 +147,12 @@ export function projectDocumentStoreSqlite(db: SqliteDatabase): ProjectDocumentS
   return {
     reads: (member, work) =>
       sqliteReadSnapshot(db.transaction((tx) => work(projectDocumentReadsSqlite(tx, member)))),
-    transaction: (member, work) => db.transaction((tx) => work(editsSqlite(tx, member))),
+    transaction: (member, work) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+          return yield* work(projectDocumentEditsSqlite(tx, actor));
+        }),
+      ),
   };
 }

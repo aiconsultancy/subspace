@@ -6,7 +6,7 @@ import { problem } from "../../problems";
 import type * as postgres from "../../schema";
 import { isUuid } from "../../validation";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import type { DocumentRow } from "./contract";
+import type { DocumentHome, DocumentRow } from "./contract";
 
 type Documents = typeof postgres.projectDocuments | typeof sqlite.projectDocuments;
 
@@ -36,9 +36,24 @@ export function projectDocumentVisibility(
   };
 }
 
-export function newDocumentHome(projectId: string) {
-  // Keep the source for older API versions during a rolling upgrade or rollback.
-  return { homeProjectId: projectId, sourceProjectIds: [projectId] };
+export function documentHome(
+  document: Pick<DocumentRow, "homeProjectId" | "homeInitiativeId">,
+): DocumentHome | null {
+  if (document.homeProjectId) return { kind: "project", id: document.homeProjectId };
+  if (document.homeInitiativeId) return { kind: "initiative", id: document.homeInitiativeId };
+  return null;
+}
+
+/**
+ * Every column that places a document. An older API version decides access by the source projects,
+ * so they always change with the home: only a project home has one.
+ */
+export function newDocumentHome({ kind, id }: DocumentHome) {
+  return {
+    homeProjectId: kind === "project" ? id : null,
+    homeInitiativeId: kind === "initiative" ? id : null,
+    sourceProjectIds: kind === "project" ? [id] : [],
+  };
 }
 
 /** Fails with the home's own refusal. Without a home, every recorded source must be writable. */
@@ -53,7 +68,9 @@ export function requireDocumentHomeWrite<E>(
     }
     const projects = document.homeProjectId ? [document.homeProjectId] : document.sourceProjectIds;
     if (!projects.length || !projects.every(isUuid))
-      return yield* Effect.fail(problem(404, "Document not found."));
+      return yield* Effect.fail(
+        problem(403, "An organisation admin must give this document a home before it can change."),
+      );
     yield* Effect.forEach(projects, require.project, { discard: true });
   });
 }

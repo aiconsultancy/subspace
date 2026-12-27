@@ -3,7 +3,7 @@ import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
-import type { projectDocuments, projects } from "../../schema";
+import type { projectDocumentRevisions, projectDocuments, projects } from "../../schema";
 import type { DocumentType, DocumentTypeLookup } from "../document-types/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { ProjectLookup } from "../project-lookup/lookup";
@@ -12,92 +12,114 @@ export type ProjectRow = typeof projects.$inferSelect;
 export type DocumentRow = typeof projectDocuments.$inferSelect;
 export type ProjectProblem = ReturnType<typeof problem>;
 type ReadError = EffectDrizzleQueryError | ProjectProblem;
-type Query<A> = Effect.Effect<A, ReadError>;
+export type Query<A> = Effect.Effect<A, ReadError>;
 
-/** A document with the title of the selected revision and its type, when it has one. */
+export type DocumentHome = { readonly kind: "project" | "initiative"; readonly id: string };
+
+/** A document as its current revision shows it, without the text. */
 export type DocumentSummary = {
   readonly document: DocumentRow;
-  readonly title: string;
   readonly documentType: DocumentType | null;
-};
-export type ListedDocument = DocumentSummary & { readonly linkedDocumentId: string | null };
-export type RevisionMetadata = {
-  readonly number: number;
   readonly title: string;
-  readonly createdAt: Date;
-  readonly authorId: string | null;
-  readonly latestRevisionNumber: number;
-};
-export type ReadDocument = DocumentSummary & {
-  readonly content: string;
-  readonly createdAt: Date;
-  readonly authorId: string | null;
-};
-export type RecentDocument = DocumentSummary & { readonly edited: Date };
-
-export type DocumentInsert = {
-  readonly organisationId: string;
-  readonly projectId: string;
-  readonly authorId: string;
-  readonly typeId?: string;
-  readonly title: string;
-  readonly content: string;
+  readonly savedAt: Date;
+  readonly savedById: string | null;
+  readonly homeName: string | null;
+  /** Whether the document is linked to the project that `DocumentFilter.host` names. */
+  readonly linked: boolean;
 };
 
-/**
- * The reads of one request, as one caller. Every document lookup takes the caller's initiative
- * policy so it can check access to the document's home or legacy sources.
- */
+export type DocumentFilter = {
+  /** Every lookup of a document takes the caller's policy, so none can skip the access check. */
+  readonly policy: InitiativePolicy | null;
+  readonly ids?: readonly string[];
+  readonly activeOnly?: boolean;
+  /** A project whose links are read. With `linked`, only documents with or without that link. */
+  readonly host?: { readonly projectId: string; readonly linked?: boolean };
+  readonly home?: DocumentHome;
+  readonly savedById?: string;
+  /** Literal text to find in the current title, or in the current title and content. */
+  readonly search?: { readonly text: string; readonly in: "title" | "titleAndContent" };
+};
+
+/** `after` is the last row of the page before, by the sort's own key. */
+export type DocumentOrder = { readonly direction: "asc" | "desc" } & (
+  | { readonly sort: "updatedAt"; readonly after?: { readonly key: Date; readonly id: string } }
+  | { readonly sort: "title"; readonly after?: { readonly key: string; readonly id: string } }
+);
+
+export type RevisionRow = Pick<
+  typeof projectDocumentRevisions.$inferSelect,
+  "id" | "number" | "title" | "authorId" | "restoredFromNumber" | "createdAt"
+>;
+
+/** The projects that link to one document and that the caller may open, in ID order. */
+export type DocumentUses = {
+  readonly items: readonly {
+    readonly projectId: string;
+    readonly name: string;
+    readonly archived: boolean;
+  }[];
+  readonly more: boolean;
+  readonly totalCount: number;
+};
+
+/** The reads of one request, as one caller and over one snapshot. */
 export type ProjectDocumentReads = {
+  readonly actor: Member;
   readonly scope: () => Query<InitiativePolicy | null>;
-  readonly requireInitiativeWrite: (id: string) => Query<Member>;
   /** The project the reference names, when the caller can see it. */
-  readonly project: (
-    reference: string,
-  ) => Effect.Effect<ProjectLookup, ProjectProblem | EffectDrizzleQueryError>;
-  readonly listed: (
-    projectId: string,
-    candidates: boolean,
-    policy: InitiativePolicy | null,
-    search?: string,
-  ) => Query<ListedDocument[]>;
-  readonly read: (
-    projectId: string,
-    documentId: string,
-    policy: InitiativePolicy | null,
-    revision?: number,
-  ) => Query<ReadDocument | undefined>;
-  readonly revisions: (
-    projectId: string,
-    documentId: string,
+  readonly project: (reference: string) => Query<ProjectLookup>;
+  readonly requireProjectWrite: (project: ProjectRow) => Query<Member>;
+  readonly requireInitiativeWrite: (id: string) => Query<Member>;
+  readonly documents: (
+    filter: DocumentFilter,
+    order?: DocumentOrder,
+    limit?: number,
+  ) => Query<DocumentSummary[]>;
+  readonly countDocuments: (filter: DocumentFilter) => Query<number>;
+  /** The first `limit` uses of each document, after the project ID when one is given. */
+  readonly uses: (
+    documentIds: readonly string[],
     policy: InitiativePolicy | null,
     limit: number,
-    before?: number,
-  ) => Query<RevisionMetadata[]>;
-  readonly recent: (projectId: string, policy: InitiativePolicy | null) => Query<RecentDocument[]>;
+    after?: string,
+  ) => Query<ReadonlyMap<string, DocumentUses>>;
+  /** Revisions up to and including the number, newest first. */
+  readonly revisions: (documentId: string, through: number, limit: number) => Query<RevisionRow[]>;
+  readonly revision: (
+    documentId: string,
+    key: { readonly id: string } | { readonly number: number },
+  ) => Query<(RevisionRow & { readonly content: string }) | undefined>;
+  readonly revisionIds: (
+    documentId: string,
+    numbers: readonly number[],
+  ) => Query<ReadonlyMap<number, string>>;
+  readonly people: (ids: readonly string[]) => Query<readonly Member[]>;
 };
 
-/** The writes of one change, inside the transaction that holds the project's write lock. */
-export type ProjectDocumentEdits = {
-  readonly scope: () => Effect.Effect<InitiativePolicy | null, ReadError>;
-  readonly project: (
-    reference: string,
-  ) => Effect.Effect<ProjectLookup, ProjectProblem | EffectDrizzleQueryError>;
-  /** The project row, locked for update on PostgreSQL. */
-  readonly lockProject: (projectId: string) => Query<ProjectRow | undefined>;
-  /** Re-reads the caller in this transaction and fails unless it may write the project. Returns the caller. */
-  readonly requireProjectWrite: (
-    project: ProjectRow,
-  ) => Effect.Effect<Member, ProjectProblem | EffectDrizzleQueryError>;
+type DocumentPlace = Pick<DocumentRow, "homeProjectId" | "homeInitiativeId" | "sourceProjectIds">;
+
+/** The reads and writes of one change, inside the transaction that holds the write lock. */
+export type ProjectDocumentEdits = ProjectDocumentReads & {
+  readonly ownsInitiative: (id: string) => Query<boolean>;
   readonly documentType: DocumentTypeLookup;
-  /** Inserts the document with its project home, first revision and project link. */
-  readonly createDocument: (input: DocumentInsert) => Query<DocumentRow | undefined>;
-  /** Locks the matching documents the caller may see, returning how many of `ids` qualify. */
-  readonly lockDocuments: (
-    ids: readonly string[],
-    activeOnly: boolean,
-    policy: InitiativePolicy | null,
-  ) => Query<number>;
+  readonly insertDocument: (
+    values: DocumentPlace & { readonly id: string; readonly typeId?: string | null },
+  ) => Query<void>;
+  /** Adds a revision by the caller. */
+  readonly insertRevision: (
+    values: Pick<
+      typeof projectDocumentRevisions.$inferInsert,
+      "documentId" | "number" | "title" | "content" | "restoredFromNumber"
+    >,
+  ) => Query<void>;
+  readonly updateDocument: (
+    id: string,
+    changes: Partial<
+      DocumentPlace &
+        Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
+    >,
+  ) => Query<void>;
   /** Links the documents not already linked, returning how many links were added. */
   readonly attachDocuments: (projectId: string, ids: readonly string[]) => Query<number>;
   /** Removes the links that exist, returning how many were removed. */
@@ -110,9 +132,12 @@ export type ProjectDocumentStore = {
     member: Member,
     work: (reads: ProjectDocumentReads) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | EffectDrizzleQueryError | SqlError>;
-  /** Holds the write lock for the whole change: PostgreSQL's organisation row lock, or BEGIN IMMEDIATE. */
+  /**
+   * Holds the write lock for the whole change: PostgreSQL's organisation row lock, or BEGIN
+   * IMMEDIATE. The caller is read again under the lock.
+   */
   readonly transaction: <A, E>(
     member: Member,
     work: (tx: ProjectDocumentEdits) => Effect.Effect<A, E>,
-  ) => Effect.Effect<A, E | EffectDrizzleQueryError | SqlError>;
+  ) => Effect.Effect<A, E | ReadError | SqlError>;
 };
