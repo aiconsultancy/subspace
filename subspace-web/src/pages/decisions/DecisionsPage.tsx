@@ -53,19 +53,26 @@ export function DecisionsPage() {
       {log.viewOnly.length > 0 ? (
         <ReadOnlyNotice initiative={log.viewOnly.join(", ")} />
       ) : null}
-      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="@container mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
         <StatusTabs
           status={filters.status}
           counts={counts.data}
-          onChange={(status) => {
-            change({ status }, { replace: false });
-          }}
+          onChange={log.handleStatusChange}
         />
         <FilterBar
           filters={filters}
           search={log.search}
           projects={log.projectChoices}
           onChange={change}
+          onClear={log.handleClearFilters}
+          moreStatuses={
+            <StatusTabs
+              folded
+              status={filters.status}
+              counts={counts.data}
+              onChange={log.handleStatusChange}
+            />
+          }
         />
       </div>
       <RefreshNotice failed={list.data !== undefined && list.isRefetchError} />

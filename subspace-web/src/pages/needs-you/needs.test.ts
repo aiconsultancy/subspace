@@ -83,6 +83,7 @@ describe("mentionNeed", () => {
     actionUrl: "/api/v1/issues/issue-1",
     issueId: "issue-1",
     decisionId: null,
+    documentId: null,
     commentId: null,
     actorUserId: "person-1",
     actorKind: "human",

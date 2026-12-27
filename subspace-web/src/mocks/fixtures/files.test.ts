@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   SAMPLE_DOCX_BYTES,
   SAMPLE_XLSX_BYTES,
+  documentImages,
+  looseImages,
   sampleAttachments,
   sampleFiles,
   sampleImages,
@@ -19,6 +21,14 @@ describe("sample files", () => {
   it("declares the packages' real sizes", async () => {
     await expect(sampleDocx()).resolves.toHaveLength(SAMPLE_DOCX_BYTES);
     await expect(sampleXlsx()).resolves.toHaveLength(SAMPLE_XLSX_BYTES);
+  });
+
+  it.each(
+    sampleFiles.filter(({ contentType }) => contentType.startsWith("image/")),
+  )("declares the size of $fileName", async ({ bytes, sizeBytes }) => {
+    const content = await bytes();
+
+    expect(content).toHaveLength(sizeBytes);
   });
 
   it("makes a PNG, a PDF and a log past the text limit", () => {
@@ -46,6 +56,16 @@ describe("sample files", () => {
 
     for (const [index, offset] of offsets.entries())
       expect(text.slice(offset).startsWith(`${index + 1} 0 obj`)).toBe(true);
+  });
+
+  it("lists an issue's design pictures apart from its project's others", () => {
+    expect(documentImages["WEB-3"]?.map(({ fileName }) => fileName)).toContain(
+      "change-plan-wide-r3.webp",
+    );
+    expect(looseImages("WEB")).toStrictEqual([]);
+    expect(looseImages("PLAT").map(({ fileName }) => fileName)).toStrictEqual([
+      "screenshot.png",
+    ]);
   });
 
   it("lists a project's attachments and images with unique ids", () => {

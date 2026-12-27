@@ -28,7 +28,7 @@ export type SubscriberRow = typeof users.$inferSelect;
 export type NotificationReads = {
   /** The caller's scope; `null` when the organisation shows every initiative to them. */
   readonly scope: (actor: AuditActor) => Query<InitiativePolicy | null>;
-  /** The caller's own inbox, narrowed to the projects and issues the scope shows. */
+  /** The caller's own inbox, narrowed to the projects, issues and documents the scope shows. */
   readonly selectInbox: (
     actor: AuditActor,
     policy: InitiativePolicy | null,
@@ -67,12 +67,12 @@ export type NotificationWrites = NotificationReads & {
     policy: InitiativePolicy | null,
   ) => Query<NotificationRow | undefined>;
   readonly setReadAt: (actor: AuditActor, id: string, readAt: Date | null) => Query<void>;
-  /** Marks matching unread notifications read, and returns the project of each. */
+  /** Marks matching unread notifications read, and returns the project of each. A document has none. */
   readonly markAllRead: (
     actor: AuditActor,
     policy: InitiativePolicy | null,
     filters: NotificationFilters,
-  ) => Query<readonly { readonly projectId: string }[]>;
+  ) => Query<readonly { readonly projectId: string | null }[]>;
   /** Stores the caller's explicit choice, and reports whether it changed the stored subscription. */
   readonly subscribe: (actor: AuditActor, issueId: string, subscribed: boolean) => Query<boolean>;
   readonly audit: (actor: AuditActor, fields: AuditFields) => Query<unknown>;

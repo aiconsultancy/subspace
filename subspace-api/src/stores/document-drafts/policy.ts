@@ -4,7 +4,7 @@ import { isProblem, problem } from "../../problems";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
-import { changeStoredDocument } from "../documents/changes";
+import { saveStoredDocument } from "../documents/changes";
 import type { DocumentRow, ProjectDocumentEdits } from "../documents/contract";
 import { requireDocumentEditor } from "../documents/rights";
 import { requireRevision } from "../documents/summaries";
@@ -98,7 +98,7 @@ function publishDraft(store: Store, member: Member, id: string, document: Curren
       return published.revision;
     }
     const { title, content } = draft;
-    yield* changeStoredDocument(store.projects, document.stored, { text: { title, content } });
+    yield* saveStoredDocument(store.projects, document.stored, { text: { title, content } });
     return latestRevision + 1;
   });
 }

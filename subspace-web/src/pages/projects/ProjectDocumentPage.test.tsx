@@ -5,7 +5,7 @@ import { HttpResponse, delay, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { server } from "@/test/msw-server.ts";
+import { changeAnswer, server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const architecture =
@@ -66,9 +66,10 @@ describe("a project document", () => {
   });
 
   it("says an empty document is empty", async () => {
-    await renderApp(
-      "/projects/MOB/documents/00000000-0000-4000-8000-000000000904",
-    );
+    const id = "00000000-0000-4000-8000-000000000904";
+
+    await changeAnswer(`/documents/${id}`, () => ({ content: "" }));
+    await renderApp(`/projects/MOB/documents/${id}`);
 
     await expect(
       screen.findByText("This document is empty."),

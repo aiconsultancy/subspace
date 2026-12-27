@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { failNext } from "@/mocks/state.ts";
 import { holdRefusal } from "@/test/held-refusal.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
-import { server } from "@/test/msw-server.ts";
+import { changeAnswer, server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 function failWith(status: number) {
@@ -51,7 +51,7 @@ describe("an issue document at its latest revision", () => {
       ),
     ).resolves.toBeVisible();
     expect(within(reviews).getByRole("listitem")).toHaveTextContent(
-      "claude-opus-5-5, high reasoningMet",
+      "Example reviewer, high reasoningMet",
     );
     await expect(
       within(reviews).findByText(/· Waiting for an answer$/u),
@@ -138,8 +138,8 @@ describe("an older revision", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toStrictEqual([
-      "claude-opus-5-5, high reasoningMet",
-      "gpt-6.2-sol, any reasoningMissing",
+      "Example reviewer, high reasoningMet",
+      "Example planner, any reasoningMissing",
     ]);
     expect(
       screen.getByText("Revision 4 is missing 1 required review."),
@@ -193,6 +193,7 @@ describe("an older revision", () => {
 
 describe("other documents and states", () => {
   it("shows an archived, empty document with no reviews required", async () => {
+    await changeAnswer("/documents/PLAT-DOC-2", () => ({ content: "" }));
     await renderApp("/documents/PLAT-DOC-2");
 
     await expect(

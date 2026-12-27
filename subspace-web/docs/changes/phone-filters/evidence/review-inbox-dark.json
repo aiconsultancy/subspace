@@ -1,0 +1,12 @@
+{
+  "title": "A filtered inbox on a phone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "inbox-dark-before.png"
+    },
+    {
+      "image": "inbox-dark-after.png"
+    }
+  ]
+}

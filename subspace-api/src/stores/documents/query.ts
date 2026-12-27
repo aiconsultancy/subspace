@@ -25,7 +25,12 @@ import { documentsLinkedTo, type LinkTables } from "./links";
 type Tables = LinkTables &
   Pick<
     typeof postgres | typeof sqlite,
-    "initiatives" | "documentRevisions" | "projectDocumentTypes" | "documents" | "projects"
+    | "initiatives"
+    | "documentRevisions"
+    | "projectDocumentTypes"
+    | "documents"
+    | "documentFavourites"
+    | "projects"
   >;
 
 /** What the two engines spell differently. */
@@ -93,18 +98,46 @@ export function projectDocumentQueries<S extends Tables>(
   const initiatives = column(schema, "initiatives");
   const organisationId = member.organisationId;
 
+  const favourites = column(schema, "documentFavourites");
+  const favourite = (select: SQLWrapper, userId: string, only?: SQL) =>
+    sql`(select ${select} from ${favourites} where ${and(
+      eq(favourites.organisationId, organisationId),
+      eq(favourites.userId, userId),
+      only,
+    )})`;
+  /** The document's place among the caller's favourites. */
+  const favouriteRank = favourite(
+    favourites.rank,
+    member.id,
+    eq(favourites.documentId, documents.id),
+  );
+
   const sortKey = {
     updatedAt: dialect.milliseconds(revisions.createdAt),
     title: dialect.folded(revisions.title),
+    position: documents.rank,
+    favourite: favouriteRank,
   };
 
-  const matches = ({ ids, activeOnly, host, home, savedById, search }: DocumentFilter) => {
+  const matches = ({
+    ids,
+    activeOnly,
+    favouritesOf,
+    host,
+    home,
+    parentId,
+    savedById,
+    search,
+  }: DocumentFilter) => {
     const found = search && dialect.search(search.text);
     return and(
       eq(documents.organisationId, organisationId),
       dialect.visibility(member, policy),
       ids && inArray(documents.id, [...ids]),
       activeOnly ? isNull(documents.archivedAt) : undefined,
+      favouritesOf === undefined
+        ? undefined
+        : inArray(documents.id, favourite(favourites.documentId, favouritesOf)),
       host?.linked === undefined
         ? undefined
         : (host.linked ? inArray : notInArray)(
@@ -112,6 +145,11 @@ export function projectDocumentQueries<S extends Tables>(
             documentsLinkedTo(schema, organisationId, host),
           ),
       home && eq(documents[homeColumns[home.kind]], home.id),
+      parentId === null
+        ? isNull(documents.parentId)
+        : parentId === undefined
+          ? undefined
+          : eq(documents.parentId, parentId),
       savedById === undefined ? undefined : eq(revisions.authorId, savedById),
       found &&
         (search.in === "title"
@@ -125,7 +163,9 @@ export function projectDocumentQueries<S extends Tables>(
     const key =
       order.sort === "title"
         ? dialect.folded(sql`${order.after.key}`)
-        : sql.param(order.after.key, revisions.createdAt);
+        : order.sort === "updatedAt"
+          ? sql.param(order.after.key, revisions.createdAt)
+          : sql.param(order.after.key, documents.rank);
     return sql`(${sortKey[order.sort]}, ${documents.id})
       ${order.direction === "asc" ? sql`>` : sql`<`} (${key}, ${sql.param(order.after.id, documents.id)})`;
   };
@@ -138,6 +178,10 @@ export function projectDocumentQueries<S extends Tables>(
       savedAt: column(revisions, "createdAt"),
       savedById: column(revisions, "authorId"),
       homeName: sql<string | null>`coalesce(${projects.name}, ${initiatives.name})`,
+      childCount: sql`(select count(*) from ${documents} as child
+        where child.organisation_id = ${documents.organisationId}
+          and child.parent_id = ${documents.id} and child.archived_at is null)`.mapWith(Number),
+      favouriteRank: sql<number | null>`${favouriteRank}`.mapWith(Number),
       linked: (host
         ? sql`${inArray(documents.id, documentsLinkedTo(schema, organisationId, host))}`
         : sql`false`
