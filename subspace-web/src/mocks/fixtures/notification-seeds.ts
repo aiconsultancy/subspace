@@ -57,6 +57,7 @@ export function notification(
     ...data,
     issueId: issue,
     decisionId: decision,
+    documentId: null,
     commentId: comment,
   };
 }

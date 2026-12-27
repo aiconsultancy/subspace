@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect";
 import { onBackend } from "../db/selected";
-import type { Member } from "../identity";
+import { CurrentMember, type Member } from "../identity";
 import { Version } from "../initiative-contract";
+import { handleDb } from "../middleware";
 import {
   changeReferencesWith,
   createProjectDocumentWith,
@@ -73,6 +74,11 @@ export const withStore = <A, E, R>(use: (store: ProjectDocumentStore) => Effect.
     postgres: (db) => use(projectDocumentStorePostgres(db)),
     sqlite: (activity) => use(projectDocumentStoreSqlite(activity)),
   });
+
+/** Answers one request of the signed-in member from the store. */
+export const runDocumentRequest = <A, E, R>(
+  use: (store: ProjectDocumentStore, member: Member) => Effect.Effect<A, E, R>,
+) => handleDb(Effect.flatMap(CurrentMember, (member) => withStore((store) => use(store, member))));
 
 export function listProjectDocuments(
   member: Member,

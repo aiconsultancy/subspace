@@ -12,18 +12,25 @@ import { lockInitiativeWrites } from "../../organisation-lock";
 import { readProject } from "../../projects";
 import * as postgres from "../../schema";
 import { lookupDocumentTypePostgres } from "../document-types/postgres";
+import { recordAuditPostgres } from "../audit/postgres";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { documentVisibility } from "./access";
 import { currentRevisionPostgres } from "./current-revision";
 import type {
+  DocumentDiscussionReads,
+  DocumentDiscussionWrites,
   DocumentRevisionReads,
   DocumentStorage,
   ProjectDocumentEdits,
   ProjectDocumentReads,
   ProjectDocumentStore,
 } from "./contract";
+import { documentCommentQueries } from "./comment-query";
+import { documentFollowers } from "./followers";
 import { documentRevisionQueries, projectDocumentQueries } from "./query";
+import { documentReadStorePostgres } from "../document-reads/postgres";
+import { documentPath, treeEdits } from "./tree-queries";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 type Db = (typeof Database)["Service"];
@@ -33,6 +40,8 @@ const {
   documentRevisions: revisions,
   projectDocumentTypes: types,
   documents,
+  documentComments: comments,
+  documentSubscriptions: subscriptions,
   projects,
 } = postgres;
 
@@ -70,6 +79,31 @@ export function documentRevisionReadsPostgres(db: Db, member: Member): DocumentR
   };
 }
 
+function commentReadsPostgres(db: Db, member: Member): DocumentDiscussionReads {
+  const query = documentCommentQueries(postgres, member, documentDialect.milliseconds);
+  return {
+    comment: (documentId, id) =>
+      db
+        .select(query.fields)
+        .from(comments)
+        .where(query.row(documentId, id))
+        .pipe(Effect.map(([row]) => row)),
+    comments: (documentId, { root, after }, limit) =>
+      db
+        .select(query.fields)
+        .from(comments)
+        .where(query.page(documentId, root, after))
+        .orderBy(...query.ordering)
+        .limit(limit),
+    subscription: (documentId) =>
+      db
+        .select(query.subscription.fields)
+        .from(subscriptions)
+        .where(query.subscription.own(documentId))
+        .pipe(Effect.map(([row]) => row)),
+  };
+}
+
 function projectDocumentReadsPostgres(
   db: Db,
   member: Member,
@@ -96,6 +130,7 @@ function projectDocumentReadsPostgres(
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
+    path: (id) => db.execute(documentPath(member.organisationId, id), "objects"),
     countDocuments: (filter) =>
       db
         .select(query.count)
@@ -113,6 +148,7 @@ function projectDocumentReadsPostgres(
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
     ...documentRevisionReadsPostgres(db, member),
+    ...commentReadsPostgres(db, member),
   };
 }
 
@@ -139,6 +175,31 @@ export function documentStoragePostgres(tx: Db, member: Member): DocumentStorage
   };
 }
 
+function commentWritesPostgres(tx: Db, member: Member): DocumentDiscussionWrites {
+  const { organisationId, id: authorId } = member;
+  return {
+    insertComment: (values) =>
+      tx
+        .insert(comments)
+        .values({ organisationId, authorId, ...values })
+        .pipe(Effect.asVoid),
+    updateComment: (id, changes) =>
+      tx
+        .update(comments)
+        .set(changes)
+        .where(and(eq(comments.organisationId, organisationId), eq(comments.id, id)))
+        .pipe(Effect.asVoid),
+    ...documentFollowers(
+      postgres,
+      member,
+      (statement) => tx.execute(statement, "objects"),
+      (payload) =>
+        tx.execute(sql`select pg_notify('subspace_issues', ${payload})`).pipe(Effect.asVoid),
+    ),
+    audit: (fields) => recordAuditPostgres(tx, member, fields).pipe(Effect.asVoid),
+  };
+}
+
 function editsPostgres(
   tx: Db,
   member: Member,
@@ -148,6 +209,8 @@ function editsPostgres(
   const query = projectDocumentQueries(postgres, documentDialect, member, policy);
   return {
     ...projectDocumentReadsPostgres(tx, member, policy),
+    ...treeEdits(organisationId, (statement) => tx.execute(statement, "objects")),
+    issueDocument: documentReadStorePostgres(tx, member).document,
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -156,6 +219,7 @@ function editsPostgres(
         .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypePostgres(tx),
     ...documentStoragePostgres(tx, member),
+    ...commentWritesPostgres(tx, member),
     changeLinks: (target, ids, attach) =>
       tx
         .execute(changeLinkRows(postgres, organisationId, target, ids, attach), "objects")

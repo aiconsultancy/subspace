@@ -96,9 +96,18 @@ export function projectDocumentQueries<S extends Tables>(
   const sortKey = {
     updatedAt: dialect.milliseconds(revisions.createdAt),
     title: dialect.folded(revisions.title),
+    position: documents.rank,
   };
 
-  const matches = ({ ids, activeOnly, host, home, savedById, search }: DocumentFilter) => {
+  const matches = ({
+    ids,
+    activeOnly,
+    host,
+    home,
+    parentId,
+    savedById,
+    search,
+  }: DocumentFilter) => {
     const found = search && dialect.search(search.text);
     return and(
       eq(documents.organisationId, organisationId),
@@ -112,6 +121,11 @@ export function projectDocumentQueries<S extends Tables>(
             documentsLinkedTo(schema, organisationId, host),
           ),
       home && eq(documents[homeColumns[home.kind]], home.id),
+      parentId === null
+        ? isNull(documents.parentId)
+        : parentId === undefined
+          ? undefined
+          : eq(documents.parentId, parentId),
       savedById === undefined ? undefined : eq(revisions.authorId, savedById),
       found &&
         (search.in === "title"
@@ -125,7 +139,9 @@ export function projectDocumentQueries<S extends Tables>(
     const key =
       order.sort === "title"
         ? dialect.folded(sql`${order.after.key}`)
-        : sql.param(order.after.key, revisions.createdAt);
+        : order.sort === "position"
+          ? sql.param(order.after.key, documents.rank)
+          : sql.param(order.after.key, revisions.createdAt);
     return sql`(${sortKey[order.sort]}, ${documents.id})
       ${order.direction === "asc" ? sql`>` : sql`<`} (${key}, ${sql.param(order.after.id, documents.id)})`;
   };
@@ -138,6 +154,9 @@ export function projectDocumentQueries<S extends Tables>(
       savedAt: column(revisions, "createdAt"),
       savedById: column(revisions, "authorId"),
       homeName: sql<string | null>`coalesce(${projects.name}, ${initiatives.name})`,
+      childCount: sql`(select count(*) from ${documents} as child
+        where child.organisation_id = ${documents.organisationId}
+          and child.parent_id = ${documents.id} and child.archived_at is null)`.mapWith(Number),
       linked: (host
         ? sql`${inArray(documents.id, documentsLinkedTo(schema, organisationId, host))}`
         : sql`false`

@@ -20,6 +20,7 @@ import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middlewa
 import { endpointErrors, problem, TooManyRequests } from "./problems";
 import { readSelectedProject } from "./projects";
 import { issues, projects } from "./schema";
+import { readableDocumentExists } from "./stores/documents/access";
 import { readMyFleets } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import {
@@ -28,6 +29,7 @@ import {
 } from "./stores/initiative-access/sqlite";
 import { NullableString, Ref, Timestamp, Uuid } from "./validation";
 import { Version } from "./initiative-contract";
+import { DocumentChangeEvent, DocumentChangeNotice } from "./updates/document-change";
 import { ProjectEvidenceChange, ProjectEvidenceNotice } from "./updates/project-evidence";
 
 const Change = Schema.Struct({
@@ -51,6 +53,7 @@ const Notification = Schema.fromJsonString(
     }),
     Schema.Struct({ organisationId: Uuid, ...DecisionChangeEvent.fields }),
     ProjectEvidenceNotice,
+    DocumentChangeNotice,
   ]),
 );
 const decodeNotification = Schema.decodeUnknownOption(Notification);
@@ -72,7 +75,15 @@ type EvidenceUpdate = {
   trackerProjectId: string;
   data: EvidenceChange;
 };
-export type Update = IssueUpdate | DecisionUpdate | EvidenceUpdate | "accessChanged";
+type DocumentChange = typeof DocumentChangeEvent.Type;
+/** A document belongs to no project's stream. Everyone who can read it gets its changes. */
+type DocumentUpdate = { event: "documentChanged"; data: DocumentChange };
+export type Update =
+  | IssueUpdate
+  | DecisionUpdate
+  | EvidenceUpdate
+  | DocumentUpdate
+  | "accessChanged";
 
 function decodeUpdate(payload: string): { organisationId: string; update: Update } | undefined {
   const decoded = decodeNotification(payload);
@@ -90,6 +101,7 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
       },
     };
   }
+  if ("documentId" in data) return { organisationId, update: { event: "documentChanged", data } };
   if ("decisionId" in data)
     return {
       organisationId,
@@ -101,6 +113,9 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
     update: { event: "issueChanged", projectId, data: issue },
   };
 }
+
+const concerns = (projects: ReadonlySet<string>, update: Exclude<Update, "accessChanged">) =>
+  update.event === "documentChanged" || projects.has(update.projectId);
 
 export type Subscriber = {
   organisationId: string;
@@ -164,7 +179,7 @@ export function updateHubLayer(limits: Config["updates"]) {
               if (update === "accessChanged") {
                 subscriber.accessRevision++;
                 enqueue(subscriber, update);
-              } else if (subscriber.projects.has(update.projectId)) {
+              } else if (concerns(subscriber.projects, update)) {
                 enqueue(subscriber, update);
               }
             }
@@ -202,7 +217,9 @@ export const updatesGroup = HttpApiGroup.make("updates")
     HttpApiEndpoint.get("subscribe", "/updates", {
       query: { project: Schema.optional(Schema.Array(Ref).check(Schema.isMaxLength(64))) },
       success: HttpApiSchema.StreamSse({
-        data: Schema.NullOr(Schema.Union([Change, DecisionChangeEvent, ProjectEvidenceChange])),
+        data: Schema.NullOr(
+          Schema.Union([Change, DecisionChangeEvent, ProjectEvidenceChange, DocumentChangeEvent]),
+        ),
         keepAlive: "15 seconds",
       }),
       error: [...endpointErrors, TooManyRequests],
@@ -218,7 +235,7 @@ export type Access = {
   readonly fingerprint: string;
   readonly projects: ReadonlySet<string>;
   readonly readableProjects: ReadonlySet<string>;
-  readonly data: IssueChange | DecisionChange | EvidenceChange | null;
+  readonly data: IssueChange | DecisionChange | EvidenceChange | DocumentChange | null;
   readonly externalVersion?: string | number;
 };
 
@@ -250,6 +267,7 @@ function scopedAccess<E, R>(
     update: IssueUpdate,
     visible: string[],
   ) => Effect.Effect<IssueChange | null, E, R>,
+  documentVisible: (documentId: string) => Effect.Effect<boolean, E, R>,
 ): Effect.Effect<Access, E, R> {
   return Effect.gen(function* () {
     const ids = [...readable].sort();
@@ -263,7 +281,7 @@ function scopedAccess<E, R>(
     );
     const allowed = new Set(ids.filter((id) => requested.has(id)));
     let data: Access["data"] = null;
-    if (update && update !== "accessChanged" && allowed.has(update.projectId)) {
+    if (update && update !== "accessChanged" && concerns(allowed, update)) {
       switch (update.event) {
         case "decisionChanged":
           data = update.data;
@@ -274,6 +292,9 @@ function scopedAccess<E, R>(
         case "projectEvidenceChanged":
           // A subscriber who cannot see the tracker cannot see its changes either.
           if (readableProjects.has(update.trackerProjectId)) data = update.data;
+          break;
+        case "documentChanged":
+          if (admin || (yield* documentVisible(update.data.documentId))) data = update.data;
           break;
       }
     }
@@ -330,6 +351,13 @@ function postgresStreamAccess(
               change,
               visible,
             ),
+          (documentId) =>
+            tx
+              .execute(
+                sql`select 1 where ${readableDocumentExists.postgres(actor, policy, sql`${documentId}`)}`,
+                "objects",
+              )
+              .pipe(Effect.map((found) => found.length > 0)),
         );
       }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -390,6 +418,12 @@ function sqliteStreamAccess(
           update,
           (change, visible) =>
             visibleSqliteUpdate(tx, actor.organisationId, isAdministrator(actor), change, visible),
+          (documentId) =>
+            tx
+              .all(
+                sql`select 1 where ${readableDocumentExists.sqlite(actor, policy, sql`${documentId}`)}`,
+              )
+              .pipe(Effect.map((found) => found.length > 0)),
         );
         const externalVersion = yield* sqliteSnapshotVersion(
           tx,
@@ -553,7 +587,7 @@ function confirmStreamAccess<E, R>(
 
 function resolveCachedNonIssueUpdate(
   access: Access,
-  update: Exclude<Update, "accessChanged">,
+  update: Exclude<Update, "accessChanged" | DocumentUpdate>,
 ): Access["data"] {
   if (!access.projects.has(update.projectId)) return null;
   if (access.mode === "organisation") return update.data;
@@ -621,7 +655,7 @@ export function subscriberChangesStream<E, R>(
               if (discarded.includes("accessChanged")) enqueue(subscriber, "accessChanged");
               return "event: accessChanged\ndata: null\n\n";
             }
-            if (refreshUpdate === "accessChanged" || !access.projects.has(refreshUpdate.projectId))
+            if (refreshUpdate === "accessChanged" || !concerns(access.projects, refreshUpdate))
               return null;
             const { data } = confirmed.access;
             if (!data) return null;
@@ -631,7 +665,12 @@ export function subscriberChangesStream<E, R>(
         if (!useCache) {
           return yield* handleRefresh(update);
         }
-        if (update === "accessChanged" || subscriber.accessRevision !== cachedRevision) {
+        // The cached access names projects, not documents.
+        if (
+          update === "accessChanged" ||
+          update.event === "documentChanged" ||
+          subscriber.accessRevision !== cachedRevision
+        ) {
           return yield* handleRefresh(update);
         }
         if (!access.projects.has(update.projectId)) return null;

@@ -98,6 +98,8 @@ function listItem(
     lastSavedBy: document.lastSavedBy,
     archivedAt: document.archivedAt,
     documentType: document.documentType,
+    parentId: document.parentId,
+    childCount: document.childCount,
     home: homeOf(project),
     usedIn: {
       items: [

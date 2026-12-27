@@ -242,6 +242,40 @@ describe("Inbox", () => {
     expect(comment.closest("article")).toHaveFocus();
   });
 
+  it("shows a document's notification when the document changes", async () => {
+    const { live } = await renderLive("/inbox", { persona: "contributor" });
+    await screen.findByRole("main");
+
+    await main().findByRole("link", { name: mention });
+    server.use(
+      http.get(listEndpoint, () =>
+        HttpResponse.json({
+          items: [
+            {
+              ...notificationSeeds[0],
+              type: "documentCommentAdded",
+              title: "Release plan",
+              relatedEntityType: "DocumentComment",
+              issueId: null,
+              documentId: "00000000-0000-4000-8000-000000000901",
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+    );
+
+    act(() => {
+      live.documentChanged();
+    });
+
+    const row = within(await main().findByRole("listitem"));
+
+    expect(row.getByText("Release plan")).toBeVisible();
+    expect(row.getByText("Document comments")).toBeVisible();
+    expect(row.queryByRole("link")).toBeNull();
+  });
+
   it("refreshes on an issue update and drops data the API refuses", async () => {
     const { live } = await renderLive("/inbox", { persona: "contributor" });
     await screen.findByRole("main");

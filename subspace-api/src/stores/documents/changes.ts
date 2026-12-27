@@ -3,6 +3,7 @@ import { documentConflict, problem } from "../../problems";
 import { newDocumentHome } from "./access";
 import type {
   DocumentHome,
+  DocumentPlace,
   DocumentRow,
   DocumentStorage,
   ProjectDocumentEdits,
@@ -29,9 +30,8 @@ type NewText = {
   readonly restoredFromNumber?: number;
 };
 export type DocumentChange = Partial<
-  Pick<DocumentRow, "typeId" | "archivedAt" | "archivedById">
+  DocumentPlace & Pick<DocumentRow, "parentId" | "rank" | "typeId" | "archivedAt" | "archivedById">
 > & {
-  readonly home?: DocumentHome;
   /** New text, which becomes the current revision. */
   readonly text?: NewText;
 };
@@ -40,7 +40,7 @@ export type DocumentChange = Partial<
 export function changeStoredDocument(
   tx: Pick<DocumentStorage, "insertRevision" | "updateDocument">,
   document: Pick<DocumentRow, "id" | "version" | "revisionNumber">,
-  { home, text, ...columns }: DocumentChange,
+  { text, ...columns }: DocumentChange,
 ) {
   return Effect.gen(function* () {
     const { id, version, revisionNumber } = document;
@@ -49,9 +49,27 @@ export function changeStoredDocument(
     if (text) yield* tx.insertRevision({ documentId: id, number: revisionNumber + 1, ...text });
     yield* tx.updateDocument(id, {
       ...columns,
-      ...(home && newDocumentHome(home)),
       ...(text && { revisionNumber: revisionNumber + 1 }),
       version: version + 1,
+    });
+  });
+}
+
+/** A save of a core document. Its editor follows it from now on, and its followers hear of new text. */
+export function saveStoredDocument(
+  tx: ProjectDocumentEdits,
+  document: DocumentRow,
+  change: Pick<DocumentChange, "typeId" | "text">,
+) {
+  return Effect.gen(function* () {
+    yield* changeStoredDocument(tx, document, change);
+    yield* tx.follow(document.id);
+    if (!change.text) return;
+    yield* tx.announce({
+      documentId: document.id,
+      title: change.text.title,
+      commentId: null,
+      action: "revision.created",
     });
   });
 }
@@ -87,31 +105,39 @@ export function changeLinks(
 }
 
 /** Project pages and private drafts find a document through its link, so a new project home adds one. */
-export const linkToProject = (tx: ProjectDocumentEdits, projectId: string, documentId: string) =>
+export const linkToProject = (
+  tx: ProjectDocumentEdits,
+  projectId: string,
+  documentIds: readonly string[],
+) =>
   Effect.flatMap(referenceHost(tx, "project", projectId), (host) =>
-    changeLinks(tx, host, [documentId], true),
+    changeLinks(tx, host, documentIds, true),
   );
 
-/** Creates the document with its first revision and links it to each specified host. */
+/** Creates the document with its first revision, follows it and links it to each specified host. */
 export function createStoredDocument(
   tx: ProjectDocumentEdits,
   {
     home,
+    parentId = null,
     typeId,
     host,
     title,
     content,
   }: NewText & {
     readonly home: DocumentHome;
+    readonly parentId?: string | null;
     readonly typeId: string | null;
     readonly host?: ReferenceHost;
   },
 ) {
   return Effect.gen(function* () {
     const id = crypto.randomUUID();
-    yield* tx.insertDocument({ id, typeId, ...newDocumentHome(home) });
+    const rank = yield* tx.allocateRank(home, parentId);
+    yield* tx.insertDocument({ id, typeId, parentId, rank, ...newDocumentHome(home) });
     yield* tx.insertRevision({ documentId: id, number: 1, title, content });
-    if (home.kind === "project") yield* linkToProject(tx, home.id, id);
+    yield* tx.follow(id);
+    if (home.kind === "project") yield* linkToProject(tx, home.id, [id]);
     if (host) yield* changeLinks(tx, host, [id], true);
     return id;
   });

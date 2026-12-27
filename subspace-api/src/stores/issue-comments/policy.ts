@@ -25,9 +25,12 @@ import { problem } from "../../problems";
 import { person } from "../../projects";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
 import {
+  changedColumns,
   classifyComment,
   commentContentsWith,
+  commentEvents,
   prepareCommentChangeWith,
+  threadFields,
 } from "../comment-lifecycle";
 import { issueActivityInput } from "../issue-activity/activity";
 import { readIssueProjectForWriteWith } from "../project-access/policy";
@@ -87,24 +90,14 @@ export function commentDtoWith(
     );
     const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
     return {
-      id: row.id,
+      ...threadFields(row, people, replies),
       issueId: row.issueId,
-      parentCommentId: row.parentCommentId,
       ...contents[0]!,
       kind: row.kind,
       needsAttention: row.needsAttention,
-      version: row.version,
       actualAuthor: person(author)!,
-      createdAt: dateTime(row.createdAt),
       ...commentSource(row),
-      editedAt: dateTimeOrNull(row.editedAt),
-      deletedAt: dateTimeOrNull(row.deletedAt),
       archivedAt: dateTimeOrNull(archivedAt),
-      resolved: Boolean(row.resolvedAt),
-      resolvedBy: row.resolvedById ? person(people.get(row.resolvedById)) : null,
-      resolvedAt: dateTimeOrNull(row.resolvedAt),
-      replyCount: replies,
-      hasReplies: replies > 0,
       relayedCrew: row.relayedCrew,
       media,
     };
@@ -302,24 +295,14 @@ export function issueTimelineWith(
           return [
             row.id.toLowerCase(),
             {
-              id: row.id,
+              ...threadFields(row, people, 0),
               issueId: row.issueId,
-              parentCommentId: row.parentCommentId,
               ...contents[idx]!,
               kind: row.kind,
               needsAttention: row.needsAttention,
-              version: row.version,
               actualAuthor: person(author)!,
-              createdAt: dateTime(row.createdAt),
               ...commentSource(row),
-              editedAt: dateTimeOrNull(row.editedAt),
-              deletedAt: dateTimeOrNull(row.deletedAt),
               archivedAt: dateTimeOrNull(row.archivedAt),
-              resolved: Boolean(row.resolvedAt),
-              resolvedBy: row.resolvedById ? person(people.get(row.resolvedById)) : null,
-              resolvedAt: dateTimeOrNull(row.resolvedAt),
-              replyCount: 0,
-              hasReplies: false,
               relayedCrew: row.relayedCrew,
               media,
             },
@@ -537,8 +520,6 @@ function applyCommentChange(
       : [];
     if (comment.archivedAt || parent?.comment.archivedAt)
       return yield* Effect.fail(problem(409, "Restore this thread before changing it."));
-    if (change.action === "resolve" && comment.parentCommentId)
-      return yield* Effect.fail(problem(400, "Resolution applies to root threads."));
     if (change.action === "edit" && comment.kind === "status" && change.needsAttention)
       return yield* Effect.fail(problem(400, "A status cannot request attention."));
     const plan = yield* prepareCommentChangeWith(
@@ -551,14 +532,12 @@ function applyCommentChange(
     const count = comment.parentCommentId ? 0 : yield* store.replyCount(issueId, comment.id);
     if (!plan) return yield* commentDtoWith(store, comment, author, count);
 
-    const now = new Date();
-    let fields: CommentUpdate;
+    let fields: CommentUpdate = changedColumns(plan, actor.id);
     if (plan.action === "edit") {
       yield* store.media(issueId, plan.body, true);
       const needsAttention = plan.needsAttention ?? comment.needsAttention;
       fields = {
-        body: plan.body,
-        editedAt: now,
+        ...fields,
         needsAttention,
         kind:
           comment.kind === "status"
@@ -574,13 +553,6 @@ function applyCommentChange(
           ? { relayedCrew: actor.relayedCrew }
           : {}),
       };
-    } else if (plan.action === "resolve") {
-      fields = {
-        resolvedAt: plan.resolved ? now : null,
-        resolvedById: plan.resolved ? actor.id : null,
-      };
-    } else {
-      fields = { body: "", deletedAt: now };
     }
     const saved = yield* store.updateComment(issueId, comment.id, {
       ...fields,
@@ -588,13 +560,8 @@ function applyCommentChange(
     });
     if (!saved) return yield* Effect.fail(problem(500, "The comment could not be changed."));
     yield* store.touchIssue(issueId);
-    const kind = {
-      edit: "comment.edited",
-      remove: "comment.deleted",
-      resolve: "comment.resolved",
-    }[plan.action];
     yield* store.recordActivity(
-      issueActivityInput(actor, issueId, kind, {
+      issueActivityInput(actor, issueId, commentEvents[plan.action], {
         commentId: requestedId,
         commentKind: saved.kind,
         needsAttention: saved.needsAttention,

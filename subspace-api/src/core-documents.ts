@@ -13,12 +13,13 @@ import {
   ReferenceQuery,
   RestoreRevision,
   SavedDocument,
+  SetDocumentParent,
   Uses,
 } from "./core-documents/schemas";
-import { CurrentMember, type Member } from "./identity";
+import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors as error } from "./problems";
-import { ChangeReferences, withStore } from "./project-documents/records";
+import { ChangeReferences, runDocumentRequest as run } from "./project-documents/records";
 import {
   EditType,
   listTypes,
@@ -28,7 +29,6 @@ import {
   TypeRow,
   writeType,
 } from "./project-documents/types";
-import type { ProjectDocumentStore } from "./stores/documents/contract";
 import {
   documentUsesWith,
   listDocumentsWith,
@@ -39,6 +39,7 @@ import {
   createDocumentWith,
   moveDocumentWith,
   restoreRevisionWith,
+  setDocumentParentWith,
 } from "./stores/documents/edits";
 import { PageQuery, Ref, Uuid } from "./validation";
 
@@ -77,6 +78,12 @@ export const coreDocumentGroup = HttpApiGroup.make("coreDocuments")
     HttpApiEndpoint.put("move", `${documents}/:reference/home`, {
       params: document,
       payload: MoveDocument,
+      success: SavedDocument,
+      error,
+    }),
+    HttpApiEndpoint.put("setParent", `${documents}/:reference/parent`, {
+      params: document,
+      payload: SetDocumentParent,
       success: SavedDocument,
       error,
     }),
@@ -127,10 +134,6 @@ export const coreDocumentGroup = HttpApiGroup.make("coreDocuments")
   .middleware(BearerAuth)
   .middleware(ValidationErrors);
 
-const run = <A, E, R>(
-  use: (store: ProjectDocumentStore, member: Member) => Effect.Effect<A, E, R>,
-) => handleDb(Effect.flatMap(CurrentMember, (member) => withStore((store) => use(store, member))));
-
 export const coreDocumentHandlers = (
   handles: HttpApiBuilder.Handlers.FromGroup<typeof coreDocumentGroup>,
 ) =>
@@ -146,6 +149,9 @@ export const coreDocumentHandlers = (
     )
     .handle("move", ({ params, payload }) =>
       run((store, member) => moveDocumentWith(store, member, params.reference, payload)),
+    )
+    .handle("setParent", ({ params, payload }) =>
+      run((store, member) => setDocumentParentWith(store, member, params.reference, payload)),
     )
     .handle("uses", ({ params, query }) =>
       run((store, member) => documentUsesWith(store, member, params.reference, query)),
