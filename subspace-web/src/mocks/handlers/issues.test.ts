@@ -26,6 +26,17 @@ interface Page {
   readonly nextCursor: string | null;
 }
 
+interface Group extends Page {
+  readonly stateId: string;
+  readonly stateType: string;
+  readonly count: number;
+}
+
+/** The API gives a finished state's count without its issues. */
+function firstRows({ stateType }: Group, limit: number) {
+  return ["completed", "canceled", "duplicate"].includes(stateType) ? 0 : limit;
+}
+
 const keys = (page: Page) => page.items.map((item) => item.identifier);
 
 function at<T>(items: readonly T[], index: number): T {
@@ -122,10 +133,20 @@ describe("the issue mock", () => {
         expect((await request(`${path}parent=${parent}`)).status).toBe(404);
   });
 
-  it("counts by state type for the tabs", async () => {
-    const { body } = await call<{ groups: { count: number }[] }>(
+  it("counts by state type for the tabs, empty types included", async () => {
+    const { body } = await call<{ groups: Group[] }>(
       "/issues/groups?project=PLAT&groupBy=stateType&limitPerGroup=0",
     );
+
+    expect(body.groups.map(({ stateType }) => stateType)).toStrictEqual([
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+      "completed",
+      "canceled",
+      "duplicate",
+    ]);
 
     const total = body.groups.reduce((sum, group) => sum + group.count, 0);
     const listed = await call<Page>("/issues?project=PLAT&limit=200");
@@ -163,6 +184,69 @@ describe("the issue mock", () => {
 
     expect(byKey?.status).toBe(200);
     expect(byId).toStrictEqual(byKey);
+  });
+
+  it("groups a project by its states, whose issues the list then gives", async () => {
+    const { body } = await call<{ groups: Group[] }>(
+      "/issues/groups?project=PLAT&groupBy=state&limitPerGroup=2",
+    );
+
+    // Every state in the workflow's order, with those that hold no issue.
+    expect(
+      body.groups.map(({ stateId, stateType }) => [stateId, stateType]),
+    ).toStrictEqual(workflows["PLAT"]?.map(({ id, type }) => [id, type]));
+
+    for (const group of body.groups) {
+      const listed = await call<Page>(
+        `/issues?project=PLAT&stateId=${group.stateId}&limit=200`,
+      );
+
+      expect(listed.body.items).toHaveLength(group.count);
+      expect(group.items).toStrictEqual(
+        listed.body.items.slice(0, firstRows(group, 2)),
+      );
+    }
+  });
+
+  it("continues a state's issues from its group's cursor", async () => {
+    const { body } = await call<{ groups: Group[] }>(
+      "/issues/groups?project=PLAT&groupBy=state&limitPerGroup=1",
+    );
+
+    const continued = body.groups.filter(({ nextCursor }) => nextCursor);
+
+    expect(continued).not.toHaveLength(0);
+
+    for (const { stateId, count, items, nextCursor } of continued) {
+      const rest = await call<Page>(
+        `/issues?project=PLAT&stateId=${stateId}&cursor=${nextCursor}`,
+      );
+
+      expect(
+        new Set([...keys({ items, nextCursor }), ...keys(rest.body)]).size,
+      ).toBe(count);
+    }
+  });
+
+  it("takes a project's ID, and a state's ID in any letter case", async () => {
+    const state = workflows["PLAT"]?.[0];
+    const byKey = await call(`/issues?project=PLAT&stateId=${state?.id}`);
+
+    await expect(
+      call(
+        `/issues?project=${state?.projectId}&stateId=${state?.id.toUpperCase()}`,
+      ),
+    ).resolves.toStrictEqual(byKey);
+  });
+
+  it.each([
+    "/issues/groups?groupBy=state",
+    "/issues/groups?project=PLAT",
+    "/issues/groups?project=PLAT&groupBy=owner",
+    "/issues/groups?project=PLAT&groupBy=state&limitPerGroup=26",
+    "/issues?project=PLAT&stateId=Todo",
+  ])("refuses %s, as the API does", async (path) => {
+    expect((await call(path)).status).toBe(400);
   });
 
   it("answers 404 for an issue in a project the persona can't read", async () => {

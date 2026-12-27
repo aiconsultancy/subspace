@@ -7,7 +7,7 @@ import { HttpResponse, http } from "msw";
 
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
 import { issueLabels } from "@/mocks/fixtures/issues.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import { isUuid, mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import {
   readableProject,
   readableProjects,
@@ -69,18 +69,21 @@ function namesPerson(values: readonly string[], id: string | null, me: string) {
 }
 
 /** The issues `GET /issues` and `GET /issues/groups` return for a query. */
-function matching(url: URL): IssueRecord[] | Response {
+export function matching(url: URL): IssueRecord[] | Response {
   const params = url.searchParams;
   const me = signedInPerson().id;
-  const project = params.get("project")?.toUpperCase() ?? null;
+  const asked = params.get("project");
+  const project = asked === null ? null : readableProject(asked);
 
-  if (
-    project !== null &&
-    !readableProjects().some((item) => item.key === project)
-  )
-    return problem(404, "Project not found.");
+  if (project === undefined) return problem(404, "Project not found.");
 
   const stateTypes = params.getAll("stateType");
+  const states = params.getAll("stateId").map((id) => id.toLowerCase());
+
+  // One state, by its ID.
+  if (states.length > 1 || !states.every((state) => isUuid(state)))
+    return problem(400, "The request contains invalid fields.");
+
   const priorities = params.getAll("priority");
   const labels = params.getAll("label");
   const milestones = params.getAll("milestone");
@@ -110,9 +113,10 @@ function matching(url: URL): IssueRecord[] | Response {
   const items = issueStore().issues.filter(
     (issue) =>
       canRead(issue) &&
-      (project === null || issue.projectKey === project) &&
+      (project === null || issue.projectKey === project.key) &&
       (archived || issue.archivedAt === null) &&
       hasAny(stateTypes, stateOf(issue).type) &&
+      hasAny(states, stateOf(issue).id) &&
       hasAny(priorities, String(issue.priority)) &&
       hasAny(milestones, issue.milestoneId ?? "none") &&
       (labels.length === 0 ||
@@ -246,34 +250,6 @@ function createIssue(body: Record<string, unknown>) {
 }
 
 export const handlers = [
-  http.get(
-    "*/api/v1/issues/groups",
-    mockRoute(({ request }) => {
-      const found = matching(new URL(request.url));
-
-      if (found instanceof Response) return found;
-
-      const groups = new Map<string, number>();
-
-      for (const issue of found) {
-        const { type } = stateOf(issue);
-
-        groups.set(type, (groups.get(type) ?? 0) + 1);
-      }
-
-      return HttpResponse.json({
-        groupBy: "stateType",
-        groups: [...groups].map(([stateType, count]) => ({
-          stateId: null,
-          stateType,
-          count,
-          items: [],
-          nextCursor: null,
-        })),
-      });
-    }),
-  ),
-
   http.get(
     "*/api/v1/issues",
     mockRoute(({ request }) => {
