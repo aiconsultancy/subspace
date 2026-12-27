@@ -1,17 +1,20 @@
 import { HttpResponse, http } from "msw";
 
-import { initiativeDocuments } from "@/mocks/fixtures/documents.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import {
   accessMode,
-  initiativeAccess,
   readableProject,
   readableProjects,
   waitsForAccess,
 } from "@/mocks/scope.ts";
 
 import { allRecords, canReadKey } from "./decisions-store.ts";
-import { projectDocuments } from "./documents-store.ts";
+import {
+  isLinkedToProject,
+  readableHome,
+  savedDocuments,
+  snippetOf,
+} from "./documents-store.ts";
 import {
   canRead,
   issueStore,
@@ -21,37 +24,6 @@ import {
 } from "./issues-store.ts";
 
 import type { SearchResults } from "@/integrations/search/types.ts";
-
-function snippet(content: string, query: string): string | null {
-  const folded = content.toLowerCase();
-  const start = folded.indexOf(query);
-
-  if (start === -1 || folded.length !== content.length) return null;
-
-  const end = start + query.length;
-  const before = Array.from(content.slice(0, start));
-  const after = Array.from(content.slice(end));
-  const cutStart = before.length > 60;
-  const cutEnd = after.length > 100;
-  const leading = before.slice(-60).join("");
-  const trailing = after.slice(0, 100).join("");
-
-  const prefix =
-    cutStart && /\S/u.test(before.at(-61) ?? "")
-      ? leading.replace(/^\S{1,20}(?=\s)/u, "")
-      : leading;
-
-  const suffix =
-    cutEnd && /\S/u.test(after[100] ?? "")
-      ? trailing.replace(/(?<=\s)\S{1,20}$/u, "")
-      : trailing;
-
-  const line = `${prefix}${content.slice(start, end)}${suffix}`
-    .replaceAll(/\s+/gu, " ")
-    .trim();
-
-  return `${cutStart ? "…" : ""}${line}${cutEnd ? "…" : ""}`;
-}
 
 export const handlers = [
   http.get(
@@ -180,20 +152,14 @@ export const handlers = [
         : [];
 
       const documents = wants("documents")
-        ? [
-            ...projectDocuments.filter(
-              ({ projectKey }) =>
-                readableProject(projectKey) && scoped(projectKey),
-            ),
-            // The API adds these when no project is asked for.
-            ...initiativeDocuments.filter(
-              ({ initiativeId }) =>
-                !scope && initiativeAccess(initiativeId) !== undefined,
-            ),
-          ]
+        ? savedDocuments()
             .filter(
               (document) =>
                 !document.archivedAt &&
+                readableHome(document) &&
+                (scopedKey === undefined
+                  ? !scope
+                  : isLinkedToProject(document, scopedKey)) &&
                 (matches(document.title) || matches(document.content)),
             )
             .toSorted(
@@ -205,7 +171,7 @@ export const handlers = [
             .map(({ id, title, content }) => ({
               id,
               title,
-              snippet: snippet(content, text),
+              snippet: snippetOf(content, text),
             }))
         : [];
 

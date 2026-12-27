@@ -66,7 +66,7 @@ export type LiveEvent =
   | { readonly type: "decisionChanged"; readonly decisionId: string | null }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
   /** A comment on a project or initiative document, or a new revision of one. */
-  | { readonly type: "documentChanged" }
+  | { readonly type: "documentChanged"; readonly documentId: string | null }
   /** Access changed; identity is already reloaded. Refetch everything. */
   | { readonly type: "accessChanged" };
 
@@ -441,7 +441,11 @@ export class LiveUpdates {
       }
 
       case "documentChanged": {
-        this.emit({ type: "documentChanged" });
+        const id = parseChange(event.data)?.["documentId"];
+        this.emit({
+          type: "documentChanged",
+          documentId: typeof id === "string" ? id : null,
+        });
 
         break;
       }

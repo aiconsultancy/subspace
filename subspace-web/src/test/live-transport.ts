@@ -43,10 +43,10 @@ export function liveTestTransport() {
         id: null,
       });
     },
-    documentChanged: () => {
+    documentChanged: (documentId?: string) => {
       streams.at(-1)?.onEvent({
         event: "documentChanged",
-        data: "{}",
+        data: JSON.stringify({ documentId }),
         id: null,
       });
     },
