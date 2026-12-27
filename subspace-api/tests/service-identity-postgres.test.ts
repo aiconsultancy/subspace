@@ -279,6 +279,10 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     );
     expect(elsewhere.status).toBe(404);
 
+    const fleets = await api.call("/api/v1/me/fleets", await as(key));
+    expect(fleets.status).toBe(200);
+    expect(await fleets.json()).toEqual({ items: [] });
+
     // Every other route is refused before its handler runs, including spellings that a URL
     // parser and the router might read differently.
     for (const [path, method, body] of [
