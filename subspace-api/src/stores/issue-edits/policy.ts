@@ -23,6 +23,7 @@ import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
 import type { IssueEditRow, IssueEditStore, TrackerMoveType } from "./contract";
 
 import { requireFleetOfferWith } from "./fleet-offers";
+import { requireIssueActive, requireIssueVersion } from "./versioned";
 
 type TrackerMove = { readonly id: string; readonly type: TrackerMoveType };
 
@@ -161,10 +162,8 @@ export function editIssueWith(
     const actor = yield* withCrew(member, payload.relayedCrew);
     const issue = yield* requireIssue(store, reference);
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(problem(409, "Unarchive the issue and project before editing."));
-    if (version !== issue.version)
-      return yield* Effect.fail(problem(409, "The issue version is stale.", issue.version));
+    yield* requireIssueActive(issue, project);
+    yield* requireIssueVersion(issue, version);
     if (
       Object.keys(editable).length === 0 &&
       labelIds === undefined &&
@@ -369,8 +368,7 @@ export function setIssueArchivedWith(
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
     yield* readIssueProjectForWriteWith(store, member, issue);
-    if (version !== undefined && issue.version !== version)
-      return yield* Effect.fail(problem(409, "The issue version is stale.", issue.version));
+    if (version !== undefined) yield* requireIssueVersion(issue, version);
     if (archive !== Boolean(issue.archivedAt)) {
       const cleared = clearReadyForAgents(issue, archive);
       yield* store.updateLockedIssue(issue.id, {

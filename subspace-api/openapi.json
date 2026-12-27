@@ -27272,6 +27272,40 @@
                       ],
                       "additionalProperties": false
                     },
+                    "documents": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "hasMore"
+                      ],
+                      "additionalProperties": false
+                    },
                     "projects": {
                       "type": "object",
                       "properties": {
@@ -27318,6 +27352,7 @@
                   "required": [
                     "issues",
                     "decisions",
+                    "documents",
                     "projects"
                   ],
                   "additionalProperties": false
@@ -27406,7 +27441,7 @@
             }
           }
         },
-        "description": "Search visible issues, decisions and projects. The project filter narrows issues and decisions. Each group returns up to six matches by default, with exact references first."
+        "description": "Search visible issues, decisions, projects and documents. The project filter narrows issues, decisions and documents. Each group returns up to six matches by default."
       }
     },
     "/api/v1/issues/{reference}/comments/{commentId}": {
@@ -40396,7 +40431,8 @@
                           "kind": {
                             "type": "string",
                             "enum": [
-                              "project"
+                              "project",
+                              "issue"
                             ]
                           },
                           "id": {
@@ -40915,7 +40951,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "project"
+                "project",
+                "issue"
               ]
             },
             "required": true
@@ -41004,7 +41041,8 @@
                         "kind": {
                           "type": "string",
                           "enum": [
-                            "project"
+                            "project",
+                            "issue"
                           ]
                         },
                         "id": {
@@ -41159,7 +41197,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "project"
+                "project",
+                "issue"
               ]
             },
             "required": true
@@ -41260,7 +41299,8 @@
                         "kind": {
                           "type": "string",
                           "enum": [
-                            "project"
+                            "project",
+                            "issue"
                           ]
                         },
                         "id": {
@@ -41544,7 +41584,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "project"
+                "project",
+                "issue"
               ]
             },
             "required": true
@@ -41584,7 +41625,8 @@
                         "kind": {
                           "type": "string",
                           "enum": [
-                            "project"
+                            "project",
+                            "issue"
                           ]
                         },
                         "id": {
@@ -41751,7 +41793,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "project"
+                "project",
+                "issue"
               ]
             },
             "required": true
@@ -41791,7 +41834,8 @@
                         "kind": {
                           "type": "string",
                           "enum": [
-                            "project"
+                            "project",
+                            "issue"
                           ]
                         },
                         "id": {
@@ -70117,7 +70161,8 @@
                     "kind": {
                       "type": "string",
                       "enum": [
-                        "project"
+                        "project",
+                        "issue"
                       ]
                     },
                     "id": {
@@ -70139,7 +70184,29 @@
                   "type": "boolean"
                 },
                 "project": {
-                  "type": "null"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [

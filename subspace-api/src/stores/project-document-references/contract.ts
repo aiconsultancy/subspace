@@ -1,11 +1,14 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
+import type { ReferenceKind as ReferenceKindSchema, Uses } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
 import type { projectDocumentRevisions, projectDocuments, projects } from "../../schema";
 import type { DocumentType, DocumentTypeLookup } from "../document-types/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
+import type { IssueEditStore } from "../issue-edits/contract";
+import type { ScopedIssue } from "../issue-scope/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
 export type ProjectRow = typeof projects.$inferSelect;
@@ -13,6 +16,12 @@ export type DocumentRow = typeof projectDocuments.$inferSelect;
 export type ProjectProblem = ReturnType<typeof problem>;
 type ReadError = EffectDrizzleQueryError | ProjectProblem;
 export type Query<A> = Effect.Effect<A, ReadError>;
+
+export type ReferenceKind = typeof ReferenceKindSchema.Type;
+export type ReferenceTarget = { readonly kind: ReferenceKind; readonly id: string };
+export type ReferenceHost =
+  | { readonly kind: "project"; readonly row: ProjectRow }
+  | { readonly kind: "issue"; readonly row: ScopedIssue; readonly project: ProjectRow };
 
 export type DocumentHome = { readonly kind: "project" | "initiative"; readonly id: string };
 
@@ -24,15 +33,15 @@ export type DocumentSummary = {
   readonly savedAt: Date;
   readonly savedById: string | null;
   readonly homeName: string | null;
-  /** Whether the document is linked to the project that `DocumentFilter.host` names. */
+  /** Whether the document is linked to the target that `DocumentFilter.host` names. */
   readonly linked: boolean;
 };
 
 export type DocumentFilter = {
   readonly ids?: readonly string[];
   readonly activeOnly?: boolean;
-  /** A project whose links are read. With `linked`, only documents with or without that link. */
-  readonly host?: { readonly projectId: string; readonly linked?: boolean };
+  /** A target whose links are read. With `linked`, only documents with or without that link. */
+  readonly host?: ReferenceTarget & { readonly linked?: boolean };
   readonly home?: DocumentHome;
   readonly savedById?: string;
   /** Literal text to find in the current title, or in the current title and content. */
@@ -51,16 +60,8 @@ export type RevisionRow = Pick<
   "id" | "number" | "title" | "authorId" | "restoredFromNumber" | "createdAt"
 >;
 
-/** The projects that link to one document and that the caller may open, in ID order. */
-export type DocumentUses = {
-  readonly items: readonly {
-    readonly projectId: string;
-    readonly name: string;
-    readonly archived: boolean;
-  }[];
-  readonly more: boolean;
-  readonly totalCount: number;
-};
+/** The visible uses of one document, ordered by kind and ID. */
+export type DocumentUses = Omit<typeof Uses.Type, "nextCursor"> & { readonly more: boolean };
 
 /** The reads of one request, as one caller and over one snapshot. */
 export type ProjectDocumentReads = {
@@ -69,6 +70,7 @@ export type ProjectDocumentReads = {
   readonly policy: InitiativePolicy | null;
   /** The project the reference names, when the caller can see it. */
   readonly project: (reference: string) => Query<ProjectLookup>;
+  readonly issue: (reference: string) => Query<{ issue: ScopedIssue; project: ProjectRow }>;
   readonly requireProjectWrite: (project: ProjectRow) => Query<Member>;
   readonly requireInitiativeWrite: (id: string) => Query<Member>;
   readonly documents: (
@@ -77,11 +79,11 @@ export type ProjectDocumentReads = {
     limit?: number,
   ) => Query<DocumentSummary[]>;
   readonly countDocuments: (filter: DocumentFilter) => Query<number>;
-  /** The first `limit` uses of each document, after the project ID when one is given. */
+  /** The first `limit` uses of each document, after the target when one is given. */
   readonly uses: (
     documentIds: readonly string[],
     limit: number,
-    after?: string,
+    after?: ReferenceTarget,
   ) => Query<ReadonlyMap<string, DocumentUses>>;
   /** Revisions up to and including the number, newest first. */
   readonly revisions: (documentId: string, through: number, limit: number) => Query<RevisionRow[]>;
@@ -119,10 +121,13 @@ export type ProjectDocumentEdits = ProjectDocumentReads & {
         Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
     >,
   ) => Query<void>;
-  /** Links the documents not already linked, returning how many links were added. */
-  readonly attachDocuments: (projectId: string, ids: readonly string[]) => Query<number>;
-  /** Removes the links that exist, returning how many were removed. */
-  readonly detachDocuments: (projectId: string, ids: readonly string[]) => Query<number>;
+  /** Changes the links, returning how many were added or removed. */
+  readonly changeLinks: (
+    target: ReferenceTarget,
+    ids: readonly string[],
+    attach: boolean,
+  ) => Query<number>;
+  readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
   readonly bumpProject: (projectId: string, version: number) => Query<void>;
 };
 
