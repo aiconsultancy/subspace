@@ -24,7 +24,6 @@ const route = getRouteApi("/_shell/channels/$fleet/$channel");
 export function ChannelColumn({
   fleet,
   channel,
-  statuses,
   conversation,
   detailsShown,
 }: ChannelColumnProps) {
@@ -48,12 +47,7 @@ export function ChannelColumn({
           className="relative min-h-0 flex-1 overflow-y-auto"
         >
           <div className="max-w-[760px] px-4 pt-5 pb-6 md:px-8 md:pt-7 md:pb-8">
-            <StatusTab
-              fleet={fleet}
-              channel={channel}
-              tab={tab}
-              statuses={statuses}
-            />
+            <StatusTab fleet={fleet} channel={channel} tab={tab} />
           </div>
         </ScrollRegion>
       )}

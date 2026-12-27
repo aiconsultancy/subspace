@@ -82,8 +82,7 @@ export type ChannelEvent = { readonly channel: string } & (
   | { readonly type: "historyFailed" }
   | {
       readonly type: "left";
-      /** Why, when it was not our own choice. */
-      readonly reason: string | null;
+      readonly reason: string;
     }
   | { readonly type: "joined" }
   | { readonly type: "line"; readonly line: ChatLine }

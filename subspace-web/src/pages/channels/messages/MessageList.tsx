@@ -27,13 +27,16 @@ export function MessageList({ conversation }: MessageListProps) {
     isMissing,
     dismissMissing,
     retry,
+    join,
     jump,
+    focusList,
   } = useMessageList(conversation);
 
   return (
     <div className="relative isolate flex min-h-0 flex-1 flex-col">
       <ListNotices
         refusal={rows.length === 0 ? null : view.refusal}
+        onJoin={join}
         isMissing={isMissing}
         onDismissMissing={dismissMissing}
       />
@@ -44,7 +47,7 @@ export function MessageList({ conversation }: MessageListProps) {
       >
         {rows.length === 0 ? (
           <div className="px-4 pt-5 md:px-8 md:pt-7">
-            <NoMessages view={view} onRetry={retry} />
+            <NoMessages view={view} onRetry={retry} onJoin={join} />
           </div>
         ) : (
           // A few messages stand at the bottom, by the box to write one.
@@ -58,7 +61,9 @@ export function MessageList({ conversation }: MessageListProps) {
           </div>
         )}
       </ScrollRegion>
-      {state.atNewest ? null : <JumpToNewest count={newCount} onJump={jump} />}
+      {state.atNewest ? null : (
+        <JumpToNewest count={newCount} onJump={jump} onLeave={focusList} />
+      )}
       <MessageAnnouncer officers={fleet.officers} rows={rows} />
     </div>
   );

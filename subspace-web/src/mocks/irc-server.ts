@@ -8,7 +8,7 @@ import type { IrcMessage, Tags } from "@/lib/irc/message.ts";
 export interface ChatRecord {
   readonly channel: string;
   readonly nick: string;
-  readonly command: "NOTICE" | "PRIVMSG" | "TAGMSG";
+  readonly command: "NOTICE" | "PRIVMSG" | "TAGMSG" | "TOPIC";
   readonly text: string;
   readonly tags: Tags;
   /** In milliseconds. */
@@ -285,6 +285,9 @@ export class FakeIrcServer {
     label: string | undefined,
   ) {
     const stored = { ...record, id: `message-${this.records.length + 1}` };
+
+    if (record.command === "TOPIC")
+      this.topics.set(foldName(record.channel), record.text);
 
     // Typing is told to those who are here, and then forgotten.
     if (

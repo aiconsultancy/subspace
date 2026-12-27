@@ -53,17 +53,19 @@ export function MessageRow({
       className={cn(
         "group/message relative flex gap-2.5 rounded-md px-2 hover:bg-foreground/4 focus:bg-foreground/4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring",
         continues ? "py-0.5" : "py-[7px]",
+        // In line with the headings of its panel.
+        inThread && "-mx-2",
       )}
     >
       <MessageGutter sender={sender} time={time} continues={continues} />
       <div className="min-w-0 flex-1">
         {onReact === null ? null : (
           <MessageActions
+            conversation={conversation}
             sender={sender.name}
             thread={inThread ? null : id}
             groups={groups}
             onReact={onReact}
-            isOffline={!view.joined}
             tabIndex={tabIndex}
           />
         )}

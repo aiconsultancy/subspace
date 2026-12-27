@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef } from "react";
-
 import { Button } from "@/components/ui/button.tsx";
+
+import { useFocusLeaves } from "./use-focus-leaves.ts";
 
 export interface LostConnectionProps {
   readonly fleetName: string;
@@ -30,17 +30,9 @@ export function LostConnection({
   reason,
   onRetry,
 }: LostConnectionProps) {
-  const notice = useRef<HTMLDivElement>(null);
-
-  // Runs just before the notice leaves the page, while it still has the focus.
-  useLayoutEffect(() => {
-    const element = notice.current;
-
-    return () => {
-      if (element?.contains(document.activeElement))
-        besideNotice(element)?.focus();
-    };
-  }, []);
+  const notice = useFocusLeaves<HTMLDivElement>((element) => {
+    besideNotice(element)?.focus();
+  });
 
   return (
     <div

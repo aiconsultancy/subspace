@@ -44,7 +44,7 @@ export function DetailsPanel({ conversation, shown }: DetailsPanelProps) {
       aria-label="Channel details"
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="absolute inset-y-0 right-0 z-10 flex w-full flex-col bg-sidebar outline-none @md:w-85 @md:border-l @md:border-line @md:shadow-lg @3xl:static @3xl:w-78 @3xl:shrink-0 @3xl:shadow-none"
+      className="absolute inset-0 z-10 flex flex-col bg-sidebar outline-none @2xl:static @2xl:w-78 @2xl:shrink-0 @2xl:border-l @2xl:border-line"
     >
       <DetailsHeader
         shown={opened === undefined ? "people" : "thread"}

@@ -28,7 +28,7 @@ export function MessageBox({ conversation, thread, onSend }: MessageBoxProps) {
   );
 
   const [text, write] = useChatDraft(key);
-  const unsent = useUnsent(key);
+  const unsent = useUnsent(conversation, thread);
   const underWay = unsent.findLast(({ result }) => result === null);
   const field = useRef<HTMLTextAreaElement>(null);
   const hintId = useId();
@@ -78,7 +78,7 @@ export function MessageBox({ conversation, thread, onSend }: MessageBoxProps) {
           />
         ),
       )}
-      <div className="rounded-lg border border-input bg-card p-2 focus-within:border-primary">
+      <div className="rounded-lg border border-input bg-background p-2 focus-within:border-primary dark:bg-card">
         <MessageInput
           ref={field}
           label={

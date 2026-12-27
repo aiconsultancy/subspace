@@ -2,9 +2,10 @@ import { cn } from "cn";
 
 import { buttonVariants } from "@/components/ui/button.tsx";
 
-import { ThreadLink } from "./ThreadLink.tsx";
+import { ReplyLink } from "./ReplyLink.tsx";
 
 import type { ReactionGroup } from "@/lib/irc/reactions.ts";
+import type { Conversation } from "./conversation.ts";
 import type { OnReact } from "./Reactions.tsx";
 
 const thumbsUp = "👍";
@@ -17,14 +18,13 @@ const actionClass = buttonVariants({
 });
 
 export interface MessageActionsProps {
+  readonly conversation: Conversation;
   readonly sender: string;
   /** The thread to reply in; null inside a thread, which has its own box. */
   readonly thread: string | null;
   /** The reactions the message has. */
   readonly groups: readonly ReactionGroup[];
   readonly onReact: OnReact;
-  /** No reaction can be sent just now. */
-  readonly isOffline: boolean;
   /** The message's own, as its actions follow it in the order of Tab. */
   readonly tabIndex: number;
 }
@@ -34,13 +34,16 @@ export interface MessageActionsProps {
  * message shows them. For touch they are always there, beside the text.
  */
 export function MessageActions({
+  conversation,
   sender,
   thread,
   groups,
   onReact,
-  isOffline,
   tabIndex,
 }: MessageActionsProps) {
+  // No reaction can be sent just now.
+  const isOffline = !conversation.view.joined;
+
   const liked = groups.some(
     ({ reaction, own }) => own && reaction === thumbsUp,
   );
@@ -65,14 +68,13 @@ export function MessageActions({
         {thumbsUp}
       </button>
       {thread === null ? null : (
-        <ThreadLink
+        <ReplyLink
+          conversation={conversation}
+          sender={sender}
           thread={thread}
-          label={`Reply to ${sender}`}
           tabIndex={tabIndex}
           className={actionClass}
-        >
-          Reply
-        </ThreadLink>
+        />
       )}
     </div>
   );

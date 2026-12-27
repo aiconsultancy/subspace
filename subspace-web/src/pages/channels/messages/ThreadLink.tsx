@@ -8,6 +8,7 @@ export interface ThreadLinkProps {
   /** What to call the link when its content does not say it all. */
   readonly label?: string;
   readonly tabIndex?: number;
+  readonly onClick?: () => void;
   readonly className: string;
   readonly children: ReactNode;
 }
@@ -17,6 +18,7 @@ export function ThreadLink({
   thread,
   label,
   tabIndex,
+  onClick,
   className,
   children,
 }: ThreadLinkProps) {
@@ -32,6 +34,7 @@ export function ThreadLink({
       resetScroll={false}
       aria-label={label}
       tabIndex={tabIndex}
+      onClick={onClick}
       className={className}
     >
       {children}

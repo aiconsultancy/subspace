@@ -2,11 +2,11 @@ import { Avatar } from "@/components/patterns/Avatar.tsx";
 
 import { PanelSection } from "./PanelSection.tsx";
 
-import type { Person } from "./people.ts";
+import type { NamedPerson } from "./people.ts";
 
 export interface PeopleListProps {
   readonly heading: string;
-  readonly people: readonly Person[];
+  readonly people: readonly NamedPerson[];
 }
 
 /** Some of a channel's people, under a heading; nothing without any. */

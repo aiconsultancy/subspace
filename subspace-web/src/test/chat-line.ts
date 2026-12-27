@@ -1,6 +1,6 @@
 import type { ChatLine } from "@/lib/irc/model.ts";
 
-/** A message from Rowan, as the chat holds it, for tests of what reads lines. */
+/** A message as the chat holds it, from Rowan unless `from` is given. */
 export function chatLine(line: Partial<ChatLine> = {}): ChatLine {
   const { from = "example-rowan", account = from } = line;
 
@@ -15,6 +15,7 @@ export function chatLine(line: Partial<ChatLine> = {}): ChatLine {
     own: false,
     mention: false,
     addressed: false,
+    asks: [],
     ...line,
     from,
     account,

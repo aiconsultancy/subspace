@@ -81,6 +81,7 @@ describe("the sample chat", () => {
       ),
     ).toStrictEqual([["done"], ["done"], ["working"]]);
     expect(starbase.reactions.size).toBe(2);
+    expect(starbase.lines.filter(({ replyTo }) => replyTo)).toHaveLength(1);
 
     const own = new Map(beacon.lines.map((line) => [line.id, line.own]));
 
@@ -88,7 +89,7 @@ describe("the sample chat", () => {
       beacon.lines
         .filter((line) => own.get(line.replyTo))
         .map(({ from }) => from),
-    ).toStrictEqual(["example-perseus", "joe", "ada.kim", "joe"]);
+    ).toStrictEqual(["example-perseus", "joe", "ada", "joe"]);
     chat.close();
   });
 

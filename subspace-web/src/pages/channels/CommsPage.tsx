@@ -15,7 +15,7 @@ import { useCommsMessages } from "./use-comms.ts";
 export function CommsPage() {
   const channels = useChannels();
   const [filter, setFilter] = useState(unfiltered);
-  const { listed = [], statuses } = channels;
+  const { listed = [] } = channels;
   const messages = useCommsMessages(listed);
 
   const withRequests = filter.kind === "all";
@@ -35,9 +35,7 @@ export function CommsPage() {
         <CommsState
           fleets={listed}
           reads={
-            withRequests
-              ? listed.flatMap(({ id }) => statuses.get(id) ?? [])
-              : []
+            withRequests ? listed.flatMap(({ statuses }) => statuses ?? []) : []
           }
           empty={requests.length + shown.length === 0}
         />

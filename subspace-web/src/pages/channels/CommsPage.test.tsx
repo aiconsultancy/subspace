@@ -92,7 +92,7 @@ describe("the messages in Comms", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("opens a reply in its thread, which is then read", async () => {
+  it("opens a reply in its thread, beside the channel, and both are then read", async () => {
     const { user, router, question } = await openComms();
 
     await user.click(messages().getByRole("link", { name: /^Reply/u }));
@@ -104,9 +104,7 @@ describe("the messages in Comms", () => {
       details: "thread",
       thread: question,
     });
-    await main().findByRole("link", {
-      name: "Comms, 7 requests, 1 message for you",
-    });
+    await main().findByRole("link", { name: "Comms, 7 requests" });
   });
 
   it("filters by kind, and by what is unread", async () => {

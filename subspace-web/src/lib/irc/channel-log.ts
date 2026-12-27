@@ -23,7 +23,7 @@ export const typingMs = { active: 6000, paused: 30_000 };
 export interface ChannelView {
   readonly name: string;
   readonly joined: boolean;
-  /** Why the server keeps us out, when it does. */
+  /** Why we are not in the channel, once the server has said so. */
   readonly refusal: string | null;
   readonly topic: string;
   /** Everyone in the channel, by nick. */
@@ -106,6 +106,8 @@ export class ChannelLog {
   public disconnected() {
     this.connection = null;
     this.joined = false;
+    // The next connection goes back in.
+    this.refusal = null;
     this.typing.clear();
     this.miss();
     // A marker that was on its way may not have arrived.

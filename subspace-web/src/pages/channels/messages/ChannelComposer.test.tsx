@@ -229,7 +229,10 @@ describe("the activity line", () => {
 
     server.setAway("example-moss", true);
     await waitFor(() => {
-      expect(read().view.away).toStrictEqual(["example-moss"]);
+      expect(read().view.people).toContainEqual({
+        nick: "example-moss",
+        away: true,
+      });
     });
     await expect(
       screen.findByText("Juno is using a tool… · Sable is typing…"),

@@ -46,7 +46,9 @@ export function useChannels() {
     directory.data?.flatMap((fleet) => {
       const own = operated.data.find(({ id }) => id === fleet.id);
 
-      return own === undefined ? [] : [fleetChannels(fleet, own.canMessage)];
+      return own === undefined
+        ? []
+        : [fleetChannels(fleet, own.canMessage, statuses.get(fleet.id))];
     });
 
   // An initiative names fleets, not ships, so it can narrow the list only by fleet.
@@ -77,17 +79,16 @@ export function useChannels() {
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
-    requests: (listed ?? []).flatMap((fleet): FleetRequest[] => {
-      const items = statuses.get(fleet.id)?.items ?? [];
-
-      return openRequests(items).map((request) => ({
-        fleet,
-        channel: requestChannel(fleet, items, request),
-        request,
-      }));
-    }),
+    requests: (listed ?? []).flatMap((fleet) =>
+      openRequests(fleet.statuses?.items ?? []).map(
+        (request): FleetRequest => ({
+          fleet,
+          channel: requestChannel(fleet, request),
+          request,
+        }),
+      ),
+    ),
     filters,
     filter,
-    statuses,
   };
 }

@@ -11,7 +11,7 @@ export interface MessageTextProps {
   readonly text: string;
 }
 
-/** What a message says. Only a block of code scrolls, inside itself. */
+/** What a message says. Long lines of code wrap, so nothing scrolls sideways. */
 export function MessageText({ fleet, text }: MessageTextProps) {
   const blocks = useMemo(() => readMessage(text), [text]);
 
@@ -19,13 +19,7 @@ export function MessageText({ fleet, text }: MessageTextProps) {
     block.type === "code" ? (
       <pre
         key={block.at}
-        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Name the scroll area without adding a landmark for each.
-        role="group"
-        aria-label="Code"
-        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Let keyboard users scroll long lines.
-        tabIndex={0}
-        data-scrolls=""
-        className="my-1 overflow-x-auto rounded-md border border-line bg-muted px-3 py-2 font-mono text-mono focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+        className="my-1 rounded-md border border-line bg-muted px-3 py-2 font-mono text-mono wrap-anywhere whitespace-pre-wrap"
       >
         {block.text}
       </pre>

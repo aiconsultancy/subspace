@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { fleetChannels } from "@/pages/channels/channels.ts";
+import { chatLine } from "@/test/chat-line.ts";
 
 import { commsMessages } from "./comms.ts";
 
@@ -10,33 +11,12 @@ import type { ChatLine } from "@/lib/irc/model.ts";
 
 const { officers } = fleetChannels(exampleFleet, true);
 
-const line = (
-  id: string,
-  time: number,
-  more: Partial<ChatLine> = {},
-): ChatLine => ({
-  id,
-  time,
-  own: false,
-  replyTo: null,
-  progress: null,
-  result: null,
-  kind: "message",
-  from: "rui",
-  account: "rui",
-  text: id,
-  mention: false,
-  addressed: false,
-  ...more,
-});
+const line = (id: string, time: number, more: Partial<ChatLine> = {}) =>
+  chatLine({ id, time, text: id, from: "rui", ...more });
 
-const question = line("question", 1, {
-  own: true,
-  from: "ada",
-  account: "ada",
-});
+const question = line("question", 1, { own: true, from: "ada" });
 
-const fromRowan = { from: "example-rowan", account: "example-rowan" };
+const fromRowan = { from: "example-rowan" };
 
 /** From the start, and nothing of it seen. */
 const unseen: ChannelRead = { since: 0, seen: new Map() };

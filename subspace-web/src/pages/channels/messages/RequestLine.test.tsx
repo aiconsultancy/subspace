@@ -1,7 +1,9 @@
 import { act, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { chatDraftKey } from "@/integrations/chat/drafts.ts";
 import { replyTag } from "@/lib/irc/read-line.ts";
+import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { openConversation, reader } from "@/test/chat.ts";
 import { showConversation } from "@/test/show-conversation.tsx";
 
@@ -121,6 +123,24 @@ describe("RequestLine", () => {
       screen.getByRole("link", {
         name: /Perseus · No output after 1 s, Moss · Done in 1 min/u,
       }),
+    ).toBeVisible();
+    opened.chat.close();
+  });
+
+  it("tells of the reader's replies that did not arrive", async () => {
+    const opened = await openConversation([request("Good morning", 1)]);
+    const { services } = await show(opened);
+
+    await act(async () => {
+      await services.chatDrafts.send(
+        chatDraftKey(exampleFleet.id, "#example-starbase", "message-1"),
+        "Good morning to you",
+        async () => ({ status: "unconfirmed" }),
+      );
+    });
+
+    expect(
+      screen.getByRole("link", { name: "1 reply not sent, open the thread" }),
     ).toBeVisible();
     opened.chat.close();
   });

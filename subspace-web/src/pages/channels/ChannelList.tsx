@@ -11,14 +11,7 @@ import { useReturnFocus } from "./use-return-focus.ts";
 
 /** Every channel the person can open, by fleet, with what each needs from them. */
 export function ChannelList({ className }: { readonly className?: string }) {
-  const {
-    fleets = [],
-    listed = [],
-    requests,
-    filters,
-    filter,
-    statuses,
-  } = useChannels();
+  const { fleets = [], listed = [], requests, filters, filter } = useChannels();
 
   const list = useRef<HTMLElement>(null);
   const messages = useCommsMessages(listed);
@@ -43,7 +36,6 @@ export function ChannelList({ className }: { readonly className?: string }) {
         <FleetGroup
           key={fleet.id}
           fleet={fleet}
-          statuses={statuses.get(fleet.id)?.items}
           messages={messages.filter((message) => message.fleet.id === fleet.id)}
         />
       ))}

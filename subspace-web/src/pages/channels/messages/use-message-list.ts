@@ -42,6 +42,7 @@ export function useMessageList(conversation: Conversation) {
 
   return {
     list,
+    focusList,
     firstDay,
     rows,
     state,
@@ -53,6 +54,10 @@ export function useMessageList(conversation: Conversation) {
     },
     retry: () => {
       chat.loadOlder(channel.name);
+      focusList();
+    },
+    join: () => {
+      chat.join(channel.name);
       focusList();
     },
     jump: () => {

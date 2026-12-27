@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
-import { chatDraftKey } from "@/integrations/chat/drafts.ts";
 import { chatServer } from "@/mocks/chat.ts";
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { channelPath, main, openChannels } from "@/test/channels-page.ts";
+import { sizeLists } from "@/test/list-size.ts";
 
 const channel = `#${exampleFleet.slug}-starbase`;
 const messages = `${channelPath("starbase")}?tab=messages`;
@@ -46,7 +46,7 @@ describe("the panel beside a channel", () => {
           .getAllByRole("listitem")
           .map(({ textContent }) => textContent.slice(2)),
       ).toStrictEqual([
-        "ada.kim",
+        "ada",
         "RowanRear admiral",
         "PerseusCaptain",
         "JunoCaptain",
@@ -95,21 +95,19 @@ describe("the panel beside a channel", () => {
     );
   });
 
-  it("focuses the thread's box when asked, and not when it opens again", async () => {
+  it("is ready to write in after Reply, and not when it opens again", async () => {
+    sizeLists();
+
     const user = userEvent.setup();
-    const id = say("Shall we begin?");
-    const { router, services } = await openChannels(messages);
+    const { router } = await openChannels(messages);
 
     await findToggle();
-    services.chatDrafts.askFocus(chatDraftKey(exampleFleet.id, channel, id));
 
-    const open = async () =>
-      router.navigate({
-        to: ".",
-        search: { tab: "messages", details: "thread", thread: id },
-      });
+    const id = say("Shall we begin?");
 
-    await open();
+    await user.click(
+      await main().findByRole("link", { name: "Reply to Rowan" }),
+    );
 
     const box = await screen.findByRole("textbox", {
       name: "Reply in the thread",
@@ -118,7 +116,10 @@ describe("the panel beside a channel", () => {
     expect(box).toHaveFocus();
     await user.type(box, "Yes");
     await user.keyboard("{Escape}");
-    await open();
+    await router.navigate({
+      to: ".",
+      search: { tab: "messages", details: "thread", thread: id },
+    });
     await expect(findPanel()).resolves.toHaveFocus();
     expect(
       screen.getByRole("textbox", { name: "Reply in the thread" }),

@@ -180,15 +180,59 @@ describe("MessageList", () => {
     opened.chat.close();
   });
 
-  it("says why the server keeps the reader out", async () => {
+  it("keeps the focus in the list when the way to the newest goes", async () => {
+    const opened = await openConversation(messages(90));
+    const list = await showMessageList(opened);
+
+    scrollList(list, 1000);
+    act(() => {
+      screen.getByRole("button", { name: "Jump to newest" }).focus();
+    });
+    scrollList(list, listEnd(list));
+
+    expect(queryJump()).not.toBeInTheDocument();
+    expect(list).toHaveFocus();
+    opened.chat.close();
+  });
+
+  it("says why the reader is out of an empty channel, with a way back", async () => {
     const opened = await openConversation();
+    const join = vi.spyOn(opened.chat, "join");
 
     await showMessageList(opened, {
       view: { refusal: "Cannot join channel (+i)", joined: false },
     });
 
+    expect(
+      screen.getByRole("heading", { name: "You are not in this channel" }),
+    ).toBeVisible();
     expect(screen.getByText("Cannot join channel (+i)")).toBeVisible();
-    expect(screen.queryByText("No messages")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Join again" }));
+
+    expect(join).toHaveBeenCalledWith("#example-starbase");
+    opened.chat.close();
+  });
+
+  it("keeps the messages of a channel that the reader has left", async () => {
+    const opened = await openConversation(messages(2));
+    const join = vi.spyOn(opened.chat, "join");
+
+    const list = await showMessageList(opened, {
+      view: { refusal: "You left it on another device.", joined: false },
+    });
+
+    expect(
+      screen.getByText(
+        /You are not in this channel. You left it on another device./u,
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("Message 2")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Join again" }));
+
+    expect(join).toHaveBeenCalledWith("#example-starbase");
+    expect(list).toHaveFocus();
     opened.chat.close();
   });
 });

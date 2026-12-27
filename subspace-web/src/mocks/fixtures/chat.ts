@@ -7,13 +7,15 @@
  */
 
 /** Ada Kim, whose chat it is, by the account the mock API signs in. */
-export const chatReader = "ada.kim";
+export const chatReader = "ada";
 
 export interface SampleMessage {
   /** Names the message, for one that answers it. */
   readonly key?: string;
   readonly nick: string;
   readonly at: string;
+  /** A message, unless it sets the channel's topic. */
+  readonly command?: "PRIVMSG" | "TOPIC";
   readonly text: string;
   /** The key of the message it answers. */
   readonly answers?: string;
@@ -91,6 +93,12 @@ const starbase: readonly SampleMessage[] = [
     at: "2026-12-03T14:13:00Z",
     text: "Signed as well.",
     reactions: [["rui", "🎉"]],
+  },
+  {
+    nick: rowan,
+    at: "2026-12-03T17:23:00Z",
+    command: "TOPIC",
+    text: "The customer portal first, until 18 December",
   },
   {
     nick: rowan,

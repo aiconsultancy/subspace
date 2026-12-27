@@ -1,11 +1,7 @@
 import { foldName } from "@/lib/irc/message.ts";
 import { noticeLabel } from "@/lib/irc/requests.ts";
 
-import type {
-  OfficerProgress,
-  RequestOutcome,
-  RequestProgress,
-} from "@/lib/irc/requests.ts";
+import type { OfficerProgress, RequestProgress } from "@/lib/irc/requests.ts";
 
 /** Something an officer reported on the way, and when. */
 export interface RequestStep {
@@ -31,16 +27,3 @@ export function readSteps(
     ({ label }, index) => label !== reports[index - 1]?.label,
   );
 }
-
-const order: readonly (RequestOutcome | null)[] = [
-  "failed",
-  null,
-  "noOutput",
-  "completed",
-];
-
-/** The officers on a request, the one that needs the reader's eye first. */
-export const worstFirst = ({ officers }: RequestProgress) =>
-  officers.toSorted(
-    (left, right) => order.indexOf(left.outcome) - order.indexOf(right.outcome),
-  );

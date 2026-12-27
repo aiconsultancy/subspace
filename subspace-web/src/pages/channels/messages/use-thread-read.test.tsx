@@ -2,6 +2,7 @@ import { act, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readRecordFor } from "@/integrations/chat/read-record.ts";
+import { chatLine } from "@/test/chat-line.ts";
 import { renderWithProviders } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
 
@@ -12,20 +13,8 @@ import type { ChatLine } from "@/lib/irc/model.ts";
 const fleet = "example-fleet";
 const channel = "#example-starbase";
 
-const reply = (id: string, time: number): ChatLine => ({
-  id,
-  time,
-  own: false,
-  replyTo: "question",
-  progress: null,
-  result: null,
-  kind: "message",
-  from: "rui",
-  account: "rui",
-  text: "Today",
-  mention: false,
-  addressed: false,
-});
+const reply = (id: string, time: number) =>
+  chatLine({ id, time, replyTo: "question", from: "rui" });
 
 function Thread({ replies }: { readonly replies: readonly ChatLine[] }) {
   useThreadRead(fleet, channel, replies);

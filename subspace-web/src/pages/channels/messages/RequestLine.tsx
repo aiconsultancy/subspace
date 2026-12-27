@@ -1,3 +1,5 @@
+import { cn } from "cn";
+
 import { useNow } from "@/lib/hooks/use-now.ts";
 
 import {
@@ -10,6 +12,7 @@ import { RequestMark } from "./RequestMark.tsx";
 import { findOfficer } from "./sender.ts";
 import { ThreadLink } from "./ThreadLink.tsx";
 import { readThreads } from "./threads.ts";
+import { useUnsent } from "./use-send.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 import type { Conversation } from "./conversation.ts";
@@ -19,12 +22,19 @@ export interface RequestLineProps {
   readonly line: ChatLine;
 }
 
-/** What came of a message: how the request in it stands, and its replies. */
+/**
+ * What came of a message: how the request in it stands, its replies, and
+ * those of the reader that are not known to have arrived.
+ */
 export function RequestLine({ conversation, line }: RequestLineProps) {
   const { fleet, view } = conversation;
   const id = line.id ?? "";
   const replies = readThreads(view.lines).get(id)?.length ?? 0;
   const officers = view.requests.get(id)?.officers.toSorted(byUrgency) ?? [];
+
+  const unsent = useUnsent(conversation, id).filter(
+    ({ result }) => result !== null,
+  ).length;
 
   const now = useNow(
     officers.some(
@@ -33,7 +43,7 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
     ),
   );
 
-  if (officers.length + replies === 0) return null;
+  if (officers.length + replies + unsent === 0) return null;
 
   const progress = officers.map((officer) => {
     const name =
@@ -42,18 +52,25 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
     return `${name} · ${progressLabel(officer, line.time, now)}`;
   });
 
+  const parts = [
+    progress.join(", "),
+    replies > 0 ? replyCount(replies) : "",
+    unsent > 0 ? `${replyCount(unsent)} not sent` : "",
+  ].filter(Boolean);
+
   return (
     <ThreadLink
       thread={id}
-      className="mt-1 inline-flex min-h-[26px] max-w-full items-center gap-2 rounded-md text-[13px] text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11"
+      className={cn(
+        "mt-1 inline-flex min-h-[26px] max-w-full items-center gap-2 rounded-md text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11",
+        unsent > 0 ? "text-warning" : "text-muted-foreground",
+      )}
     >
       {officers.length === 0 ? null : (
         <RequestMark state={requestState(officers, now)} />
       )}
       <span className="min-w-0 wrap-anywhere">
-        {progress.join(", ")}
-        {progress.length > 0 && replies > 0 ? " · " : null}
-        {replies > 0 ? replyCount(replies) : null}
+        {parts.join(" · ")}
         <span className="sr-only">, open the thread</span>
       </span>
     </ThreadLink>

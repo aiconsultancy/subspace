@@ -13,11 +13,11 @@ export function ChannelComposer({ conversation }: ChannelComposerProps) {
   const { canMessage } = conversation.fleet;
 
   return (
-    <div className="shrink-0 border-t border-line px-3 pt-2 pb-3 md:px-5 md:pb-3.5">
+    <div className="@container shrink-0 border-t border-line px-3 pt-2 pb-3 md:px-5 md:pb-3.5">
       <div className="mb-1.5 flex min-h-4 justify-between gap-3 text-xs text-muted-foreground">
         <ActivityLine conversation={conversation} />
         {canMessage ? (
-          <p className="max-md:hidden">
+          <p className="@max-lg:hidden">
             Everyone in the channel sees it for 30 days. No credentials.
           </p>
         ) : null}

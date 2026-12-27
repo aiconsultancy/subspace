@@ -10,16 +10,26 @@ export interface NoMessagesProps {
   readonly view: ChannelView;
   /** Asks again for the messages that did not come. */
   readonly onRetry: () => void;
+  readonly onJoin: () => void;
 }
 
 /** In place of the messages, when there are none to show: why. */
 export function NoMessages({
   view: { older, refusal },
   onRetry,
+  onJoin,
 }: NoMessagesProps) {
   if (refusal !== null)
     return (
-      <EmptyState level={3} heading="The server did not open this channel">
+      <EmptyState
+        level={3}
+        heading="You are not in this channel"
+        actions={
+          <Button variant="outline" className="max-md:h-11" onClick={onJoin}>
+            Join again
+          </Button>
+        }
+      >
         {readableText(refusal)}
       </EmptyState>
     );

@@ -1,3 +1,4 @@
+import type { FleetStatuses } from "@/integrations/channels/queries.ts";
 import type {
   ChannelRequest,
   ChannelStatus,
@@ -20,6 +21,8 @@ export interface Channel {
   readonly officer: string | null;
   /** The nick by which messages address that officer. */
   readonly officerNick: string | null;
+  /** Undefined while it is not known, and always for command, which has none. */
+  readonly status: ChannelStatus | undefined;
 }
 
 export type Rank = "Captain" | "Crew" | "Rear admiral";
@@ -44,6 +47,8 @@ export interface FleetChannels {
   readonly canMessage: boolean;
   /** Its IRC server and channels; null when no browser can reach it. */
   readonly chat: ChatFleet | null;
+  /** The read that gave its channels their status; undefined before the first. */
+  readonly statuses: FleetStatuses | undefined;
 }
 
 /** The acting officer of a rank. One who left stays in the fleet's record. */
@@ -58,7 +63,15 @@ function officerOf(
   );
 }
 
-function shipChannel(fleet: Fleet, ship: Fleet["ships"][number]): Channel {
+/** The status of Starbase, or of the ship with this ID. */
+const statusOf = (statuses: FleetStatuses | undefined, id: string | null) =>
+  statuses?.items?.find(({ shipId }) => shipId === id);
+
+function shipChannel(
+  fleet: Fleet,
+  ship: Fleet["ships"][number],
+  statuses: FleetStatuses | undefined,
+): Channel {
   const captain = officerOf(fleet, "captain", ship.id);
   const nick = captain?.ircNick;
 
@@ -70,6 +83,7 @@ function shipChannel(fleet: Fleet, ship: Fleet["ships"][number]): Channel {
     label: ship.name,
     officer: captain?.name ?? null,
     officerNick: nick ?? null,
+    status: statusOf(statuses, ship.id),
   };
 }
 
@@ -114,9 +128,11 @@ function officersOf({ agents }: Fleet): Officer[] {
     );
 }
 
+/** A fleet as the pages show it, with its statuses once they are read. */
 export function fleetChannels(
   fleet: Fleet,
   canMessage: boolean,
+  statuses?: FleetStatuses,
 ): FleetChannels {
   const rearAdmiral = officerOf(fleet, "rearAdmiral");
   const officer = rearAdmiral?.name ?? null;
@@ -130,6 +146,7 @@ export function fleetChannels(
     label: "starbase",
     officer,
     officerNick,
+    status: statusOf(statuses, null),
   };
 
   const command: Channel = {
@@ -140,9 +157,10 @@ export function fleetChannels(
     label: "command",
     officer,
     officerNick,
+    status: undefined,
   };
 
-  const ships = fleet.ships.map((ship) => shipChannel(fleet, ship));
+  const ships = fleet.ships.map((ship) => shipChannel(fleet, ship, statuses));
 
   return {
     id: fleet.id,
@@ -153,6 +171,7 @@ export function fleetChannels(
     officers: officersOf(fleet),
     canMessage,
     chat: chatOf(fleet, [starbase, command, ...ships]),
+    statuses,
   };
 }
 
@@ -161,28 +180,18 @@ export function officerRank(channel: Channel) {
   return channel.kind === "ship" ? "Captain" : "Rear admiral";
 }
 
-/** Whether a status is this channel's. A command channel has none. */
-export function hasStatus(channel: Channel, status: ChannelStatus) {
-  return channel.kind !== "command" && channel.shipId === status.shipId;
-}
-
 /**
  * The channel that shows a request: its ship's, or Starbase when the ship's
  * status is off or leaves the request out.
  */
 export function requestChannel(
-  fleet: FleetChannels,
-  statuses: readonly ChannelStatus[],
+  { ships, starbase }: FleetChannels,
   request: ChannelRequest,
 ) {
-  const shown = statuses.some(
-    ({ shipId, enabled, actions }) =>
-      enabled &&
-      shipId === request.shipId &&
-      actions.some(({ id }) => id === request.id),
-  );
+  const ship = ships.find(({ shipId }) => shipId === request.shipId);
 
-  const ship = fleet.ships.find(({ shipId }) => shipId === request.shipId);
-
-  return shown && ship !== undefined ? ship : fleet.starbase;
+  return ship?.status?.enabled === true &&
+    ship.status.actions.some(({ id }) => id === request.id)
+    ? ship
+    : starbase;
 }

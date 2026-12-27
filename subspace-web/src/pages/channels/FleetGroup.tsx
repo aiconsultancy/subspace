@@ -4,42 +4,32 @@ import { useState } from "react";
 import { Icon } from "@/components/patterns/Icon.tsx";
 
 import { ChannelRow } from "./ChannelRow.tsx";
-import { hasStatus } from "./channels.ts";
 import { FleetConnection } from "./FleetConnection.tsx";
 import { listCaptionClass, listRowClass } from "./list-row.ts";
 import { openRequests } from "./requests.ts";
 
-import type { ChannelStatus } from "@/integrations/channels/types.ts";
 import type { Channel, FleetChannels } from "./channels.ts";
 import type { FleetMessage } from "./use-comms.ts";
 
 export interface FleetGroupProps {
   readonly fleet: FleetChannels;
-  /** Undefined until they are read. */
-  readonly statuses: readonly ChannelStatus[] | undefined;
   /** The mentions and replies in its channels. */
   readonly messages: readonly FleetMessage[];
 }
 
 /** A fleet's channels under its name, which folds them away. */
-export function FleetGroup({ fleet, statuses, messages }: FleetGroupProps) {
+export function FleetGroup({ fleet, messages }: FleetGroupProps) {
   const [open, setOpen] = useState(true);
 
-  const row = (channel: Channel) => {
-    const own = statuses?.filter((status) => hasStatus(channel, status)) ?? [];
-
-    return (
-      <ChannelRow
-        key={channel.id}
-        fleetId={fleet.id}
-        channel={channel}
-        requests={openRequests(own).length}
-        messages={messages.filter(
-          (message) => message.channel.id === channel.id,
-        )}
-      />
-    );
-  };
+  const row = (channel: Channel) => (
+    <ChannelRow
+      key={channel.id}
+      fleetId={fleet.id}
+      channel={channel}
+      requests={openRequests(channel.status ? [channel.status] : []).length}
+      messages={messages.filter((message) => message.channel.id === channel.id)}
+    />
+  );
 
   return (
     <section aria-label={fleet.name} className="mt-2 flex flex-col gap-0.5">

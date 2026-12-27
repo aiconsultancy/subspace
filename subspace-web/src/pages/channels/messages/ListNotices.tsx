@@ -4,8 +4,9 @@ import { ListNotice } from "./ListNotice.tsx";
 import { readableText } from "./readable-text.ts";
 
 export interface ListNoticesProps {
-  /** Why the server put us out of the channel, when it did. */
+  /** Why the reader is not in the channel, when that is so. */
   readonly refusal: string | null;
+  readonly onJoin: () => void;
   /** The message that the address named was not found. */
   readonly isMissing: boolean;
   readonly onDismissMissing: () => void;
@@ -14,6 +15,7 @@ export interface ListNoticesProps {
 /** What the reader should know about the messages under it. */
 export function ListNotices({
   refusal,
+  onJoin,
   isMissing,
   onDismissMissing,
 }: ListNoticesProps) {
@@ -21,7 +23,15 @@ export function ListNotices({
     <>
       {refusal === null ? null : (
         <ListNotice>
-          You are no longer in this channel: {readableText(refusal)}
+          You are not in this channel. {readableText(refusal)}
+          <Button
+            variant="outline"
+            size="xs"
+            className="max-md:h-11"
+            onClick={onJoin}
+          >
+            Join again
+          </Button>
         </ListNotice>
       )}
       {isMissing ? (

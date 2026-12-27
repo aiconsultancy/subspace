@@ -455,7 +455,8 @@ export class IrcSession {
 
       case "PART": {
         this.line(message, channel);
-        this.gone(channel, nick, null);
+        // This client never leaves a channel by itself.
+        this.gone(channel, nick, "You left it on another device.");
         break;
       }
 
@@ -514,7 +515,7 @@ export class IrcSession {
     this.options.emit({ type: "joined", channel: channel.name });
   }
 
-  private gone(channel: Channel, nick: string, reason: string | null) {
+  private gone(channel: Channel, nick: string, reason: string) {
     if (foldName(nick) === foldName(this.me.nick)) {
       channel.members.clear();
       this.options.emit({ type: "left", channel: channel.name, reason });

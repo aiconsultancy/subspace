@@ -1,25 +1,16 @@
-import {
-  createContext,
-  use,
-  useCallback,
-  useEffect,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
 import { fleetChatsFor } from "./fleet-chats.ts";
 
 import type { ChatClient } from "@/lib/irc/chat-client.ts";
-import type { ChatFleet, FleetChats } from "./fleet-chats.ts";
+import type { ChatFleet } from "./fleet-chats.ts";
 
 const stop = () => null;
 
 /** Listens to nothing, where no chat is open. */
 const none = () => stop;
-
-/** The open chats; null outside the pages that keep them open. */
-export const ChatsContext = createContext<FleetChats | null>(null);
 
 /**
  * Keeps a chat open with each of `fleets` while the page is shown. An access
@@ -34,18 +25,13 @@ export function useFleetChats(fleets: readonly ChatFleet[], readAt: number) {
   useEffect(() => {
     chats.follow(fleets, readAt);
   }, [chats, fleets, readAt]);
-
-  return chats;
 }
 
 /** A fleet's chat; null while there is none. */
 export function useChat(fleetId: string): ChatClient | null {
-  const chats = use(ChatsContext);
+  const chats = fleetChatsFor(useServices());
 
-  return useSyncExternalStore(
-    chats?.subscribe ?? none,
-    () => chats?.get(fleetId) ?? null,
-  );
+  return useSyncExternalStore(chats.subscribe, () => chats.get(fleetId));
 }
 
 export function useChatStatus(chat: ChatClient | null) {

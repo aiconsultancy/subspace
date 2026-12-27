@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { exampleFleet, ships } from "@/mocks/fixtures/fleets.ts";
-import { requestOf, statusOf } from "@/test/channels.ts";
+import { readStatuses, requestOf, statusOf } from "@/test/channels.ts";
 
 import { fleetChannels, requestChannel } from "./channels.ts";
 
@@ -123,8 +123,11 @@ describe("requestChannel", () => {
   ])("is %s", (_case, fields, label) => {
     expect(
       requestChannel(
-        fleetChannels(exampleFleet, true),
-        [starbase, statusOf(fields)],
+        fleetChannels(
+          exampleFleet,
+          true,
+          readStatuses(starbase, statusOf(fields)),
+        ),
         request,
       ).label,
     ).toBe(label);
@@ -133,15 +136,14 @@ describe("requestChannel", () => {
   it("is Starbase for a request of its own, or of a ship that is gone", () => {
     const requests = [requestOf(), requestOf({ shipId: "ship-gone" })];
 
+    const fleet = fleetChannels(
+      exampleFleet,
+      true,
+      readStatuses(statusOf({ actions: requests })),
+    );
+
     expect(
-      requests.map(
-        (own) =>
-          requestChannel(
-            fleetChannels(exampleFleet, true),
-            [statusOf({ actions: requests })],
-            own,
-          ).label,
-      ),
+      requests.map((own) => requestChannel(fleet, own).label),
     ).toStrictEqual(["starbase", "starbase"]);
   });
 });

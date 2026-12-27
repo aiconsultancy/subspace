@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { useServices } from "@/app/services-context.ts";
+import { Icon } from "@/components/patterns/Icon.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { chatDraftKey } from "@/integrations/chat/drafts.ts";
 
@@ -39,6 +40,7 @@ export function AskOfficer({ fleet, channel, revision }: AskOfficerProps) {
         });
       }}
     >
+      <Icon name="reply" />
       Ask {officer ?? nick}
     </Button>
   );

@@ -19,9 +19,13 @@ function useWaiting({ chat, view }: Conversation) {
     : (view.refusal ?? "You can send once you are in the channel.");
 }
 
-/** What was sent from the box of `key` and is not known to have arrived. */
-export function useUnsent(key: string) {
+/** What was sent to a channel or a thread and is not known to have arrived. */
+export function useUnsent(
+  { fleet, channel }: Conversation,
+  thread: string | null,
+) {
   const { chatDrafts } = useServices();
+  const key = chatDraftKey(fleet.id, channel.name, thread);
 
   return useSyncExternalStore(chatDrafts.subscribe, () =>
     chatDrafts.getUnsent(key),

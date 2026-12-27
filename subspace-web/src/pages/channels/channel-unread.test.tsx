@@ -41,7 +41,7 @@ describe("what is unread in the list", () => {
   });
 
   it("marks the channel, and counts an answer to the person in every place", async () => {
-    const question = say("ada.kim", "Which card was refused?", {
+    const question = say("ada", "Which card was refused?", {
       time: Date.now() - 60_000,
     });
 

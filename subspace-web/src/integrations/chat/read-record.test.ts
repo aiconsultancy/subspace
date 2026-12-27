@@ -1,28 +1,15 @@
 import { describe, expect, it } from "vitest";
 
+import { chatLine } from "@/test/chat-line.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { mostSeen, readRecordFor, readRecordKey } from "./read-record.ts";
 
-import type { ChatLine } from "@/lib/irc/model.ts";
-
 const fleet = "example-fleet";
 const channel = "#example-starbase";
 
-const line = (id: string | null, time: number, own = false): ChatLine => ({
-  id,
-  time,
-  own,
-  replyTo: null,
-  progress: null,
-  result: null,
-  kind: "message",
-  from: "rui",
-  account: "rui",
-  text: "Good morning",
-  mention: false,
-  addressed: false,
-});
+const line = (id: string | null, time: number, own = false) =>
+  chatLine({ id, time, own, from: "rui" });
 
 /** The record of a page that has just opened. */
 const openRecord = () => readRecordFor(createTestServices());

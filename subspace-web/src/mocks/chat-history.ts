@@ -9,14 +9,21 @@ import type { FakeIrcServer } from "./irc-server.ts";
 function sayMessage(
   server: FakeIrcServer,
   channel: string,
-  { nick, at, text, reactions = [], progress }: SampleMessage,
+  {
+    nick,
+    at,
+    command = "PRIVMSG",
+    text,
+    reactions = [],
+    progress,
+  }: SampleMessage,
   answers: string | undefined,
 ) {
   const said = { channel, nick, text, time: Date.parse(at) };
 
   const id = server.say({
     ...said,
-    command: "PRIVMSG",
+    command,
     tags: answers === undefined ? {} : { [replyTag]: answers },
   });
 
@@ -62,13 +69,14 @@ function markRead(
 /** Puts the sample chat on the Example fleet's server. */
 export function fillSampleChat(server: FakeIrcServer) {
   for (const sample of sampleChat) {
-    const ids = new Map<string | undefined, string>();
+    const ids = new Map<string, string>();
 
-    for (const message of sample.messages)
-      ids.set(
-        message.key,
-        sayMessage(server, sample.channel, message, ids.get(message.answers)),
-      );
+    for (const message of sample.messages) {
+      const { key, answers = "" } = message;
+      const id = sayMessage(server, sample.channel, message, ids.get(answers));
+
+      if (key !== undefined) ids.set(key, id);
+    }
 
     markRead(server, sample);
   }

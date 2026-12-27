@@ -11,7 +11,7 @@ import type { ChatRecord } from "@/mocks/irc-server.ts";
 import type { Conversation } from "@/pages/channels/messages/conversation.ts";
 
 /** The person whose chat it is, as the mock API has them. */
-export const reader = "ada.kim";
+export const reader = "ada";
 
 /** A way to a stand-in server that a test can cut and mend. */
 function lineTo(server: FakeIrcServer) {

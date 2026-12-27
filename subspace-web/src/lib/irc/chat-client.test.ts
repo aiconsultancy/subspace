@@ -399,6 +399,21 @@ describe("the chat client", () => {
     ]);
   });
 
+  it("says that it left a channel elsewhere, until it is connected anew", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(":mira!u@example.test PART #ops");
+    expect(client.getChannel(channel)).toMatchObject({
+      joined: false,
+      refusal: "You left it on another device.",
+    });
+    network.latest.drop();
+    expect(client.getChannel(channel)).toMatchObject({
+      joined: false,
+      refusal: null,
+    });
+  });
+
   it("shows why the server keeps it out of a channel", async () => {
     const { client, network } = await connected();
 

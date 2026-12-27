@@ -11,7 +11,7 @@ const route = getRouteApi("/_shell/channels/$fleet/$channel");
 /** The channel the address names. */
 export function ChannelPage() {
   const params = route.useParams();
-  const { fleets, statuses } = useChannels();
+  const { fleets } = useChannels();
   const fleet = fleets?.find(({ id }) => id === params.fleet);
 
   const channel =
@@ -47,7 +47,6 @@ export function ChannelPage() {
       key={`${fleet.id}:${channel.id}`}
       fleet={fleet}
       channel={channel}
-      statuses={statuses.get(fleet.id)}
     />
   );
 }

@@ -2,24 +2,15 @@ import { useNow } from "@/lib/hooks/use-now.ts";
 
 import { OfficerSteps } from "./OfficerSteps.tsx";
 import { nameOf } from "./people.ts";
-import { isStale, progressLabel } from "./request-label.ts";
-import { readSteps, worstFirst } from "./request-steps.ts";
+import { byUrgency, progressLabel, requestState } from "./request-label.ts";
+import { readSteps } from "./request-steps.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
-import type { OfficerProgress } from "@/lib/irc/requests.ts";
 import type { Conversation } from "./conversation.ts";
 
 export interface RequestStepsProps {
   readonly conversation: Conversation;
   readonly line: ChatLine;
-}
-
-function stateOf(officer: OfficerProgress, now: number) {
-  if (officer.outcome === "completed") return "done";
-
-  if (officer.outcome === "failed") return "failed";
-
-  return officer.active && !isStale(officer, now) ? "running" : "past";
 }
 
 /**
@@ -37,7 +28,7 @@ export function RequestSteps({ conversation, line }: RequestStepsProps) {
 
   if (request === undefined) return null;
 
-  const officers = worstFirst(request);
+  const officers = request.officers.toSorted(byUrgency);
 
   return officers.map((officer) => (
     <OfficerSteps
@@ -49,7 +40,7 @@ export function RequestSteps({ conversation, line }: RequestStepsProps) {
       }
       steps={readSteps(request, officer)}
       label={progressLabel(officer, line.time, now)}
-      state={stateOf(officer, now)}
+      state={requestState([officer], now)}
     />
   ));
 }
