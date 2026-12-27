@@ -28,18 +28,18 @@ import {
   TypeRow,
   writeType,
 } from "./project-documents/types";
-import type { ProjectDocumentStore } from "./stores/project-document-references/contract";
+import type { ProjectDocumentStore } from "./stores/documents/contract";
 import {
   documentUsesWith,
   listDocumentsWith,
   documentReferencesWith,
-} from "./stores/project-document-references/documents";
+} from "./stores/documents/documents";
 import {
   changeDocumentReferencesWith,
   createDocumentWith,
   moveDocumentWith,
   restoreRevisionWith,
-} from "./stores/project-document-references/edits";
+} from "./stores/documents/edits";
 import { PageQuery, Ref, Uuid } from "./validation";
 
 const documents = "/documents";

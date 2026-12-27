@@ -1,6 +1,6 @@
 import { readProject } from "../../projects";
 import { postgresLiteralSearch } from "../../db/literal-search";
-import { and, eq, inArray, gt, lt, desc, or, sql } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
@@ -9,7 +9,13 @@ import {
   readableProjectIds,
   type InitiativePolicy,
 } from "../../initiative-policy";
-import { documentRevisions, issueDocuments, issues, users } from "../../schema";
+import {
+  documentRevisions,
+  documents as stored,
+  issueDocuments,
+  issues,
+  users,
+} from "../../schema";
 import {
   lookupReadableIssuePostgres,
   postgresInitiativeAuthorisation,
@@ -25,20 +31,26 @@ type Db = (typeof Database)["Service"];
  */
 export function documentReadStorePostgres(db: Db, member: Member): DocumentReadStore {
   const organisationId = member.organisationId;
-  const query = documentQueries({ issueDocuments, documentRevisions, users }, organisationId);
+  const query = documentQueries(
+    { documents: stored, issueDocuments, documentRevisions, issues, users },
+    organisationId,
+  );
   const scoped = <A, E>(use: (policy: InitiativePolicy | null) => Effect.Effect<A, E>) =>
     Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), use);
   const visible = (policy: InitiativePolicy | null) =>
     policy
       ? and(
           inArray(issueDocuments.originalProjectId, readableProjectIds(member, policy)),
-          readableIssueExists(member, policy, issueDocuments.issueId),
+          readableIssueExists(member, policy, stored.homeIssueId),
         )
       : undefined;
-  const documents = () =>
+  /** Each document with its issue and current revision. Lists leave out the text. */
+  const documents = <R extends typeof documentRevisions | typeof query.documentMetadata>(rev: R) =>
     db
-      .select({ doc: issueDocuments, rev: documentRevisions, author: users })
-      .from(issueDocuments)
+      .select({ doc: query.document, rev, author: users, issueReference: issues.identifier })
+      .from(stored)
+      .innerJoin(issueDocuments, query.metadataJoin)
+      .innerJoin(issues, query.issueJoin)
       .innerJoin(documentRevisions, query.currentRevisionJoin)
       .innerJoin(users, query.authorJoin);
   const revisions = (policy: InitiativePolicy | null, documentId: string, number?: number) =>
@@ -50,53 +62,24 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
   return {
     document: (reference) =>
       scoped((policy) =>
-        documents()
-          .where(query.document(reference, visible(policy)))
+        documents(documentRevisions)
+          .where(query.byReference(reference, visible(policy)))
           .pipe(Effect.map(([row]) => row)),
       ),
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
         const { project, policy } = yield* readProject(db, member, reference);
-        const created = sql`date_trunc('milliseconds', ${issueDocuments.createdAt})`;
-        const after = anchor && sql.param(anchor.createdAt, issueDocuments.createdAt);
-        const matches = postgresLiteralSearch(search);
-        const rows = yield* db
-          .select({
-            doc: issueDocuments,
-            rev: query.documentMetadata,
-            author: users,
-            issueReference: issues.identifier,
-          })
-          .from(issueDocuments)
-          .innerJoin(
-            issues,
-            and(
-              eq(issues.id, issueDocuments.issueId),
-              eq(issues.organisationId, issueDocuments.organisationId),
-            ),
-          )
-          .innerJoin(documentRevisions, query.currentRevisionJoin)
-          .innerJoin(users, query.authorJoin)
-          .where(
-            and(
-              eq(issueDocuments.organisationId, organisationId),
-              eq(issues.projectId, project.id),
-              visible(policy),
-              anchor && after
-                ? or(lt(created, after), and(eq(created, after), gt(issueDocuments.id, anchor.id)))
-                : undefined,
-              search
-                ? or(
-                    matches(documentRevisions.title),
-                    matches(issueDocuments.reference),
-                    matches(issues.identifier),
-                    matches(issueDocuments.subtype),
-                    matches(sql`${issueDocuments.type}::text`),
-                  )
-                : undefined,
-            ),
-          )
-          .orderBy(desc(created), issueDocuments.id)
+        const created = sql`date_trunc('milliseconds', ${stored.createdAt})`;
+        const page = query.projectDocuments(
+          project.id,
+          visible(policy),
+          created,
+          anchor,
+          search ? postgresLiteralSearch(search) : undefined,
+        );
+        const rows = yield* documents(query.documentMetadata)
+          .where(page.where)
+          .orderBy(...page.order)
           .limit(take);
         return { rows };
       }),
@@ -105,12 +88,9 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
         Effect.gen(function* () {
           const issue = yield* lookupReadableIssuePostgres(db, member, policy, issueReference);
           if (!issue) return undefined;
-          const rows = yield* db
-            .select({ doc: issueDocuments, rev: query.documentMetadata, author: users })
-            .from(issueDocuments)
-            .innerJoin(documentRevisions, query.currentRevisionJoin)
-            .innerJoin(users, query.authorJoin)
-            .where(query.issueDocuments(issue.id, filter, visible(policy)));
+          const rows = yield* documents(query.documentMetadata).where(
+            query.issueDocuments(issue.id, filter, visible(policy)),
+          );
           return { issueId: issue.id, rows };
         }),
       ),

@@ -8,10 +8,10 @@ import { issueEditsSqlite } from "../issue-edits/sqlite";
 import { readableIssue } from "../issue-scope/policy";
 import { issueScopeReadsSqlite } from "../issue-scope/sqlite";
 import { changeLinkRows } from "./links";
-import { desc, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
-import { sqliteReadSnapshot } from "../../db/sqlite";
+import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { readProjectSqlite } from "../../projects";
@@ -20,15 +20,20 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { documentVisibility } from "./access";
-import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
+import type {
+  DocumentStorage,
+  ProjectDocumentEdits,
+  ProjectDocumentReads,
+  ProjectDocumentStore,
+} from "./contract";
 import { projectDocumentQueries } from "./query";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 const {
   initiatives,
-  projectDocumentRevisions: revisions,
+  documentRevisions: revisions,
   projectDocumentTypes: types,
-  projectDocuments: documents,
+  documents,
   projects,
 } = sqlite;
 
@@ -56,12 +61,13 @@ function projectDocumentReadsSqlite(
     documents: (filter, order, limit) => {
       const rows = tx
         .select(query.fields(filter.host))
+        // CROSS JOIN starts from the documents, so SQLite never reads every issue revision.
         .from(documents)
-        .innerJoin(revisions, query.currentRevision)
+        .crossJoin(revisions)
         .leftJoin(types, query.type)
         .leftJoin(projects, query.homeProject)
         .leftJoin(initiatives, query.homeInitiative)
-        .where(query.page(filter, order))
+        .where(and(query.currentRevision, query.page(filter, order)))
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
@@ -69,8 +75,8 @@ function projectDocumentReadsSqlite(
       tx
         .select(query.count)
         .from(documents)
-        .innerJoin(revisions, query.currentRevision)
-        .where(query.matches(filter))
+        .crossJoin(revisions)
+        .where(and(query.currentRevision, query.matches(filter)))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     uses: (ids, limit, after) =>
       ids.length
@@ -103,6 +109,32 @@ function projectDocumentReadsSqlite(
   };
 }
 
+export function documentStorageSqlite(
+  tx: Pick<SqliteDatabase, "insert" | "update">,
+  member: Member,
+): DocumentStorage {
+  const organisationId = member.organisationId.toLowerCase();
+  return {
+    insertDocument: (values) =>
+      tx
+        .insert(documents)
+        .values({ organisationId, authorId: member.id.toLowerCase(), ...values })
+        .returning({ createdAt: documents.createdAt })
+        .pipe(Effect.map(([row]) => row!.createdAt)),
+    insertRevision: (values) =>
+      tx
+        .insert(revisions)
+        .values({ organisationId, authorId: member.id.toLowerCase(), ...values })
+        .pipe(Effect.asVoid),
+    updateDocument: (id, changes) =>
+      tx
+        .update(documents)
+        .set(changes)
+        .where(and(eq(documents.organisationId, organisationId), eq(documents.id, id)))
+        .pipe(Effect.asVoid),
+  };
+}
+
 function editsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
@@ -121,18 +153,7 @@ function editsSqlite(
         .where(query.ownedInitiative(id))
         .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypeSqlite(tx),
-    insertDocument: (values) =>
-      tx
-        .insert(documents)
-        .values({ organisationId, authorId: member.id, ...values })
-        .pipe(Effect.asVoid),
-    insertRevision: (values) =>
-      tx
-        .insert(revisions)
-        .values({ organisationId, authorId: member.id, ...values })
-        .pipe(Effect.asVoid),
-    updateDocument: (id, changes) =>
-      tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
+    ...documentStorageSqlite(tx, member),
     changeLinks: (target, ids, attach) =>
       tx
         .all(changeLinkRows(sqlite, organisationId, target, ids, attach))

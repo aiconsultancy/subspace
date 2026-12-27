@@ -18,18 +18,14 @@ import type * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import type { documentVisibility } from "./access";
+import { homeColumns, type documentVisibility } from "./access";
 import type { DocumentFilter, DocumentOrder } from "./contract";
 import { documentsLinkedTo, type LinkTables } from "./links";
 
 type Tables = LinkTables &
   Pick<
     typeof postgres | typeof sqlite,
-    | "initiatives"
-    | "projectDocumentRevisions"
-    | "projectDocumentTypes"
-    | "projectDocuments"
-    | "projects"
+    "initiatives" | "documentRevisions" | "projectDocumentTypes" | "documents" | "projects"
   >;
 
 /** What the two engines spell differently. */
@@ -43,9 +39,9 @@ type Dialect = {
 };
 
 export function currentDocumentRevision({
-  projectDocuments: documents,
-  projectDocumentRevisions: revisions,
-}: Pick<Tables, "projectDocuments" | "projectDocumentRevisions">) {
+  documents,
+  documentRevisions: revisions,
+}: Pick<Tables, "documents" | "documentRevisions">) {
   return and(
     eq(revisions.organisationId, documents.organisationId),
     eq(revisions.documentId, documents.id),
@@ -60,8 +56,8 @@ export function projectDocumentQueries<S extends Tables>(
   member: Member,
   policy: InitiativePolicy | null,
 ) {
-  const documents = column(schema, "projectDocuments");
-  const revisions = column(schema, "projectDocumentRevisions");
+  const documents = column(schema, "documents");
+  const revisions = column(schema, "documentRevisions");
   const types = column(schema, "projectDocumentTypes");
   const projects = column(schema, "projects");
   const initiatives = column(schema, "initiatives");
@@ -87,8 +83,7 @@ export function projectDocumentQueries<S extends Tables>(
             documents.id,
             documentsLinkedTo(schema, organisationId, host),
           ),
-      home &&
-        eq(home.kind === "project" ? documents.homeProjectId : documents.homeInitiativeId, home.id),
+      home && eq(documents[homeColumns[home.kind]], home.id),
       savedById === undefined ? undefined : eq(revisions.authorId, savedById),
       found &&
         (search.in === "title"
@@ -154,8 +149,6 @@ export function projectDocumentQueries<S extends Tables>(
       ),
     revisionNumbers: (documentId: string, numbers: readonly number[]) =>
       and(revisionScope(documentId), inArray(revisions.number, [...numbers])),
-    document: (id: string) =>
-      and(eq(documents.organisationId, organisationId), eq(documents.id, id)),
     project: (id: string) => and(eq(projects.organisationId, organisationId), eq(projects.id, id)),
     ownedInitiative: (id: string) =>
       and(
