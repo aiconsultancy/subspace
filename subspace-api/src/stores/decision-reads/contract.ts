@@ -195,6 +195,21 @@ export function decisionMember(actor: Omit<DecisionActor, "agentIrcNick">) {
   };
 }
 
+/**
+ * When a proposal got its current answer, or null while it has none. Only a proposal has options
+ * or asks a person to respond, and only an answer has a provenance. A decision logged once it was
+ * already decided has none of these: it returns null, and its `decidedOn` is the day it was made.
+ */
+export function answeredAt(
+  decision: Pick<
+    DecisionRecord,
+    "choices" | "humanResponseRequired" | "answerProvenance" | "acceptedAt" | "rejectedAt"
+  >,
+) {
+  const proposal = decision.choices || decision.humanResponseRequired || decision.answerProvenance;
+  return proposal ? dateTimeOrNull(decision.acceptedAt ?? decision.rejectedAt) : null;
+}
+
 export function decisionDto(
   row: DecisionJoin,
   links: readonly DecisionIssueLink[],
@@ -223,6 +238,7 @@ export function decisionDto(
     identifier: record.identifier,
     title: record.title,
     decidedOn: record.decidedOn,
+    answeredAt: answeredAt(record),
     status: record.status,
     hasChoices: record.choices !== null,
     requiredApprover,

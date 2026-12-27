@@ -6,6 +6,7 @@ import {
   AnswerChange,
   AnswerHistory,
   AnswerNotes,
+  AnsweredAt,
   ApprovalRuleVersion,
   DecisionMember,
 } from "./decision-answer-contract";
@@ -113,6 +114,7 @@ const Decision = Schema.Struct({
   answerNotes: NullableString,
   answerProvenance: Schema.optional(Schema.NullOr(AnswerProvenance)),
   decidedOn: DateOnly,
+  answeredAt: AnsweredAt,
   projectId: Uuid,
   projectKey: Ref,
   project: Schema.Struct({ id: Uuid, name: Line(120), archived: Schema.Boolean }),

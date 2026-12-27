@@ -345,8 +345,8 @@ contains `items` and `hasMore`, including groups left out of `types`.
 
 Issue and decision hits contain an ID, identifier, title and project key.
 Issue hits include `type`, `stateName` and `stateType`. Decision hits include
-`status` and `decidedOn` (YYYY-MM-DD). Project hits contain an ID, key, name
-and archive flag.
+`status`, `decidedOn` (YYYY-MM-DD) and [`answeredAt`](#decisions). Project hits
+contain an ID, key, name and archive flag.
 
 ## Issue attachments and recent project documents
 
@@ -3822,6 +3822,15 @@ account, such as relayed crew. Only captains and rear admirals may send
 explicit crew provenance. A deactivated member stays named with
 `available` set to false. Revision snapshots retain the attribution saved
 with that revision.
+
+`decidedOn` is the calendar date given when the decision was logged. Answering
+a proposal does not change it. `answeredAt` is the time a proposal got its
+current answer, on list items, detail responses and search hits. It is null
+for an open or withdrawn proposal, and for a decision logged once it was
+already decided. Show the date of `answeredAt` as the day a decision was made,
+and `decidedOn` when `answeredAt` is null. A proposal without options or an
+assignment that was answered before `answerProvenance` was recorded also
+returns null.
 
 `GET /api/v1/decisions/counts` counts the decisions the list would return in
 each status, as `{"proposed":1,"accepted":4,"rejected":1,"superseded":2,"total":8}`.
