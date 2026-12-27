@@ -23,8 +23,11 @@ import type { Finding } from "./shared.ts";
  * Raised to 121,000 on 27 December 2026: the Channels routes, icon and lazy
  * menu entry brought it from about 119,600 to 120,466 bytes. The pages
  * themselves load on demand.
+ * Raised to 122,000 on 27 December 2026: the rules that stack wide tables and
+ * wrap the top bar on a phone brought it to 121,063 bytes. All styles load
+ * with the entry.
  */
-export const entryBudgetBytes = 121_000;
+export const entryBudgetBytes = 122_000;
 
 /** Strings that exist only in mock code (see src/mocks/markers.ts). */
 export const mockMarkers = ["subspace-web-mock-api", "example.test"];
