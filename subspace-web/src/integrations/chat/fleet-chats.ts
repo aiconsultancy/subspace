@@ -1,6 +1,7 @@
 import { ChatClient } from "@/lib/irc/chat-client.ts";
 import { openWebSocket } from "@/lib/irc/lines-transport.ts";
 
+import { isBlocked } from "./blocked-addresses.ts";
 import { issueChatCredential } from "./credential.ts";
 
 import type { Services } from "@/app/services.ts";
@@ -20,6 +21,10 @@ interface OpenChat {
   readonly server: string;
   readonly client: ChatClient;
 }
+
+/** Shown as the reason why a fleet's chat is not connected. */
+const needsReload =
+  "This fleet’s chat address was added after you opened this page. Reload the page to connect.";
 
 const serverOf = ({ address, host, port }: ChatFleet) =>
   `${address} ${host}:${port}`;
@@ -124,8 +129,11 @@ export class FleetChats {
       address,
       channels,
       open: openWebSocket,
-      getCredential: async () =>
-        issueChatCredential(this.services.api, { host, port }),
+      getCredential: async () => {
+        if (isBlocked(address)) throw new Error(needsReload);
+
+        return issueChatCredential(this.services.api, { host, port });
+      },
     });
 
     client.subscribe(this.notify);
@@ -133,4 +141,19 @@ export class FleetChats {
 
     return { server: serverOf(fleet), client };
   }
+}
+
+const sessions = new WeakMap<Services, FleetChats>();
+
+/** The chats of these services, for the pages that open them and the menu. */
+export function fleetChatsFor(services: Services) {
+  const existing = sessions.get(services);
+
+  if (existing !== undefined) return existing;
+
+  const chats = new FleetChats(services);
+
+  sessions.set(services, chats);
+
+  return chats;
 }

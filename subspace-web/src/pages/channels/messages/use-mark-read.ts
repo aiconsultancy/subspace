@@ -1,3 +1,5 @@
+import { useWhileShown } from "./use-while-shown.ts";
+
 import type { RefObject } from "react";
 import type { Conversation } from "./conversation.ts";
 
@@ -6,9 +8,17 @@ import type { Conversation } from "./conversation.ts";
  * is at its end, on screen and not covered, and the chat is connected.
  */
 export function useMarkRead(
-  _conversation: Conversation,
-  _list: RefObject<HTMLElement | null>,
-  _atNewest: boolean,
+  { chat, channel }: Conversation,
+  list: RefObject<HTMLElement | null>,
+  atNewest: boolean,
 ) {
-  // Unread counts come with Comms.
+  useWhileShown(() => {
+    // A panel over the channel makes the whole channel invisible.
+    if (
+      atNewest &&
+      list.current !== null &&
+      getComputedStyle(list.current).visibility === "visible"
+    )
+      chat.markRead(channel.name);
+  });
 }

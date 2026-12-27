@@ -119,6 +119,29 @@ describe("the fleets' chats", () => {
     expect(chat.chats.get(fleet.id)).toBeNull();
   });
 
+  it("asks for a reload when the page may not connect to a new address", async () => {
+    const { chats } = await openChat();
+
+    // The browser's own event, of a type jsdom does not have.
+    document.dispatchEvent(
+      Object.assign(new Event("securitypolicyviolation"), {
+        blockedURI: "wss://added.chat.example.test/irc",
+        disposition: "enforce",
+        effectiveDirective: "connect-src",
+      }),
+    );
+    chats.follow(
+      [{ ...fleet, address: "wss://added.chat.example.test/irc" }],
+      Date.now(),
+    );
+    await vi.waitFor(() => {
+      expect(chats.get(fleet.id)?.getStatus()).toMatchObject({
+        state: "offline",
+        reason: expect.stringMatching(/Reload the page to connect\.$/u),
+      });
+    });
+  });
+
   it("keeps a chat that stays, and replaces one whose server moved", async () => {
     const { chats, client } = await openChat();
 

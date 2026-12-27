@@ -1,62 +1,48 @@
-import { ProblemState } from "@/components/patterns/ProblemState.tsx";
-import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
-import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { toApiError } from "@/lib/api/errors.ts";
+import { useState } from "react";
+
+import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 
 import { ChannelHeading } from "./ChannelHeading.tsx";
-import { RequestRow } from "./RequestRow.tsx";
-import { compareRequests } from "./requests.ts";
+import { isShown, unfiltered } from "./comms-filter.ts";
+import { CommsFilters } from "./CommsFilters.tsx";
+import { CommsRows } from "./CommsRows.tsx";
+import { CommsState } from "./CommsState.tsx";
+import { MarkAllRead } from "./MarkAllRead.tsx";
 import { useChannels } from "./use-channels.ts";
+import { useCommsMessages } from "./use-comms.ts";
 
-/** Every request that needs the person, across the listed fleets. */
+/** Everything for the person in the listed fleets: requests, mentions and replies. */
 export function CommsPage() {
-  const { listed = [], requests, statuses } = useChannels();
-  const reads = listed.flatMap(({ id }) => statuses.get(id) ?? []);
-  const unread = reads.filter(({ items }) => items === undefined);
-  const refused = unread.find(({ error }) => error !== null);
+  const channels = useChannels();
+  const [filter, setFilter] = useState(unfiltered);
+  const { listed = [], statuses } = channels;
+  const messages = useCommsMessages(listed);
 
-  const rows = requests.toSorted((left, right) =>
-    compareRequests(left.request, right.request),
-  );
+  const withRequests = filter.kind === "all";
+  const requests = withRequests ? channels.requests : [];
+  const shown = messages.filter((message) => isShown(filter, message));
 
   return (
     <>
-      <ChannelHeading name="Comms" />
-      <div className="min-h-0 flex-1 overflow-y-auto border-t border-line">
-        <div className="px-4 empty:hidden md:px-5">
-          <RefreshNotice
-            failed={reads.some(
-              ({ items, error }) => items !== undefined && error !== null,
-            )}
-          />
-          {refused?.error ? (
-            <ProblemState
-              level={3}
-              error={toApiError(refused.error)}
-              what="requests"
-              onRetry={() => {
-                void refused.refetch();
-              }}
-            />
-          ) : null}
-          {unread.length > 0 && refused === undefined ? (
-            <Skeleton variant="rows" label="Loading requests" />
-          ) : null}
-          {unread.length === 0 && rows.length === 0 ? (
-            <p className="py-8 text-muted-foreground">Nothing here.</p>
-          ) : null}
-        </div>
-        <ul aria-label="Requests">
-          {rows.map(({ fleet, channel, request }) => (
-            <RequestRow
-              key={`${fleet.id}:${request.id}`}
-              fleetId={fleet.id}
-              channel={channel}
-              request={request}
-            />
-          ))}
-        </ul>
-      </div>
+      <ChannelHeading name="Comms">
+        <MarkAllRead messages={messages} />
+      </ChannelHeading>
+      <CommsFilters filter={filter} onChange={setFilter} />
+      <ScrollRegion
+        label="Comms"
+        className="relative min-h-0 flex-1 overflow-y-auto"
+      >
+        <CommsState
+          fleets={listed}
+          reads={
+            withRequests
+              ? listed.flatMap(({ id }) => statuses.get(id) ?? [])
+              : []
+          }
+          empty={requests.length + shown.length === 0}
+        />
+        <CommsRows requests={requests} messages={shown} />
+      </ScrollRegion>
     </>
   );
 }

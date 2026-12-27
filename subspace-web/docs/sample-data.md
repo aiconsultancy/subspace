@@ -23,7 +23,8 @@ Kim, an administrator, who still has to sign off a release.
 
 The Example fleet does much of the work: rear admiral Rowan, and captains
 Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
-`WEB` with Lynx.
+`WEB` with Lynx. The fleet's chat, in `fixtures/chat.ts`, is only in mock mode:
+the public demo has no chat server, and unit tests start with empty channels.
 
 ## Which record to show
 
@@ -39,6 +40,9 @@ Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
 | Evidence by a person and by an agent, with pictures           | `WEB-2`                           |
 | Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`       |
 | Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27` |
+| Chat with a request that is done, reactions and issue tiles   | `#example-starbase`               |
+| Chat with a request in progress, a thread, code and old pages | `#example-beacon`                 |
+| Chat that is read to the end                                  | `#example-command`                |
 
 ## Adding to it
 
