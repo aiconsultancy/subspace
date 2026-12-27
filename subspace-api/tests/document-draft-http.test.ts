@@ -323,7 +323,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         where p.key = 'LIMITS'`;
       const emptySources = engine === "postgres" ? "'{}'" : "'[]'";
       await execute(
-        `update project_documents set source_project_ids = ${emptySources} where id in (${document})`,
+        `update project_documents set home_project_id = null, source_project_ids = ${emptySources} where id in (${document})`,
       );
       await call(404, draftPath, admin, "PUT", next);
       if (engine === "postgres") {

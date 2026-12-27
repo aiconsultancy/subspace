@@ -12,6 +12,7 @@ import {
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { readProjectSqlite } from "../../projects";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
+import { newDocumentHome, projectDocumentVisibility } from "./access";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
 import { type DocumentFields, projectDocumentQueries } from "./query";
 
@@ -25,17 +26,14 @@ const links = sqlite.projectDocumentReferences;
 const types = sqlite.projectDocumentTypes;
 const projects = sqlite.projects;
 
-/** A document is visible when every source project is readable, and it has at least one. */
-function sourceScope(member: Member, policy: InitiativePolicy | null) {
-  if (!policy) return undefined;
-  const readable = readableProjectIdsSqlite(member, policy);
-  return sql`
-    json_array_length(${documents.sourceProjectIds}) > 0
-    and not exists (
-      select 1 from json_each(${documents.sourceProjectIds}) as source
-      where source.value is null or source.value not in (${readable})
-    )
-  `;
+function visibility(member: Member, policy: InitiativePolicy | null) {
+  return projectDocumentVisibility(
+    documents,
+    sql`json_each(${documents.sourceProjectIds}) as source`,
+    sql`source.value`,
+    policy,
+    () => readableProjectIdsSqlite(member, policy),
+  );
 }
 
 export function projectDocumentReadsSqlite(
@@ -51,14 +49,14 @@ export function projectDocumentReadsSqlite(
       .innerJoin(revisions, query.revisionJoin(revision))
       .leftJoin(types, query.typeJoin);
   return {
-    scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
+    scope: (options) => sqliteInitiativeAuthorisation(tx).scoped(member, options),
     project: (reference) => readProjectSqlite(tx, member, reference),
     listed: (projectId, candidates, policy, search) =>
       documentRows({ title: revisions.title, linkedDocumentId: links.documentId })
         .leftJoin(links, query.linkJoin(canonical(projectId)))
         .where(
           and(
-            query.listed(candidates, sourceScope(member, policy)),
+            query.listed(candidates, visibility(member, policy)),
             search ? sqliteRawLiteralSearch(search)(revisions.title) : undefined,
           ),
         ),
@@ -68,12 +66,12 @@ export function projectDocumentReadsSqlite(
           title: revisions.title,
           content: revisions.content,
           createdAt: revisions.createdAt,
-          authorId: query.revisionAuthor,
+          authorId: revisions.authorId,
         },
         revision,
       )
         .innerJoin(links, query.linkJoin(canonical(projectId)))
-        .where(query.read(canonical(documentId), sourceScope(member, policy)))
+        .where(query.read(canonical(documentId), visibility(member, policy)))
         .pipe(Effect.map(([row]) => row)),
     revisions: (projectId, documentId, policy, limit, before) =>
       tx
@@ -81,19 +79,19 @@ export function projectDocumentReadsSqlite(
           number: revisions.number,
           title: revisions.title,
           createdAt: revisions.createdAt,
-          authorId: query.revisionAuthor,
+          authorId: revisions.authorId,
           latestRevisionNumber: documents.revisionNumber,
         })
         .from(documents)
         .innerJoin(revisions, query.historyJoin(before))
         .innerJoin(links, query.linkJoin(canonical(projectId)))
-        .where(query.read(canonical(documentId), sourceScope(member, policy)))
+        .where(query.read(canonical(documentId), visibility(member, policy)))
         .orderBy(desc(revisions.number))
         .limit(limit),
     recent: (projectId, policy) =>
       documentRows({ title: revisions.title, edited: revisions.createdAt })
         .innerJoin(links, query.linkJoin(canonical(projectId)))
-        .where(query.recent(sourceScope(member, policy)))
+        .where(query.recent(visibility(member, policy)))
         .orderBy(desc(revisions.createdAt), desc(documents.id))
         .limit(10),
   };
@@ -127,7 +125,7 @@ function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdit
             organisationId: organisation,
             authorId: canonical(input.authorId),
             typeId: input.typeId === undefined ? undefined : canonical(input.typeId),
-            sourceProjectIds: [projectId],
+            ...newDocumentHome(projectId),
           })
           .returning();
         if (!document) return undefined;
@@ -150,7 +148,7 @@ function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdit
       tx
         .select({ id: documents.id })
         .from(documents)
-        .where(query.locked(ids.map(canonical), activeOnly, sourceScope(member, policy)))
+        .where(query.locked(ids.map(canonical), activeOnly, visibility(member, policy)))
         .pipe(Effect.map((rows) => rows.length)),
     attachDocuments: (projectId, ids) =>
       tx

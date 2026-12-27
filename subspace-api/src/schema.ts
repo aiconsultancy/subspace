@@ -2055,6 +2055,8 @@ export const projectDocuments = pgTable(
     id: id(),
     organisationId: organisationId(),
     sourceProjectIds: uuid("source_project_ids").array().notNull().default([]),
+    homeProjectId: uuid("home_project_id"),
+    homeInitiativeId: uuid("home_initiative_id"),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().default(1).notNull(),
@@ -2064,6 +2066,20 @@ export const projectDocuments = pgTable(
   },
   (t) => [
     unique().on(t.organisationId, t.id),
+    check(
+      "project_documents_one_home",
+      sql`${t.homeProjectId} is null or ${t.homeInitiativeId} is null`,
+    ),
+    index("project_documents_home_project_idx").on(t.organisationId, t.homeProjectId),
+    index("project_documents_home_initiative_idx").on(t.organisationId, t.homeInitiativeId),
+    foreignKey({
+      columns: [t.organisationId, t.homeProjectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.homeInitiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
+    }),
     foreignKey({
       columns: [t.organisationId, t.typeId],
       foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
@@ -2078,6 +2094,7 @@ export const projectDocuments = pgTable(
 export const projectDocumentRevisions = pgTable(
   "project_document_revisions",
   {
+    id: uuid().defaultRandom().notNull(),
     organisationId: organisationId(),
     documentId: uuid("document_id").notNull(),
     number: integer().notNull(),
@@ -2088,6 +2105,7 @@ export const projectDocumentRevisions = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
+    unique().on(t.organisationId, t.id),
     foreignKey({
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],

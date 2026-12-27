@@ -165,8 +165,9 @@ test("the SQLite draft migration preserves published project revisions", async (
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const previous = join(directory, "migrations");
   await mkdir(previous);
+  const draftMigration = "20261222150357_document_drafts";
   for (const name of await readdir(migrationsFolder)) {
-    if (name < "20261222150357_document_drafts" || name === "legacy")
+    if (name < draftMigration || name === "legacy")
       await symlink(join(migrationsFolder, name), join(previous, name), "dir");
   }
   const path = join(directory, "subspace.sqlite");
@@ -208,7 +209,8 @@ test("the SQLite draft migration preserves published project revisions", async (
       .all(),
   ).toEqual([]);
 
-  await Effect.runPromise(migrateSqlite(path, migrationsFolder));
+  await symlink(join(migrationsFolder, draftMigration), join(previous, draftMigration), "dir");
+  await Effect.runPromise(migrateSqlite(path, previous));
   expect(client.query("select * from project_document_revisions order by number").all()).toEqual(
     revisions.map((row) => ({ ...row, author_id: null })),
   );

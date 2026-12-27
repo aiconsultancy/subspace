@@ -181,8 +181,12 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     } satisfies InitiativePolicy;
   });
 
-  const scoped = Effect.fnUntraced(function* (member: InitiativeCaller) {
-    if (isAdministrator(member) || (yield* mode(member)) !== "scoped") return null;
+  const scoped = Effect.fnUntraced(function* (
+    member: InitiativeCaller,
+    { includeAdministrators = false }: { includeAdministrators?: boolean } = {},
+  ) {
+    if ((!includeAdministrators && isAdministrator(member)) || (yield* mode(member)) !== "scoped")
+      return null;
     return yield* load(member, undefined, "scoped");
   });
 

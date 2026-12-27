@@ -610,8 +610,16 @@ without adding a revision.
 Draft content can be empty. Drafts and published documents accept up to
 200,000 UTF-16 code units, the same count as JavaScript string length.
 A character outside the Basic Multilingual Plane counts as two units.
-Saving trims the title. Edit access is required on the active host and
-all source projects. A shared document needs a current link and a known source.
+Saving trims the title. In a scoped organisation, a project document is visible
+to readers of its home project or initiative. New documents take the creating
+project as their home. A document without a home is visible to administrators
+and to people who can read every recorded source project, if it has any.
+Project links grant no access of their own.
+
+Drafts require a current link and edit access on the active project used to
+open the document. They also require edit access at the document's home, or
+on every recorded source project if it has no home. A legacy document with no
+known source cannot be edited.
 An issue document needs an active issue in the host project and follows the
 existing issue document edit permissions. Archived documents cannot be edited.
 Drafts are hidden when the author loses edit access. They have no automatic
@@ -619,11 +627,11 @@ expiry. Issue publication uses the existing media, activity and approval rules. 
 published revisions and their evidence remain available through their existing
 routes.
 
-Apply the draft migration with `bun run db:migrate` before starting the updated
-API. PostgreSQL adds the private draft table and a nullable revision author.
-SQLite also rebuilds the project revision table in its migration transaction,
-copying the existing revision rows. The migration leaves historical revision
-attribution unset where no editor was recorded.
+Run `bun run db:migrate` before starting the updated API. The migration assigns a
+home to existing documents with exactly one source project in their organisation
+and adds a stable UUID to each project revision. It fills in a missing first
+revision author from the document's creator. Later revisions keep their recorded
+attribution, including absent authors.
 
 ## Issue evidence
 

@@ -2409,6 +2409,8 @@ export const projectDocuments = sqliteTable(
     id: id(),
     organisationId: organisationId(),
     sourceProjectIds: json<string[]>("source_project_ids").notNull().default([]),
+    homeProjectId: uuid("home_project_id"),
+    homeInitiativeId: uuid("home_initiative_id"),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().notNull().default(1),
@@ -2418,9 +2420,31 @@ export const projectDocuments = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.id] }),
-    ...canonicalUuids("project_documents", t.id, t.organisationId, t.typeId, t.authorId),
+    ...canonicalUuids(
+      "project_documents",
+      t.id,
+      t.organisationId,
+      t.typeId,
+      t.authorId,
+      t.homeProjectId,
+      t.homeInitiativeId,
+    ),
     unique().on(t.organisationId, t.id),
     jsonCheck("project_documents", t.sourceProjectIds, "array"),
+    check(
+      "project_documents_one_home",
+      sql`${t.homeProjectId} is null or ${t.homeInitiativeId} is null`,
+    ),
+    index("project_documents_home_project_idx").on(t.organisationId, t.homeProjectId),
+    index("project_documents_home_initiative_idx").on(t.organisationId, t.homeInitiativeId),
+    foreignKey({
+      columns: [t.organisationId, t.homeProjectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.homeInitiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
+    }),
     foreignKey({
       columns: [t.organisationId, t.typeId],
       foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
@@ -2435,6 +2459,7 @@ export const projectDocuments = sqliteTable(
 export const projectDocumentRevisions = sqliteTable(
   "project_document_revisions",
   {
+    id: id(),
     organisationId: organisationId(),
     documentId: uuid("document_id").notNull(),
     number: integer().notNull(),
@@ -2444,8 +2469,15 @@ export const projectDocumentRevisions = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [
-    ...canonicalUuids("project_document_revisions", t.organisationId, t.documentId, t.authorId),
+    ...canonicalUuids(
+      "project_document_revisions",
+      t.id,
+      t.organisationId,
+      t.documentId,
+      t.authorId,
+    ),
     primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
+    unique().on(t.organisationId, t.id),
     foreignKey({
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],

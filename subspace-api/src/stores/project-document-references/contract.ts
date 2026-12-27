@@ -45,11 +45,11 @@ export type DocumentInsert = {
 };
 
 /**
- * The reads of one request, as one caller. A scoped caller must be able to read every
- * source project, so every listing and read takes the caller's scope with `policy`.
+ * The reads of one request, as one caller. Every document lookup takes the caller's initiative
+ * policy so it can check access to the document's home or legacy sources.
  */
 export type ProjectDocumentReads = {
-  readonly scope: () => Effect.Effect<InitiativePolicy | null, ReadError>;
+  readonly scope: (options?: { includeAdministrators?: boolean }) => Query<InitiativePolicy | null>;
   /** The project the reference names, when the caller can see it. */
   readonly project: (
     reference: string,
@@ -89,7 +89,7 @@ export type ProjectDocumentEdits = {
     project: ProjectRow,
   ) => Effect.Effect<Member, ProjectProblem | EffectDrizzleQueryError>;
   readonly documentType: DocumentTypeLookup;
-  /** Inserts the document, its first revision, its link to the project and its source project. */
+  /** Inserts the document with its project home, first revision and project link. */
   readonly createDocument: (input: DocumentInsert) => Query<DocumentRow | undefined>;
   /** Locks the matching documents the caller may see, returning how many of `ids` qualify. */
   readonly lockDocuments: (

@@ -1,10 +1,10 @@
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { isProblem, problem } from "../../problems";
-import { isUuid } from "../../validation";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
+import { canEditVisibleProjectDocument } from "../project-document-references/access";
 import type { ProjectDocumentReads } from "../project-document-references/contract";
 import type { Draft, DraftAction, DraftStore, DraftTarget } from "./contract";
 
@@ -63,12 +63,17 @@ function editableProjectDocument(store: Store, id: string, hostId: string) {
   return Effect.gen(function* () {
     const policy = yield* store.projects.scope();
     const row = yield* store.projects.read(hostId, id, policy);
-    if (!row || row.document.archivedAt || !row.document.sourceProjectIds.length)
+    if (
+      !row ||
+      !(yield* canEditVisibleProjectDocument(
+        row.document,
+        hostId,
+        store.projects.scope,
+        policy,
+        (projectId) => editableProject(store.issues, projectId),
+      ))
+    )
       return yield* Effect.fail(unavailable());
-    for (const sourceId of row.document.sourceProjectIds) {
-      if (!isUuid(sourceId)) return yield* Effect.fail(unavailable());
-      if (sourceId !== hostId) yield* editableProject(store.issues, sourceId);
-    }
     return {
       kind: "project",
       latestRevision: row.document.revisionNumber,

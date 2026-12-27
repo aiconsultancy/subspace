@@ -16,6 +16,7 @@ import {
 } from "../../schema";
 import { lookupDocumentTypePostgres } from "../document-types/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
+import { newDocumentHome, projectDocumentVisibility } from "./access";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
 import { type DocumentFields, projectDocumentQueries } from "./query";
 
@@ -28,17 +29,14 @@ const tables = {
   projectDocumentReferences: links,
 };
 
-/** A document is visible when every source project is readable, and it has at least one. */
-function sourceScope(member: Member, policy: InitiativePolicy | null) {
-  if (!policy) return undefined;
-  const readable = readableProjectIds(member, policy);
-  return sql`
-    cardinality(${documents.sourceProjectIds}) > 0
-    and not exists (
-      select 1 from unnest(${documents.sourceProjectIds}) as source(project_id)
-      where source.project_id is null or source.project_id not in (${readable})
-    )
-  `;
+function visibility(member: Member, policy: InitiativePolicy | null) {
+  return projectDocumentVisibility(
+    documents,
+    sql`unnest(${documents.sourceProjectIds}) as source(project_id)`,
+    sql`source.project_id`,
+    policy,
+    () => readableProjectIds(member, policy),
+  );
 }
 
 export function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDocumentReads {
@@ -51,14 +49,14 @@ export function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDoc
       .innerJoin(revisions, query.revisionJoin(revision))
       .leftJoin(types, query.typeJoin);
   return {
-    scope: () => postgresInitiativeAuthorisation(db).scoped(member),
+    scope: (options) => postgresInitiativeAuthorisation(db).scoped(member, options),
     project: (reference) => readProject(db, member, reference),
     listed: (projectId, candidates, policy, search) =>
       documentRows({ title: revisions.title, linkedDocumentId: links.documentId })
         .leftJoin(links, query.linkJoin(projectId))
         .where(
           and(
-            query.listed(candidates, sourceScope(member, policy)),
+            query.listed(candidates, visibility(member, policy)),
             search ? postgresLiteralSearch(search)(revisions.title) : undefined,
           ),
         ),
@@ -68,12 +66,12 @@ export function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDoc
           title: revisions.title,
           content: revisions.content,
           createdAt: revisions.createdAt,
-          authorId: query.revisionAuthor,
+          authorId: revisions.authorId,
         },
         revision,
       )
         .innerJoin(links, query.linkJoin(projectId))
-        .where(query.read(documentId, sourceScope(member, policy)))
+        .where(query.read(documentId, visibility(member, policy)))
         .pipe(Effect.map(([row]) => row)),
     revisions: (projectId, documentId, policy, limit, before) =>
       db
@@ -81,19 +79,19 @@ export function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDoc
           number: revisions.number,
           title: revisions.title,
           createdAt: revisions.createdAt,
-          authorId: query.revisionAuthor,
+          authorId: revisions.authorId,
           latestRevisionNumber: documents.revisionNumber,
         })
         .from(documents)
         .innerJoin(revisions, query.historyJoin(before))
         .innerJoin(links, query.linkJoin(projectId))
-        .where(query.read(documentId, sourceScope(member, policy)))
+        .where(query.read(documentId, visibility(member, policy)))
         .orderBy(desc(revisions.number))
         .limit(limit),
     recent: (projectId, policy) =>
       documentRows({ title: revisions.title, edited: revisions.createdAt })
         .innerJoin(links, query.linkJoin(projectId))
-        .where(query.recent(sourceScope(member, policy)))
+        .where(query.recent(visibility(member, policy)))
         .orderBy(desc(revisions.createdAt), desc(documents.id))
         .limit(10),
   };
@@ -123,7 +121,7 @@ function editsPostgres(tx: Db, member: Member): ProjectDocumentEdits {
             organisationId: input.organisationId,
             authorId: input.authorId,
             typeId: input.typeId,
-            sourceProjectIds: [input.projectId],
+            ...newDocumentHome(input.projectId),
           })
           .returning();
         if (!document) return undefined;
@@ -146,7 +144,7 @@ function editsPostgres(tx: Db, member: Member): ProjectDocumentEdits {
       tx
         .select({ id: documents.id })
         .from(documents)
-        .where(query.locked(ids, activeOnly, sourceScope(member, policy)))
+        .where(query.locked(ids, activeOnly, visibility(member, policy)))
         .for("share")
         .pipe(Effect.map((rows) => rows.length)),
     attachDocuments: (projectId, ids) =>

@@ -17,13 +17,10 @@ export type DocumentFields<T extends ProjectDocumentTables> = Record<
   | T["projectDocumentRevisions"]["content"]
   | T["projectDocumentRevisions"]["createdAt"]
   | T["projectDocumentReferences"]["documentId"]
-  | SQL<string | null>
+  | T["projectDocumentRevisions"]["authorId"]
 >;
 
-/**
- * The project document rules both engines run. Each engine supplies its own schema and its own
- * source-scope predicate, because PostgreSQL stores sources as an array and SQLite as JSON.
- */
+/** The project document queries both engines run with their own schema and visibility predicate. */
 export function projectDocumentQueries(schema: ProjectDocumentTables, organisationId: string) {
   const documents = schema.projectDocuments;
   const revisions = schema.projectDocumentRevisions;
@@ -38,9 +35,6 @@ export function projectDocumentQueries(schema: ProjectDocumentTables, organisati
     lte(revisions.number, documents.revisionNumber),
   );
   return {
-    // The document's creator is known for legacy revision one.
-    revisionAuthor: sql<string | null>`coalesce(${revisions.authorId},
-      case when ${revisions.number} = 1 then ${documents.authorId} end)`,
     historyJoin: (before?: number) =>
       and(published, before === undefined ? undefined : lt(revisions.number, before)),
     revisionJoin: (number?: number) =>
@@ -51,21 +45,21 @@ export function projectDocumentQueries(schema: ProjectDocumentTables, organisati
     ),
     linkScope,
     linkJoin: (projectId: string) => and(linkScope(projectId), eq(links.documentId, documents.id)),
-    listed: (candidates: boolean, sourceScope: SQL | undefined) =>
+    listed: (candidates: boolean, visibility: SQL | undefined) =>
       and(
         scope,
-        sourceScope,
+        visibility,
         candidates ? isNull(documents.archivedAt) : isNotNull(links.documentId),
       ),
-    read: (documentId: string, sourceScope: SQL | undefined) =>
-      and(scope, eq(documents.id, documentId), sourceScope),
-    recent: (sourceScope: SQL | undefined) => and(scope, sourceScope),
-    locked: (ids: readonly string[], activeOnly: boolean, sourceScope: SQL | undefined) =>
+    read: (documentId: string, visibility: SQL | undefined) =>
+      and(scope, eq(documents.id, documentId), visibility),
+    recent: (visibility: SQL | undefined) => and(scope, visibility),
+    locked: (ids: readonly string[], activeOnly: boolean, visibility: SQL | undefined) =>
       and(
         scope,
         inArray(documents.id, [...ids]),
         activeOnly ? isNull(documents.archivedAt) : undefined,
-        sourceScope,
+        visibility,
       ),
   };
 }
