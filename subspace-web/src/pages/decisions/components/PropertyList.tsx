@@ -46,6 +46,17 @@ function agentLine(decision: DecisionDetail) {
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
+/** What a named approver has said so far, for the line under their name. */
+function voteLine(decision: DecisionDetail, userId: string) {
+  const progress = decision.approvalProgress;
+
+  if (progress?.approvedBy.includes(userId)) return "Approved";
+
+  return decision.status === "proposed" && progress?.mode === "all"
+    ? "Not answered yet"
+    : undefined;
+}
+
 /** The decision's properties, as a definition list. */
 export function PropertyList({
   decision,
@@ -93,7 +104,11 @@ export function PropertyList({
         >
           <div className="flex flex-wrap gap-2">
             {decision.requiredApprovers.map((person) => (
-              <PersonChip key={person.userId} person={chip(person)} />
+              <PersonChip
+                key={person.userId}
+                person={chip(person)}
+                details={voteLine(decision, person.userId)}
+              />
             ))}
           </div>
         </PropertyRow>
