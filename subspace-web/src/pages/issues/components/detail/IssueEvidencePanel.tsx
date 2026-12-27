@@ -31,7 +31,7 @@ interface IssueEvidencePanelProps {
   readonly canEdit: boolean;
   /** The ID of "Add evidence", here or in the Add row. */
   readonly addButtonId: string;
-  /** The Add row has the button, as there is no entry yet. */
+  /** The Add row has the button and the notice, as there is no entry yet. */
   readonly addInRow: boolean;
   readonly editor: IssueEvidenceEditor | null;
   readonly onEditorChange: (editor: IssueEvidenceEditor | null) => void;
@@ -113,9 +113,11 @@ export function IssueEvidencePanel({
   switch (evidence.status) {
     case "loading": {
       return (
-        <output className="text-[13px] text-muted-foreground">
-          Loading evidence…
-        </output>
+        <Panel title="Evidence" headingRef={heading}>
+          <output className="text-[13px] text-muted-foreground">
+            Loading evidence…
+          </output>
+        </Panel>
       );
     }
 
@@ -179,10 +181,7 @@ export function IssueEvidencePanel({
           </Button>
         ) : null}
       </div>
-      <RefreshNotice failed={refreshFailed} />
-      {entries.length === 0 && editor === null ? (
-        <p className="text-[13px] text-muted-foreground">No evidence yet.</p>
-      ) : null}
+      <RefreshNotice failed={refreshFailed && !addInRow} />
       {rows.length > 0 ? (
         <div className="divide-y divide-line border-t border-line">
           {rows.map((entry, index) => {

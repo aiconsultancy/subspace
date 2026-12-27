@@ -5,9 +5,9 @@ import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
 import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
 /**
- * An issue's files, those being added, and what to show for them. Only a
- * successful read that finds no files is "empty", and not while files are
- * being added, one has failed or the removed files are open.
+ * An issue's files, those being added, and what to show for them: "loading"
+ * for the first read only, and "empty" when the last good read found none and
+ * no upload or removed files show.
  */
 export function useIssueAttachments(
   issueKey: string,
@@ -27,9 +27,9 @@ export function useIssueAttachments(
 
   let view: "loading" | "empty" | "panel" = "panel";
 
-  if (!inUse && attachments.isPending) view = "loading";
-  else if (!inUse && attachments.isSuccess && attachments.data.length === 0)
-    view = "empty";
+  if (!inUse && attachments.isPending && !attachments.isFetched)
+    view = "loading";
+  else if (!inUse && attachments.data?.length === 0) view = "empty";
 
   // The Add row stands in for the panel's drop zone while that is hidden.
   const rowDrop = useFileDrop(canEdit && view === "empty", uploads.handleFiles);

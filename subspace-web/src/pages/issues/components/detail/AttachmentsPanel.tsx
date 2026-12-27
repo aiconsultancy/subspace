@@ -24,7 +24,7 @@ export interface AttachmentsPanelProps {
 
 /**
  * Editors can add files, retry failed uploads and restore removed files.
- * Without files the panel is hidden: the Add row has its actions.
+ * Without files, or while they first load, the Add row stands in for it.
  */
 export function AttachmentsPanel({
   issueKey,
@@ -40,14 +40,7 @@ export function AttachmentsPanel({
   const empty = view === "empty";
   const ids: Partial<typeof addIds> = empty ? {} : addIds;
 
-  if (empty && !canEdit) return null;
-
-  if (view === "loading")
-    return (
-      <output className="text-[13px] text-muted-foreground">
-        Loading attachments…
-      </output>
-    );
+  if (view === "loading" || (empty && !canEdit)) return null;
 
   return (
     <Panel
@@ -55,7 +48,7 @@ export function AttachmentsPanel({
       count={items.length > 0 ? String(items.length) : undefined}
       hidden={empty}
     >
-      <RefreshNotice failed={attachments.isRefetchError} />
+      <RefreshNotice failed={attachments.isRefetchError && !empty} />
       <div
         className="flex flex-wrap items-center gap-2"
         hidden={!attachments.isPending && !attachments.isError}

@@ -168,6 +168,7 @@ describe("evidence removal", { timeout: 30_000 }, () => {
         release();
         await expectFailedRefresh();
         expect(opener).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: fallback })).toBeVisible();
         expect(document.activeElement).toBe(document.body);
       });
 
@@ -429,6 +430,8 @@ describe("evidence removal", { timeout: 30_000 }, () => {
       });
       listResponse.resolve();
       await expectFailedRefresh();
+      // The failed read changes neither the entries nor the focus.
+      expect(screen.getByRole("button", { name: focus })).toHaveFocus();
       expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual({
         items: result,
         more: false,

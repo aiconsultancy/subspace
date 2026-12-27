@@ -1,7 +1,7 @@
 import { useLocation } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
-import type { EvidenceIssue } from "@/integrations/issues/types.ts";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 
 import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
 import { IssueAddRow } from "./IssueAddRow.tsx";
@@ -10,7 +10,10 @@ import { IssueEvidencePanel } from "./IssueEvidencePanel.tsx";
 import { useIssueAttachments } from "./use-issue-attachments.ts";
 import { addIds, useMovingFocus } from "./use-moving-focus.ts";
 import { useRestoredEditor } from "./use-restored-editor.ts";
-import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
+import type {
+  EvidenceIssue,
+  IssueEvidenceState,
+} from "./use-issue-evidence-state.ts";
 
 const evidenceId = "issue-evidence";
 
@@ -24,8 +27,8 @@ interface IssueEvidenceAndAttachmentsProps {
 
 /**
  * The Add row, then evidence and attachments, which share the issue's
- * page-level paste target. A part that was read and has nothing in it is an
- * action in the row. One that is loading or failed says so in its own place.
+ * page-level paste target. The row stands in for a part while it first loads,
+ * and while it was last read as empty.
  */
 export function IssueEvidenceAndAttachments({
   issue,
@@ -38,17 +41,13 @@ export function IssueEvidenceAndAttachments({
   const picker = useRef<HTMLInputElement>(null);
   const { handleFocus, handleBlur } = useMovingFocus();
 
-  // The row appears once, complete, so its buttons do not move as reads finish.
-  const [settled, setSettled] = useState(false);
-
-  if (!settled && evidence.status !== "loading" && files.view !== "loading")
-    setSettled(true);
+  const evidenceLoading = evidence.status === "loading" && !evidence.retrying;
+  const filesLoading = files.view === "loading";
 
   const noEvidence =
     canEdit &&
     evidence.status === "ready" &&
     evidence.entries.length === 0 &&
-    !evidence.refreshFailed &&
     editor?.kind !== "edit";
 
   // Hidden, not removed: confirming the last entry's removal ends after it has gone.
@@ -56,8 +55,11 @@ export function IssueEvidenceAndAttachments({
   const noFiles = canEdit && files.view === "empty";
 
   const evidenceVisible =
+    !evidenceLoading &&
     evidence.status !== "unsupported" &&
     (evidence.status !== "ready" || canEdit || evidence.entries.length > 0);
+
+  const settled = !evidenceLoading && !filesLoading;
 
   const linkedToEvidence = useLocation({
     select: (location) => location.hash === evidenceId,
@@ -90,22 +92,25 @@ export function IssueEvidenceAndAttachments({
   }
 
   return (
-    <div
-      className="flex flex-col gap-4 empty:hidden"
-      onFocus={handleFocus}
-      onBlur={handleBlur}
-    >
-      {canEdit ? (
-        <IssueAddRow
-          id={evidenceClosed ? evidenceId : undefined}
-          drop={files.rowDrop}
-          evidenceOpen={editor !== null}
-          onAddDescription={settled ? onAddDescription : undefined}
-          onAddEvidence={settled && noEvidence ? handleAddEvidence : undefined}
-          onAddFiles={settled && noFiles ? handleAddFiles : undefined}
-          onShowRemoved={settled && noFiles ? handleShowRemoved : undefined}
-        />
-      ) : null}
+    <div className="contents" onFocus={handleFocus} onBlur={handleBlur}>
+      <IssueAddRow
+        id={evidenceLoading || evidenceClosed ? evidenceId : undefined}
+        canEdit={canEdit}
+        drop={files.rowDrop}
+        evidenceLoading={evidenceLoading}
+        filesLoading={filesLoading}
+        evidenceOpen={editor !== null}
+        onAddDescription={onAddDescription}
+        onAddEvidence={noEvidence ? handleAddEvidence : undefined}
+        onAddFiles={noFiles ? handleAddFiles : undefined}
+        onShowRemoved={noFiles ? handleShowRemoved : undefined}
+      />
+      <RefreshNotice
+        failed={
+          (noEvidence && evidence.refreshFailed) ||
+          (files.view === "empty" && files.attachments.isRefetchError)
+        }
+      />
       {evidenceVisible ? (
         <div
           id={evidenceClosed ? undefined : evidenceId}
@@ -129,7 +134,7 @@ export function IssueEvidenceAndAttachments({
         canEdit={canEdit}
         picker={picker}
         note={
-          evidenceVisible ? (
+          evidenceVisible && !evidenceClosed ? (
             <p className="text-[13px] text-muted-foreground">
               Working files stay here. Evidence is kept apart, above.
             </p>

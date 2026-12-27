@@ -6,11 +6,14 @@ import { addIds } from "./use-moving-focus.ts";
 
 import type { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
 
-/** An action without a handler is left out. */
+/** An action without a handler is left out. While its part loads, the row says so. */
 export interface IssueAddRowProps {
   readonly id: string | undefined;
+  readonly canEdit: boolean;
   /** Takes files dropped on the row while it offers "Add files". */
   readonly drop: ReturnType<typeof useFileDrop>;
+  readonly evidenceLoading: boolean;
+  readonly filesLoading: boolean;
   /** The form for the first evidence entry is open. */
   readonly evidenceOpen: boolean;
   readonly onAddDescription: (() => void) | undefined;
@@ -25,7 +28,10 @@ export interface IssueAddRowProps {
  */
 export function IssueAddRow({
   id: rowId,
+  canEdit,
   drop,
+  evidenceLoading,
+  filesLoading,
   evidenceOpen,
   onAddDescription,
   onAddEvidence,
@@ -37,12 +43,14 @@ export function IssueAddRow({
     {
       id: addIds.evidence,
       label: "Add evidence",
+      loading: evidenceLoading ? "Loading evidence…" : undefined,
       act: onAddEvidence,
       expanded: evidenceOpen,
     },
     {
       id: addIds.files,
       label: "Add files",
+      loading: filesLoading ? "Loading attachments…" : undefined,
       act: onAddFiles,
     },
     {
@@ -51,7 +59,7 @@ export function IssueAddRow({
       act: onShowRemoved,
       expanded: false,
     },
-  ].filter(({ act }) => act !== undefined);
+  ].filter(({ act, loading }) => (act ?? loading) !== undefined);
 
   if (actions.length === 0) return null;
 
@@ -70,21 +78,27 @@ export function IssueAddRow({
     >
       <fieldset
         id={rowId}
-        aria-label="Add to this issue"
+        aria-label={canEdit ? "Add to this issue" : undefined}
         className="flex min-w-0 scroll-mt-20 flex-wrap items-center gap-2"
       >
-        {actions.map(({ id, label, act, expanded }) => (
-          <Button
-            key={id}
-            id={id}
-            size="sm"
-            variant={id === addIds.removedFiles ? "ghost" : "outline"}
-            aria-expanded={expanded}
-            onClick={act}
-          >
-            {label}
-          </Button>
-        ))}
+        {actions.map(({ id, label, loading, act, expanded }) =>
+          loading === undefined ? (
+            <Button
+              key={id}
+              id={id}
+              size="sm"
+              variant={id === addIds.removedFiles ? "ghost" : "outline"}
+              aria-expanded={expanded}
+              onClick={act}
+            >
+              {label}
+            </Button>
+          ) : (
+            <output key={id} className="text-[13px] text-muted-foreground">
+              {loading}
+            </output>
+          ),
+        )}
         {drop.dragging ? (
           <p className="text-[13px] text-muted-foreground">
             Drop to add the files.

@@ -44,7 +44,7 @@ function actions() {
 async function openEmptyIssue() {
   const opened = await openIssue();
 
-  await screen.findByRole("button", { name: "Add evidence" }, patient);
+  await row().findByRole("button", { name: "Add evidence" }, patient);
 
   return opened;
 }
@@ -248,6 +248,18 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
     expect(boxes()).toStrictEqual([]);
   });
 
+  it("points Attachments to Evidence only while Evidence shows", async () => {
+    const { user } = await openEmptyIssue();
+
+    await user.click(row().getByRole("button", { name: "Show removed files" }));
+
+    const panel = within(screen.getByRole("region", { name: "Attachments" }));
+
+    expect(panel.queryByText(/Evidence is kept apart, above/u)).toBeNull();
+    await user.click(row().getByRole("button", { name: "Add evidence" }));
+    expect(panel.getByText(/Evidence is kept apart, above/u)).toBeVisible();
+  });
+
   it("closes a panel that a change by someone else empties, and opens it again", async () => {
     let items: readonly unknown[] = [];
 
@@ -326,34 +338,168 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
   });
 });
 
-describe("reads that have not found a part empty", { timeout: 30_000 }, () => {
-  it("shows no row until both reads finish", async () => {
-    const evidence = Promise.withResolvers<void>();
+/** Holds a list read; `release` answers it with nothing in it. */
+function holdRead(route: string) {
+  const held = Promise.withResolvers<void>();
 
-    onTestFinished(() => {
-      evidence.resolve();
-    });
-    server.use(
-      http.get(evidenceRoute, async () => {
-        await evidence.promise;
+  onTestFinished(() => {
+    held.resolve();
+  });
+  server.use(
+    http.get(route, async () => {
+      await held.promise;
 
-        return HttpResponse.json({ items: [], nextCursor: null });
-      }),
-    );
-    await openIssue();
-    await waitFor(() => {
-      expect(screen.queryByText("Loading attachments…")).toBeNull();
-    });
+      return HttpResponse.json({ items: [], nextCursor: null });
+    }),
+  );
+
+  return { release: held.resolve };
+}
+
+describe("reads that have not finished", { timeout: 30_000 }, () => {
+  it.each([
+    {
+      part: "evidence",
+      route: evidenceRoute,
+      ready: ["Add description", "Add files", "Show removed files"],
+    },
+    {
+      part: "attachments",
+      route: attachmentsRoute,
+      ready: ["Add description", "Add evidence"],
+    },
+  ])(
+    "holds back only the actions that need the $part read",
+    async ({ part, route, ready }) => {
+      const { release } = holdRead(route);
+
+      await openIssue();
+      await waitFor(() => {
+        expect(actions()).toStrictEqual(ready);
+      });
+      expect(row().getByText(`Loading ${part}…`)).toBeVisible();
+      expect(boxes()).toStrictEqual([]);
+
+      release();
+      await waitFor(() => {
+        expect(actions()).toHaveLength(4);
+      });
+      expect(screen.queryByText(`Loading ${part}…`)).toBeNull();
+    },
+  );
+
+  it("shows a viewer what is loading, and no actions", async () => {
+    const { release } = holdRead(evidenceRoute);
+
+    await openIssue("viewer");
     expect(screen.getByText("Loading evidence…")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /^Add (?:description|evidence)/u }),
+    ).toBeNull();
     expect(
       screen.queryByRole("group", { name: "Add to this issue" }),
     ).toBeNull();
 
-    evidence.resolve();
-    await screen.findByRole("button", { name: "Add description" });
-    expect(actions()).toHaveLength(4);
-    expect(screen.queryByText("Loading evidence…")).toBeNull();
+    release();
+    await waitFor(() => {
+      expect(screen.queryByText("Loading evidence…")).toBeNull();
+    });
+    expect(boxes()).toStrictEqual([]);
   });
+});
+
+describe("reads that failed", { timeout: 30_000 }, () => {
+  it("keeps the row, with one notice, when neither part can be read again", async () => {
+    const { user, services } = await openEmptyIssue();
+    const offered = actions();
+
+    server.use(
+      http.get(evidenceRoute, () => new HttpResponse(null, { status: 503 })),
+      http.get(attachmentsRoute, () => new HttpResponse(null, { status: 503 })),
+    );
+    await act(async () => services.queryClient.invalidateQueries());
+
+    await expect(
+      screen.findByText(/the latest could not be read/u),
+    ).resolves.toBeVisible();
+    expect(actions()).toStrictEqual(offered);
+    expect(boxes()).toStrictEqual([]);
+
+    // The notice stays by the row while the form for a first entry is open.
+    await user.click(row().getByRole("button", { name: "Add evidence" }));
+    expect(screen.getByText(/the latest could not be read/u)).toBeVisible();
+  });
+
+  it("tells a viewer of a failed refresh without an empty box", async () => {
+    const { services } = await openIssue("viewer");
+
+    await waitFor(() => {
+      expect(
+        services.queryClient.getQueryData(issueKeys.attachments(key)),
+      ).toStrictEqual([]);
+    });
+    server.use(
+      http.get(attachmentsRoute, () => new HttpResponse(null, { status: 503 })),
+    );
+    await act(async () =>
+      services.queryClient.invalidateQueries({
+        queryKey: issueKeys.attachments(key),
+        exact: true,
+      }),
+    );
+    await expect(
+      screen.findByText(/the latest could not be read/u),
+    ).resolves.toBeVisible();
+    expect(boxes()).toStrictEqual([]);
+  });
+
+  it.each([
+    {
+      part: "Evidence",
+      route: evidenceRoute,
+      retry: /^(?:Retry|Try again)$/u,
+      action: "Add evidence",
+    },
+    {
+      part: "Attachments",
+      route: attachmentsRoute,
+      retry: "Retry",
+      action: "Add files",
+    },
+  ])(
+    "keeps the $part section while a failed first read is tried again",
+    async ({ part, route, retry, action }) => {
+      server.use(
+        http.get(route, () => new HttpResponse(null, { status: 503 })),
+      );
+      const { user } = await openIssue();
+
+      const section = await screen.findByRole(
+        "region",
+        { name: part },
+        patient,
+      );
+
+      const button = await within(section).findByRole(
+        "button",
+        { name: retry },
+        patient,
+      );
+
+      const { release } = holdRead(route);
+
+      await user.click(button);
+      await expect(
+        within(screen.getByRole("region", { name: part })).findByText(
+          `Loading ${part.toLowerCase()}…`,
+        ),
+      ).resolves.toBeVisible();
+
+      release();
+      await row().findByRole("button", { name: action });
+      expect(boxes()).toStrictEqual([]);
+    },
+  );
 
   it("keeps a failed read on the page and out of the row", async () => {
     server.use(
@@ -375,10 +521,70 @@ describe("reads that have not found a part empty", { timeout: 30_000 }, () => {
     expect(attachments.getByRole("button", { name: "Retry" })).toBeVisible();
     expect(actions()).toStrictEqual(["Add description"]);
   });
+});
+
+describe("the link to evidence", { timeout: 30_000 }, () => {
+  /** Jsdom does not scroll: lists the IDs of what the page scrolls to. */
+  function watchScrolls() {
+    const scrolled: string[] = [];
+
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this.id);
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    });
+
+    return scrolled;
+  }
+
+  it("scrolls on arrival and as each part makes the page longer", async () => {
+    const evidence = holdRead(evidenceRoute);
+    const attachments = holdRead(attachmentsRoute);
+    const scrolled = watchScrolls();
+
+    await openIssue("admin", `/issues/${key}#issue-evidence`);
+
+    const early = scrolled.length;
+
+    expect(scrolled.at(-1)).toBe("issue-evidence");
+    evidence.release();
+    await row().findByRole("button", { name: "Add evidence" });
+    expect(scrolled).toHaveLength(early + 1);
+    attachments.release();
+    await row().findByRole("button", { name: "Add files" });
+    expect(scrolled.slice(early)).toStrictEqual([
+      "issue-evidence",
+      "issue-evidence",
+    ]);
+  });
+
+  it.each([
+    ["scrolled", () => fireEvent.wheel(document.body)],
+    ["swiped", () => fireEvent.touchMove(document.body)],
+    ["clicked", () => fireEvent.pointerDown(document.body)],
+    ["typed", () => fireEvent.keyDown(document.body, { key: "End" })],
+  ])("leaves a reader who has %s where they are", async (_moved, move) => {
+    const { release } = holdRead(attachmentsRoute);
+    const scrolled = watchScrolls();
+
+    await openIssue("admin", `/issues/${key}#issue-evidence`);
+    await row().findByRole("button", { name: "Add evidence" }, patient);
+
+    const early = scrolled.length;
+
+    move();
+    release();
+    await row().findByRole("button", { name: "Add files" });
+    expect(scrolled).toHaveLength(early);
+  });
 
   it("links #issue-evidence to the row while there is no evidence", async () => {
     await openIssue("admin", `/issues/${key}#issue-evidence`);
-    await screen.findByRole("button", { name: "Add evidence" }, patient);
+    await row().findByRole("button", { name: "Add evidence" }, patient);
     expect(document.querySelector("#issue-evidence")).toBe(
       screen.getByRole("group", { name: "Add to this issue" }),
     );
