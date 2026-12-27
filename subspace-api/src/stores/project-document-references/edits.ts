@@ -74,7 +74,7 @@ export function createDocumentWith(
   if (!home) return Effect.fail(documentFieldProblem("home"));
   return store.transaction(member, (tx) =>
     Effect.gen(function* () {
-      yield* requireHomeManager(tx, host ? [home, host] : [home]);
+      yield* requireHomeManager(tx, named && host ? [home, host] : [home]);
       if (referenceContext) {
         const { project } = yield* tx.project(referenceContext.target.id);
         yield* requireProjectVersion(project, referenceContext.version);

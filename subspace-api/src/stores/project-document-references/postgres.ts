@@ -9,6 +9,7 @@ import { lockInitiativeWrites } from "../../organisation-lock";
 import { readProject } from "../../projects";
 import * as postgres from "../../schema";
 import { lookupDocumentTypePostgres } from "../document-types/postgres";
+import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { projectDocumentVisibility } from "./access";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
@@ -36,12 +37,16 @@ const dialect = {
   folded: (title: SQLWrapper) => sql`lower(${title} collate "C")`,
 };
 
-function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDocumentReads {
-  const query = projectDocumentQueries(postgres, dialect, member);
+function projectDocumentReadsPostgres(
+  db: Db,
+  member: Member,
+  policy: InitiativePolicy | null,
+): ProjectDocumentReads {
+  const query = projectDocumentQueries(postgres, dialect, member, policy);
   const authorisation = postgresInitiativeAuthorisation(db);
   return {
     actor: member,
-    scope: () => authorisation.scoped(member),
+    policy,
     project: (reference) => readProject(db, member, reference),
     requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
     requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
@@ -64,10 +69,10 @@ function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDocumentRe
         .innerJoin(revisions, query.currentRevision)
         .where(query.matches(filter))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
-    uses: (ids, policy, limit, after) =>
+    uses: (ids, limit, after) =>
       ids.length
         ? db
-            .execute<UseRow>(query.uses(ids, policy, limit, after), "objects")
+            .execute<UseRow>(query.uses(ids, limit, after), "objects")
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
     revisions: (documentId, through, limit) =>
@@ -93,11 +98,15 @@ function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDocumentRe
   };
 }
 
-export function projectDocumentEditsPostgres(tx: Db, member: Member): ProjectDocumentEdits {
+function editsPostgres(
+  tx: Db,
+  member: Member,
+  policy: InitiativePolicy | null,
+): ProjectDocumentEdits {
   const { organisationId } = member;
-  const query = projectDocumentQueries(postgres, dialect, member);
+  const query = projectDocumentQueries(postgres, dialect, member, policy);
   return {
-    ...projectDocumentReadsPostgres(tx, member),
+    ...projectDocumentReadsPostgres(tx, member, policy),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -139,19 +148,27 @@ export function projectDocumentEditsPostgres(tx: Db, member: Member): ProjectDoc
   };
 }
 
+export const projectDocumentEditsPostgres = (tx: Db, actor: Member) =>
+  Effect.map(postgresInitiativeAuthorisation(tx).scoped(actor), (policy) =>
+    editsPostgres(tx, actor, policy),
+  );
+
 export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
   return {
     reads: (member, work) =>
-      db.transaction((tx) => work(projectDocumentReadsPostgres(tx, member)), {
-        isolationLevel: "repeatable read",
-        accessMode: "read only",
-      }),
+      db.transaction(
+        (tx) =>
+          Effect.flatMap(postgresInitiativeAuthorisation(tx).scoped(member), (policy) =>
+            work(projectDocumentReadsPostgres(tx, member, policy)),
+          ),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
     transaction: (member, work) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
           yield* lockInitiativeWrites(tx, member.organisationId);
           const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-          return yield* work(projectDocumentEditsPostgres(tx, actor));
+          return yield* work(yield* projectDocumentEditsPostgres(tx, actor));
         }),
       ),
   };

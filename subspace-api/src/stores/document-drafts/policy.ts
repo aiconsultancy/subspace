@@ -67,7 +67,6 @@ function editableIssueDocument(
 function editableProjectDocument({ projects }: Store, id: string, hostId: string) {
   return Effect.gen(function* () {
     const [row] = yield* projects.documents({
-      policy: yield* projects.scope(),
       ids: [id],
       activeOnly: true,
       host: { projectId: hostId, linked: true },

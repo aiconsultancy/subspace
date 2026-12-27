@@ -126,7 +126,7 @@ export const NewCoreDocument = Schema.Struct({
 });
 /**
  * A full replacement of the title and text. A missing type keeps the current one; null clears it.
- * The version comes first, so that a body without one is refused for that (see middleware.ts).
+ * The version comes first, so that a body without one is refused for that (see fields.ts).
  */
 export const SaveDocument = Schema.Struct({
   version: Version,

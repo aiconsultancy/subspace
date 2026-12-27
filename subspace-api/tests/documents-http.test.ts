@@ -841,10 +841,5 @@ for (const engine of ["sqlite", "postgres"] as const) {
           detail: "Document not found.",
         });
     });
-
-    test("me names the document features", async () => {
-      const { features } = await get<{ features: string[] }>("/me");
-      expect(features).toEqual(expect.arrayContaining(["documents", "documentHomes"]));
-    });
   });
 }

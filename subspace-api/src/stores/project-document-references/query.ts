@@ -55,6 +55,7 @@ export function projectDocumentQueries<S extends Tables>(
   schema: S,
   dialect: Dialect,
   member: Member,
+  policy: InitiativePolicy | null,
 ) {
   const documents = column(schema, "projectDocuments");
   const revisions = column(schema, "projectDocumentRevisions");
@@ -75,7 +76,7 @@ export function projectDocumentQueries<S extends Tables>(
     title: dialect.folded(revisions.title),
   };
 
-  const matches = ({ policy, ids, activeOnly, host, home, savedById, search }: DocumentFilter) => {
+  const matches = ({ ids, activeOnly, host, home, savedById, search }: DocumentFilter) => {
     const found = search && dialect.search(search.text);
     return and(
       eq(documents.organisationId, organisationId),
@@ -167,12 +168,7 @@ export function projectDocumentQueries<S extends Tables>(
         eq(initiatives.ownerId, member.id),
       ),
     /** The total covers every use the caller may open, even when no use is left after the cursor. */
-    uses: (
-      ids: readonly string[],
-      policy: InitiativePolicy | null,
-      limit: number,
-      after?: string,
-    ) => sql`
+    uses: (ids: readonly string[], limit: number, after?: string) => sql`
       with places as (
         select ${links.documentId} as document_id, ${projects.id} as project_id,
           ${projects.name} as name, ${projects.archivedAt} is not null as archived

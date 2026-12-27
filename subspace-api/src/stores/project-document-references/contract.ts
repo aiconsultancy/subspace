@@ -29,8 +29,6 @@ export type DocumentSummary = {
 };
 
 export type DocumentFilter = {
-  /** Every lookup of a document takes the caller's policy, so none can skip the access check. */
-  readonly policy: InitiativePolicy | null;
   readonly ids?: readonly string[];
   readonly activeOnly?: boolean;
   /** A project whose links are read. With `linked`, only documents with or without that link. */
@@ -67,7 +65,8 @@ export type DocumentUses = {
 /** The reads of one request, as one caller and over one snapshot. */
 export type ProjectDocumentReads = {
   readonly actor: Member;
-  readonly scope: () => Query<InitiativePolicy | null>;
+  /** What the actor may see. `documents`, `countDocuments` and `uses` leave out everything else. */
+  readonly policy: InitiativePolicy | null;
   /** The project the reference names, when the caller can see it. */
   readonly project: (reference: string) => Query<ProjectLookup>;
   readonly requireProjectWrite: (project: ProjectRow) => Query<Member>;
@@ -81,7 +80,6 @@ export type ProjectDocumentReads = {
   /** The first `limit` uses of each document, after the project ID when one is given. */
   readonly uses: (
     documentIds: readonly string[],
-    policy: InitiativePolicy | null,
     limit: number,
     after?: string,
   ) => Query<ReadonlyMap<string, DocumentUses>>;
@@ -132,7 +130,7 @@ export type ProjectDocumentStore = {
   readonly reads: <A, E>(
     member: Member,
     work: (reads: ProjectDocumentReads) => Effect.Effect<A, E>,
-  ) => Effect.Effect<A, E | EffectDrizzleQueryError | SqlError>;
+  ) => Effect.Effect<A, E | ReadError | SqlError>;
   /**
    * Holds the write lock for the whole change: PostgreSQL's organisation row lock, or BEGIN
    * IMMEDIATE. The caller is read again under the lock.

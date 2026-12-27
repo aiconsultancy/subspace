@@ -47,7 +47,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
                   target,
                 ),
                 issues: documentWritesPostgres(tx, actor),
-                projects: projectDocumentEditsPostgres(tx, actor),
+                projects: yield* projectDocumentEditsPostgres(tx, actor),
               },
               actor,
               target,
@@ -64,7 +64,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
             {
               drafts: draftQueries((statement) => tx.all(statement), actor, target),
               issues: documentWritesSqlite(tx, actor, append, activity.publishAfterCommit),
-              projects: projectDocumentEditsSqlite(tx, actor),
+              projects: yield* projectDocumentEditsSqlite(tx, actor),
             },
             actor,
             target,

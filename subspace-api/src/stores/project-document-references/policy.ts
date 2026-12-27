@@ -22,7 +22,6 @@ function linkedDocument(reads: ProjectDocumentReads, reference: string, id: stri
   return Effect.gen(function* () {
     const { project } = yield* reads.project(reference);
     const [row] = yield* reads.documents({
-      policy: yield* reads.scope(),
       ids: [id],
       host: { projectId: project.id, linked: true },
     });
@@ -47,7 +46,6 @@ export function listProjectDocumentsWith(
     Effect.gen(function* () {
       const { project } = yield* reads.project(reference);
       const rows = yield* reads.documents({
-        policy: yield* reads.scope(),
         activeOnly: candidates,
         host: { projectId: project.id, linked: candidates ? undefined : true },
         search: query.q ? { text: query.q, in: "title" } : undefined,
@@ -133,7 +131,7 @@ export function recentProjectDocumentsWith(
     Effect.gen(function* () {
       const { project } = yield* reads.project(reference);
       const rows = yield* reads.documents(
-        { policy: yield* reads.scope(), host: { projectId: project.id, linked: true } },
+        { host: { projectId: project.id, linked: true } },
         { sort: "updatedAt", direction: "desc" },
         10,
       );

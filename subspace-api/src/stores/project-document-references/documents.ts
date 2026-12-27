@@ -30,9 +30,7 @@ const invalidCursor = () => problem(400, "The cursor is invalid for these filter
 /** The document, when the caller can read it. A hidden one answers as a missing one does. */
 export function requireDocument(reads: ProjectDocumentReads, id: string) {
   return Effect.gen(function* () {
-    const [row] = isUuid(id)
-      ? yield* reads.documents({ policy: yield* reads.scope(), ids: [id] })
-      : [];
+    const [row] = isUuid(id) ? yield* reads.documents({ ids: [id] }) : [];
     return row ?? (yield* Effect.fail(problem(404, "Document not found.")));
   });
 }
@@ -133,17 +131,16 @@ function cursorAt(sort: DocumentOrder["sort"], scope: object, row: DocumentSumma
     : encodeInboxCursor(scope, { createdAt: row.savedAt, id });
 }
 
+/** A page's cursor is bound to its sort and to everything in the filter. */
 function documentPage(
   reads: ProjectDocumentReads,
   filter: DocumentFilter,
   sorted: Sorted,
-  /** The request's own filters, which its cursors are bound to. */
-  filters: object,
   limit: number,
   cursor?: string,
 ) {
   return Effect.gen(function* () {
-    const scope = { ...filters, ...sorted, org: reads.actor.organisationId };
+    const scope = { ...filter, ...sorted, org: reads.actor.organisationId };
     const order = yield* orderAfter(sorted, scope, cursor);
     const found = yield* reads.documents(filter, order, limit + 1);
     const rows = found.slice(0, limit);
@@ -153,7 +150,6 @@ function documentPage(
     );
     const uses = yield* reads.uses(
       rows.map((row) => row.document.id),
-      filter.policy,
       3,
     );
     const last = rows.at(-1);
@@ -179,19 +175,16 @@ export function listDocumentsWith(
     return Effect.fail(documentFieldProblem("homeId"));
   return store.reads(member, (reads) =>
     Effect.gen(function* () {
-      const policy = yield* reads.scope();
-      if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+      if (reads.policy?.waiting) return yield* Effect.fail(waitingForInitiative());
       return yield* documentPage(
         reads,
         {
-          policy,
           activeOnly: !query.includeArchived,
           home: homeKind && homeId ? { kind: homeKind, id: homeId } : undefined,
           savedById: query.updatedBy,
           search: query.q ? { text: query.q, in: "titleAndContent" } : undefined,
         },
         sortedBy(query),
-        { ...query, list: "documents" },
         limit,
         cursor,
       );
@@ -205,9 +198,7 @@ export const documentWith = (store: ProjectDocumentStore, member: Member, id: st
 /** Whether the ID names a core document that the caller can read. */
 export const isCoreDocumentWith = (store: ProjectDocumentStore, member: Member, id: string) =>
   store.reads(member, (reads) =>
-    Effect.gen(function* () {
-      return (yield* reads.countDocuments({ policy: yield* reads.scope(), ids: [id] })) > 0;
-    }),
+    Effect.map(reads.countDocuments({ ids: [id] }), (found) => found > 0),
   );
 
 const revisionSummary = (
@@ -294,7 +285,7 @@ export function documentUsesWith(
       const { document } = yield* requireDocument(reads, id);
       const after = yield* cursorAnchor(usesScope(reads, document.id), cursor);
       if (after !== undefined && !isUuid(after)) return yield* Effect.fail(invalidCursor());
-      const uses = yield* reads.uses([document.id], yield* reads.scope(), limit, after);
+      const uses = yield* reads.uses([document.id], limit, after);
       return usesPage(reads, document.id, uses.get(document.id));
     }),
   );
@@ -317,13 +308,11 @@ export function projectReferencesWith(
       const page = yield* documentPage(
         reads,
         {
-          policy: yield* reads.scope(),
           activeOnly: candidates,
           host: { projectId: project.id, linked },
           search: query ? { text: query, in: "title" } : undefined,
         },
         sortedBy({ sort, direction }),
-        { references: project.id, candidates, query, group },
         limit,
         cursor,
       );

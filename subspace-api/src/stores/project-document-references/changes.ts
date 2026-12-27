@@ -55,7 +55,7 @@ export function changeLinks(
   });
 }
 
-/** Project pages and private drafts find a document through its link, so a project home has one. */
+/** Project pages and private drafts find a document through its link, so a new project home adds one. */
 export const linkToProject = (tx: ProjectDocumentEdits, projectId: string, documentId: string) =>
   Effect.flatMap(tx.project(projectId), ({ project }) =>
     changeLinks(tx, project, [documentId], true),
@@ -104,7 +104,7 @@ export function changeReferences<E>(
     const project = yield* requireProjectManager(tx, reference);
     yield* requireProjectVersion(project, input.version);
     const ids = input.documentIds.map((id) => id.toLowerCase());
-    const rows = yield* tx.documents({ policy: yield* tx.scope(), ids });
+    const rows = yield* tx.documents({ ids });
     if (rows.length !== ids.length)
       return yield* Effect.fail(problem(404, "A document was not found."));
     if (attach && rows.some(({ document }) => document.archivedAt))

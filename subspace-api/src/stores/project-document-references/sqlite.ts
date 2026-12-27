@@ -6,6 +6,7 @@ import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { readProjectSqlite } from "../../projects";
 import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
+import type { InitiativePolicy } from "../initiative-access/policy";
 import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
@@ -37,12 +38,16 @@ const dialect = {
   folded: (title: SQLWrapper) => sql`lower(${title})`,
 };
 
-function projectDocumentReadsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentReads {
-  const query = projectDocumentQueries(sqlite, dialect, member);
+function projectDocumentReadsSqlite(
+  tx: SqliteTransaction,
+  member: Member,
+  policy: InitiativePolicy | null,
+): ProjectDocumentReads {
+  const query = projectDocumentQueries(sqlite, dialect, member, policy);
   const authorisation = sqliteInitiativeAuthorisation(tx);
   return {
     actor: member,
-    scope: () => authorisation.scoped(member),
+    policy,
     project: (reference) => readProjectSqlite(tx, member, reference),
     requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
     requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
@@ -65,10 +70,10 @@ function projectDocumentReadsSqlite(tx: SqliteTransaction, member: Member): Proj
         .innerJoin(revisions, query.currentRevision)
         .where(query.matches(filter))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
-    uses: (ids, policy, limit, after) =>
+    uses: (ids, limit, after) =>
       ids.length
         ? tx
-            .all<UseRow>(query.uses(ids, policy, limit, after))
+            .all<UseRow>(query.uses(ids, limit, after))
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
     revisions: (documentId, through, limit) =>
@@ -94,14 +99,15 @@ function projectDocumentReadsSqlite(tx: SqliteTransaction, member: Member): Proj
   };
 }
 
-export function projectDocumentEditsSqlite(
+function editsSqlite(
   tx: SqliteTransaction,
   member: Member,
+  policy: InitiativePolicy | null,
 ): ProjectDocumentEdits {
   const { organisationId } = member;
-  const query = projectDocumentQueries(sqlite, dialect, member);
+  const query = projectDocumentQueries(sqlite, dialect, member, policy);
   return {
-    ...projectDocumentReadsSqlite(tx, member),
+    ...projectDocumentReadsSqlite(tx, member, policy),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -143,15 +149,26 @@ export function projectDocumentEditsSqlite(
   };
 }
 
+export const projectDocumentEditsSqlite = (tx: SqliteTransaction, actor: Member) =>
+  Effect.map(sqliteInitiativeAuthorisation(tx).scoped(actor), (policy) =>
+    editsSqlite(tx, actor, policy),
+  );
+
 export function projectDocumentStoreSqlite(db: SqliteDatabase): ProjectDocumentStore {
   return {
     reads: (member, work) =>
-      sqliteReadSnapshot(db.transaction((tx) => work(projectDocumentReadsSqlite(tx, member)))),
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
+            work(projectDocumentReadsSqlite(tx, member, policy)),
+          ),
+        ),
+      ),
     transaction: (member, work) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
           const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-          return yield* work(projectDocumentEditsSqlite(tx, actor));
+          return yield* work(yield* projectDocumentEditsSqlite(tx, actor));
         }),
       ),
   };

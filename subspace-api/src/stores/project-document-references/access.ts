@@ -1,10 +1,7 @@
 import { inArray, sql, type SQL } from "drizzle-orm";
-import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import { problem } from "../../problems";
 import type * as postgres from "../../schema";
-import { isUuid } from "../../validation";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { DocumentHome, DocumentRow } from "./contract";
 
@@ -54,23 +51,4 @@ export function newDocumentHome({ kind, id }: DocumentHome) {
     homeInitiativeId: kind === "initiative" ? id : null,
     sourceProjectIds: kind === "project" ? [id] : [],
   };
-}
-
-/** Fails with the home's own refusal. Without a home, every recorded source must be writable. */
-export function requireDocumentHomeWrite<E>(
-  document: DocumentRow,
-  require: Record<"project" | "initiative", (id: string) => Effect.Effect<unknown, E>>,
-) {
-  return Effect.gen(function* () {
-    if (document.homeInitiativeId) {
-      yield* require.initiative(document.homeInitiativeId);
-      return;
-    }
-    const projects = document.homeProjectId ? [document.homeProjectId] : document.sourceProjectIds;
-    if (!projects.length || !projects.every(isUuid))
-      return yield* Effect.fail(
-        problem(403, "An organisation admin must give this document a home before it can change."),
-      );
-    yield* Effect.forEach(projects, require.project, { discard: true });
-  });
 }
