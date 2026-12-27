@@ -1,12 +1,13 @@
 import { isMessage } from "./model.ts";
 import { Reactions } from "./reactions.ts";
-import { askedOf, readRequests } from "./requests.ts";
+import { readRequests } from "./requests.ts";
 
 import type {
   Anchor,
   ChannelEvent,
   ChatLine,
   HistoryPage,
+  Person,
   WantedPage,
 } from "./model.ts";
 import type { ReactionGroup } from "./reactions.ts";
@@ -25,10 +26,8 @@ export interface ChannelView {
   /** Why the server keeps us out, when it does. */
   readonly refusal: string | null;
   readonly topic: string;
-  /** The nicks of everyone in the channel. */
-  readonly people: readonly string[];
-  /** Those of them who are away. */
-  readonly away: readonly string[];
+  /** Everyone in the channel, by nick. */
+  readonly people: readonly Person[];
   /** Oldest first, without the notices that `requests` shows. */
   readonly lines: readonly ChatLine[];
   /** The progress of requests, by the message ID of the request. */
@@ -61,19 +60,14 @@ export class ChannelLog {
   private joined = false;
   private refusal: string | null = null;
   private topic = "";
-  private people: readonly string[] = [];
-  private away: readonly string[] = [];
+  private people: readonly Person[] = [];
   private readUntil: number | null = null;
-  /** Whether the first page of history has come. */
-  private loaded = false;
-  private asking = true;
-  private failed = false;
-  private hasOlder = true;
-  /** The start of the oldest page we have; null while that holds nothing. */
-  private oldest: Anchor | null = null;
-  /** Whether something may have passed unseen since `missedAfter`. */
-  private missing = true;
-  private missedAfter: Anchor | null = null;
+  /** How the page of history stands that was asked for last. */
+  private page: "failed" | "idle" | "loading" = "loading";
+  /** After what something may have passed unseen; null when nothing has. */
+  private gap: { readonly after: Anchor | null } | null = { after: null };
+  /** Where the next older page ends; null when there is nothing older. */
+  private before: Anchor | null = null;
   /** What takes long to work out, kept until it changes. */
   private said: ReturnType<typeof readRequests> | null = null;
   private reacted: ChannelView["reactions"] | null = null;
@@ -86,21 +80,20 @@ export class ChannelLog {
   public getView = () => (this.view ??= this.buildView());
 
   /** Starts on more history; null while a page is on its way, or without more. */
-  public startPage(): WantedPage | null {
-    return this.asking || !(this.hasOlder || this.failed)
-      ? null
-      : this.startNextPage();
+  public startPage() {
+    return this.page === "loading" ? null : this.startNextPage();
   }
 
-  /** Starts on what was missed, else on what is older. */
-  public startNextPage(): WantedPage {
-    this.asking = true;
-    this.failed = false;
+  /** Starts on what was missed, else on what is older; null without either. */
+  public startNextPage(): WantedPage | null {
+    if (this.gap === null && this.before === null) return null;
+
+    this.page = "loading";
     this.view = null;
 
-    return this.loaded && this.missing
-      ? { place: "missed", anchor: this.missedAfter }
-      : { place: "older", anchor: this.oldest };
+    return this.gap === null
+      ? this.before && { place: "older", before: this.before }
+      : { place: "latest", after: this.gap.after };
   }
 
   public connected(connection: number) {
@@ -115,7 +108,7 @@ export class ChannelLog {
     this.typing.clear();
     this.miss();
     // The first page is asked for again as soon as we are back.
-    this.asking = !this.loaded;
+    this.page = this.gap?.after === null ? "loading" : "idle";
     this.said = null;
     this.view = null;
   }
@@ -128,13 +121,7 @@ export class ChannelLog {
       }
 
       case "historyFailed": {
-        this.asking = false;
-        this.failed = true;
-        break;
-      }
-
-      case "away": {
-        this.away = event.nicks;
+        this.page = "failed";
         break;
       }
 
@@ -160,7 +147,9 @@ export class ChannelLog {
       }
 
       case "members": {
-        this.people = event.nicks.toSorted((a, b) => a.localeCompare(b));
+        this.people = event.people.toSorted((a, b) =>
+          a.nick.localeCompare(b.nick),
+        );
         break;
       }
 
@@ -214,46 +203,53 @@ export class ChannelLog {
   /** From now on things may be said that we do not see. */
   private miss() {
     // What came after an earlier gap does not close it.
-    if (this.missing) return;
+    if (this.gap !== null) return;
 
     const newest =
       this.lines.findLast(({ line }) => isMessage(line) && line.id !== null) ??
       this.lines.at(-1);
 
-    this.missing = true;
-    this.missedAfter = newest
-      ? { id: newest.line.id, time: newest.line.time }
-      : null;
+    this.gap = {
+      after: newest ? { id: newest.line.id, time: newest.line.time } : null,
+    };
   }
 
-  private addHistory({ place, lines, oldest, complete }: HistoryPage) {
-    this.asking = false;
+  private addHistory({ wanted, lines, oldest, complete }: HistoryPage) {
+    this.page = "idle";
 
-    if (place === "missed" && !complete) {
-      // More was said than one page holds. Start again from the page, so
-      // that what is between is not left out unnoticed but loads as older.
-      const arrived = this.lines.flatMap(({ line, live, connection }) =>
-        live && connection === this.connection ? [line] : [],
+    // Since it was asked for, what is held began again from another page.
+    if (wanted.place === "older" && wanted.before !== this.before) return;
+
+    // More was said than one page holds. Keep only what goes with the page,
+    // so that what lies between is not left out unnoticed but loads as older.
+    if (wanted.place === "latest" && !complete) {
+      this.lines = this.lines.filter(
+        ({ line }) => oldest !== null && line.time >= oldest.time,
       );
-
       this.seen.clear();
-      this.hold([...this.unseen(lines, false), ...this.unseen(arrived, true)]);
-    } else
-      this.hold(
-        [...this.lines, ...this.unseen(lines, false)].toSorted(
-          (a, b) => a.line.time - b.line.time,
-        ),
-      );
 
-    if (place === "older" || !complete) {
-      this.oldest = oldest ?? this.oldest;
-      this.hasOlder = !complete && this.lines.length < mostLines;
+      for (const { line } of this.lines) this.seen.add(lineKey(line));
     }
 
-    // Only the first page, or what was missed, reaches up to now.
-    if (place === "missed" || !this.loaded) this.missing = false;
+    const page = this.unseen(lines, false);
 
-    this.loaded = true;
+    // Of the same millisecond, the page came after what was held at the gap,
+    // and before anything else.
+    const gapTime =
+      wanted.place === "latest" ? (this.gap?.after?.time ?? 0) : 0;
+
+    this.hold(
+      [
+        ...this.lines.filter(({ line }) => line.time <= gapTime),
+        ...page,
+        ...this.lines.filter(({ line }) => line.time > gapTime),
+      ].toSorted((a, b) => a.line.time - b.line.time),
+    );
+
+    if (wanted.place === "older" || !complete)
+      this.before = complete || this.lines.length >= mostLines ? null : oldest;
+
+    if (wanted.place === "latest") this.gap = null;
   }
 
   /** The lines among `lines` that are not held yet. */
@@ -265,9 +261,7 @@ export class ChannelLog {
 
       this.seen.add(key);
 
-      return [
-        { line, live, connection: this.connection ?? 0, asks: askedOf(line) },
-      ];
+      return [{ line, live, connection: this.connection ?? 0 }];
     });
   }
 
@@ -289,11 +283,9 @@ export class ChannelLog {
   }
 
   private getOlder(): ChannelView["older"] {
-    if (this.asking) return "loading";
+    if (this.page !== "idle") return this.page;
 
-    if (this.failed) return "failed";
-
-    return this.hasOlder ? "available" : "none";
+    return this.before === null ? "none" : "available";
   }
 
   private buildView(): ChannelView {
@@ -309,7 +301,6 @@ export class ChannelLog {
       refusal: this.refusal,
       topic: this.topic,
       people: this.people,
-      away: this.away,
       lines,
       requests: progress,
       reactions: this.reacted,

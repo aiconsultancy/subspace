@@ -158,7 +158,7 @@ describe("the chat client", () => {
       ":irc.test 005 mira CHATHISTORY=2 :are supported",
       joined,
       said("m10", "Just in", 9),
-      ...history(said("m8", "Nearly", 8), said("m9", "Now", 9)),
+      ...history(said("m8", "Nearly", 7), said("m9", "Now", 8)),
     );
 
     expect(client.getChannel(channel)).toMatchObject({ older: "available" });
@@ -168,6 +168,43 @@ describe("the chat client", () => {
     expect(network.latest.takeSent()).toStrictEqual([
       "CHATHISTORY BEFORE #ops msgid=m8 2",
     ]);
+  });
+
+  it("puts what it held aside when it was away too long to join it up", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(
+      ":irc.test 005 mira CHATHISTORY=2 :are supported",
+      said("m2", "See you", 2),
+      "@time=2026-11-13T09:03:00.000Z :mira!u@example.test PART #ops",
+      joined,
+      ...history(said("m8", "Nearly", 7), said("m9", "Now", 8)),
+    );
+
+    expect(client.getChannel(channel)).toMatchObject({ older: "available" });
+    expect(texts(client)).toStrictEqual(["Nearly", "Now"]);
+    client.markRead(channel);
+    expect(client.getChannel(channel)?.unread).toBe(0);
+  });
+
+  it("leaves no gap unnoticed when the line drops before the first page", async () => {
+    const { client, network } = setUp();
+
+    await vi.advanceTimersByTimeAsync(0);
+    network.latest.signIn();
+    network.latest.receive(welcome, joined, said("m1", "Good morning", 1));
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.receive(
+      welcome,
+      ":irc.test 005 mira CHATHISTORY=2 :are supported",
+      joined,
+      ...history(said("m8", "Nearly", 7), said("m9", "Now", 8)),
+    );
+
+    expect(client.getChannel(channel)).toMatchObject({ older: "available" });
+    expect(texts(client)).toStrictEqual(["Nearly", "Now"]);
   });
 
   it("asks for the newest page when the server forgot where it was", async () => {
@@ -217,6 +254,49 @@ describe("the chat client", () => {
     ).toBe("none");
     expect(texts(client)?.slice(0, 2)).toStrictEqual(["Oldest", "Filler"]);
     expect(texts(client)).toHaveLength(101);
+  });
+
+  it("leaves out an older page that no longer joins what it holds", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(
+      ":irc.test 005 mira CHATHISTORY=2 :are supported",
+      // Out and in twice, before the server answers what we ask on entering.
+      ":irc.test KICK #ops mira",
+      joined,
+      ":irc.test KICK #ops mira",
+      joined,
+      ...history(said("m5", "Fifth", 5), said("m6", "Sixth", 6)),
+    );
+    client.loadOlder(channel);
+    network.latest.receive(
+      ...history(said("m8", "Eighth", 8), said("m9", "Ninth", 9)),
+      ...history(said("m3", "Third", 3), said("m4", "Fourth", 4)),
+    );
+    expect(texts(client)).toStrictEqual(["Eighth", "Ninth"]);
+    network.latest.takeSent();
+    client.loadOlder(channel);
+
+    expect(network.latest.takeSent()).toStrictEqual([
+      "CHATHISTORY BEFORE #ops msgid=m8 2",
+    ]);
+  });
+
+  it("keeps the order of two messages of the same moment on two pages", async () => {
+    const { client, network } = await connected([
+      said("m2", "And one more thing", 5),
+      ...Array.from({ length: 99 }, (_, index) =>
+        said(`f${index}`, "Filler", 7),
+      ),
+    ]);
+
+    client.loadOlder(channel);
+    network.latest.receive(...history(said("m1", "Done", 5)));
+
+    expect(texts(client)?.slice(0, 2)).toStrictEqual([
+      "Done",
+      "And one more thing",
+    ]);
   });
 
   it("shows why it is out of a channel, and what it missed once back", async () => {
@@ -297,6 +377,7 @@ describe("the chat client", () => {
 
     network.latest.takeSent();
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+
     expect(network.latest.takeSent()).toStrictEqual(["PING subspace"]);
     await vi.advanceTimersByTimeAsync(15_000);
 
@@ -404,6 +485,25 @@ describe("the chat client", () => {
     ]);
   });
 
+  it("gives up on a page or a send that the server never answers", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(":irc.test KICK #ops mira", joined);
+    network.latest.takeSent();
+
+    const sent = client.send(channel, "Is anyone there?");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await expect(sent).resolves.toStrictEqual({ status: "unconfirmed" });
+    expect(client.getStatus().state).toBe("connected");
+    expect(client.getChannel(channel)?.older).toBe("failed");
+    client.loadOlder(channel);
+    expect(network.latest.takeSent()).toContain(
+      "CHATHISTORY LATEST #ops msgid=m1 500",
+    );
+  });
+
   it("goes on past a page that holds only reactions", async () => {
     const { client, network } = await connected(
       Array.from(
@@ -435,24 +535,56 @@ describe("the chat client", () => {
     expect(client.getChannel(channel)?.unread).toBe(1);
   });
 
-  it("knows who is away", async () => {
-    const { client, network } = await connected();
-    const away = () => client.getChannel(channel)?.away;
+  describe("who is away", () => {
+    async function withPeople() {
+      const all = await connected();
 
-    network.latest.receive(
-      ":irc.test 353 mira = #ops :mira tavi lark",
-      ":irc.test 366 mira #ops :End of NAMES list",
-      ":irc.test 352 mira #ops u example.test irc.test tavi G :0 Tavi",
-      ":irc.test 352 mira #ops u example.test irc.test lark H :0 Lark",
-      ":irc.test 315 mira #ops :End of WHO list",
-    );
-    expect(away()).toStrictEqual(["tavi"]);
-    network.latest.receive(
-      ":tavi!u@example.test AWAY",
-      ":lark!u@example.test AWAY :Offline",
-    );
+      all.network.latest.receive(
+        ":irc.test 353 mira = #ops :mira tavi lark",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test 352 mira #ops u example.test irc.test tavi G :0 Tavi",
+        ":irc.test 352 mira #ops u example.test irc.test lark H :0 Lark",
+        ":irc.test 315 mira #ops :End of WHO list",
+      );
 
-    expect(away()).toStrictEqual(["lark"]);
+      return all;
+    }
+
+    const away = (client: ChatClient) =>
+      client
+        .getChannel(channel)
+        ?.people.filter((person) => person.away)
+        .map(({ nick }) => nick);
+
+    it("comes from the server, at first and as it changes", async () => {
+      const { client, network } = await withPeople();
+
+      expect(away(client)).toStrictEqual(["tavi"]);
+      network.latest.receive(
+        ":tavi!u@example.test AWAY",
+        ":lark!u@example.test AWAY :Offline",
+      );
+      expect(away(client)).toStrictEqual(["lark"]);
+    });
+
+    it("goes along with a new nick", async () => {
+      const { client, network } = await withPeople();
+
+      network.latest.receive(":tavi!u@example.test NICK wren");
+
+      expect(away(client)).toStrictEqual(["wren"]);
+    });
+
+    it("ends when the person leaves, and comes back", async () => {
+      const { client, network } = await withPeople();
+
+      network.latest.receive(
+        ":tavi!u@example.test QUIT",
+        "@account=tavi :tavi!u@example.test JOIN #ops",
+      );
+
+      expect(away(client)).toStrictEqual([]);
+    });
   });
 
   it("tells how a send ended", async () => {

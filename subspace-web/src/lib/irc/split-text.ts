@@ -69,12 +69,12 @@ export interface OutgoingText {
   readonly nick: string;
   readonly channel: string;
   readonly text: string;
-  /** Tags of the message as a whole, such as the one it replies to. */
+  /** Names the message, for the server's answer to it. */
+  readonly label: string;
+  /** Other tags of the message as a whole, such as the one it replies to. */
   readonly tags: Tags;
   /** Null when the server takes one line at a time. */
   readonly multiline: MultilineLimits | null;
-  /** Names the batch, if one is needed. */
-  readonly reference: string;
 }
 
 /**
@@ -85,15 +85,16 @@ export function outgoingLines({
   nick,
   channel,
   text,
+  label,
   tags,
   multiline,
-  reference,
 }: OutgoingText): readonly string[] | null {
   const budget = lineBudget(nick, channel);
   const lines = text.split("\n").map((line) => splitText(line, budget));
   const count = lines.flat().length;
+  const labelled = { label, ...tags };
 
-  if (count === 1) return [formatMessage("PRIVMSG", [channel, text], tags)];
+  if (count === 1) return [formatMessage("PRIVMSG", [channel, text], labelled)];
 
   if (
     multiline === null ||
@@ -103,15 +104,15 @@ export function outgoingLines({
     return null;
 
   return [
-    formatMessage("BATCH", [`+${reference}`, "draft/multiline", channel], tags),
+    formatMessage("BATCH", [`+${label}`, "draft/multiline", channel], labelled),
     ...lines.flatMap((pieces) =>
       pieces.map((piece, index) =>
         formatMessage("PRIVMSG", [channel, piece], {
-          batch: reference,
+          batch: label,
           ...(index > 0 && { "draft/multiline-concat": "" }),
         }),
       ),
     ),
-    formatMessage("BATCH", [`-${reference}`]),
+    formatMessage("BATCH", [`-${label}`]),
   ];
 }

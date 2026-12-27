@@ -17,6 +17,9 @@ const channel = "#ops";
 const clients: ChatClient[] = [];
 const patience = { timeout: 15_000, interval: 50 };
 
+/** The server makes its accounts and channels before it lets anyone in. */
+const startPatience = { timeout: 45_000, interval: 50 };
+
 function openChat(account: string, open: OpenLines = openWebSocket) {
   const client = new ChatClient({
     address: inject("ircAddress"),
@@ -86,7 +89,7 @@ async function hasJoined(client: ChatClient) {
       older: "none",
       topic: "Work in progress",
     });
-  }, patience);
+  }, startPatience);
 }
 
 describe("the chat client and the real IRC server", () => {
@@ -138,11 +141,29 @@ describe("the chat client and the real IRC server", () => {
       expect(view(elsewhere)?.unread).toBe(2);
     }, patience);
 
+    // The server says nothing of a channel its account is already in.
+    const other = "#design";
+
+    elsewhere.setChannels([channel, other]);
+    await vi.waitFor(() => {
+      expect(elsewhere.getChannel(other)?.older).toBe("none");
+    }, patience);
+    await elsewhere.send(other, "A first sketch");
+    mira.setChannels([channel, other]);
+    await vi.waitFor(() => {
+      expect(mira.getChannel(other)).toMatchObject({
+        joined: true,
+        topic: "Work in progress",
+        lines: elsewhere.getChannel(other)?.lines,
+      });
+      expect(view(mira)?.older).toBe("none");
+    }, patience);
+
     await mira.send(channel, "Back again");
     await vi.waitFor(() => {
       expect(texts(tavi)).toHaveLength(4);
       expect(messages(mira)).toStrictEqual(messages(tavi));
       expect(messages(mira)).toStrictEqual(messages(elsewhere));
     }, patience);
-  }, 60_000);
+  }, 120_000);
 });

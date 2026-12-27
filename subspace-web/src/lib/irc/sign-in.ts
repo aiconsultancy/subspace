@@ -1,3 +1,5 @@
+import { toBase64 } from "@/lib/pairing/encoding.ts";
+
 import { formatMessage } from "./message.ts";
 
 import type { IrcMessage } from "./message.ts";
@@ -37,8 +39,8 @@ function plainAnswer({ account, password }: Credential) {
     [account, account, password].join("\0"),
   );
 
-  const answer = btoa(String.fromCodePoint(...bytes));
-  const chunks = answer.match(/.{1,400}/gu) ?? [];
+  const answer = toBase64(bytes);
+  const chunks = answer.match(new RegExp(`.{1,${chunkLength}}`, "gu")) ?? [];
 
   // A last chunk of the full length needs an empty one after it.
   return answer.length % chunkLength === 0 ? [...chunks, "+"] : chunks;

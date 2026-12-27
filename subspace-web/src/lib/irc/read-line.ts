@@ -112,6 +112,19 @@ export function isOwn(message: IrcMessage, me: Identity) {
 
 const nonEmpty = (value = "") => (value === "" ? null : value);
 
+/** The folded nicks a line asks something of; a notice asks nothing. */
+function askedOf(
+  kind: LineKind,
+  text: string,
+  ...sender: readonly (string | null)[]
+) {
+  const own = new Set(sender.map((name) => foldName(name ?? "")));
+
+  return kind === "message" || kind === "action"
+    ? addressees(text).filter((nick) => !own.has(nick))
+    : [];
+}
+
 /** The line a message makes; null when it makes none. */
 export function readLine(
   message: IrcMessage,
@@ -126,7 +139,9 @@ export function readLine(
   const { tags } = message;
   const said = isMessage({ kind });
   const own = isOwn(message, me);
-  const nick = foldName(me.nick);
+  const from = senderNick(message);
+  const account = tags.get("account") ?? null;
+  const asks = askedOf(kind, text, from, account);
 
   const marker = (tag: string) => {
     const value = said ? tags.get(tag) : undefined;
@@ -141,12 +156,13 @@ export function readLine(
     result: marker(resultTag),
     time: messageTime(message, now),
     kind,
-    from: senderNick(message),
-    account: tags.get("account") ?? null,
+    from,
+    account,
     text,
     own,
     mention: said && !own && nickPattern(me.nick).test(text),
-    addressed: said && !own && addressees(text).includes(nick),
+    asks,
+    addressed: !own && asks.includes(foldName(me.nick)),
   };
 }
 

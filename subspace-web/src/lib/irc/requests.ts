@@ -6,7 +6,6 @@
  * (`thread_status/trust.rs`). A believed notice shows on its request; any
  * other stays an ordinary line.
  */
-import { addressees } from "./address.ts";
 import { foldName } from "./message.ts";
 
 import type { ChatLine } from "./model.ts";
@@ -132,8 +131,6 @@ export interface HeldLine {
   readonly live: boolean;
   /** The connection that brought it. */
   readonly connection: number;
-  /** The folded nicks it asks something of; none when it is no request. */
-  readonly asks: readonly string[];
 }
 
 /**
@@ -141,18 +138,6 @@ export interface HeldLine {
  * or any whose report came from history and not as it was said.
  */
 const progressAgesMs = 5 * 60_000;
-
-/** The folded nicks a line asks something of; none when it is no request. */
-export function askedOf(line: ChatLine): readonly string[] {
-  const sender = new Set([
-    foldName(line.from ?? ""),
-    foldName(line.account ?? ""),
-  ]);
-
-  return line.id !== null && (line.kind === "message" || line.kind === "action")
-    ? addressees(line.text).filter((nick) => !sender.has(nick))
-    : [];
-}
 
 interface Notice {
   readonly held: HeldLine;
@@ -172,7 +157,7 @@ function standing(notices: readonly Notice[]) {
 }
 
 function officerProgress(
-  { line: request, asks }: HeldLine,
+  request: ChatLine,
   { held, marker }: Notice,
   connection: number | null,
 ): OfficerProgress {
@@ -180,7 +165,10 @@ function officerProgress(
   const { line } = held;
   const ended = phase.outcome !== undefined;
   const stale = !ended && (marker.uncertain || held.connection !== connection);
-  const ages = (asks.length > 1 || !held.live) && !ended && !phase.lasts;
+
+  const ages =
+    (request.asks.length > 1 || !held.live) && !ended && !phase.lasts;
+
   const took = line.time - request.time;
 
   return {
@@ -209,9 +197,9 @@ export function readRequests(
   connection: number | null,
 ) {
   const requests = new Map(
-    lines.flatMap((held) =>
-      held.line.id !== null && held.asks.length > 0
-        ? [[held.line.id, { held, notices: new Array<Notice>() }]]
+    lines.flatMap(({ line }) =>
+      line.id !== null && line.asks.length > 0
+        ? [[line.id, { line, notices: new Array<Notice>() }]]
         : [],
     ),
   );
@@ -228,7 +216,7 @@ export function readRequests(
 
     if (
       marker !== null &&
-      request?.held.asks.includes(foldName(line.account ?? ""))
+      request?.line.asks.includes(foldName(line.account ?? ""))
     )
       request.notices.push({ held, marker });
     else rest.push(held);
@@ -236,7 +224,7 @@ export function readRequests(
 
   const progress = new Map<string, RequestProgress>();
 
-  for (const [id, { held: request, notices }] of requests) {
+  for (const [id, { line: request, notices }] of requests) {
     if (notices.length === 0) continue;
 
     const byOfficer = Map.groupBy(notices, ({ held }) =>
