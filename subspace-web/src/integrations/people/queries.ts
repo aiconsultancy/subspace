@@ -16,8 +16,8 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
 /**
- * Who awaits access, for the People badge and Needs you. Only
- * administrators load it.
+ * Who awaits access, for the People badge and Needs you. Only administrators
+ * load it.
  */
 export function pendingAccessQuery(api: ApiClient, identity: Identity) {
   return queryOptions({

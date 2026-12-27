@@ -21,8 +21,6 @@ export function NeedsYouPage() {
   const failed = missing.filter(({ read }) => read.isFetchedAfterMount);
   const loading = missing.length > failed.length;
 
-  const listed = rows.length + rest.length > 0;
-
   return (
     <>
       <PageHeader
@@ -47,7 +45,7 @@ export function NeedsYouPage() {
         {loading ? (
           <Skeleton variant="rows" label="Loading what needs you" />
         ) : null}
-        {listed || loading || failed.length > 0 ? null : (
+        {rows.length + rest.length + missing.length > 0 ? null : (
           <EmptyState
             framed
             icon="check"
