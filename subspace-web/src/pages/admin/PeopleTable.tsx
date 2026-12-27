@@ -92,7 +92,7 @@ export function PeopleTable({
                 className="@max-people-table:grid @max-people-table:grid-cols-[minmax(0,1fr)_auto] @max-people-table:items-center @max-people-table:gap-x-3 @max-people-table:gap-y-1.5 @max-people-table:border-t @max-people-table:border-line @max-people-table:px-4 @max-people-table:py-3"
               >
                 <td className={stackedCellClass}>
-                  <PersonChip person={{ name: person.displayName }} wrap />
+                  <PersonChip person={{ name: person.displayName }} />
                 </td>
                 <td
                   className={`${lineCellClass} @max-people-table:text-[13px] @max-people-table:text-muted-foreground ${person.username ? "" : "@max-people-table:sr-only"}`}

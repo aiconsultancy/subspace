@@ -118,7 +118,6 @@ export function ProjectsTable({
                       name: project.leadName,
                       former: !project.leadAvailable,
                     }}
-                    wrap
                   />
                 )}
               </td>

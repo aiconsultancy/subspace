@@ -91,7 +91,7 @@ export function AccessMembers({
           {rows.owners.map((row) => (
             <tr key={`owner-${row.userId}`} className={rowClass}>
               <td className={personCellClass}>
-                <PersonChip person={{ name: nameOf(row.userId) }} wrap />
+                <PersonChip person={{ name: nameOf(row.userId) }} />
               </td>
               <td className={roleCellClass}>
                 Contributor{" "}
@@ -122,7 +122,7 @@ export function AccessMembers({
             return (
               <tr key={`member-${member.userId}`} className={rowClass}>
                 <td className={personCellClass}>
-                  <PersonChip person={{ name: member.displayName }} wrap />
+                  <PersonChip person={{ name: member.displayName }} />
                 </td>
                 <td className={roleCellClass}>
                   <label htmlFor={selectId} className="sr-only">
@@ -162,7 +162,7 @@ export function AccessMembers({
           {rows.inherited.map((member) => (
             <tr key={`inherited-${member.userId}`} className={rowClass}>
               <td className={personCellClass}>
-                <PersonChip person={{ name: member.displayName }} wrap />
+                <PersonChip person={{ name: member.displayName }} />
               </td>
               <td className={roleCellClass}>
                 {roleLabels[member.role]}{" "}
