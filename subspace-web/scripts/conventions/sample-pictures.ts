@@ -8,16 +8,12 @@ import { join } from "node:path";
 
 import { projectRoot } from "./shared.ts";
 
+import type { DistFile } from "./check-dist.ts";
 import type { Finding } from "./shared.ts";
-
-interface BuiltFile {
-  readonly path: string;
-  readonly content: Buffer;
-}
 
 const pictureFile = /\.(?:png|webp)$/u;
 
-export function readSamplePictures(): BuiltFile[] {
+export function readSamplePictures(): DistFile[] {
   const directory = join(projectRoot, "src/mocks/assets");
 
   return readdirSync(directory).flatMap((path) =>
@@ -28,7 +24,7 @@ export function readSamplePictures(): BuiltFile[] {
 }
 
 /** The files of a build that hold the picture. */
-function holding(files: readonly BuiltFile[], picture: BuiltFile) {
+function holding(files: readonly DistFile[], picture: DistFile) {
   const inlined = picture.content.toString("base64");
 
   return files.filter(
@@ -39,8 +35,8 @@ function holding(files: readonly BuiltFile[], picture: BuiltFile) {
 
 /** Sample pictures in a build that may hold none. */
 export function strayPictures(
-  files: readonly BuiltFile[],
-  pictures: readonly BuiltFile[] = readSamplePictures(),
+  files: readonly DistFile[],
+  pictures: readonly DistFile[] = readSamplePictures(),
 ): Finding[] {
   return pictures.flatMap((picture) =>
     holding(files, picture).map((file) => ({
@@ -52,8 +48,8 @@ export function strayPictures(
 
 /** Sample pictures that a mock build lacks, so that `strayPictures` proves something. */
 export function lackingPictures(
-  files: readonly BuiltFile[],
-  pictures: readonly BuiltFile[] = readSamplePictures(),
+  files: readonly DistFile[],
+  pictures: readonly DistFile[] = readSamplePictures(),
 ): Finding[] {
   return pictures.flatMap((picture) =>
     holding(files, picture).length > 0
