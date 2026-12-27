@@ -146,7 +146,7 @@ export function readDocument(member: Member, reference: string) {
   return withDocumentReads(member, (store) => requireDocument(store, reference));
 }
 
-export function getDocument(member: Member, reference: string) {
+function getDocument(member: Member, reference: string) {
   return Effect.map(readDocument(member, reference), docDto);
 }
 
@@ -156,11 +156,11 @@ export function listDocuments(member: Member, reference: string, query: typeof D
   );
 }
 
-export function documentRevision(member: Member, reference: string, revision: number) {
+function documentRevision(member: Member, reference: string, revision: number) {
   return withDocumentReads(member, (store) => requireRevision(store, reference, revision));
 }
 
-export function listDocumentRevisions(
+function listDocumentRevisions(
   member: Member,
   reference: string,
   query: { limit?: number; cursor?: string },
