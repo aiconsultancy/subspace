@@ -73,6 +73,36 @@ describe("fleetChannels", () => {
   });
 });
 
+describe("the officer of Starbase and command", () => {
+  const rowan = exampleFleet.agents.filter(({ name }) => name === "Rowan");
+
+  const retired = rowan.map((agent) => ({
+    ...agent,
+    userId: "00000000-0000-4000-8000-000000071099",
+    name: "Alder",
+    ircNick: "example-alder",
+    available: false,
+  }));
+
+  it.each([
+    [
+      "the one who succeeded another",
+      [...retired, ...rowan],
+      "Rowan",
+      "example-rowan",
+    ],
+    ["nobody, while there is no successor", retired, null, null],
+  ])("is %s", (_case, agents, officer, officerNick) => {
+    const fleet = fleetChannels(
+      { ...exampleFleet, rearAdmiralName: "Alder", agents },
+      true,
+    );
+
+    expect(fleet.starbase).toMatchObject({ officer, officerNick });
+    expect(fleet.command).toMatchObject({ officer, officerNick });
+  });
+});
+
 describe("requestChannel", () => {
   const request = requestOf({ shipId: ships.beacon });
   const starbase = statusOf({ actions: [request] });

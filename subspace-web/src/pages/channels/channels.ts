@@ -46,12 +46,20 @@ export interface FleetChannels {
   readonly chat: ChatFleet | null;
 }
 
-function shipChannel(fleet: Fleet, ship: Fleet["ships"][number]): Channel {
-  const captain = fleet.agents.find(
+/** The acting officer of a rank. One who left stays in the fleet's record. */
+function officerOf(
+  { agents }: Fleet,
+  rank: "captain" | "rearAdmiral",
+  shipId: string | null = null,
+) {
+  return agents.find(
     (agent) =>
-      agent.available && agent.rank === "captain" && agent.shipId === ship.id,
+      agent.available && agent.rank === rank && agent.shipId === shipId,
   );
+}
 
+function shipChannel(fleet: Fleet, ship: Fleet["ships"][number]): Channel {
+  const captain = officerOf(fleet, "captain", ship.id);
   const nick = captain?.ircNick;
 
   return {
@@ -110,11 +118,9 @@ export function fleetChannels(
   fleet: Fleet,
   canMessage: boolean,
 ): FleetChannels {
-  const officers = officersOf(fleet);
-
-  const officerNick =
-    officers.find(({ available, rank }) => available && rank === "Rear admiral")
-      ?.nick ?? null;
+  const rearAdmiral = officerOf(fleet, "rearAdmiral");
+  const officer = rearAdmiral?.name ?? null;
+  const officerNick = rearAdmiral?.ircNick ?? null;
 
   const starbase: Channel = {
     id: "starbase",
@@ -122,7 +128,7 @@ export function fleetChannels(
     shipId: null,
     name: fleet.starbaseChannel ?? `#${fleet.slug}-starbase`,
     label: "starbase",
-    officer: fleet.rearAdmiralName,
+    officer,
     officerNick,
   };
 
@@ -132,7 +138,7 @@ export function fleetChannels(
     shipId: null,
     name: fleet.commandChannel ?? `#${fleet.slug}-command`,
     label: "command",
-    officer: fleet.rearAdmiralName,
+    officer,
     officerNick,
   };
 
@@ -144,7 +150,7 @@ export function fleetChannels(
     starbase,
     command,
     ships,
-    officers,
+    officers: officersOf(fleet),
     canMessage,
     chat: chatOf(fleet, [starbase, command, ...ships]),
   };

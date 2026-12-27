@@ -43,7 +43,8 @@ export function ChannelPage() {
 
   return (
     <OpenChannel
-      key={channel.id}
+      // Every fleet has a channel with the ID `starbase`.
+      key={`${fleet.id}:${channel.id}`}
       fleet={fleet}
       channel={channel}
       statuses={statuses.get(fleet.id)}
