@@ -29,7 +29,7 @@ export function IssuesCell({ name, row }: IssuesCellProps) {
   if (row.state === "failed" || row.progress.total === 0) return <>—</>;
 
   return (
-    <span className="flex items-center gap-2 @min-projects-table:flex-col @min-projects-table:items-start @min-projects-table:gap-1">
+    <span className="flex flex-col items-start gap-1 stacked:flex-row stacked:flex-wrap stacked:items-center stacked:gap-x-2">
       <span className="flex w-[90px] shrink-0">
         <ProgressBar
           done={row.progress.done}
@@ -39,7 +39,7 @@ export function IssuesCell({ name, row }: IssuesCellProps) {
           caption="none"
         />
       </span>
-      <span className="text-xs text-muted-foreground @max-projects-table:whitespace-nowrap">
+      <span className="text-xs text-muted-foreground">
         {row.progress.done} of {row.progress.total} done
       </span>
     </span>

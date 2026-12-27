@@ -69,7 +69,7 @@ async function expectPageWidth(page: Page, expected: number) {
     .toBe(expected);
 }
 
-/** A title or a name is not cut short. */
+/** The text is not cut short. */
 async function expectWholeText(text: Locator) {
   await expect
     .poll(async () =>
@@ -247,14 +247,11 @@ async function setRoom(region: Locator, room: number) {
     .toBe(room);
 }
 
-/** The room in which the projects table still shows its columns. */
-const projectsRoom = 1024;
-
 test.describe("where a table starts to stack", () => {
   test.use({ viewport: { width: 1600, height: 800 } });
 
   for (const [path, title, table, room] of [
-    [`/projects?${asAdmin}`, "Projects", "Projects", projectsRoom],
+    [`/projects?${asAdmin}`, "Projects", "Projects", 1024],
     [`/admin/people?${asAdmin}`, "People", "People table", 784],
     [
       `/admin/access?api=organisation&${asAdmin}`,
@@ -284,38 +281,6 @@ test.describe("where a table starts to stack", () => {
     });
   }
 
-  test("long names wrap in the projects table, however little room it has", async ({
-    page,
-  }) => {
-    const project = "customer_notification_delivery_service";
-    const lead = "Alexandria Papadopoulos-Montgomery";
-
-    await page.addInitScript(
-      `import("/src/mocks/handlers/project-store.ts").then(({ projects, saveProject }) => {
-        for (const project of projects)
-          saveProject(project, {
-            name: "${project}", status: "completed", health: null,
-            leadName: "${lead}", leadAvailable: false,
-            startDate: "2026-09-28", targetDate: "2027-09-30",
-          });
-      })`,
-    );
-    await open(page, `/projects?${asAdmin}`, "Projects");
-
-    const region = page.getByRole("region", { name: "Projects" });
-    const name = region.getByText(lead).first();
-
-    await expect(region.getByText(project).first()).toBeVisible();
-    await expect(region.getByRole("progressbar").first()).toBeVisible();
-
-    // The columns at their narrowest, the widest stack, and a small phone.
-    for (const room of [projectsRoom, projectsRoom - 1, 280]) {
-      await setRoom(region, room);
-      await expectNoSidewaysTables(page);
-      await expectWholeText(name);
-    }
-  });
-
   test("an ordinary username stays on one line beside the other columns", async ({
     page,
   }) => {
@@ -332,6 +297,21 @@ test.describe("where a table starts to stack", () => {
 
 /** The initials, WM, are wide for an avatar. */
 const longName = "Winifred Montgomery-Richardson";
+
+/** Gives every project this name, a long-named lead and its widest values. */
+async function lengthenProjects(page: Page, name: string) {
+  await page.addInitScript(
+    `import("/src/mocks/handlers/project-store.ts").then(({ projects, saveProject }) => {
+      for (const project of projects)
+        saveProject(project, {
+          name: "${name}",
+          status: "completed", health: null,
+          leadName: "${longName}", leadAvailable: false,
+          startDate: "2026-09-28", targetDate: "2027-09-30",
+        });
+    })`,
+  );
+}
 
 /**
  * Gives the administration pages long but ordinary names, usernames and
@@ -371,7 +351,8 @@ async function enlargeText(page: Page) {
 /**
  * From a desktop's room to the narrowest phone's, nothing in the table is too
  * narrow for what it holds: no name runs under the next cell, and no label is
- * cut short. Wide initials may touch the border of their avatar.
+ * cut short. Wide initials may touch the border of their avatar. Steps of 2 px
+ * reach the columns at their narrowest, just before each table stacks.
  */
 async function expectFitsAnyRoom(region: Locator) {
   const tooNarrow = await region.evaluate((element) => {
@@ -379,7 +360,7 @@ async function expectFitsAnyRoom(region: Locator) {
 
     const { width: before } = element.style;
 
-    for (let room = 920; room >= 260; room -= 10) {
+    for (let room = 1300; room >= 260; room -= 2) {
       element.style.width = `${room}px`;
 
       for (const box of [
@@ -431,6 +412,30 @@ test.describe("with long names", () => {
       await expectFitsAnyRoom(region);
     });
   }
+
+  test("the projects table fits any room", async ({ page }) => {
+    await lengthenProjects(page, "customer_notification_delivery_service");
+    await open(page, `/projects?${asAdmin}`, "Projects");
+
+    const region = page.getByRole("region", { name: "Projects" });
+
+    await expect(region.getByText(longName).first()).toBeVisible();
+    await expect(region.getByRole("progressbar").first()).toBeVisible();
+    await expectFitsAnyRoom(region);
+
+    await enlargeText(page);
+    await expectFitsAnyRoom(region);
+  });
+
+  test("a project's properties keep the lead's name on a phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await lengthenProjects(page, "Platform API");
+    await open(page, `/projects/PLAT?${asAdmin}`, "Platform API");
+    await expect(page.getByText(longName).first()).toBeVisible();
+    await expectPageWidth(page, width);
+  });
 
   test("an initiative's members fit any room, also when one is being removed", async ({
     page,

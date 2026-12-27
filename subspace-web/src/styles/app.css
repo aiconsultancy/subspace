@@ -5,6 +5,21 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* A table's rows stack where its region has less room than its columns need.
+   Each region names its table (`@container/people-table`). In rem, that room
+   grows with the text. At the app's 14 px text it is 1024, 784 and 504 px. */
+@custom-variant stacked {
+  @container projects-table (width < 73.1rem) {
+    @slot;
+  }
+  @container people-table (width < 56rem) {
+    @slot;
+  }
+  @container members-table (width < 36rem) {
+    @slot;
+  }
+}
+
 /* Maps the theme tokens to Tailwind utilities (bg-pane, text-strong…). */
 @theme inline {
   --color-background: var(--background);
@@ -74,12 +89,6 @@
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-surface: 8px;
-
-  /* The room a table needs for its columns. With less, its rows stack
-     (`@max-projects-table:`). In rem, the room grows with the text. */
-  --container-projects-table: 1024px;
-  --container-people-table: 56rem;
-  --container-members-table: 36rem;
 
   /* The room a page needs to show its filters. With less, they fold behind a
      button (`@max-filters:`). */

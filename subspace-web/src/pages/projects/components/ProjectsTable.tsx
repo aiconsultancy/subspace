@@ -19,29 +19,32 @@ export interface ProjectsTableProps {
   readonly progress: (projectKey: string) => RowProgress;
 }
 
-const headings = [
-  "Project",
-  "Initiative",
-  "Status",
-  "Health",
-  "Priority",
-  "Lead",
-  "Start",
-  "Target",
-  "Issues",
-] as const;
+/** The columns, some with a least width, which holds ordinary words. */
+const columns: readonly {
+  readonly heading: string;
+  readonly className?: string;
+}[] = [
+  { heading: "Project", className: "min-w-44" },
+  { heading: "Initiative", className: "min-w-38" },
+  { heading: "Status" },
+  { heading: "Health" },
+  { heading: "Priority" },
+  { heading: "Lead", className: "min-w-40" },
+  { heading: "Start" },
+  { heading: "Target" },
+  { heading: "Issues", className: "min-w-32" },
+];
 
 const cell =
-  "px-3 py-2.5 align-middle @min-projects-table:border-t @min-projects-table:border-line @max-projects-table:p-0";
+  "border-t border-line px-3 py-2.5 align-middle stacked:border-t-0 stacked:p-0";
 
 /**
  * The projects table of the projects list and the initiative page: one row
  * per project, with its status, health, priority, lead, dates and issue
  * progress. Where its region is too narrow for the columns, each row stacks
  * into a block instead. The start date then shows to screen readers only, so
- * that every cell keeps its column. The name columns have a least width, which
- * holds ordinary words, and a longer word breaks, so no name makes the table
- * wider than its region.
+ * that every cell keeps its column. A word longer than its column's least width
+ * breaks, so no name makes the table wider than its region.
  */
 export function ProjectsTable({
   projects,
@@ -51,31 +54,29 @@ export function ProjectsTable({
   return (
     <ScrollRegion
       label="Projects"
-      className={`${panelFrameClass} @container relative overflow-x-auto`}
+      className={`${panelFrameClass} @container/projects-table relative overflow-x-auto`}
     >
-      <table className="w-full border-collapse text-left @max-projects-table:block">
-        <thead className="@max-projects-table:sr-only">
+      <table className="w-full border-collapse text-left stacked:block">
+        <thead className="stacked:sr-only">
           <tr>
-            {headings.map((heading) => (
+            {columns.map(({ heading, className = "" }) => (
               <th
                 key={heading}
                 scope="col"
-                className="px-3 py-2.5 text-xs font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase"
+                className={`px-3 py-2.5 text-xs font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase ${className}`}
               >
                 {heading}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="@max-projects-table:block">
+        <tbody className="stacked:block">
           {projects.map((project) => (
             <tr
               key={project.id}
-              className="@max-projects-table:flex @max-projects-table:flex-wrap @max-projects-table:items-center @max-projects-table:gap-x-3 @max-projects-table:gap-y-2 @max-projects-table:border-t @max-projects-table:border-line @max-projects-table:px-4 @max-projects-table:py-3 @max-projects-table:first:border-t-0"
+              className="stacked:flex stacked:flex-wrap stacked:items-center stacked:gap-x-3 stacked:gap-y-2 stacked:border-t stacked:border-line stacked:px-4 stacked:py-3 stacked:first:border-t-0"
             >
-              <td
-                className={`${cell} wrap-anywhere @min-projects-table:min-w-44 @max-projects-table:w-full`}
-              >
+              <td className={`${cell} wrap-anywhere stacked:w-full`}>
                 <Link
                   to="/projects/$projectKey"
                   params={{ projectKey: project.key }}
@@ -88,7 +89,7 @@ export function ProjectsTable({
                 </span>
               </td>
               <td
-                className={`${cell} wrap-anywhere @min-projects-table:min-w-38 @max-projects-table:w-full @max-projects-table:text-[13px] @max-projects-table:text-muted-foreground`}
+                className={`${cell} wrap-anywhere stacked:w-full stacked:text-[13px] stacked:text-muted-foreground`}
               >
                 {project.initiativeId === null
                   ? "No initiative"
@@ -104,12 +105,10 @@ export function ProjectsTable({
                   <StatusLozenge kind="health" value={project.health} />
                 )}
               </td>
-              <td
-                className={`${cell} whitespace-nowrap @max-projects-table:flex`}
-              >
+              <td className={`${cell} whitespace-nowrap stacked:flex`}>
                 <Priority priority={project.priority} />
               </td>
-              <td className={`${cell} @min-projects-table:min-w-40`}>
+              <td className={cell}>
                 {project.leadName === null ? (
                   <span className="text-muted-foreground">No lead</span>
                 ) : (
@@ -121,17 +120,15 @@ export function ProjectsTable({
                   />
                 )}
               </td>
-              <td
-                className={`${cell} whitespace-nowrap @max-projects-table:sr-only`}
-              >
+              <td className={`${cell} whitespace-nowrap stacked:sr-only`}>
                 <DateText value={project.startDate} />
               </td>
               <td
-                className={`${cell} whitespace-nowrap @max-projects-table:text-[13px] @max-projects-table:text-muted-foreground @max-projects-table:before:content-['Target:_']`}
+                className={`${cell} whitespace-nowrap stacked:text-[13px] stacked:whitespace-normal stacked:text-muted-foreground stacked:before:content-['Target:_']`}
               >
                 <DateText value={project.targetDate} />
               </td>
-              <td className={`${cell} @min-projects-table:min-w-32`}>
+              <td className={cell}>
                 <IssuesCell name={project.name} row={progress(project.key)} />
               </td>
             </tr>

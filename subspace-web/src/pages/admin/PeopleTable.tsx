@@ -9,9 +9,12 @@ import { AccessCell } from "./AccessCell.tsx";
 import { buildInitiativeIndex } from "./roster.ts";
 
 import {
+  actionCellClass,
   cellClass,
   headCellClass,
+  lineCellClass,
   noteClass,
+  rowClass,
   scrollRegionClass,
 } from "./styles.ts";
 
@@ -31,16 +34,8 @@ export interface PeopleTableProps {
   readonly onChange: (person: PersonRow) => void;
 }
 
-/** A cell; in a narrow region, a row stacks into a block of lines. */
-const stackedCellClass = `${cellClass} @max-people-table:border-t-0 @max-people-table:p-0`;
-
-/** One that takes a line of its own there. */
-const lineCellClass = `${stackedCellClass} @max-people-table:col-span-full`;
-
 /**
- * Everyone who has signed in, with what each reaches. In a narrow region each
- * row stacks: the name and its action, then a line for each other column.
- * Long values wrap; as columns, they keep most words whole.
+ * Everyone who has signed in, with what each reaches.
  */
 export function PeopleTable({
   projectAccess,
@@ -60,9 +55,12 @@ export function PeopleTable({
   );
 
   return (
-    <ScrollRegion label={label} className={scrollRegionClass}>
-      <table className="w-full border-collapse text-left @max-people-table:block">
-        <thead className="@max-people-table:sr-only">
+    <ScrollRegion
+      label={label}
+      className={`${scrollRegionClass} @container/people-table`}
+    >
+      <table className="w-full border-collapse text-left stacked:block">
+        <thead className="stacked:sr-only">
           <tr>
             <th scope="col" className={`${headCellClass} min-w-48`}>
               Name
@@ -81,7 +79,7 @@ export function PeopleTable({
             </th>
           </tr>
         </thead>
-        <tbody className="@max-people-table:block">
+        <tbody className="stacked:block">
           {people.map((person) => {
             const grant = projectAccess?.get(person.id);
             const admin = adminIds.has(person.id);
@@ -89,13 +87,13 @@ export function PeopleTable({
             return (
               <tr
                 key={person.id}
-                className="@max-people-table:grid @max-people-table:grid-cols-[minmax(0,1fr)_auto] @max-people-table:items-center @max-people-table:gap-x-3 @max-people-table:gap-y-1.5 @max-people-table:border-t @max-people-table:border-line @max-people-table:px-4 @max-people-table:py-3"
+                className={`${rowClass} stacked:px-4 stacked:py-3`}
               >
-                <td className={stackedCellClass}>
+                <td className={cellClass}>
                   <PersonChip person={{ name: person.displayName }} />
                 </td>
                 <td
-                  className={`${lineCellClass} @max-people-table:text-[13px] @max-people-table:text-muted-foreground ${person.username ? "" : "@max-people-table:sr-only"}`}
+                  className={`${lineCellClass} stacked:text-[13px] stacked:text-muted-foreground ${person.username ? "" : "stacked:sr-only"}`}
                 >
                   {person.username ?? "—"}
                 </td>
@@ -116,7 +114,7 @@ export function PeopleTable({
                   )}
                 </td>
                 <td
-                  className={`${lineCellClass} @min-people-table:whitespace-nowrap @max-people-table:text-xs @max-people-table:text-muted-foreground @max-people-table:before:content-['Last_active:_']`}
+                  className={`${lineCellClass} whitespace-nowrap stacked:text-xs stacked:whitespace-normal stacked:text-muted-foreground stacked:before:content-['Last_active:_']`}
                 >
                   {person.lastActiveAt === null ||
                   person.lastActiveAt === undefined ? (
@@ -125,9 +123,7 @@ export function PeopleTable({
                     <DateText value={person.lastActiveAt} />
                   )}
                 </td>
-                <td
-                  className={`${stackedCellClass} text-right @max-people-table:col-start-2 @max-people-table:row-start-1`}
-                >
+                <td className={actionCellClass}>
                   {readOnlyAdminIds.has(person.id) ? null : (
                     <Button
                       type="button"
@@ -146,10 +142,10 @@ export function PeopleTable({
             );
           })}
           {people.length === 0 ? (
-            <tr className="@max-people-table:block">
+            <tr className="stacked:block">
               <td
                 colSpan={5}
-                className={`${cellClass} @max-people-table:block`}
+                className="border-t border-line px-3 py-2.5 stacked:block"
               >
                 Nobody matches that filter.
               </td>

@@ -1,7 +1,8 @@
-# Long names in the administration tables
+# Long names in tables and properties
 
 The People table and an initiative's members fit any width with long but
-ordinary names, usernames and initiatives.
+ordinary names, usernames and initiatives. A person's name also wraps on the
+issue, decision and project pages.
 
 Both tables already stacked on a phone (see
 [Pages that fit a phone](../phone-layout/README.md)). Above the width where
@@ -14,19 +15,30 @@ phone, a long name ran under the button beside it.
   most words and ordinary usernames stay whole.
 - **Both tables stack a little earlier**, where those columns stop fitting:
   People below 784 px instead of 720, and the members below 504 instead of 400.
-  With larger text they stack earlier still.
+  With larger text they stack earlier still, and so does the projects table.
+- **The role select keeps its width on a phone**, since a stacked row has room
+  for it.
 - **The question before a removal** leaves the person's name room when the
   row is stacked.
+- **A name wraps in the properties too.** Beside an issue, a decision or a
+  project, a long name used to leave its panel, and the whole page scrolled
+  sideways.
 
-`e2e/phone-layout.test.ts` gives people and initiatives long names. It then
-narrows each table from 920 to 260 px and checks that neither the table nor
-any cell is too narrow for what it holds. It also checks both sides of the
-width where the members table stacks.
+The three tables share one rule for when their rows stack, the `stacked:`
+variant in `src/styles/app.css`.
 
-The captures are from mock mode in Chromium at 1000 × 760 and 320 × 600. The
-cards compare People ([dark](evidence/card-people-dark.png),
+`e2e/phone-layout.test.ts` gives people, projects and initiatives long names.
+It then narrows each table from 1300 to 260 px and checks that neither the
+table nor any cell is too narrow for what it holds, also with larger text. It
+checks both sides of the width where each table stacks, and a project's
+properties on a phone.
+
+The captures are from mock mode in Chromium at 1000 × 760, 320 × 600 and
+1280 × 560. The cards compare People ([dark](evidence/card-people-dark.png),
 [light](evidence/card-people-light.png)), an initiative's members
 ([dark](evidence/card-members-dark.png),
-[light](evidence/card-members-light.png)) and the same members on a phone
+[light](evidence/card-members-light.png)), the same members on a phone
 ([dark](evidence/card-phone-dark.png),
-[light](evidence/card-phone-light.png)).
+[light](evidence/card-phone-light.png)) and an issue's properties
+([dark](evidence/card-issue-dark.png),
+[light](evidence/card-issue-light.png)).
