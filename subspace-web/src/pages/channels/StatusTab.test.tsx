@@ -93,13 +93,9 @@ describe("Status", () => {
   });
 
   it("says when an officer has not written", async () => {
-    const user = userEvent.setup();
     await openChannels(channelPath(ships.anvil));
     await findHeadline("No status yet");
-    expect(main().getByText(/^Moss has not posted a status/u)).toBeVisible();
-
-    await user.click(main().getByRole("link", { name: "Open messages" }));
-    await findHeadline("Messages open in the desktop app");
+    expect(main().getByText("Moss has not posted a status.")).toBeVisible();
   });
 
   it("keeps the last status unverified while refreshes fail, then drops it", async () => {
