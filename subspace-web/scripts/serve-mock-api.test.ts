@@ -13,9 +13,11 @@ interface Listed {
 }
 
 const ircPort = 16_999;
+const fleetApiUrl = "http://127.0.0.1:9";
 
 const located = {
   name: "Example fleet",
+  fleetApiUrl,
   ircHost: "127.0.0.1",
   ircPort,
   ircTls: false,
@@ -47,6 +49,7 @@ describe("the served mock API", () => {
         "--port=0",
         "--read-only",
         `--fleet-irc-port=${ircPort}`,
+        `--fleet-api-url=${fleetApiUrl}`,
       ],
       { cwd: projectRoot, stdio: ["ignore", "pipe", "inherit"] },
     );
@@ -64,7 +67,7 @@ describe("the served mock API", () => {
     server.kill();
   });
 
-  it("puts the Example fleet on the IRC server, wherever it is listed", async () => {
+  it("puts the Example fleet on the servers named, wherever it is listed", async () => {
     const fleets = await list("/fleets");
     const initiatives = await list("/me/initiatives");
 

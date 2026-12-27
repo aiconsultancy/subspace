@@ -5,11 +5,12 @@
  * server stops, unless `--read-only` refuses it as the demo does.
  *
  * Usage: node scripts/serve-mock-api.ts [--port 3000] [--read-only]
- *        [--fleet-irc-port <port>]
+ *        [--fleet-irc-port <port>] [--fleet-api-url <address>]
  *
  * `--port 0` takes any free port. The log line gives the address in use,
  * which `subspace-desktop/scripts/capture.sh` reads. `--fleet-irc-port` says
- * the Example fleet's channels are on an IRC server on this machine.
+ * the Example fleet's channels are on an IRC server on this machine, and
+ * `--fleet-api-url` where its Stargate Fleet API is.
  */
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -45,6 +46,7 @@ const { values } = parseArgs({
     port: { type: "string", default: "3000" },
     "read-only": { type: "boolean", default: false },
     "fleet-irc-port": { type: "string" },
+    "fleet-api-url": { type: "string" },
   },
 });
 
@@ -69,13 +71,13 @@ const clock = await ssr.runner.import<MockClock>("/src/mocks/clock.ts");
 
 clock.startClock(clock.sampleTime);
 
+const { exampleFleet } = await ssr.runner.import<MockFleets>(
+  "/src/mocks/fixtures/fleets.ts",
+);
+
 const fleetIrcPort = values["fleet-irc-port"];
 
 if (fleetIrcPort !== undefined) {
-  const { exampleFleet } = await ssr.runner.import<MockFleets>(
-    "/src/mocks/fixtures/fleets.ts",
-  );
-
   const host = "127.0.0.1";
   const port = Number(fleetIrcPort);
 
@@ -86,6 +88,10 @@ if (fleetIrcPort !== undefined) {
     irc: { ...exampleFleet.irc, host, port, tls: false },
   });
 }
+
+const fleetApiUrl = values["fleet-api-url"];
+
+if (fleetApiUrl !== undefined) Object.assign(exampleFleet, { fleetApiUrl });
 
 const { respond } = await ssr.runner.import<MockApi>("/src/mocks/respond.ts");
 
