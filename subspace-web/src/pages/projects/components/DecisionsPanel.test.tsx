@@ -14,20 +14,46 @@ const heading = /^Open decisions/u;
 
 const panel = () => screen.getByRole("region", { name: heading });
 
-const identifiers = (region: HTMLElement) =>
-  within(region)
+type Decisions = DecisionPage["items"];
+
+const hrefs = (items: Decisions) =>
+  items.map(({ identifier }) => `/decisions/${identifier}`);
+
+const shown = () =>
+  within(panel())
     .getAllByRole("link", { name: /^D-/u })
     .map((link) => link.getAttribute("href"));
 
-async function proposed() {
+/** The project's open decisions, as the API lists them. */
+async function listed() {
   const { body } = await call<DecisionPage>(
     "/decisions?project=PLAT&status=proposed",
   );
 
-  return body;
+  return body.items;
 }
 
-/** Every read of the decisions fails until `server.resetHandlers()`. */
+/** This many open decisions, whatever the sample data has. */
+async function make(count: number): Promise<Decisions> {
+  const items = await listed();
+
+  return Array.from({ length: count }).flatMap((_, index) =>
+    items.slice(0, 1).map((item) => ({
+      ...item,
+      id: `made-${String(index)}`,
+      identifier: `D-${String(90_009 - index)}-PLAT`,
+    })),
+  );
+}
+
+/** Every read of the decisions gets these until the test says otherwise. */
+function answer(items: Decisions, nextCursor: string | null = null) {
+  server.use(
+    http.get(endpoint, () => HttpResponse.json({ items, nextCursor })),
+  );
+}
+
+/** Every read of the decisions fails until the test says otherwise. */
 function failReads() {
   server.use(
     http.get(endpoint, () =>
@@ -62,54 +88,34 @@ async function openSettled() {
 
 describe("a project's open decisions", { timeout: 15_000 }, () => {
   it("lists what is still proposed in the project, with a link to all of it", async () => {
+    const items = await listed();
+
     await openSettled();
 
-    const region = panel();
-
-    expect(within(region).getByRole("heading")).toHaveTextContent(
-      "Open decisions 4",
+    expect(items).not.toHaveLength(0);
+    expect(within(panel()).getByRole("heading")).toHaveTextContent(
+      `Open decisions ${String(items.length)}`,
     );
-    expect(identifiers(region)).toStrictEqual([
-      "/decisions/D-00042-PLAT",
-      "/decisions/D-00041-PLAT",
-      "/decisions/D-00040-PLAT",
-      "/decisions/D-00039-PLAT",
-    ]);
+    expect(shown()).toStrictEqual(hrefs(items.slice(0, 5)));
     expect(
-      within(region).getByRole("link", { name: "View all open decisions" }),
+      within(panel()).getByRole("link", { name: "View all open decisions" }),
     ).toHaveAttribute("href", "/decisions?project=PLAT");
   });
 
   it("shows the newest five of a longer list", async () => {
-    const { items } = await proposed();
+    const items = await make(8);
 
-    server.use(
-      http.get(endpoint, () =>
-        HttpResponse.json({
-          items: [...items, ...items].map((item, index) => ({
-            ...item,
-            id: `${item.id}-${String(index)}`,
-          })),
-          nextCursor: "next",
-        }),
-      ),
-    );
+    answer(items, "next");
     await openSettled();
 
-    const region = panel();
-
-    expect(within(region).getByRole("heading")).toHaveTextContent(
+    expect(within(panel()).getByRole("heading")).toHaveTextContent(
       "Open decisions 8+",
     );
-    expect(identifiers(region)).toHaveLength(5);
+    expect(shown()).toStrictEqual(hrefs(items.slice(0, 5)));
   });
 
   it("is left out when nothing is open", async () => {
-    server.use(
-      http.get(endpoint, () =>
-        HttpResponse.json({ items: [], nextCursor: null }),
-      ),
-    );
+    answer([]);
     await openSettled();
 
     expect(screen.getByRole("region", { name: "Trackers" })).toBeVisible();
@@ -117,63 +123,64 @@ describe("a project's open decisions", { timeout: 15_000 }, () => {
   });
 
   it("drops a decision answered elsewhere, without a placeholder", async () => {
-    const { items } = await proposed();
+    const items = await make(3);
+
+    answer(items);
+
     const live = await openSettled();
     const region = panel();
 
-    server.use(
-      http.get(endpoint, () =>
-        HttpResponse.json({ items: items.slice(1), nextCursor: null }),
-      ),
-    );
+    answer(items.slice(1));
     act(() => {
       live.decisionChanged(items[0]?.id);
     });
 
     await waitFor(() => {
-      expect(identifiers(region)).toHaveLength(items.length - 1);
+      expect(shown()).toStrictEqual(hrefs(items.slice(1)));
     });
     expect(region).toBeInTheDocument();
   });
 
   it("keeps the last list through a failed refresh and retries on its own", async () => {
     const user = userEvent.setup();
+    const items = await make(3);
+
+    answer(items);
+
     const live = await openSettled();
-    const region = panel();
 
     failReads();
     act(() => {
       live.decisionChanged();
     });
 
-    const retry = await within(region).findByRole("button", {
+    const retry = await within(panel()).findByRole("button", {
       name: "Retry decisions",
     });
 
-    expect(identifiers(region)).toHaveLength(4);
-    server.resetHandlers();
+    expect(shown()).toStrictEqual(hrefs(items));
+    answer(items);
     await user.click(retry);
     await waitFor(() => {
       expect(retry).not.toBeInTheDocument();
     });
-    expect(identifiers(region)).toHaveLength(4);
+    expect(shown()).toStrictEqual(hrefs(items));
   });
 
   it("says when the decisions did not load, and shows them after a retry", async () => {
     const user = userEvent.setup();
+    const items = await make(3);
 
     failReads();
     await openSettled();
 
-    const region = panel();
-
-    expect(region).toHaveTextContent("The decisions did not load.");
-    server.resetHandlers();
+    expect(panel()).toHaveTextContent("The decisions did not load.");
+    answer(items);
     await user.click(
-      within(region).getByRole("button", { name: "Retry decisions" }),
+      within(panel()).getByRole("button", { name: "Retry decisions" }),
     );
     await waitFor(() => {
-      expect(identifiers(region)).toHaveLength(4);
+      expect(shown()).toStrictEqual(hrefs(items));
     });
   });
 
