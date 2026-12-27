@@ -203,7 +203,7 @@ export function effectiveFleetRole(
 
 export function readMyFleets(read: Rows, member: Member) {
   return Effect.gen(function* () {
-    if (member.agentRank || member.service) return { items: [] };
+    if (member.agentRank) return { items: [] };
     const statement = sql`
       SELECT f.id, f.name, ${roleColumns}
       ${roleTables}
