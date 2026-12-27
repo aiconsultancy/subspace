@@ -21,9 +21,13 @@ interface FleetGrantsTableProps {
   readonly children: ReactNode;
 }
 
-/** In a narrow region a row stacks: the name and its button, then the access. */
+/**
+ * In a narrow region a row stacks: the name and its button, then the access.
+ * The region cuts off what passes its sides, so the row leaves room for a
+ * focus ring.
+ */
 const rowClass =
-  "@max-grants-table:grid @max-grants-table:grid-cols-[minmax(0,1fr)_auto] @max-grants-table:items-center @max-grants-table:gap-x-3 @max-grants-table:gap-y-1.5 @max-grants-table:border-t @max-grants-table:border-line @max-grants-table:py-2.5";
+  "@max-grants-table:grid @max-grants-table:px-1.5 @max-grants-table:grid-cols-[minmax(0,1fr)_auto] @max-grants-table:items-center @max-grants-table:gap-x-3 @max-grants-table:gap-y-1.5 @max-grants-table:border-t @max-grants-table:border-line @max-grants-table:py-2.5";
 
 const stackedCellClass = `${cellClass} @max-grants-table:border-t-0 @max-grants-table:p-0`;
 
