@@ -1,4 +1,3 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -6,6 +5,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 import { activityRepository, repositoryLimit } from "./activity-repository.ts";
+import { AdminHeader } from "./AdminHeader.tsx";
 import { FleetSelect } from "./FleetSelect.tsx";
 import { outcomes, useFleetActivity } from "./use-fleet-activity.ts";
 
@@ -35,9 +35,9 @@ export function FleetActivityPage() {
 
   return (
     <>
-      <PageHeader
+      <AdminHeader
+        current="/admin/fleet-activity"
         title="Fleet activity"
-        width="wide"
         actions={
           <Button
             variant="outline"

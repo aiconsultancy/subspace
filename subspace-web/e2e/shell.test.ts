@@ -18,7 +18,7 @@ for (const theme of ["dark", "light"] as const) {
     test("has no accessibility violations", async ({ page }) => {
       await page.goto(`/issues/mine${asAdmin}`);
       await expect(
-        page.getByRole("link", { name: /People.*awaiting access/u }),
+        page.getByRole("link", { name: /Admin.*awaiting access/u }),
       ).toBeVisible();
 
       await expectNoViolations(page);

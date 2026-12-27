@@ -312,7 +312,7 @@ describe("the People page", () => {
       screen.findByRole("heading", { name: "Awaiting access 1" }),
     ).resolves.toBeVisible();
     await expect(
-      screen.findByRole("link", { name: /People.*1.*awaiting access/u }),
+      screen.findByRole("link", { name: /Admin.*1.*awaiting access/u }),
     ).resolves.toBeVisible();
   });
 

@@ -166,9 +166,16 @@ The dark mode switch, live status and **Sign out** are in the account menu,
 at the top right. If live updates fail, the account button is marked until
 they are back. See the [change record](docs/changes/account-menu/README.md).
 
+## Administration
+
+**Admin** in the main menu opens four tabs: **People**, **Initiatives**,
+**Fleets** and **Organisation**, which holds the document types. Without
+being an administrator you see only **Fleets**. See the
+[change record](docs/changes/admin-entry/README.md).
+
 ## Fleet access
 
-In **People → Fleet access**, choose a person with the Admiral or Fleet
+In **Admin → Fleets**, choose a person with the Admiral or Fleet
 administrator role. Select **Allow OfficerCode** to grant access. Pairing
 and provider management have their own controls. See the [grant editor](docs/changes/officer-code-grant/README.md).
 
@@ -178,7 +185,8 @@ before saving or removing a grant.
 
 ## Fleet activity
 
-[Shared activity links](docs/changes/fleet-activity-links/README.md) accept
+Administrators open **Fleet activity** beside **Fleet access** under
+**Admin → Fleets**. [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
 `subject` as an alias for `repository`. Choose **Load older activity** to
 move focus to the first event on the next page.
 
@@ -212,7 +220,9 @@ to a project. If the lists fail to load, choose **Retry** to keep your draft.
 Use **Issue cycles** to set the start day, length, number of upcoming cycles
 and how to handle unfinished issues. See [cycle settings](docs/changes/cycle-settings/README.md).
 
-Choose **Document types** in **Projects** to see the organisation catalogue.
+Administrators manage the organisation’s document types in
+**Admin → Organisation**. Everyone else can read them in **Projects**, under
+**Document types**.
 Use **Document approvals** in the project settings to manage human approval
 and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
 

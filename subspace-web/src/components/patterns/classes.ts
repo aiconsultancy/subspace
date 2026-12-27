@@ -14,6 +14,15 @@ export const panelClass = `${panelFrameClass} p-4 sm:p-6`;
 /** A panel's heading. */
 export const panelHeadingClass = "text-heading font-semibold text-strong";
 
+/** One tab in a row of them: a `ToggleTabs` button, or a link between pages. */
+export function tabClass(active: boolean) {
+  return `inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[13px] font-semibold no-underline hover:no-underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${
+    active
+      ? "bg-select text-strong ring-1 ring-line ring-inset"
+      : "text-muted-foreground hover:bg-hair hover:text-foreground"
+  }`;
+}
+
 const focusRing =
   "rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
 

@@ -1,9 +1,9 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { AccessGrid } from "./AccessGrid.tsx";
+import { AdminHeader } from "./AdminHeader.tsx";
 import { AdminTop } from "./AdminTop.tsx";
 import { InitiativeFleetSettings } from "./InitiativeFleetSettings.tsx";
 import { GrantDrawer } from "./GrantDrawer.tsx";
@@ -19,10 +19,10 @@ export function AccessPage() {
 
   return (
     <>
-      <PageHeader
+      <AdminHeader
+        current="/admin/access"
         title="Initiatives and access"
         description="Who can see each initiative’s projects, and whether they can change them."
-        width="narrow"
       />
 
       <div className="flex flex-col gap-4">

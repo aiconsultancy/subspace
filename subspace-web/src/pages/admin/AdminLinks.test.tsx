@@ -34,11 +34,25 @@ describe("shared administration links", () => {
     ).resolves.toBeVisible();
   });
 
-  it("opens the organisation document types catalogue", async () => {
-    await renderApp("/admin/document-types");
-    await expect(
-      screen.findByRole("button", { name: "Rename Architecture" }),
-    ).resolves.toBeVisible();
+  // The second address is where the first used to lead.
+  it.each(["/admin/document-types", "/projects#document-types"])(
+    "opens the organisation document types catalogue from %s",
+    async (path) => {
+      const { router } = await renderApp(path);
+      await expect(
+        screen.findByRole("button", { name: "Rename Architecture" }),
+      ).resolves.toBeVisible();
+      expect(router.state.location.pathname).toBe("/admin/document-types");
+    },
+  );
+
+  it("keeps the old document types address for someone who cannot open Admin", async () => {
+    const { router } = await renderApp("/projects#document-types", {
+      persona: "contributor",
+    });
+
+    await expect(screen.findByText("Architecture")).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/projects");
   });
 
   it("selects the verified project in People", async () => {
