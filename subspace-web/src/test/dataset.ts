@@ -92,38 +92,6 @@ export function deadRevisions() {
   );
 }
 
-/** A decision by its key. */
-export function decisionOf(identifier: string) {
-  const found = decisions.find((item) => item.identifier === identifier);
-
-  if (!found) throw new Error(`No decision ${identifier}`);
-
-  return found;
-}
-
-/** The decisions that wait for an answer and link an issue. */
-export function openDecisionsOn(key: string) {
-  return decisions.filter(
-    ({ status, links }) =>
-      status === "proposed" &&
-      links.some(({ identifier }) => identifier === key),
-  );
-}
-
-/** The decisions answered in a chat, with the kind of chat and of question. */
-export const chatAnswers = decisions.flatMap(({ chatAnswerSource, choices }) =>
-  chatAnswerSource
-    ? [
-        {
-          chat: chatAnswerSource.kind,
-          approval: Boolean(
-            choices?.documentApproval ?? choices?.designApproval,
-          ),
-        },
-      ]
-    : [],
-);
-
 /** What a project page shows beside its issues. */
 export function projectRecords(key: string) {
   return {
@@ -138,27 +106,6 @@ export function projectRecords(key: string) {
 export const documentTypesInUse = distinct(
   issueDocuments.map(({ type, documentTypeId }) => documentTypeId ?? type),
 );
-
-/**
- * The approvals whose votes do not fit their rule: a vote by someone who is
- * not an approver, or an outcome that the votes do not carry.
- */
-export function wrongVotes() {
-  return decisions.flatMap(({ identifier, approvalProgress: rule, status }) => {
-    if (!rule) return [];
-
-    const invited = rule.approvedBy.every((id) => rule.approvers.includes(id));
-
-    const enough =
-      rule.mode === "all"
-        ? rule.approvers.every((id) => rule.approvedBy.includes(id))
-        : rule.approvedBy.length > 0;
-
-    const approved = status === "accepted" || status === "superseded";
-
-    return invited && enough === approved ? [] : [identifier];
-  });
-}
 
 const withEvidence = new Set(
   issueEvidenceFixtures.map(({ issueId }) => issueId),

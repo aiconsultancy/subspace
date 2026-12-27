@@ -108,6 +108,26 @@ export function revised(
   return { number, savedAt: at, savedById: by, changedFields };
 }
 
+/**
+ * Who made the decision once it has an answer. Like the API, whoever picks an
+ * option or writes their own answer becomes its maker, in place of the agent
+ * that asked. Changing the answer later does not.
+ */
+function makerOf(revisions: readonly FixtureRevision[]) {
+  const answer = revisions.find(({ changedFields }) =>
+    changedFields.includes("madeBy"),
+  );
+
+  return (
+    answer && {
+      madeByType: "human" as const,
+      madeById: answer.savedById,
+      agentRank: null,
+      agentModel: null,
+    }
+  );
+}
+
 /** What a sample decision must say; the rest has defaults. */
 export type DecisionSpec = Pick<
   FixtureDecision,
@@ -155,6 +175,7 @@ export function decision(spec: DecisionSpec): FixtureDecision {
     revisions,
     version: revisions.length,
     ...spec,
+    ...makerOf(revisions),
   };
 }
 

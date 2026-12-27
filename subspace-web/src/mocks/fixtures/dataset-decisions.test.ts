@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  answersKeptByAgents,
   chatAnswers,
   decisionOf,
-  distinct,
   openDecisionsOn,
+  refusedAnswers,
   wrongVotes,
-} from "@/test/dataset.ts";
+} from "@/test/dataset-decisions.ts";
+import { distinct } from "@/test/dataset.ts";
 
 import { decisions } from "./decisions.ts";
 import { issueDocuments } from "./documents.ts";
@@ -95,6 +97,7 @@ describe("the sample decisions", () => {
     expect(decisionOf("D-00019-WEB").chatAnswerSource?.kind).toBe(
       "slackMessage",
     );
+    expect(decisionOf("D-00017-WEB").chatAnswerSource?.kind).toBe("ircMessage");
     expect(distinct(chatAnswers.map(({ chat }) => chat))).toStrictEqual([
       "ircMessage",
       "slackMessage",
@@ -106,18 +109,23 @@ describe("the sample decisions", () => {
     expect(openDecisionsOn("WEB-3").length).toBeGreaterThanOrEqual(3);
   });
 
-  it("are dated on the day they were answered", () => {
-    const answered = decisions.filter(({ answeredAt }) => answeredAt !== null);
-
-    expect(answered.length).toBeGreaterThan(0);
+  it("keep the date of the day they were logged, also once answered", () => {
     expect(
-      answered.map(({ identifier, decidedOn }) => [identifier, decidedOn]),
+      decisions.map(({ identifier, decidedOn }) => [identifier, decidedOn]),
     ).toStrictEqual(
-      answered.map(({ identifier, answeredAt }) => [
+      decisions.map(({ identifier, createdAt }) => [
         identifier,
-        answeredAt?.slice(0, 10),
+        createdAt.slice(0, 10),
       ]),
     );
+  });
+
+  it("are answered only by someone the API lets answer", () => {
+    expect(refusedAnswers()).toStrictEqual([]);
+  });
+
+  it("name whoever chose the answer as the maker", () => {
+    expect(answersKeptByAgents()).toStrictEqual([]);
   });
 
   it("carry only votes that their rule allows", () => {

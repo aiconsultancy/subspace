@@ -157,6 +157,15 @@ const current: readonly FixtureDecision[] = [
     answerNotes:
       "Approved the session retention and expiry rules in this revision.",
     links: [linkedIssues.plat12],
+    revisions: [
+      logged("2026-11-27T10:00:00Z", perseus),
+      revised(2, "2026-11-27T14:00:00Z", ada, [
+        "status",
+        "selectedOptionId",
+        "answerNotes",
+        "madeBy",
+      ]),
+    ],
   }),
   decision({
     sequence: 40,
@@ -224,8 +233,7 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Drop XML responses from the API",
     status: "rejected",
-    decidedOn: "2026-11-25",
-    createdAt: "2026-11-24T10:00:00Z",
+    decidedOn: "2026-11-24",
     madeById: rui,
     recordedById: rui,
     decision: "The API answers JSON only.",
@@ -245,8 +253,7 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Move the API to a second region",
     status: "withdrawn",
-    decidedOn: "2026-11-21",
-    createdAt: "2026-11-20T10:00:00Z",
+    decidedOn: "2026-11-20",
     ...agentMade(perseus, "captain"),
     decision: "Run a second copy of the API in another region.",
     withdrawalReason: "Out of scope until the launch is done.",
@@ -263,8 +270,7 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Page lists with cursors, not offsets",
     status: "accepted",
-    decidedOn: "2026-11-19",
-    createdAt: "2026-11-18T10:00:00Z",
+    decidedOn: "2026-11-18",
     ...agentMade(perseus, "captain"),
     decision: "Every list endpoint pages with an opaque cursor.",
     choices: {
@@ -310,6 +316,7 @@ const current: readonly FixtureDecision[] = [
         "status",
         "selectedOptionId",
         "answerNotes",
+        "madeBy",
       ]),
       revised(3, "2026-11-19T10:15:00Z", ada, [
         "answerChange",
@@ -325,8 +332,7 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Sign off the session API spec (PLAT-DOC-2 revision 1)",
     status: "accepted",
-    decidedOn: "2026-11-17",
-    createdAt: "2026-11-16T10:00:00Z",
+    decidedOn: "2026-11-16",
     ...agentMade(lynx, "crew"),
     recordedById: perseus,
     decision: "PLAT-DOC-2 revision 1 is ready for sign-off.",
@@ -350,7 +356,11 @@ const current: readonly FixtureDecision[] = [
     primaryIssueId: linkedIssues.plat12.id,
     revisions: [
       logged("2026-11-16T10:00:00Z", perseus),
-      revised(2, "2026-11-17T09:00:00Z", ada, ["status", "selectedOptionId"]),
+      revised(2, "2026-11-17T09:00:00Z", ada, [
+        "status",
+        "selectedOptionId",
+        "madeBy",
+      ]),
     ],
   }),
   decision({
@@ -382,6 +392,7 @@ const current: readonly FixtureDecision[] = [
         "status",
         "selectedOptionId",
         "chatAnswerSource",
+        "madeBy",
       ]),
     ],
   }),
@@ -399,7 +410,7 @@ const current: readonly FixtureDecision[] = [
     supersededById: decisionId(38),
     revisions: [
       logged("2026-10-30T10:00:00Z", ada),
-      revised(2, "2026-11-26T10:00:00Z", rui, ["supersededById"]),
+      revised(2, "2026-11-26T15:02:00Z", ada, ["status", "supersededById"]),
     ],
   }),
   decision({
