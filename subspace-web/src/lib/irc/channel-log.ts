@@ -261,6 +261,8 @@ export class ChannelLog {
 
     const rest = kept.filter(({ line }) => !page.has(lineKey(line)));
 
+    if (wanted.place === "older" || startsAnew) this.before = before;
+
     // Of the same millisecond, the page came after what was held at the gap,
     // and before anything else.
     this.hold(
@@ -271,9 +273,6 @@ export class ChannelLog {
       ].toSorted((a, b) => a.line.time - b.line.time),
     );
 
-    if (wanted.place === "older" || startsAnew)
-      this.before = this.lines.length < mostLines ? before : null;
-
     if (wanted.place === "latest") this.gap = null;
   }
 
@@ -283,6 +282,10 @@ export class ChannelLog {
 
   private hold(lines: readonly HeldLine[]) {
     this.lines = lines.slice(-mostLines);
+
+    // There is no room for older ones.
+    if (this.lines.length === mostLines) this.before = null;
+
     this.said = null;
   }
 

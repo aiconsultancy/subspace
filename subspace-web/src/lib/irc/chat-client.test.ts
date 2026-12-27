@@ -187,6 +187,20 @@ describe("the chat client", () => {
     expect(client.getChannel(channel)?.unread).toBe(0);
   });
 
+  it("offers no older messages once it holds as many as it can", async () => {
+    const { client, network } = await connected(
+      Array.from({ length: 9999 }, (_, index) =>
+        said(`m${index}`, "Good morning", 1),
+      ),
+    );
+
+    expect(client.getChannel(channel)).toMatchObject({ older: "available" });
+    network.latest.receive(said("last", "Just in", 9));
+    expect(client.getChannel(channel)).toMatchObject({ older: "none" });
+    network.latest.receive(said("one more", "And another", 9));
+    expect(texts(client)).toHaveLength(10_000);
+  });
+
   it("leaves no gap unnoticed when the line drops before the first page", async () => {
     const { client, network } = setUp();
 
