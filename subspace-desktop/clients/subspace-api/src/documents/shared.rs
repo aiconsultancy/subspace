@@ -209,32 +209,17 @@ impl Client {
         result: Result<T, DocumentWriteError>,
         archived: ArchivedPolicy,
     ) -> Result<T, DocumentWriteError> {
-        self.refresh_document_conflict(document, result, |current| {
-            if matches!(archived, ArchivedPolicy::Refuse) && current.archived_at.is_some() {
-                Some(DocumentWriteError::Archived {
-                    current: Box::new(current),
-                })
-            } else if current.version != version {
-                Some(DocumentWriteError::Conflict {
-                    current: Box::new(current),
-                })
-            } else {
-                None
-            }
-        })
-    }
-
-    pub(super) fn refresh_document_conflict<T>(
-        &self,
-        document: &str,
-        result: Result<T, DocumentWriteError>,
-        classify: impl FnOnce(CoreDocument) -> Option<DocumentWriteError>,
-    ) -> Result<T, DocumentWriteError> {
         if result.as_ref().is_err_and(DocumentWriteError::is_conflict) {
             let current = self.read_core_document(document);
             self.current()?;
-            if let Some(error) = current.ok().and_then(classify) {
-                return Err(error);
+            if let Ok(current) = current {
+                let current = Box::new(current);
+                if matches!(archived, ArchivedPolicy::Refuse) && current.archived_at.is_some() {
+                    return Err(DocumentWriteError::Archived { current });
+                }
+                if current.version != version {
+                    return Err(DocumentWriteError::Conflict { current });
+                }
             }
         }
         result

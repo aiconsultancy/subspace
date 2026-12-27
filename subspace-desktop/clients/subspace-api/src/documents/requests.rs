@@ -6,7 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use ureq::http::StatusCode;
 
-use super::{CoreDocument, older};
+use super::{CoreDocument, ServerDocumentDraft, older};
 use crate::{Backend, Client, Error, projects::PlanningWriteError, transport};
 
 #[derive(Clone, Copy)]
@@ -46,6 +46,12 @@ pub enum DocumentWriteError {
     Conflict { current: Box<CoreDocument> },
     #[error("This document is archived.")]
     Archived { current: Box<CoreDocument> },
+    #[error("The draft changed. Reload it before editing again.")]
+    DraftChanged,
+    #[error("The draft changed on another device. Compare the two drafts before continuing.")]
+    OtherDraft { draft: Box<ServerDocumentDraft> },
+    #[error("The document draft could not be stored on this device.")]
+    DraftStorage(#[source] std::io::Error),
     #[error(transparent)]
     ChildrenChoiceRequired(DocumentRefusal),
     #[error(transparent)]
@@ -55,9 +61,17 @@ pub enum DocumentWriteError {
 }
 
 impl DocumentWriteError {
+    pub(super) fn retryable(&self) -> bool {
+        matches!(self, Self::Unconfirmed)
+            || matches!(self, Self::Read(error) if error.is_transient())
+    }
+
     pub fn is_conflict(&self) -> bool {
         match self {
-            Self::ProjectChanged | Self::Conflict { .. } => true,
+            Self::ProjectChanged
+            | Self::Conflict { .. }
+            | Self::DraftChanged
+            | Self::OtherDraft { .. } => true,
             Self::Refused(refusal) => refusal.status == StatusCode::CONFLICT,
             _ => false,
         }
@@ -171,6 +185,12 @@ impl Client {
     ) -> Result<T, DocumentWriteError> {
         let request = self.document_request(request)?;
         self.send_document_write(request, success, method)
+            .map_err(|error| match error {
+                DocumentWriteError::Read(Error::UnexpectedStatus(_)) => {
+                    DocumentWriteError::Unconfirmed
+                }
+                error => error,
+            })
     }
 
     pub(super) fn send_document_write<T: DeserializeOwned>(

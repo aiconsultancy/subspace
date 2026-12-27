@@ -9,6 +9,7 @@ use subspace_framework::client_test_support::Mock;
 use crate::{Client, documents::NewProjectDocument};
 
 mod core;
+mod drafts;
 mod issues;
 mod older;
 mod reads;

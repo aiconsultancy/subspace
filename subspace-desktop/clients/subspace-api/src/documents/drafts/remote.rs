@@ -1,0 +1,290 @@
+//! Reconcile the outbox with the project route using the server's draft token.
+
+use serde::Deserialize;
+use serde_json::json;
+use ureq::http::StatusCode;
+use uuid::Uuid;
+
+use super::{
+    Delivery, DocumentDraft, DocumentDraftSession, DraftResult,
+    publish::revision_error,
+    server_draft::{ServerDocumentDraft, fingerprint, same_text},
+    storage,
+};
+use crate::{
+    Error,
+    documents::{
+        DocumentWriteError,
+        requests::{Request, WriteMethod},
+    },
+    transport::hidden_endpoint,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RemoteState {
+    pub latest_revision: u32,
+    draft: Option<ServerDocumentDraft>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Finish {
+    Publish,
+    Discard,
+}
+
+/// An unavailable route is distinct from a route that currently has no draft.
+pub(super) fn available<T>(result: DraftResult<T>) -> DraftResult<Option<T>> {
+    match result {
+        Err(DocumentWriteError::Read(error))
+            if error == Error::Unsupported || hidden_endpoint(error) =>
+        {
+            Ok(None)
+        }
+        Err(DocumentWriteError::Refused(error)) if error.status == StatusCode::NOT_FOUND => {
+            Ok(None)
+        }
+        result => result.map(Some),
+    }
+}
+
+/// A 409 means the draft or document moved after it was read. Every attempt
+/// starts by reading both, so another one succeeds or names what changed.
+pub(super) fn once_more<T>(attempt: impl Fn() -> DraftResult<T>) -> DraftResult<T> {
+    match attempt() {
+        Err(DocumentWriteError::Refused(error)) if error.status == StatusCode::CONFLICT => {
+            attempt()
+        }
+        result => result,
+    }
+}
+
+impl DocumentDraftSession {
+    pub(super) fn refresh(&self) -> DraftResult<Option<DocumentDraft>> {
+        let before = storage::read(&self.file)?;
+        if let Some(unsent) = before
+            .as_ref()
+            .filter(|draft| !matches!(draft.delivery, Delivery::Server { .. }))
+        {
+            return self.sync_draft(unsent.clone()).map(Some);
+        }
+        let remote = available(self.read_remote())?;
+        self.with_storage_lock(|| {
+            let retained = storage::read(&self.file)?;
+            let Some(state) = remote else {
+                return retained
+                    .map(|mut draft| {
+                        draft.delivery = Delivery::Device;
+                        storage::write(&self.file, &draft)?;
+                        Ok(draft)
+                    })
+                    .transpose();
+            };
+            // The server has all the text kept here, unless typing went on during the request.
+            match state.draft {
+                _ if retained != before => Ok(retained),
+                Some(remote) => {
+                    let unchanged = retained.filter(|draft| same_text(&remote, draft));
+                    self.store_remote(remote, unchanged.and_then(|draft| draft.generation))
+                        .map(Some)
+                }
+                None => {
+                    storage::remove(&self.file)?;
+                    Ok(None)
+                }
+            }
+        })
+    }
+
+    pub(super) fn store_remote(
+        &self,
+        remote: ServerDocumentDraft,
+        generation: Option<Uuid>,
+    ) -> DraftResult<DocumentDraft> {
+        let draft = DocumentDraft {
+            title: remote.title,
+            content: remote.content,
+            base_revision: remote.base_revision,
+            delivery: Delivery::Server {
+                token: remote.token,
+            },
+            generation: generation.or_else(|| Some(Uuid::new_v4())),
+        };
+        storage::write(&self.file, &draft)?;
+        Ok(draft)
+    }
+
+    pub(super) fn sync_draft(&self, draft: DocumentDraft) -> DraftResult<DocumentDraft> {
+        if draft.delivery == Delivery::Device {
+            return Ok(draft);
+        }
+        let token = available(once_more(|| self.deliver(&draft)))?;
+        let delivery = token.map_or(Delivery::Device, |token| Delivery::Server { token });
+        self.set_delivery(&draft, delivery)
+    }
+
+    fn deliver(&self, draft: &DocumentDraft) -> DraftResult<String> {
+        let state = self.read_remote()?;
+        let mut latest = state.latest_revision;
+        if let Some(remote) = state.draft {
+            if !remote.belongs_to(draft) && !remote.may_be_replaced_by(draft) {
+                return Err(DocumentWriteError::OtherDraft {
+                    draft: Box::new(remote),
+                });
+            }
+            if same_text(&remote, draft) {
+                return Ok(remote.token);
+            }
+            if remote.base_revision == draft.base_revision {
+                return self.send_draft(draft, Some(&remote));
+            }
+            self.require_latest(draft, latest)?;
+            // The server never changes a draft's base, so a rebased draft replaces it.
+            latest = self
+                .finish_remote(Finish::Discard, &remote.token)?
+                .latest_revision;
+        }
+        self.require_latest(draft, latest)?;
+        self.send_draft(draft, None)
+    }
+
+    fn send_draft(
+        &self,
+        draft: &DocumentDraft,
+        remote: Option<&ServerDocumentDraft>,
+    ) -> DraftResult<String> {
+        let token = remote.map(|remote| remote.token.clone());
+        // A discard deletes the draft that `token` names. One that is only
+        // to be replaced stays apart until the replacement has gone through.
+        let (kept, replaces) = if remote.is_some_and(|remote| remote.belongs_to(draft)) {
+            (token.clone(), None)
+        } else {
+            (None, token.clone())
+        };
+        let pending = |attempted| Delivery::Pending {
+            token: kept.clone(),
+            replaces: replaces.clone(),
+            attempted,
+        };
+        let sent = fingerprint(draft.base_revision, &draft.title, &draft.content);
+        let current = self.set_delivery(draft, pending(Some(sent)))?;
+        if current.delivery == Delivery::Device {
+            return Err(Error::Unsupported.into());
+        }
+        let mut body = json!({"title":draft.title, "content":draft.content, "baseRevision":draft.base_revision});
+        if let Some(token) = token {
+            body["token"] = json!(token);
+        }
+        let result = self.write_remote(self.path()?, body, WriteMethod::Put);
+        if result.as_ref().is_err_and(|error| !error.retryable()) {
+            self.set_delivery(draft, pending(None))?;
+        }
+        result?
+            .draft
+            .filter(|remote| same_text(remote, draft))
+            .map(|remote| remote.token)
+            .ok_or(DocumentWriteError::Unconfirmed)
+    }
+
+    fn require_latest(&self, draft: &DocumentDraft, latest: u32) -> DraftResult<()> {
+        if latest == draft.base_revision {
+            return Ok(());
+        }
+        let current = self.client.read_core_document(&self.document)?;
+        Err(revision_error(draft, current).unwrap_or(DocumentWriteError::DraftChanged))
+    }
+
+    fn path(&self) -> Result<Vec<&str>, Error> {
+        let project = self.project.as_deref().ok_or(Error::Unsupported)?;
+        Ok(vec![
+            "projects",
+            project,
+            "document-drafts",
+            "project",
+            &self.document,
+        ])
+    }
+
+    fn read_remote(&self) -> DraftResult<RemoteState> {
+        self.client.current()?;
+        let result = self.client.get(&self.path()?, &[]);
+        self.client.current()?;
+        result.map_err(Into::into)
+    }
+
+    pub(super) fn finish_remote(&self, action: Finish, token: &str) -> DraftResult<RemoteState> {
+        let mut path = self.path()?;
+        path.push(match action {
+            Finish::Publish => "publish",
+            Finish::Discard => "discard",
+        });
+        self.write_remote(path, json!({"token":token}), WriteMethod::Post)
+    }
+
+    fn write_remote(
+        &self,
+        path: Vec<&str>,
+        body: serde_json::Value,
+        method: WriteMethod,
+    ) -> DraftResult<RemoteState> {
+        self.client.send_document_write(
+            Request {
+                path,
+                body,
+                ..Default::default()
+            },
+            StatusCode::OK,
+            method,
+        )
+    }
+
+    pub(super) fn discard_remote(&self, draft: &DocumentDraft) -> DraftResult<()> {
+        let discard = || {
+            if draft.delivery != Delivery::Device
+                && let Some(remote) = self.read_remote()?.draft
+                && remote.belongs_to(draft)
+            {
+                self.finish_remote(Finish::Discard, &remote.token)?;
+            }
+            Ok(())
+        };
+        match discard() {
+            Err(error)
+                if !DocumentWriteError::retryable(&error)
+                    && !matches!(error, DocumentWriteError::Read(Error::SignInNeeded)) =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn keep_on_device(&self, draft: &DocumentDraft) -> DraftResult<DocumentDraft> {
+        self.set_delivery(draft, Delivery::Device)
+    }
+
+    /// Typing can advance while delivery runs. Apply only the receipt to that edit.
+    pub(super) fn set_delivery(
+        &self,
+        sent: &DocumentDraft,
+        delivery: Delivery,
+    ) -> DraftResult<DocumentDraft> {
+        self.with_storage_lock(|| {
+            let mut current = storage::read(&self.file)?.ok_or(DocumentWriteError::DraftChanged)?;
+            if current.delivery == Delivery::Device {
+                return Ok(current);
+            }
+            let delivery = match delivery {
+                Delivery::Server { .. } if current.generation != sent.generation => {
+                    delivery.pending()
+                }
+                _ => delivery,
+            };
+            if current.delivery != delivery {
+                current.delivery = delivery;
+                storage::write(&self.file, &current)?;
+            }
+            Ok(current)
+        })
+    }
+}
