@@ -167,6 +167,45 @@ test.describe("the demo", () => {
     await expect(comment).toHaveValue("On it.");
   });
 
+  test("refuses a file, and says why on its row", async ({ page }) => {
+    await page.goto("issues/PLAT-31");
+    await page.getByLabel("Add files").setInputFiles({
+      name: "checklist.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("Checklist"),
+    });
+
+    await expect(
+      page.getByRole("listitem").filter({ hasText: "checklist.txt" }),
+    ).toContainText(refusal);
+  });
+
+  test("leads back to the list an issue was opened from", async ({ page }) => {
+    await page.goto("trackers?project=PLAT");
+    await page
+      .getByRole("main")
+      .getByRole("link", { name: /PLAT-1\b/u })
+      .first()
+      .click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "PLAT-1" }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole("navigation", { name: "Breadcrumb" })
+        .getByRole("link", { name: "Trackers" }),
+    ).toBeVisible();
+  });
+
+  test("runs at the sample data's own time", async ({ page }) => {
+    await page.goto("issues/mine");
+    await expect(strip(page)).toBeVisible();
+
+    expect(await page.evaluate(() => new Date().toISOString())).toMatch(
+      /^2026-12-03T17:4/u,
+    );
+  });
+
   test("opens a notification without trying to mark it read", async ({
     page,
   }) => {

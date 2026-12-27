@@ -6,15 +6,13 @@
  * at `/api/` on the origin.
  */
 
-const base = import.meta.env.BASE_URL;
-
 /** The address in the browser for a path in the app, such as `/issues/PLAT-1`. */
-export function publicPath(path: string, folder = base) {
+export function publicPath(path: string, folder = import.meta.env.BASE_URL) {
   return `${folder.slice(0, -1)}${path}`;
 }
 
 /** The path in the app for an address in the browser: the reverse. */
-export function appPath(pathname: string, folder = base) {
+export function appPath(pathname: string, folder = import.meta.env.BASE_URL) {
   return `${pathname}/`.startsWith(folder)
     ? `/${pathname.slice(folder.length)}`
     : pathname;

@@ -22,7 +22,7 @@ export { clearMermaidCache } from "./mermaid-reset.ts";
 
 export type { DiagramImage } from "./mermaid-cache.ts";
 
-const framePath = publicPath("/assets/mermaid/index.html");
+const framePath = "/assets/mermaid/index.html";
 const renderTimeout = 15_000;
 const maxSvgLength = 2_000_000;
 
@@ -80,7 +80,7 @@ async function requestSvg(
   frame.setAttribute("aria-hidden", "true");
   frame.className = "pointer-events-none fixed size-px border-0 opacity-0";
   frame.tabIndex = -1;
-  frame.src = framePath;
+  frame.src = publicPath(framePath);
 
   let channelPort: MessagePort | null = null;
 
