@@ -54,7 +54,7 @@ export function StatusHistory({
 
   return (
     <>
-      <RefreshNotice failed={history.isError} />
+      <RefreshNotice failed={history.isRefetchError} />
       {entries.length === 0 ? (
         <p>No earlier status available.</p>
       ) : (
@@ -92,6 +92,11 @@ export function StatusHistory({
         >
           Older revisions
         </Button>
+      ) : null}
+      {history.isFetchNextPageError ? (
+        <p role="alert" className="mt-2 text-[13px] text-danger">
+          Older revisions did not load. Try again.
+        </p>
       ) : null}
       <p className="pt-3.5 text-[13px] text-muted-foreground">
         Older revisions are kept for 30 days.

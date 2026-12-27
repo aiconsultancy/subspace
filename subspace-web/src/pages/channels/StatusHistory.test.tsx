@@ -35,6 +35,27 @@ describe("Status history", () => {
     ).toBeNull();
   });
 
+  it("says when older revisions did not load, and loads them on another try", async () => {
+    const user = userEvent.setup();
+    await openChannels(`${channelPath(ships.harbour)}?tab=history`);
+
+    const older = await main().findByRole("button", {
+      name: "Older revisions",
+    });
+
+    failReads("channel-status");
+    await user.click(older);
+    await expect(main().findByRole("alert")).resolves.toHaveTextContent(
+      "Older revisions did not load. Try again.",
+    );
+    expect(main().queryByText(/the latest could not be read/u)).toBeNull();
+
+    server.resetHandlers();
+    await user.click(older);
+    await main().findByRole("heading", { name: "Soak run 1 passed" });
+    expect(main().queryByRole("alert")).toBeNull();
+  });
+
   it("offers to reload a history it could not read", async () => {
     failReads("channel-status");
     const user = userEvent.setup();
