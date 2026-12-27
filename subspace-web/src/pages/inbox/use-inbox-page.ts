@@ -56,6 +56,12 @@ export function useInboxPage() {
   const openError =
     open.error && problemMessage(toApiError(open.error), "linked record");
 
+  const filterCount = [
+    filters.from !== undefined,
+    Boolean(filters.types?.length),
+    onlyImportant === true,
+  ].filter(Boolean).length;
+
   async function markOpened(id: string) {
     try {
       await write.mutateAsync({ id, read: true });
@@ -81,10 +87,8 @@ export function useInboxPage() {
     rows,
     selection,
     busy: write.isPending || open.isPending || selection.busy,
-    filtered:
-      filters.from !== undefined ||
-      Boolean(filters.types?.length) ||
-      onlyImportant === true,
+    filterCount,
+    filtered: filterCount > 0,
     error: failure && toApiError(failure),
     actionError: writeError ?? openError,
     changeFilters: (next: typeof search, clear = false) => {

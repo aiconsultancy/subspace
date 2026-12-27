@@ -253,6 +253,24 @@ describe("Issues address filters", () => {
     ).toBeVisible();
   });
 
+  it("clears the filters and the search while the filters are closed", async () => {
+    const user = userEvent.setup();
+
+    const { router } = await renderApp(
+      "/issues?project=PLAT&priority=2&q=stream",
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Clear all filters" }),
+    );
+
+    expect(screen.getByRole("button", { name: "Filters" })).toHaveFocus();
+    expect(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+    ).toHaveValue("");
+    expect(router.state.location.searchStr).toBe("?project=PLAT");
+  });
+
   it("drops unknown and invalid Issues filter search values", async () => {
     const user = userEvent.setup();
 
