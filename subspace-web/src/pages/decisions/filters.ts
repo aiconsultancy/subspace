@@ -60,15 +60,18 @@ export function readFilters(search: DecisionsSearch): DecisionFilters {
   };
 }
 
+/** How many filters apply besides the status tab and the search. */
+export function filterCount(filters: DecisionFilters) {
+  return [
+    filters.project !== null,
+    filters.maker !== null,
+    filters.assignedToMe || filters.assigneeId !== null,
+  ].filter(Boolean).length;
+}
+
 /** Any filter besides the status tab. */
 export function hasFilters(filters: DecisionFilters) {
-  return (
-    filters.project !== null ||
-    filters.maker !== null ||
-    filters.assignedToMe ||
-    filters.assigneeId !== null ||
-    filters.q !== ""
-  );
+  return filterCount(filters) > 0 || filters.q !== "";
 }
 
 /**

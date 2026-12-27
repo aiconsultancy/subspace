@@ -108,6 +108,8 @@ export const people = {
   mei: human("00000000-0000-4000-8000-000000000005", "Mei Lin", "mei.lin", {}),
   perseus: agent("00000000-0000-4000-8000-000000000011", "Perseus"),
   lynx: agent("00000000-0000-4000-8000-000000000012", "Lynx"),
+  /** The Example fleet's rear admiral, who files what Stargate finds. */
+  rowan: agent("00000000-0000-4000-8000-000000071001", "Rowan"),
   /** Owns Payments and Mobile client; seen mostly on the administration pages. */
   jonas: {
     ...human(
@@ -135,6 +137,20 @@ export const people = {
     username: null,
     lastActiveAt: null,
   },
+  /** Design lead: answers for the Customer portal's designs and releases. */
+  jane: human(
+    "00000000-0000-4000-8000-000000000008",
+    "Jane Adeyemi",
+    "jane.adeyemi",
+    { [initiativeIds.platform]: "contributor" },
+  ),
+  /** Product owner of the Customer portal. */
+  joe: human(
+    "00000000-0000-4000-8000-000000000009",
+    "Joe Santos",
+    "joe.santos",
+    { [initiativeIds.platform]: "contributor" },
+  ),
 } as const satisfies Readonly<Record<string, FixturePerson>>;
 
 export const everyone: readonly FixturePerson[] = Object.values(people);
@@ -169,7 +185,10 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
 };
 
 /** The agents' ranks in their fleet. */
-const agentRanks: Readonly<Record<string, "captain" | "crew">> = {
+const agentRanks: Readonly<
+  Record<string, NonNullable<Person["agent"]>["rank"]>
+> = {
+  [people.rowan.id]: "rearAdmiral",
   [people.perseus.id]: "captain",
   [people.lynx.id]: "crew",
 };

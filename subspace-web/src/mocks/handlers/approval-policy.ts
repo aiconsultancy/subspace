@@ -42,7 +42,7 @@ function requirements(key: string): ReviewRequirements {
   return { design: [], spec: [], requirements: [], general: [] };
 }
 
-function candidates(project: Project) {
+export function candidates(project: Project) {
   const scoped = accessMode() === "scoped";
 
   return everyone.filter((person) => {

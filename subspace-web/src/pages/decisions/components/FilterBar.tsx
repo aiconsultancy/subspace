@@ -1,12 +1,15 @@
 import { useCallback, useId, useRef } from "react";
 
+import { FoldingFilters } from "@/components/patterns/FoldingFilters.tsx";
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
 
 import { useProjectPeople } from "@/integrations/people/queries.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 import { Button } from "@/components/ui/button.tsx";
+import { filterCount } from "@/pages/decisions/filters.ts";
 
+import type { ReactNode } from "react";
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
 
@@ -25,6 +28,9 @@ export interface FilterBarProps {
     change: Partial<DecisionFilters>,
     options: { readonly replace: boolean },
   ) => void;
+  readonly onClear: () => void;
+  /** Statuses that go with the filters on a narrow page. */
+  readonly moreStatuses: ReactNode;
 }
 
 function assigneeNotice(retrying: boolean, available: number) {
@@ -44,6 +50,8 @@ export function FilterBar({
   search,
   projects,
   onChange,
+  onClear,
+  moreStatuses,
 }: FilterBarProps) {
   const keys = projects
     .filter(({ key }) => filters.project === null || filters.project === key)
@@ -71,7 +79,37 @@ export function FilterBar({
   }, []);
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <FoldingFilters
+      count={filterCount(filters)}
+      onClear={onClear}
+      search={
+        <UrlSearchBox
+          label="Search decisions"
+          className="w-70 max-w-full min-w-28 @max-filters:flex-1"
+          search={search}
+        />
+      }
+      notice={
+        hasError ? (
+          <>
+            <output id={noticeId}>
+              {assigneeNotice(retrying, choices.length)}
+            </output>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              ref={retryButton}
+              aria-disabled={retrying}
+              onClick={retrying ? undefined : retryFailed}
+            >
+              Retry assignees
+            </Button>
+          </>
+        ) : null
+      }
+    >
+      {moreStatuses}
       {projects.length > 1 ? (
         <>
           <label htmlFor="decisions-project" className="sr-only">
@@ -163,28 +201,6 @@ export function FilterBar({
       >
         Assigned to me
       </Button>
-      <UrlSearchBox
-        label="Search decisions"
-        className="w-70 max-w-full"
-        search={search}
-      />
-      {hasError ? (
-        <div className="flex w-full flex-wrap items-center gap-2 text-sm text-muted-foreground">
-          <output id={noticeId}>
-            {assigneeNotice(retrying, choices.length)}
-          </output>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            ref={retryButton}
-            aria-disabled={retrying}
-            onClick={retrying ? undefined : retryFailed}
-          >
-            Retry assignees
-          </Button>
-        </div>
-      ) : null}
-    </div>
+    </FoldingFilters>
   );
 }

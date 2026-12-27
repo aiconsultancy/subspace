@@ -38,7 +38,8 @@ function view() {
         issue !== undefined && readableProject(issue.projectKey) !== undefined
       );
     })
-    .map((item) => ({ ...item, isRead: states.get(item.id) ?? item.isRead }));
+    .map((item) => ({ ...item, isRead: states.get(item.id) ?? item.isRead }))
+    .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
 
   return { items, states };
 }

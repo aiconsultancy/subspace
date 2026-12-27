@@ -1,6 +1,6 @@
 /**
- * A project's own files: one sample brief on PLAT, and files added in this
- * session. Listed newest first, optionally by uploader; read by id or by
+ * A project's own files: one sample file each on PLAT and WEB, and files
+ * added in this session. Listed newest first, optionally by uploader; read by id or by
  * short reference; added and deleted as the API does it, for personas who
  * may edit the project. Their bytes are served here too.
  */
@@ -12,6 +12,7 @@ import {
 } from "@/lib/files/attachment-rules.ts";
 import { people, personOf } from "@/mocks/fixtures/people.ts";
 import { sampleMarkdown } from "@/mocks/fixtures/files-bytes.ts";
+import { octoberMessages } from "@/mocks/fixtures/web/support-messages.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import {
   canEditProject,
@@ -34,6 +35,7 @@ interface StoredFile {
 }
 
 const sampleId = "00000000-0000-4000-8000-00000000fa01";
+const portalSampleId = "00000000-0000-4000-8000-00000000fa02";
 
 /** The API's short reference: a prefix, then the UUID's bytes in base64url. */
 export function shortReference(id: string) {
@@ -79,10 +81,21 @@ function seeded(): StoredFile[] {
       {
         fileName: "platform-brief.md",
         contentType: "text/markdown",
-        createdAt: "2026-03-02T09:00:00.000Z",
+        createdAt: "2026-10-12T09:00:00.000Z",
         uploadedBy: personOf(people.ada),
       },
       sampleMarkdown,
+    ),
+    stored(
+      "WEB",
+      portalSampleId,
+      {
+        fileName: "support-messages-october.md",
+        contentType: "text/markdown",
+        createdAt: "2026-11-02T10:15:00.000Z",
+        uploadedBy: personOf(people.joe),
+      },
+      octoberMessages,
     ),
   ];
 }

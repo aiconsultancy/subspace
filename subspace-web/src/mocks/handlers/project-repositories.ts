@@ -10,11 +10,15 @@ import { projects, saveProject } from "./project-store.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
 
-export const linkedRepository = "example/platform-api";
+export const linkedRepository = "marsh/tracker";
+export const portalRepository = "marsh/portal";
 export const repositoryName = /^[a-z\d-]{1,39}\/[a-z\d_.-]{1,100}$/u;
 
 function initialLinks() {
-  return new Map<string, string[]>([["PLAT", [linkedRepository]]]);
+  return new Map<string, string[]>([
+    ["PLAT", [linkedRepository]],
+    ["WEB", [portalRepository]],
+  ]);
 }
 
 let links = initialLinks();

@@ -22,6 +22,23 @@ describe("mock fleet access", () => {
     expect(invalid.status).toBe(400);
   });
 
+  it("sends each initiative with its first fleet, as the directory lists it", async () => {
+    const directory = await call<{ items: { id: string }[] }>("/fleets");
+
+    const { body } = await call<{
+      items: { fleetId: string; fleet: unknown; fleetIds: string[] }[];
+    }>("/me/initiatives");
+
+    expect(body.items.map(({ fleetId }) => fleetId)).toStrictEqual(
+      body.items.map(({ fleetIds }) => fleetIds[0]),
+    );
+    expect(body.items.map(({ fleet }) => fleet)).toStrictEqual(
+      body.items.map(({ fleetId }) =>
+        directory.body.items.find(({ id }) => id === fleetId),
+      ),
+    );
+  });
+
   it.each([
     ["admin", ["fleetAdmin", "fleetAdmin"]],
     ["contributor", ["fleetAdmin"]],

@@ -91,7 +91,6 @@ export function appendRevision(target: Target, { title, content }: Draft) {
     issueDocuments[issueDocuments.indexOf(record)] = {
       ...record,
       revisions: [...record.revisions, next],
-      approval: null,
     };
     liveChange(issue, "document.revised");
   } else {

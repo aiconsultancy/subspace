@@ -238,7 +238,7 @@ export function sampleMarkdown() {
     [
       "# Release plan",
       "",
-      "The release follows **PLAT-1** and the choice recorded in D-00001-PLAT.",
+      "The release follows **PLAT-1** and the choice recorded in D-00035-PLAT.",
       "",
       "## Steps",
       "",
