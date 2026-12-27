@@ -111,6 +111,8 @@ describe("the decisions mock", () => {
         status: "accepted",
         selectedOptionId: "thirty-days",
         version: 2,
+        decidedOn: "2026-12-02",
+        answeredAt: expect.any(String),
       });
     });
 
@@ -307,6 +309,8 @@ describe("the decisions mock", () => {
       await expect(json(response)).resolves.toMatchObject({
         identifier: "D-00043-PLAT",
         title: "Use one queue",
+        decidedOn: "2026-12-01",
+        answeredAt: null,
       });
     });
 
