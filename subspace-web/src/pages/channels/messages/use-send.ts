@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import {
@@ -38,14 +38,20 @@ export function useUnsent(
 
 /** Sends from the box of a channel, or of the thread that `thread` starts. */
 export function useSend(conversation: Conversation, thread: string | null) {
-  const { fleet, channel, chat } = conversation;
+  const { fleet, channel, chat, view } = conversation;
+  const { lines } = view;
   const chatDrafts = chatDraftsFor(useServices());
   const key = chatDraftKey(fleet.id, channel.name, thread);
   const waiting = useWaiting(conversation);
 
+  // One that nobody confirmed can turn out to have arrived.
+  useLayoutEffect(() => {
+    chatDrafts.settle(lines);
+  }, [chatDrafts, lines]);
+
   const deliver = (text: string) => {
-    void chatDrafts.send(key, text, async () =>
-      chat.send(channel.name, text, thread),
+    void chatDrafts.send(key, text, async (sentId) =>
+      chat.send(channel.name, text, { replyTo: thread, sentId }),
     );
   };
 

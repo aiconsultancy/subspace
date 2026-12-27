@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import { chatLine } from "@/test/chat-line.ts";
 
-import { readChannelRows } from "./channel-rows.ts";
 import { MessageAnnouncer } from "./MessageAnnouncer.tsx";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
@@ -18,7 +17,7 @@ const announcer = (...lines: readonly ChatLine[]) => (
         available: true,
       },
     ]}
-    rows={readChannelRows(lines, { isWhole: true, unread: null }).rows}
+    messages={lines}
   />
 );
 
@@ -62,16 +61,10 @@ describe("MessageAnnouncer", () => {
     expect(screen.getByRole("status")).toHaveTextContent("4 new messages");
   });
 
-  it("leaves out the reader's own messages and replies in threads", () => {
+  it("leaves out the reader's own messages", () => {
     const { rerender } = render(announcer(held));
 
-    rerender(
-      announcer(
-        held,
-        ...more(1, { own: true }),
-        chatLine({ id: "9", time: 9000, replyTo: "1", text: "Reply" }),
-      ),
-    );
+    rerender(announcer(held, ...more(1, { own: true })));
 
     expect(screen.getByRole("status")).toHaveTextContent(/^$/u);
   });

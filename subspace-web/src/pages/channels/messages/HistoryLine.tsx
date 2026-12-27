@@ -3,20 +3,24 @@ import { Button } from "@/components/ui/button.tsx";
 import type { ChannelView } from "@/lib/irc/channel-log.ts";
 
 export interface HistoryLineProps {
-  readonly older: ChannelView["older"];
+  readonly view: ChannelView;
   /** Asks again for a page that did not come. */
   readonly onRetry: () => void;
 }
 
 /** What there is above the first message that is loaded. */
-export function HistoryLine({ older, onRetry }: HistoryLineProps) {
+export function HistoryLine({
+  view: { missed, older },
+  onRetry,
+}: HistoryLineProps) {
   switch (older) {
     case "available": {
       return null;
     }
 
     case "failed": {
-      return (
+      // What did not come belongs further down, and a notice says so.
+      return missed ? null : (
         <>
           Earlier messages did not load.
           <Button

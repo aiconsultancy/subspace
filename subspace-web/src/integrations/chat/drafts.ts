@@ -1,7 +1,7 @@
 import { foldName } from "@/lib/irc/names.ts";
 
 import type { Services } from "@/app/services.ts";
-import type { SendResult } from "@/lib/irc/model.ts";
+import type { ChatLine, SendResult } from "@/lib/irc/model.ts";
 
 /** Names the box for a channel's messages, or the one for a thread's replies. */
 export const chatDraftKey = (
@@ -12,7 +12,8 @@ export const chatDraftKey = (
 
 /** A message that was handed to the chat and is not known to have arrived. */
 export interface UnsentMessage {
-  readonly id: number;
+  /** Goes with the message, which the server gives back with it. */
+  readonly id: string;
   readonly text: string;
   /** Null while it is under way. */
   readonly result: Exclude<SendResult, { readonly status: "sent" }> | null;
@@ -37,7 +38,6 @@ export const joinTexts = (first: string, second: string) =>
 export function createChatDrafts() {
   const drafts = new Map<string, Draft>();
   const listeners = new Set<() => void>();
-  let sent = 0;
   let wantsFocus: string | null = null;
 
   const notify = () => {
@@ -56,7 +56,7 @@ export function createChatDrafts() {
   };
 
   /** Puts `messages` in the place of an unsent one, wherever it is by now. */
-  const replace = (id: number, messages: readonly UnsentMessage[]) => {
+  const replace = (id: string, messages: readonly UnsentMessage[]) => {
     for (const [key, { unsent }] of drafts)
       if (unsent.some((message) => message.id === id))
         change(key, {
@@ -76,15 +76,17 @@ export function createChatDrafts() {
     send: async (
       key: string,
       text: string,
-      deliver: () => Promise<SendResult>,
+      deliver: (id: string) => Promise<SendResult>,
     ) => {
-      sent += 1;
-
-      const message: UnsentMessage = { id: sent, text, result: null };
+      const message: UnsentMessage = {
+        id: crypto.randomUUID(),
+        text,
+        result: null,
+      };
 
       change(key, { unsent: [...read(key).unsent, message] });
 
-      const result = await deliver();
+      const result = await deliver(message.id);
 
       replace(
         message.id,
@@ -92,8 +94,13 @@ export function createChatDrafts() {
       );
     },
     /** Forgets an unsent message. */
-    discard: (id: number) => {
+    discard: (id: string) => {
       replace(id, []);
+    },
+    /** Forgets the unsent messages that are among `lines` after all. */
+    settle: (lines: readonly ChatLine[]) => {
+      for (const { id } of [...drafts.values()].flatMap(({ unsent }) => unsent))
+        if (lines.some(({ sentId }) => sentId === id)) replace(id, []);
     },
     /** Adds what is held under `from` to what is under `to`. */
     move: (from: string, to: string) => {

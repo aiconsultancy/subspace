@@ -9,11 +9,11 @@ export interface ListHeadProps extends HistoryLineProps {
 }
 
 /** What stands above the first row, in the room that `headHeight` leaves. */
-export function ListHead({ older, onRetry, firstDay }: ListHeadProps) {
+export function ListHead({ view, onRetry, firstDay }: ListHeadProps) {
   return (
     <div className="absolute inset-x-1 top-0 md:inset-x-3">
       <p className="flex h-11 items-center justify-center gap-3 text-[13px] text-muted-foreground">
-        <HistoryLine older={older} onRetry={onRetry} />
+        <HistoryLine view={view} onRetry={onRetry} />
       </p>
       {firstDay === null ? null : <DayLine time={firstDay} />}
     </div>

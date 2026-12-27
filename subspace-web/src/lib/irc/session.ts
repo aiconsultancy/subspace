@@ -7,6 +7,7 @@ import {
   readLine,
   readReaction,
   replyTag,
+  sentTag,
   unreactTag,
 } from "./read-line.ts";
 import { HistoryRequests, timestamp } from "./history-requests.ts";
@@ -17,6 +18,7 @@ import type { Batch } from "./batches.ts";
 import type { IrcMessage } from "./message.ts";
 import type {
   Person,
+  SendDetails,
   SendResult,
   SessionEvent,
   TypingState,
@@ -137,7 +139,7 @@ export class IrcSession {
   public async send(
     channel: string,
     text: string,
-    replyTo: string | null,
+    { replyTo = null, sentId }: SendDetails,
   ): Promise<SendResult> {
     const multiline = this.signIn.capabilities.get("draft/multiline");
 
@@ -150,7 +152,10 @@ export class IrcSession {
       channel,
       text,
       label,
-      tags: replyTo === null ? {} : { [replyTag]: replyTo },
+      tags: {
+        ...(replyTo !== null && { [replyTag]: replyTo }),
+        ...(sentId !== undefined && { [sentTag]: sentId }),
+      },
       multiline: multiline === undefined ? null : multilineLimits(multiline),
     });
 

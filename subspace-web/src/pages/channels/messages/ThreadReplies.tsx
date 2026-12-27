@@ -36,7 +36,7 @@ export function ThreadReplies({
   const start = from === undefined ? 0 : Math.max(0, replies.indexOf(from));
   const shown = useMemo(() => replies.slice(start), [replies, start]);
 
-  useThreadRead(fleet.id, channel.name, shown);
+  useThreadRead(fleet, channel.name, shown);
 
   return (
     <PanelSection heading="Replies">

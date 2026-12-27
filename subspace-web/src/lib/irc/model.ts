@@ -22,6 +22,8 @@ export interface ChatLine {
   readonly progress: string | null;
   /** The result that may go with `progress`. */
   readonly result: string | null;
+  /** The ID that this app gave the message when it sent it; null for others'. */
+  readonly sentId: string | null;
   /** The server's time, in milliseconds. */
   readonly time: number;
   readonly kind: LineKind;
@@ -68,6 +70,14 @@ export interface Person {
   readonly nick: string;
   /** The server says that they are away. */
   readonly away: boolean;
+}
+
+/** What goes with a message that is sent. */
+export interface SendDetails {
+  /** The ID of the message it replies to. */
+  readonly replyTo?: string | null;
+  /** By which to know the message again when the server tells of it. */
+  readonly sentId?: string;
 }
 
 /** How a send ended. `unconfirmed` may or may not have arrived. */

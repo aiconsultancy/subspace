@@ -1,20 +1,32 @@
-import { act, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
 
 import { readRecordFor } from "@/integrations/chat/read-record.ts";
 import { chatLine } from "@/test/chat-line.ts";
 import { renderWithProviders } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
+import { setTab } from "@/test/tab.ts";
 
 import { useThreadRead } from "./use-thread-read.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 
-const fleet = "example-fleet";
+const fleet = {
+  id: "example-fleet",
+  officers: [
+    {
+      nick: "example-moss",
+      name: "Moss",
+      rank: "Captain",
+      available: true,
+    },
+  ],
+} as const;
+
 const channel = "#example-starbase";
 
-const reply = (id: string, time: number) =>
-  chatLine({ id, time, replyTo: "question", from: "rui" });
+const reply = (id: string, time: number, from = "rui") =>
+  chatLine({ id, time, replyTo: "question", from });
 
 function Thread({ replies }: { readonly replies: readonly ChatLine[] }) {
   useThreadRead(fleet, channel, replies);
@@ -23,34 +35,31 @@ function Thread({ replies }: { readonly replies: readonly ChatLine[] }) {
 }
 
 describe("noting what was seen of a thread", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("happens while the thread is open and the tab is shown", async () => {
-    const tab = vi
-      .spyOn(document, "visibilityState", "get")
-      .mockReturnValue("hidden");
+  it("happens while the thread is open and the tab is shown, but not for officers", async () => {
+    setTab("hidden");
 
     const services = createTestServices();
     const record = readRecordFor(services);
 
-    record.start(fleet, channel, 0);
+    record.start(fleet.id, channel, 0);
     renderWithProviders(
-      <Thread replies={[reply("first", 1), reply("second", 2)]} />,
+      <Thread
+        replies={[
+          reply("first", 1),
+          reply("answer", 2, "example-moss"),
+          reply("second", 3),
+        ]}
+      />,
       services,
     );
     await screen.findByText("Thread");
-    expect(record.get(fleet, channel)?.seen.size).toBe(0);
+    expect(record.get(fleet.id, channel)?.seen.size).toBe(0);
 
-    tab.mockReturnValue("visible");
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    expect(record.get(fleet, channel)?.seen).toStrictEqual(
+    setTab("visible");
+    expect(record.get(fleet.id, channel)?.seen).toStrictEqual(
       new Map([
         ["first", 1],
-        ["second", 2],
+        ["second", 3],
       ]),
     );
   });

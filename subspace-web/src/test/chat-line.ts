@@ -9,6 +9,7 @@ export function chatLine(line: Partial<ChatLine> = {}): ChatLine {
     replyTo: null,
     progress: null,
     result: null,
+    sentId: null,
     time: 0,
     kind: "message",
     text: "",

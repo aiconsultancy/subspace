@@ -18,7 +18,7 @@ export function ChannelComposer({ conversation }: ChannelComposerProps) {
         <ActivityLine conversation={conversation} />
         {canMessage ? (
           <p className="@max-lg:hidden">
-            Everyone in the channel sees it for 30 days. No credentials.
+            Everyone in the channel can read it for 90 days. No credentials.
           </p>
         ) : null}
       </div>

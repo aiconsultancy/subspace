@@ -1,9 +1,10 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { openConversation } from "@/test/chat.ts";
+import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
+import { openConversation, reader } from "@/test/chat.ts";
 import { LiveConversation } from "@/test/LiveConversation.tsx";
 import { renderWithProviders } from "@/test/render.tsx";
 
@@ -131,6 +132,43 @@ describe("the message box", () => {
     expect(button("Send again")).toBeDisabled();
   });
 
+  it("forgets a message that nobody confirmed once the channel holds it", async () => {
+    const opened = await showComposer();
+
+    fireEvent.change(box(), { target: { value: "Are you there?" } });
+    fireEvent.click(button("Send"));
+    opened.cut();
+    await screen.findByRole("alert");
+    opened.mend();
+    opened.chat.checkNow();
+
+    await waitFor(() => {
+      expect(texts(opened)).toStrictEqual(["Are you there?"]);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
+  it("keeps an unconfirmed message beside another with the same words", async () => {
+    const opened = await showComposer();
+    const { fleet, channel } = opened.read();
+
+    await act(async () =>
+      chatDraftsFor(opened.services).send(
+        chatDraftKey(fleet.id, channel.name, null),
+        "Are you there?",
+        async () => ({ status: "unconfirmed" }),
+      ),
+    );
+    opened.say(reader, "Are you there?");
+
+    await waitFor(() => {
+      expect(texts(opened)).toStrictEqual(["Are you there?"]);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Not confirmed");
+  });
+
   it("takes text while the chat is not connected, and waits to send it", async () => {
     const { user, cut } = await showComposer();
 
@@ -175,8 +213,14 @@ describe("the message box", () => {
     });
   });
 
-  it("addresses the officer", async () => {
+  it("says how long a message is kept, and addresses the officer", async () => {
     const { user } = await showComposer();
+
+    expect(
+      screen.getByText(
+        "Everyone in the channel can read it for 90 days. No credentials.",
+      ),
+    ).toBeVisible();
 
     await user.type(box(), "Any news?");
     await user.click(button("Address the officer"));

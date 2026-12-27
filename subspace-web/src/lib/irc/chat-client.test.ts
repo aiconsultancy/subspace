@@ -601,6 +601,58 @@ describe("the chat client", () => {
     ]);
   });
 
+  describe("when what was missed did not load", () => {
+    /** Back after an absence, of which the server will not tell. */
+    async function withGap() {
+      const all = await connected();
+
+      const refused =
+        ":irc.test FAIL CHATHISTORY MESSAGE_ERROR LATEST #ops :Try later";
+
+      all.network.latest.drop();
+      await vi.advanceTimersByTimeAsync(1000);
+      all.network.latest.signIn();
+      all.network.latest.receive(welcome, joined, said("m5", "Just in", 5));
+      all.network.latest.receive(refused, refused);
+      all.network.latest.takeSent();
+
+      return all;
+    }
+
+    it("says so, and marks nothing after it as read", async () => {
+      const { client, network } = await withGap();
+
+      expect(client.getChannel(channel)).toMatchObject({
+        missed: true,
+        older: "failed",
+      });
+      expect(texts(client)).toStrictEqual(["Good morning", "Just in"]);
+      expect(client.markRead(channel)).toBe(false);
+      expect(network.latest.takeSent()).toStrictEqual([]);
+    });
+
+    it("loads it on request, and can then be marked as read", async () => {
+      const { client, network } = await withGap();
+
+      client.loadOlder(channel);
+      network.latest.takeSent();
+      network.latest.receive(
+        ...history(said("m2", "Nearly lost", 2), said("m5", "Just in", 5)),
+      );
+
+      expect(client.getChannel(channel)?.missed).toBe(false);
+      expect(texts(client)).toStrictEqual([
+        "Good morning",
+        "Nearly lost",
+        "Just in",
+      ]);
+      expect(client.markRead(channel)).toBe(true);
+      expect(network.latest.takeSent()).toStrictEqual([
+        "MARKREAD #ops timestamp=2026-11-13T09:05:00.000Z",
+      ]);
+    });
+  });
+
   it("takes a failure that names no channel for the oldest request", async () => {
     const { client, network } = await connected();
 
@@ -677,7 +729,7 @@ describe("the chat client", () => {
     expect(unread()).toBe(1);
     await vi.advanceTimersByTimeAsync(1000);
     network.latest.signIn();
-    network.latest.receive(welcome, joined);
+    network.latest.receive(welcome, joined, ...history());
     network.latest.takeSent();
     client.markRead(channel);
 

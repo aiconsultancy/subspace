@@ -4,8 +4,8 @@ import type { ChannelView } from "@/lib/irc/channel-log.ts";
 import type { UnreadSpan } from "./channel-rows.ts";
 
 /**
- * What was unread when the reader came, kept until they leave: reading marks
- * the channel as read at once, and what comes later they see arrive.
+ * What was unread when the reader came to the channel, or last came back to
+ * it. It is kept while they read, which marks the channel as read at once.
  */
 export function useUnreadSpan({
   lines,
@@ -17,5 +17,14 @@ export function useUnreadSpan({
   if (span === null && until !== undefined)
     setSpan({ after: readUntil ?? until, until });
 
-  return span;
+  /** Has the span hold all that is unread now. */
+  const renew = () => {
+    if (span === null || until === undefined) return;
+
+    const after = readUntil ?? span.after;
+
+    if (after !== span.after || until !== span.until) setSpan({ after, until });
+  };
+
+  return { span, renew };
 }

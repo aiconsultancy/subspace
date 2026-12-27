@@ -41,6 +41,8 @@ export interface ChannelView {
   readonly mentions: number;
   /** Whether more messages are to be had, are on their way, or did not come. */
   readonly older: "available" | "failed" | "loading" | "none";
+  /** What was said while we were away did not come; `older` is `failed` then. */
+  readonly missed: boolean;
   readonly typing: readonly string[];
 }
 
@@ -194,6 +196,11 @@ export class ChannelLog {
     this.view = null;
   }
 
+  /** Whether something may be missing among, or after, the lines held. */
+  public hasGap() {
+    return this.gap !== null;
+  }
+
   /** Marks everything held as read; null when it already was. */
   public markRead() {
     const newest = this.lines.at(-1)?.line.time;
@@ -326,6 +333,7 @@ export class ChannelLog {
       unread: unread.length,
       mentions: unread.filter(({ line }) => line.mention).length,
       older: this.getOlder(),
+      missed: this.gap !== null && this.page === "failed",
       typing: [...this.typing.keys()],
     };
   }

@@ -2,11 +2,10 @@ import { useState } from "react";
 
 import { readableText } from "./readable-text.ts";
 import { readSender } from "./sender.ts";
-import { messagesSince, newestTime } from "./channel-rows.ts";
+import { messagesSince } from "./channel-rows.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 import type { Officer } from "@/pages/channels/channels.ts";
-import type { ChannelRow } from "./channel-rows.ts";
 
 /** More messages than this at once are only counted. */
 const most = 3;
@@ -24,15 +23,20 @@ function describe(officers: readonly Officer[], lines: readonly ChatLine[]) {
 
 export interface MessageAnnouncerProps {
   readonly officers: readonly Officer[];
-  readonly rows: readonly ChannelRow[];
+  /** The messages shown, the newest one last. */
+  readonly messages: readonly ChatLine[];
 }
 
 /**
- * Tells a screen reader what others say while the channel is open. The list
- * is no live region itself, or older messages would be read out as they load.
+ * Tells a screen reader what others say while a channel or a thread is open.
+ * The messages are no live region themselves, or older ones would be read out
+ * as they load.
  */
-export function MessageAnnouncer({ officers, rows }: MessageAnnouncerProps) {
-  const newest = newestTime(rows);
+export function MessageAnnouncer({
+  officers,
+  messages,
+}: MessageAnnouncerProps) {
+  const newest = messages.at(-1)?.time;
 
   // Before the first messages have loaded, only what comes from now on is new.
   const [told, setTold] = useState(() => ({
@@ -40,10 +44,10 @@ export function MessageAnnouncer({ officers, rows }: MessageAnnouncerProps) {
     text: "",
   }));
 
-  if (newest !== null && newest > told.until)
+  if (newest !== undefined && newest > told.until)
     setTold({
       until: newest,
-      text: describe(officers, messagesSince(rows, told.until)),
+      text: describe(officers, messagesSince(messages, told.until)),
     });
 
   return (

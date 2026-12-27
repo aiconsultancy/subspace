@@ -140,17 +140,10 @@ export function readChannelRows(
   return { firstDay: first?.type === "day" ? first.time : null, rows };
 }
 
-/** When the newest message among `rows` was sent; null when there is none. */
-export function newestTime(rows: readonly ChannelRow[]) {
-  const newest = rows.findLast((row) => row.type === "message");
+/** The messages that the channel shows. */
+export const messagesOf = (rows: readonly ChannelRow[]) =>
+  rows.flatMap((row) => (row.type === "message" ? [row.line] : []));
 
-  return newest?.line.time ?? null;
-}
-
-/** What others have said in the channel since `time`. */
-export const messagesSince = (rows: readonly ChannelRow[], time: number) =>
-  rows.flatMap((row) =>
-    row.type === "message" && !row.line.own && row.line.time > time
-      ? [row.line]
-      : [],
-  );
+/** What others have said since `time`. */
+export const messagesSince = (messages: readonly ChatLine[], time: number) =>
+  messages.filter((line) => !line.own && line.time > time);

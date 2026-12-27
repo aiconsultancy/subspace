@@ -22,6 +22,7 @@ export function MessageList({ conversation }: MessageListProps) {
     list,
     firstDay,
     rows,
+    messages,
     state,
     newCount,
     isMissing,
@@ -35,8 +36,10 @@ export function MessageList({ conversation }: MessageListProps) {
   return (
     <div className="relative isolate flex min-h-0 flex-1 flex-col">
       <ListNotices
-        refusal={rows.length === 0 ? null : view.refusal}
+        view={view}
+        hasMessages={rows.length > 0}
         onJoin={join}
+        onRetry={retry}
         isMissing={isMissing}
         onDismissMissing={dismissMissing}
       />
@@ -52,7 +55,7 @@ export function MessageList({ conversation }: MessageListProps) {
         ) : (
           // A few messages stand at the bottom, by the box to write one.
           <div className="relative mt-auto shrink-0">
-            <ListHead older={view.older} onRetry={retry} firstDay={firstDay} />
+            <ListHead view={view} onRetry={retry} firstDay={firstDay} />
             <MessageRows
               conversation={conversation}
               rows={rows}
@@ -64,7 +67,7 @@ export function MessageList({ conversation }: MessageListProps) {
       {state.atNewest ? null : (
         <JumpToNewest count={newCount} onJump={jump} onLeave={focusList} />
       )}
-      <MessageAnnouncer officers={fleet.officers} rows={rows} />
+      <MessageAnnouncer officers={fleet.officers} messages={messages} />
     </div>
   );
 }

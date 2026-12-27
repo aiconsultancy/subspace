@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,9 +13,37 @@ import {
   showMessageList,
   start,
 } from "@/test/message-list.tsx";
+import { setTab } from "@/test/tab.ts";
+
+import type { OpenedConversation } from "@/test/chat.ts";
 
 const user = userEvent.setup();
 const queryJump = () => screen.queryByRole("button", { name: /Jump/u });
+
+/** What the list shows from the line above the new messages on. */
+function newRows() {
+  const rows = screen
+    .getAllByRole("listitem")
+    .map(({ textContent }) => textContent);
+
+  return rows.slice(rows.indexOf("New messages"));
+}
+
+/** Moss says these things, and the chat hears of them. */
+async function hear(
+  { say, read }: OpenedConversation,
+  ...texts: readonly string[]
+) {
+  act(() => {
+    // Before now, so that an answer comes after them.
+    texts.forEach((text) => say("example-moss", text, { time: earlier() }));
+  });
+  await waitFor(() => {
+    expect(read().view.lines.at(-1)?.text).toBe(texts.at(-1));
+  });
+}
+
+const earlier = () => Date.now() - 1000;
 
 describe("MessageList", () => {
   beforeEach(sizeLists);
@@ -96,9 +124,13 @@ describe("MessageList", () => {
     const list = await showMessageList(opened);
 
     act(() => {
+      opened.say("example-moss", "A reply", {
+        tags: { [replyTag]: "message-90" },
+      });
       opened.say("example-moss", "Something new");
     });
 
+    // The thread's own panel tells of the reply.
     await expect(
       screen.findByText("Moss: Something new"),
     ).resolves.toBeVisible();
@@ -154,6 +186,109 @@ describe("MessageList", () => {
       "New messages",
       expect.stringContaining("Message 3"),
     ]);
+    opened.chat.close();
+  });
+
+  it("marks what came while the tab was hidden, until the reader answers", async () => {
+    const opened = await openConversation(messages(3));
+
+    await showMessageList(opened);
+    setTab("hidden");
+    await hear(opened, "First");
+    await hear(opened, "Second");
+    setTab("visible");
+
+    expect(opened.read().view.unread).toBe(0);
+    expect(newRows()).toStrictEqual([
+      "New messages",
+      expect.stringContaining("First"),
+      expect.stringContaining("Second"),
+    ]);
+
+    await act(async () => {
+      await opened.chat.send("#example-starbase", "Thank you");
+    });
+
+    expect(screen.queryByText("New messages")).not.toBeInTheDocument();
+    opened.chat.close();
+  });
+
+  it("marks what came while the connection was lost", async () => {
+    const opened = await openConversation(messages(3));
+
+    await showMessageList(opened);
+    act(opened.cut);
+    opened.say("example-moss", "First");
+    opened.say("example-moss", "Second");
+    opened.mend();
+    act(opened.chat.checkNow);
+
+    await expect(screen.findByText("Second")).resolves.toBeVisible();
+    expect(newRows()).toStrictEqual([
+      "New messages",
+      expect.stringContaining("First"),
+      expect.stringContaining("Second"),
+    ]);
+    expect(opened.read().view.unread).toBe(0);
+    opened.chat.close();
+  });
+
+  it("marks nothing of what the reader sees arrive", async () => {
+    const opened = await openConversation(messages(3));
+
+    await showMessageList(opened);
+    await hear(opened, "First");
+    await hear(opened, "Second");
+
+    expect(screen.getByText("Second")).toBeVisible();
+    expect(screen.queryByText("New messages")).not.toBeInTheDocument();
+    opened.chat.close();
+  });
+
+  it("marks what comes while the reader is further up, and leaves a mark that is there", async () => {
+    const opened = await openConversation(messages(90));
+    const list = await showMessageList(opened);
+
+    scrollList(list, listEnd(list) - 200);
+    await hear(opened, "First");
+    expect(newRows()).toStrictEqual([
+      "New messages",
+      expect.stringContaining("First"),
+    ]);
+
+    scrollList(list, listEnd(list));
+    expect(opened.read().view.unread).toBe(0);
+    scrollList(list, listEnd(list) - 200);
+    await hear(opened, "Second");
+    expect(newRows()).toStrictEqual([
+      "New messages",
+      expect.stringContaining("First"),
+      expect.stringContaining("Second"),
+    ]);
+    opened.chat.close();
+  });
+
+  it("says at the newest message that some did not load, with a way to ask again", async () => {
+    const opened = await openConversation(messages(90));
+    const loadOlder = vi.spyOn(opened.chat, "loadOlder");
+
+    const list = await showMessageList(opened, {
+      view: { older: "failed", missed: true },
+    });
+
+    expect(
+      screen.getByText(
+        /Some messages from while you were away did not load\./u,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/Earlier messages did not load/u),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(loadOlder).toHaveBeenCalledWith("#example-starbase");
+    expect(list).toHaveFocus();
     opened.chat.close();
   });
 

@@ -131,8 +131,8 @@ describe("the chat client and the real IRC server", () => {
 
     line.lose();
     expect(mira.getStatus().state).toBe("offline");
-    await tavi.send(channel, "One", id);
-    await tavi.send(channel, "Two", id);
+    await tavi.send(channel, "One", { replyTo: id });
+    await tavi.send(channel, "Two", { replyTo: id });
     line.find();
     await vi.waitFor(() => {
       expect(texts(mira)).toStrictEqual([greeting, "One", "Two"]);
@@ -164,6 +164,43 @@ describe("the chat client and the real IRC server", () => {
       expect(texts(tavi)).toHaveLength(4);
       expect(messages(mira)).toStrictEqual(messages(tavi));
       expect(messages(mira)).toStrictEqual(messages(elsewhere));
+    }, patience);
+  }, 120_000);
+
+  it("tells the sender which message arrived, when nobody could answer the send", async () => {
+    const line = unreliableLine();
+    const mira = openChat("mira", line.open);
+    const tavi = openChat("tavi");
+
+    await Promise.all([mira, tavi].map(async (client) => hasJoined(client)));
+
+    const sent = [
+      mira.send(channel, "Did this arrive?", { sentId: "one-line" }),
+      mira.send(channel, "And\nthis?", { sentId: "two-lines" }),
+    ];
+
+    line.lose();
+    await expect(Promise.all(sent)).resolves.toStrictEqual([
+      { status: "unconfirmed" },
+      { status: "unconfirmed" },
+    ]);
+    line.find();
+
+    const lastIds = (client: ChatClient) =>
+      view(client)
+        ?.lines.filter((held) => isMessage(held))
+        .slice(-2)
+        .map(({ text, sentId }) => [text, sentId]);
+
+    await vi.waitFor(() => {
+      expect(lastIds(mira)).toStrictEqual([
+        ["Did this arrive?", "one-line"],
+        ["And\nthis?", "two-lines"],
+      ]);
+      expect(lastIds(tavi)).toStrictEqual([
+        ["Did this arrive?", null],
+        ["And\nthis?", null],
+      ]);
     }, patience);
   }, 120_000);
 });

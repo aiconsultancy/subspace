@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useChannelView } from "@/integrations/chat/use-chats.ts";
 import { openConversation } from "@/test/chat.ts";
+import { setTab } from "@/test/tab.ts";
 
 import { useMarkRead } from "./use-mark-read.ts";
 
@@ -26,32 +27,29 @@ async function openStarbase() {
   return opened;
 }
 
+const ignore = () => null;
+
 function List({
   opened: { chat, read },
   atNewest = true,
   covered = false,
+  onUnseen = ignore,
 }: {
   readonly opened: OpenedConversation;
   readonly atNewest?: boolean;
   readonly covered?: boolean;
+  readonly onUnseen?: (isHere: boolean) => void;
 }) {
   const list = useRef<HTMLUListElement>(null);
 
   useChannelView(chat, read().channel.name);
-  useMarkRead(read(), list, atNewest);
+  useMarkRead(read(), list, { atNewest, onUnseen });
 
   return (
     <div style={{ visibility: covered ? "hidden" : "visible" }}>
       <ul ref={list} />
     </div>
   );
-}
-
-function setTab(state: DocumentVisibilityState) {
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
-  act(() => {
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
 }
 
 describe("marking a channel as read", () => {
@@ -111,6 +109,37 @@ describe("marking a channel as read", () => {
     expect(opened.read().view.unread).toBe(1);
     setTab("visible");
     expect(opened.read().view.unread).toBe(0);
+  });
+
+  it("tells of messages that came unseen, and of none that the person saw arrive", async () => {
+    const opened = await openStarbase();
+    const { say, read } = opened;
+    const onUnseen = vi.fn<(isHere: boolean) => void>();
+
+    const hear = async (text: string) => {
+      act(() => {
+        say("rui", text);
+      });
+      await vi.waitFor(() => {
+        expect(read().view.lines.at(-1)?.text).toBe(text);
+      });
+    };
+
+    const { rerender } = render(<List opened={opened} onUnseen={onUnseen} />);
+
+    onUnseen.mockClear();
+    await hear("Seen");
+    expect(onUnseen).not.toHaveBeenCalled();
+
+    setTab("hidden");
+    await hear("Unseen");
+    expect(onUnseen).toHaveBeenLastCalledWith(false);
+    setTab("visible");
+
+    rerender(<List opened={opened} onUnseen={onUnseen} atNewest={false} />);
+    onUnseen.mockClear();
+    await hear("Further down");
+    expect(onUnseen).toHaveBeenLastCalledWith(true);
   });
 
   it("waits until the chat is connected again", async () => {
