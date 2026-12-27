@@ -133,6 +133,26 @@ test.describe("on a phone", () => {
     });
   }
 
+  test("an issue list offers Clear beside the button where it is narrow", async ({
+    page,
+  }) => {
+    const clear = page.getByRole("button", { name: "Clear all filters" });
+
+    await page.goto(`/issues?project=PLAT&priority=2&${asAdmin}`);
+    await expect(filters(page)).toHaveText("Filters1");
+    await expect(clear).toBeVisible();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(clear).toBeHidden();
+    await expect(filters(page)).toHaveText("Filters1");
+
+    await page.setViewportSize(phone);
+    await clear.click();
+    await expect(filters(page)).toHaveText("Filters");
+    await expect(filters(page)).toBeFocused();
+    await expect(page).not.toHaveURL(/priority/u);
+  });
+
   test("Project evidence never cuts the project name short", async ({
     page,
   }) => {

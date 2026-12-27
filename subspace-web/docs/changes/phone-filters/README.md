@@ -37,7 +37,8 @@ other. The addresses of filtered lists have not changed.
 The shared parts are `FoldingFilters` and `FiltersButton` in
 `src/components/patterns/`. `e2e/phone-filters.test.ts` checks the folded, open
 and wide layouts of the three pages, their keyboard order and their
-accessibility, and the room the project picker takes.
+accessibility, **Clear** on an issue list, and the room the project picker
+takes.
 
 The captures are from mock mode in Chromium at 393 × 660. The cards compare
 Decisions ([dark](evidence/card-decisions-dark.png),
