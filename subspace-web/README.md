@@ -341,6 +341,14 @@ forgotten, and the sign-in page says so. If the API has stopped pairing or
 now expects another token audience, the key is kept and the sign-in page
 says that pairing has changed; with no answer, the key is kept too.
 
+## Installing
+
+Install the app from the browser: on iPhone or iPad with **Add to Home
+Screen** in Safari's share sheet, elsewhere with **Install** in the browser's
+menu. It is the same website, so keep the connection the website needs, such
+as Tailscale, turned on. On iPhone and iPad, pair inside the installed app,
+because its storage is separate from Safari's.
+
 ## Global search
 
 Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
