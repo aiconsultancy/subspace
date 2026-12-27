@@ -38,6 +38,7 @@ export function FleetActivityPage() {
       <AdminHeader
         current="/admin/fleet-activity"
         title="Fleet activity"
+        description="Repository checkouts and other events on a fleet."
         actions={
           <Button
             size="sm"

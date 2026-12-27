@@ -12,6 +12,8 @@ import type { AdminPage } from "./admin-pages.ts";
 export interface AdminHeaderProps extends Omit<PageHeaderProps, "width"> {
   /** The page this header is on. */
   readonly current: AdminPage["to"];
+  /** Every page has one: without it the bar is shorter and the tabs move up. */
+  readonly description: string;
 }
 
 /**
