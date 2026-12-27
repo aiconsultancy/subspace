@@ -61,13 +61,13 @@ export const documentTools = {
     (member, { document, ...input }) => saveAnyDocument(member, document, input),
   ),
   subspace_archive_document: tool(
-    "Archive an issue, project or initiative document. When signed officer document writes are enabled, captains ask the rear admiral to archive an issue document. A person archives a document that requires human approval. A project or initiative document needs the project lead, the initiative owner or an organisation administrator.",
+    "Archive an issue, project or initiative document. When signed officer document writes are enabled, captains ask the rear admiral to archive an issue document. A person archives a document that requires human approval. An organisation administrator can archive any project or initiative document; otherwise it takes the lead of the project, or the owner of the initiative, that is its home.",
     false,
     Schema.Struct(document),
     (member, { document }) => archiveAnyDocument(member, document, true),
   ),
   subspace_unarchive_document: tool(
-    "Restore an archived document, with the same rights as subspace_archive_document. When signed officer document writes are enabled, captains ask the rear admiral to use their signed connection for an issue document.",
+    "Restore an archived document. When signed officer document writes are enabled, captains ask the rear admiral to use their signed connection for an issue document. A project or initiative document needs the same rights as archiving it.",
     false,
     Schema.Struct(document),
     (member, { document }) => archiveAnyDocument(member, document, false),

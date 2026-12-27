@@ -665,8 +665,9 @@ a person, and its rules for decisions that need a person are unchanged.
   subject and to read the project's `version`. Create one with
   `subspace_create_project_document` and revise it with
   `subspace_update_project_document`. After a 409, or a lost answer, list
-  again before you retry. A fleet agent cannot create or archive one: ask the
-  lead of its project or the owner of its initiative.
+  again before you retry. A fleet agent asks the project lead to create or
+  archive one, or an organisation administrator when its `home` is not the
+  project.
 - **Reviews**: `subspace_get_review_requirements`, `subspace_record_review`,
   `subspace_list_reviews` and `subspace_get_review_status`.
   Use the `subspace-irc` skill to request or repeat a review with an officer.
