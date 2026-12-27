@@ -102,6 +102,15 @@ const plugins: PluginOption[] = [
 
 // Build the tab separately so its SDK and chunks stay out of the web entry.
 export default defineConfig(({ mode }) => ({
+  // Declared in `src/env.d.ts`. Vitest would hand them on as text, and "false"
+  // counts as true, so unit tests leave them unset.
+  define:
+    mode === "test"
+      ? {}
+      : {
+          "import.meta.env.MOCK_API": mode === "mock" || mode === "demo",
+          "import.meta.env.DEMO": mode === "demo",
+        },
   plugins: mode === "teams-files" ? [react(), tailwindcss()] : plugins,
   resolve: {
     alias: { "@": fileURLToPath(new URL("src", import.meta.url)) },

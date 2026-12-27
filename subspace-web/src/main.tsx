@@ -19,7 +19,7 @@ if (!relayAuthResponse(globalThis.window)) {
    * Mock mode is a build mode, so production builds drop this branch and the
    * mock modules with it. The `check-dist` convention check proves it.
    */
-  if (import.meta.env.MODE === "mock") {
+  if (import.meta.env.MOCK_API) {
     const { startMockApi, signInForMock } = await import("./mocks/browser.ts");
     const persona = await startMockApi();
 

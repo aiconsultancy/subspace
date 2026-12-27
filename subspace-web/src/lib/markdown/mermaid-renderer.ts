@@ -1,3 +1,4 @@
+import { publicPath } from "@/lib/base-path.ts";
 import { isRecord } from "@/lib/is-record.ts";
 
 import {
@@ -21,7 +22,7 @@ export { clearMermaidCache } from "./mermaid-reset.ts";
 
 export type { DiagramImage } from "./mermaid-cache.ts";
 
-const framePath = "/assets/mermaid/index.html";
+const framePath = publicPath("/assets/mermaid/index.html");
 const renderTimeout = 15_000;
 const maxSvgLength = 2_000_000;
 
