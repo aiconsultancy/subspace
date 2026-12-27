@@ -53,6 +53,7 @@ export function InboxHeader({
               ref={trigger}
               type="button"
               variant="outline"
+              size="sm"
               disabled={count === null}
               aria-disabled={inactive}
               className="aria-disabled:opacity-50"
