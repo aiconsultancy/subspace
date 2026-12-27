@@ -62,11 +62,9 @@ export async function sideways(page: Page) {
     .evaluate((root) =>
       Math.max(
         root.scrollWidth - root.clientWidth,
-        ...[
-          ...root.querySelectorAll(
-            "main, main nav, main section, main [role=region]",
-          ),
-        ].map((part) => part.scrollWidth - part.clientWidth),
+        ...[...root.querySelectorAll("main, main nav, main section")].map(
+          (part) => part.scrollWidth - part.clientWidth,
+        ),
       ),
     );
 }

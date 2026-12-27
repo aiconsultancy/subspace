@@ -15,8 +15,7 @@ export function ProjectFact({ label, className, children }: ProjectFactProps) {
     <td
       data-label={label}
       className={cn(
-        "border-t border-line px-3 py-2.5 align-middle",
-        "@max-5xl:min-w-0 @max-5xl:border-t-0 @max-5xl:p-0 @max-5xl:before:mb-0.5 @max-5xl:before:block @max-5xl:before:text-xs @max-5xl:before:text-muted-foreground @max-5xl:before:content-[attr(data-label)]",
+        "@max-6xl:min-w-0 @max-6xl:before:mb-0.5 @max-6xl:before:block @max-6xl:before:text-xs @max-6xl:before:text-muted-foreground @max-6xl:before:content-[attr(data-label)]",
         className,
       )}
     >

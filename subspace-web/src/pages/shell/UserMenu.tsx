@@ -94,7 +94,7 @@ export function UserMenu({ onSignOut }: UserMenuProps) {
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="relative ml-auto">
       <button
         ref={buttonRef}
         type="button"

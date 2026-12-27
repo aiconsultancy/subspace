@@ -35,7 +35,8 @@ const headings = [
  * The projects table of the projects list and the initiative page: one row
  * per project, with its status, health, priority, lead, dates and issue
  * progress. In a narrow panel each project is a block of labelled values,
- * so nothing scrolls sideways.
+ * so nothing scrolls sideways. The table needs almost 1000 px; `6xl` is 72rem,
+ * which is 1008 px at the app's 14 px root font size.
  */
 export function ProjectsTable({
   projects,
@@ -44,8 +45,8 @@ export function ProjectsTable({
 }: ProjectsTableProps) {
   return (
     <section aria-label="Projects" className={`${panelFrameClass} @container`}>
-      <table className="w-full border-collapse text-left @max-5xl:block">
-        <thead className="@max-5xl:hidden">
+      <table className="w-full border-collapse text-left @max-6xl:block">
+        <thead className="@max-6xl:hidden">
           <tr>
             {headings.map((heading) => (
               <th
@@ -58,13 +59,13 @@ export function ProjectsTable({
             ))}
           </tr>
         </thead>
-        <tbody className="@max-5xl:block">
+        <tbody className="@max-6xl:block">
           {projects.map((project) => (
             <tr
               key={project.id}
-              className="@max-5xl:grid @max-5xl:grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] @max-5xl:gap-x-4 @max-5xl:gap-y-3 @max-5xl:border-t @max-5xl:border-line @max-5xl:p-4 @max-5xl:first:border-t-0"
+              className="border-t border-line @max-6xl:grid @max-6xl:grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] @max-6xl:gap-x-4 @max-6xl:gap-y-3 @max-6xl:p-4 @max-6xl:first:border-t-0 @6xl:*:px-3 @6xl:*:py-2.5"
             >
-              <td className="border-t border-line px-3 py-2.5 align-middle wrap-anywhere @max-5xl:col-span-full @max-5xl:border-t-0 @max-5xl:p-0 @5xl:min-w-32">
+              <td className="wrap-anywhere @max-6xl:col-span-full @6xl:min-w-44">
                 <Link
                   to="/projects/$projectKey"
                   params={{ projectKey: project.key }}
@@ -78,7 +79,7 @@ export function ProjectsTable({
               </td>
               <ProjectFact
                 label="Initiative"
-                className="wrap-anywhere @5xl:min-w-28"
+                className="wrap-anywhere @6xl:min-w-28"
               >
                 {initiativeName(project.initiativeId) ?? "—"}
               </ProjectFact>
@@ -95,16 +96,17 @@ export function ProjectsTable({
               <ProjectFact label="Priority">
                 <Priority priority={project.priority} />
               </ProjectFact>
-              <ProjectFact label="Lead" className="@5xl:max-w-44">
+              <ProjectFact label="Lead" className="wrap-anywhere @6xl:min-w-40">
                 {project.leadName === null ? (
                   "—"
                 ) : (
-                  <span className="flex min-w-0">
+                  <span className="flex">
                     <PersonChip
                       person={{
                         name: project.leadName,
                         former: !project.leadAvailable,
                       }}
+                      wrap
                     />
                   </span>
                 )}
@@ -115,7 +117,7 @@ export function ProjectsTable({
               <ProjectFact label="Target" className="whitespace-nowrap">
                 <DateText value={project.targetDate} />
               </ProjectFact>
-              <ProjectFact label="Issues" className="@max-5xl:col-span-2">
+              <ProjectFact label="Issues" className="@max-6xl:col-span-2">
                 <IssuesCell name={project.name} row={progress(project.key)} />
               </ProjectFact>
             </tr>
