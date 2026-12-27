@@ -88,7 +88,9 @@ export function DraftNotices({
       {error && (!conflict || toApiError(error).status !== 409) ? (
         <Callout tone="error">
           {toApiError(error).problem?.detail ?? "The request failed."}
-          {import.meta.env.DEMO ? null : " Check your edits and try again."}
+          {toApiError(error).kind === "refused"
+            ? null
+            : " Check your edits and try again."}
         </Callout>
       ) : null}
     </>
