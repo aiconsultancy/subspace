@@ -344,7 +344,7 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
             type: "general",
             authorId: data.people.admin,
           });
-          yield* db.insert(sqlite.documentRevisions).values({
+          yield* db.insert(sqlite.issueDocumentRevisions).values({
             organisationId: data.org,
             documentId,
             number: 1,
@@ -473,7 +473,7 @@ function postgresBackend(db: (typeof Database)["Service"], notified: Notice[]) {
             type: "general",
             authorId: data.people.admin,
           });
-          yield* db.insert(postgres.documentRevisions).values({
+          yield* db.insert(postgres.issueDocumentRevisions).values({
             organisationId: data.org,
             documentId,
             number: 1,

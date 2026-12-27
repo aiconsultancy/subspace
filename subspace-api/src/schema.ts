@@ -2049,7 +2049,7 @@ export const projectDocumentTypes = pgTable(
   ],
 );
 
-export const projectDocuments = pgTable(
+export const documents = pgTable(
   "project_documents",
   {
     id: id(),
@@ -2097,7 +2097,7 @@ export const projectDocuments = pgTable(
   ],
 );
 
-export const projectDocumentRevisions = pgTable(
+export const documentRevisions = pgTable(
   "project_document_revisions",
   {
     id: uuid().defaultRandom().notNull(),
@@ -2120,12 +2120,12 @@ export const projectDocumentRevisions = pgTable(
     }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
 
-export const projectDocumentReferences = pgTable(
+export const documentLinks = pgTable(
   "project_document_references",
   {
     organisationId: organisationId(),
@@ -2141,7 +2141,7 @@ export const projectDocumentReferences = pgTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
@@ -2162,7 +2162,7 @@ export const issueDocumentReferences = pgTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
@@ -2239,12 +2239,12 @@ export const documentDrafts = pgTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.projectDocumentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
 
-export const documentRevisions = pgTable(
+export const issueDocumentRevisions = pgTable(
   "issue_document_revisions",
   {
     organisationId: organisationId(),
@@ -2339,9 +2339,9 @@ export const issueReviews = pgTable(
     foreignKey({
       columns: [t.organisationId, t.documentId, t.documentRevision],
       foreignColumns: [
-        documentRevisions.organisationId,
-        documentRevisions.documentId,
-        documentRevisions.number,
+        issueDocumentRevisions.organisationId,
+        issueDocumentRevisions.documentId,
+        issueDocumentRevisions.number,
       ],
     }).onDelete("cascade"),
     check(

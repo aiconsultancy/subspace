@@ -374,7 +374,7 @@ async function openSqliteBackend(): Promise<Backend> {
               .set({ readyForAgents: true })
               .where(eq(sqlite.issues.id, ids.root));
             yield* tx.insert(sqlite.issueDocuments).values(document);
-            yield* tx.insert(sqlite.documentRevisions).values(revision);
+            yield* tx.insert(sqlite.issueDocumentRevisions).values(revision);
           }),
         ),
       ),
@@ -497,7 +497,7 @@ async function openPostgresBackend(): Promise<Backend> {
                 .set({ readyForAgents: true })
                 .where(eq(postgres.issues.id, ids.root));
               yield* tx.insert(postgres.issueDocuments).values(document);
-              yield* tx.insert(postgres.documentRevisions).values(revision);
+              yield* tx.insert(postgres.issueDocumentRevisions).values(revision);
             }),
           ),
         ),

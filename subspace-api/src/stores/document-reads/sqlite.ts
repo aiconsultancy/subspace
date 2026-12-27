@@ -42,14 +42,14 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
       : undefined;
   const documents = () =>
     db
-      .select({ doc: sqlite.issueDocuments, rev: sqlite.documentRevisions, author: sqlite.users })
+      .select({ doc: sqlite.issueDocuments, rev: sqlite.issueDocumentRevisions, author: sqlite.users })
       .from(sqlite.issueDocuments)
-      .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
+      .innerJoin(sqlite.issueDocumentRevisions, query.currentRevisionJoin)
       .innerJoin(sqlite.users, query.authorJoin);
   const revisions = (policy: InitiativePolicy | null, documentId: string, number?: number) =>
     db
-      .select({ rev: sqlite.documentRevisions, author: sqlite.users })
-      .from(sqlite.documentRevisions)
+      .select({ rev: sqlite.issueDocumentRevisions, author: sqlite.users })
+      .from(sqlite.issueDocumentRevisions)
       .innerJoin(sqlite.users, query.revisionAuthorJoin)
       .where(query.revisions(documentId, number, visible(policy)));
   return {
@@ -80,7 +80,7 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
               eq(sqlite.issues.organisationId, sqlite.issueDocuments.organisationId),
             ),
           )
-          .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
+          .innerJoin(sqlite.issueDocumentRevisions, query.currentRevisionJoin)
           .innerJoin(sqlite.users, query.authorJoin)
           .where(
             and(
@@ -95,7 +95,7 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
                 : undefined,
               search
                 ? or(
-                    matches(sqlite.documentRevisions.title),
+                    matches(sqlite.issueDocumentRevisions.title),
                     matches(sqlite.issueDocuments.reference),
                     matches(sqlite.issues.identifier),
                     matches(sqlite.issueDocuments.subtype),
@@ -125,7 +125,7 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
               author: sqlite.users,
             })
             .from(sqlite.issueDocuments)
-            .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
+            .innerJoin(sqlite.issueDocumentRevisions, query.currentRevisionJoin)
             .innerJoin(sqlite.users, query.authorJoin)
             .where(query.issueDocuments(issue.id, filter, visible(policy)));
           return { issueId: issue.id, rows };
@@ -136,7 +136,7 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
       scoped((policy) =>
         db
           .select({ rev: query.revisionMetadata, author: sqlite.users })
-          .from(sqlite.documentRevisions)
+          .from(sqlite.issueDocumentRevisions)
           .innerJoin(sqlite.users, query.revisionAuthorJoin)
           .where(query.revisions(documentId, undefined, visible(policy))),
       ),

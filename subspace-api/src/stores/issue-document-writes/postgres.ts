@@ -4,7 +4,7 @@ import { type Database } from "../../db";
 import { localMedia } from "../../issue-media";
 import type { Member } from "../../identity";
 import { readProjectForWrite } from "../../projects";
-import { documentCounters, documentRevisions, issueDocuments } from "../../schema";
+import { documentCounters, issueDocumentRevisions, issueDocuments } from "../../schema";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
 import { supersedePendingApprovalsWith } from "../decision-writes/supersession";
 import { queueDocumentApprovalWith } from "../decision-writes/creation";
@@ -59,7 +59,7 @@ export function documentWritesPostgres(db: Db, member: Member): DocumentWriteSto
         .pipe(Effect.map(([row]) => row)),
     insertRevision: (values) =>
       db
-        .insert(documentRevisions)
+        .insert(issueDocumentRevisions)
         .values(values)
         .returning()
         .pipe(Effect.map(([row]) => row)),

@@ -263,7 +263,7 @@ function sqliteBackend(db: SqliteDatabase): Backend {
     counts: () =>
       Effect.all({
         documents: counted(db.select({ n: sql<number>`count(*)` }).from(sqlite.issueDocuments)),
-        revisions: counted(db.select({ n: sql<number>`count(*)` }).from(sqlite.documentRevisions)),
+        revisions: counted(db.select({ n: sql<number>`count(*)` }).from(sqlite.issueDocumentRevisions)),
         documentEvents: counted(
           db
             .select({ n: sql<number>`count(*)` })
@@ -371,7 +371,7 @@ function postgresBackend(db: PgDb): Backend {
           db.select({ n: sql<number>`count(*)::int` }).from(postgres.issueDocuments),
         ),
         revisions: counted(
-          db.select({ n: sql<number>`count(*)::int` }).from(postgres.documentRevisions),
+          db.select({ n: sql<number>`count(*)::int` }).from(postgres.issueDocumentRevisions),
         ),
         documentEvents: counted(
           db

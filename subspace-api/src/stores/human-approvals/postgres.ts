@@ -5,7 +5,7 @@ import type { Member } from "../../identity";
 import {
   decisionIssues,
   decisions,
-  documentRevisions,
+  issueDocumentRevisions,
   issueDocuments,
   issueLabels,
   issues,
@@ -31,7 +31,7 @@ type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
 /** The PostgreSQL approval statements. The caller's transaction supplies the locks and snapshot. */
 export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprovalStore {
   const org = member.organisationId;
-  const evidence = humanApprovalEvidenceQueries({ issueDocuments, documentRevisions }, org);
+  const evidence = humanApprovalEvidenceQueries({ issueDocuments, issueDocumentRevisions }, org);
   const outcomes = humanApprovalDesignOutcomeQuery({ decisionIssues, decisions, users }, org);
   return {
     documents: (issueId, scope) =>
@@ -42,10 +42,10 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
           type: issueDocuments.type,
           documentTypeId: issueDocuments.documentTypeId,
           revision: issueDocuments.currentRevision,
-          title: documentRevisions.title,
+          title: issueDocumentRevisions.title,
         })
         .from(issueDocuments)
-        .innerJoin(documentRevisions, evidence.currentRevisionJoin)
+        .innerJoin(issueDocumentRevisions, evidence.currentRevisionJoin)
         .where(evidence.documents(issueId, scope))
         .orderBy(issueDocuments.reference),
     decisions: (issue) =>
@@ -91,11 +91,11 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
       const designRows = db
         .select({
           documentId: issueDocuments.id,
-          revision: documentRevisions.number,
-          content: documentRevisions.content,
+          revision: issueDocumentRevisions.number,
+          content: issueDocumentRevisions.content,
         })
         .from(issueDocuments)
-        .innerJoin(documentRevisions, evidence.currentRevisionJoin)
+        .innerJoin(issueDocumentRevisions, evidence.currentRevisionJoin)
         .where(evidence.designs(issueId));
       return lockEvidence ? designRows.for("share", { of: issueDocuments }) : designRows;
     },

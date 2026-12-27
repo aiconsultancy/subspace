@@ -498,7 +498,7 @@ function rows(fx: Fixture) {
         labelId: fx.labels.frontend,
       },
     ],
-    documentRevisions: [
+    issueDocumentRevisions: [
       {
         organisationId: fx.org,
         documentId: fx.documents.gate,
@@ -579,7 +579,7 @@ function seedSqlite(db: SqliteDatabase, fx: Fixture) {
     );
     yield* db.insert(sqlite.issueLabels).values(data.issueLabels);
     yield* db.insert(sqlite.issueDocuments).values(data.documents);
-    yield* db.insert(sqlite.documentRevisions).values(data.documentRevisions);
+    yield* db.insert(sqlite.issueDocumentRevisions).values(data.issueDocumentRevisions);
   });
 }
 
@@ -597,7 +597,7 @@ function seedPostgres(fx: Fixture) {
     yield* db.insert(postgres.issues).values(data.issues);
     yield* db.insert(postgres.issueLabels).values(data.issueLabels);
     yield* db.insert(postgres.issueDocuments).values(data.documents);
-    yield* db.insert(postgres.documentRevisions).values(data.documentRevisions);
+    yield* db.insert(postgres.issueDocumentRevisions).values(data.issueDocumentRevisions);
   });
 }
 

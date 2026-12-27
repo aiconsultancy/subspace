@@ -5,7 +5,7 @@ import { attachmentKinds } from "../uploads/query";
 
 type MediaTables = Pick<
   typeof postgres | typeof sqlite,
-  "uploads" | "comments" | "issueDocuments" | "documentRevisions"
+  "uploads" | "comments" | "issueDocuments" | "issueDocumentRevisions"
 >;
 
 export const issueMediaPath = "/api/v1/issues/";
@@ -20,7 +20,7 @@ type LinkedIssue = {
 
 /** Bind the media rules to native tables and the engine's text expressions. */
 export function issueMediaQueries(
-  { uploads, comments, issueDocuments, documentRevisions }: MediaTables,
+  { uploads, comments, issueDocuments, issueDocumentRevisions }: MediaTables,
   idText: SQLWrapper,
   contains: (body: SQLWrapper, target: SQLWrapper) => SQL,
 ) {
@@ -52,11 +52,11 @@ export function issueMediaQueries(
               and ${comments.issueId} = ${uploads.issueId}
               and ${comments.deletedAt} is null and ${references(comments.body)})
           or exists (select 1 from ${issueDocuments}
-            join ${documentRevisions} on ${documentRevisions.documentId} = ${issueDocuments.id}
-              and ${documentRevisions.organisationId} = ${issueDocuments.organisationId}
+            join ${issueDocumentRevisions} on ${issueDocumentRevisions.documentId} = ${issueDocuments.id}
+              and ${issueDocumentRevisions.organisationId} = ${issueDocuments.organisationId}
             where ${issueDocuments.organisationId} = ${uploads.organisationId}
               and ${issueDocuments.issueId} = ${uploads.issueId}
-              and ${references(documentRevisions.content)})
+              and ${references(issueDocumentRevisions.content)})
         )`,
       ),
     /** Ready images and files a body may reference. Evidence screenshots cannot be embedded. */

@@ -1,57 +1,60 @@
-import { issueEditsPostgres } from "../issue-edits/postgres";
+import type {
+  AppendSqliteIssueActivity,
+  IssueActivityPublisher,
+  SqliteIssueActivity,
+  SqliteIssueTransaction,
+} from "../issue-activity/sqlite";
+import { issueEditsSqlite } from "../issue-edits/sqlite";
 import { readableIssue } from "../issue-scope/policy";
-import { issueScopeReadsPostgres } from "../issue-scope/postgres";
+import { issueScopeReadsSqlite } from "../issue-scope/sqlite";
 import { changeLinkRows } from "./links";
 import { desc, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
-import type { Database } from "../../db";
-import { postgresLiteralSearch } from "../../db/literal-search";
+import { sqliteRawLiteralSearch } from "../../db/literal-search";
+import { sqliteReadSnapshot } from "../../db/sqlite";
+import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import { mentionPeople } from "../../mentions";
-import { lockInitiativeWrites } from "../../organisation-lock";
-import { readProject } from "../../projects";
-import * as postgres from "../../schema";
-import { lookupDocumentTypePostgres } from "../document-types/postgres";
+import { readProjectSqlite } from "../../projects";
+import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { documentVisibility } from "./access";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
 import { projectDocumentQueries } from "./query";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
-type Db = (typeof Database)["Service"];
-
 const {
   initiatives,
-  projectDocumentRevisions: revisions,
+  documentRevisions: revisions,
   projectDocumentTypes: types,
-  projectDocuments: documents,
+  documents,
   projects,
-} = postgres;
+} = sqlite;
 
 const dialect = {
-  visibility: documentVisibility.postgres,
-  search: postgresLiteralSearch,
-  milliseconds: (time: SQLWrapper) => sql`date_trunc('milliseconds', ${time})`,
-  folded: (title: SQLWrapper) => sql`lower(${title} collate "C")`,
+  visibility: documentVisibility.sqlite,
+  search: sqliteRawLiteralSearch,
+  milliseconds: (time: SQLWrapper) => time,
+  folded: (title: SQLWrapper) => sql`lower(${title})`,
 };
 
-function projectDocumentReadsPostgres(
-  db: Db,
+function projectDocumentReadsSqlite(
+  tx: SqliteIssueTransaction,
   member: Member,
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
-  const query = projectDocumentQueries(postgres, dialect, member, policy);
-  const authorisation = postgresInitiativeAuthorisation(db);
+  const query = projectDocumentQueries(sqlite, dialect, member, policy);
+  const authorisation = sqliteInitiativeAuthorisation(tx);
   return {
     actor: member,
     policy,
-    project: (reference) => readProject(db, member, reference),
-    issue: (reference) => readableIssue(issueScopeReadsPostgres(db), member, reference),
+    project: (reference) => readProjectSqlite(tx, member, reference),
+    issue: (reference) => readableIssue(issueScopeReadsSqlite(tx), member, reference),
     requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
     requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
     documents: (filter, order, limit) => {
-      const rows = db
+      const rows = tx
         .select(query.fields(filter.host))
         .from(documents)
         .innerJoin(revisions, query.currentRevision)
@@ -63,7 +66,7 @@ function projectDocumentReadsPostgres(
       return limit === undefined ? rows : rows.limit(limit);
     },
     countDocuments: (filter) =>
-      db
+      tx
         .select(query.count)
         .from(documents)
         .innerJoin(revisions, query.currentRevision)
@@ -71,52 +74,53 @@ function projectDocumentReadsPostgres(
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     uses: (ids, limit, after) =>
       ids.length
-        ? db
-            .execute<UseRow>(
-              documentUsesQuery(postgres, member.organisationId, policy, ids, { limit, after }),
-              "objects",
+        ? tx
+            .all<UseRow>(
+              documentUsesQuery(sqlite, member.organisationId, policy, ids, { limit, after }),
             )
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
     revisions: (documentId, through, limit) =>
-      db
+      tx
         .select(query.revisionFields)
         .from(revisions)
         .where(query.revisions(documentId, through))
         .orderBy(desc(revisions.number))
         .limit(limit),
     revision: (documentId, key) =>
-      db
+      tx
         .select({ ...query.revisionFields, content: revisions.content })
         .from(revisions)
         .where(query.revision(documentId, key))
         .pipe(Effect.map(([row]) => row)),
     revisionIds: (documentId, numbers) =>
-      db
+      tx
         .select({ id: revisions.id, number: revisions.number })
         .from(revisions)
         .where(query.revisionNumbers(documentId, numbers))
         .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.number, row.id])))),
-    people: (ids) => mentionPeople(db, member, [...ids]),
+    people: (ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
   };
 }
 
-function editsPostgres(
-  tx: Db,
+function editsSqlite(
+  tx: SqliteIssueTransaction,
   member: Member,
   policy: InitiativePolicy | null,
+  append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): ProjectDocumentEdits {
   const { organisationId } = member;
-  const query = projectDocumentQueries(postgres, dialect, member, policy);
+  const query = projectDocumentQueries(sqlite, dialect, member, policy);
   return {
-    ...projectDocumentReadsPostgres(tx, member, policy),
+    ...projectDocumentReadsSqlite(tx, member, policy),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
         .from(initiatives)
         .where(query.ownedInitiative(id))
         .pipe(Effect.map((rows) => rows.length > 0)),
-    documentType: lookupDocumentTypePostgres(tx),
+    documentType: lookupDocumentTypeSqlite(tx),
     insertDocument: (values) =>
       tx
         .insert(documents)
@@ -131,39 +135,49 @@ function editsPostgres(
       tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
     changeLinks: (target, ids, attach) =>
       tx
-        .execute(changeLinkRows(postgres, organisationId, target, ids, attach), "objects")
+        .all(changeLinkRows(sqlite, organisationId, target, ids, attach))
         .pipe(Effect.map((rows) => rows.length)),
-    issueEdits: issueEditsPostgres(tx, member),
+    issueEdits: issueEditsSqlite(tx, member, append, publishAfterCommit),
     bumpProject: (projectId, version) =>
       tx
         .update(projects)
-        .set({ version, updatedAt: sql`now()` })
+        .set({ version, updatedAt: sqlite.epochMilliseconds })
         .where(query.project(projectId))
         .pipe(Effect.asVoid),
   };
 }
 
-export const projectDocumentEditsPostgres = (tx: Db, actor: Member) =>
-  Effect.map(postgresInitiativeAuthorisation(tx).scoped(actor), (policy) =>
-    editsPostgres(tx, actor, policy),
+export const projectDocumentEditsSqlite = (
+  tx: SqliteIssueTransaction,
+  actor: Member,
+  append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
+) =>
+  Effect.map(sqliteInitiativeAuthorisation(tx).scoped(actor), (policy) =>
+    editsSqlite(tx, actor, policy, append, publishAfterCommit),
   );
 
-export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
+export function projectDocumentStoreSqlite({
+  db,
+  withIssueActivity,
+  publishAfterCommit,
+}: SqliteIssueActivity): ProjectDocumentStore {
   return {
     reads: (member, work) =>
-      db.transaction(
-        (tx) =>
-          Effect.flatMap(postgresInitiativeAuthorisation(tx).scoped(member), (policy) =>
-            work(projectDocumentReadsPostgres(tx, member, policy)),
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
+            work(projectDocumentReadsSqlite(tx, member, policy)),
           ),
-        { isolationLevel: "repeatable read", accessMode: "read only" },
+        ),
       ),
     transaction: (member, work) =>
-      db.transaction((tx) =>
+      withIssueActivity((tx, append) =>
         Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-          return yield* work(yield* projectDocumentEditsPostgres(tx, actor));
+          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+          return yield* work(
+            yield* projectDocumentEditsSqlite(tx, actor, append, publishAfterCommit),
+          );
         }),
       ),
   };

@@ -222,7 +222,7 @@ test("SQLite lists current decisions and serves only the exact design's ready im
           .insert(sqlite.issues)
           .values(issues.map((row) => ({ ...row, ...issueTextValues(row) })));
         yield* tx.insert(sqlite.issueDocuments).values(documents);
-        yield* tx.insert(sqlite.documentRevisions).values(revisions);
+        yield* tx.insert(sqlite.issueDocumentRevisions).values(revisions);
         yield* tx
           .insert(sqlite.decisions)
           .values(decisions.map((row) => ({ ...row, ...decisionTextValues(row) })));
@@ -247,7 +247,7 @@ test.skipIf(!testDatabase)(
               yield* tx.insert(pg.states).values(state);
               yield* tx.insert(pg.issues).values(issues);
               yield* tx.insert(pg.issueDocuments).values(documents);
-              yield* tx.insert(pg.documentRevisions).values(revisions);
+              yield* tx.insert(pg.issueDocumentRevisions).values(revisions);
               yield* tx.insert(pg.decisions).values(decisions);
               yield* tx.insert(pg.decisionIssues).values(links);
               yield* tx.insert(pg.uploads).values(files);

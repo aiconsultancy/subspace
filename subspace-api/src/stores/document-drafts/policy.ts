@@ -4,10 +4,10 @@ import { isProblem, problem } from "../../problems";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
-import { changeStoredDocument, revisionLimit } from "../project-document-references/changes";
-import type { DocumentRow, ProjectDocumentEdits } from "../project-document-references/contract";
-import { requireDocumentEditor } from "../project-document-references/rights";
-import { requireRevision } from "../project-document-references/summaries";
+import { changeStoredDocument, revisionLimit } from "../documents/changes";
+import type { DocumentRow, ProjectDocumentEdits } from "../documents/contract";
+import { requireDocumentEditor } from "../documents/rights";
+import { requireRevision } from "../documents/summaries";
 import type { Draft, DraftAction, DraftStore, DraftTarget } from "./contract";
 
 type Store = {

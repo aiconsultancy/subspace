@@ -89,7 +89,7 @@ export function documentWritesSqlite(
         .pipe(Effect.map(([row]) => row)),
     insertRevision: (values) =>
       tx
-        .insert(sqlite.documentRevisions)
+        .insert(sqlite.issueDocumentRevisions)
         .values({
           ...values,
           organisationId: org,

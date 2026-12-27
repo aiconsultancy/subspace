@@ -18,8 +18,8 @@ import { tool } from "./mcp-tool";
 import { withStore } from "./project-documents/records";
 import { listTypes, TypeQuery } from "./project-documents/types";
 import { readSelectedProject } from "./projects";
-import { documentReferencesWith } from "./stores/project-document-references/documents";
-import { createDocumentWith } from "./stores/project-document-references/edits";
+import { documentReferencesWith } from "./stores/documents/documents";
+import { createDocumentWith } from "./stores/documents/edits";
 import { PageQuery, Ref } from "./validation";
 
 const issue = { issue: Ref };

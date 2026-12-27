@@ -2403,7 +2403,7 @@ export const projectDocumentTypes = sqliteTable(
   ],
 );
 
-export const projectDocuments = sqliteTable(
+export const documents = sqliteTable(
   "project_documents",
   {
     id: id(),
@@ -2462,7 +2462,7 @@ export const projectDocuments = sqliteTable(
   ],
 );
 
-export const projectDocumentRevisions = sqliteTable(
+export const documentRevisions = sqliteTable(
   "project_document_revisions",
   {
     id: id(),
@@ -2491,12 +2491,12 @@ export const projectDocumentRevisions = sqliteTable(
     }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
 
-export const projectDocumentReferences = sqliteTable(
+export const documentLinks = sqliteTable(
   "project_document_references",
   {
     organisationId: organisationId(),
@@ -2513,7 +2513,7 @@ export const projectDocumentReferences = sqliteTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
@@ -2535,7 +2535,7 @@ export const issueDocumentReferences = sqliteTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
@@ -2628,12 +2628,12 @@ export const documentDrafts = sqliteTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.projectDocumentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
 
-export const documentRevisions = sqliteTable(
+export const issueDocumentRevisions = sqliteTable(
   "issue_document_revisions",
   {
     organisationId: organisationId(),
@@ -2747,9 +2747,9 @@ export const issueReviews = sqliteTable(
     foreignKey({
       columns: [t.organisationId, t.documentId, t.documentRevision],
       foreignColumns: [
-        documentRevisions.organisationId,
-        documentRevisions.documentId,
-        documentRevisions.number,
+        issueDocumentRevisions.organisationId,
+        issueDocumentRevisions.documentId,
+        issueDocumentRevisions.number,
       ],
     }).onDelete("cascade"),
     check(

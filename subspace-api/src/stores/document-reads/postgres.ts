@@ -9,7 +9,7 @@ import {
   readableProjectIds,
   type InitiativePolicy,
 } from "../../initiative-policy";
-import { documentRevisions, issueDocuments, issues, users } from "../../schema";
+import { issueDocumentRevisions, issueDocuments, issues, users } from "../../schema";
 import {
   lookupReadableIssuePostgres,
   postgresInitiativeAuthorisation,
@@ -25,7 +25,7 @@ type Db = (typeof Database)["Service"];
  */
 export function documentReadStorePostgres(db: Db, member: Member): DocumentReadStore {
   const organisationId = member.organisationId;
-  const query = documentQueries({ issueDocuments, documentRevisions, users }, organisationId);
+  const query = documentQueries({ issueDocuments, issueDocumentRevisions, users }, organisationId);
   const scoped = <A, E>(use: (policy: InitiativePolicy | null) => Effect.Effect<A, E>) =>
     Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), use);
   const visible = (policy: InitiativePolicy | null) =>
@@ -37,14 +37,14 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
       : undefined;
   const documents = () =>
     db
-      .select({ doc: issueDocuments, rev: documentRevisions, author: users })
+      .select({ doc: issueDocuments, rev: issueDocumentRevisions, author: users })
       .from(issueDocuments)
-      .innerJoin(documentRevisions, query.currentRevisionJoin)
+      .innerJoin(issueDocumentRevisions, query.currentRevisionJoin)
       .innerJoin(users, query.authorJoin);
   const revisions = (policy: InitiativePolicy | null, documentId: string, number?: number) =>
     db
-      .select({ rev: documentRevisions, author: users })
-      .from(documentRevisions)
+      .select({ rev: issueDocumentRevisions, author: users })
+      .from(issueDocumentRevisions)
       .innerJoin(users, query.revisionAuthorJoin)
       .where(query.revisions(documentId, number, visible(policy)));
   return {
@@ -75,7 +75,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
               eq(issues.organisationId, issueDocuments.organisationId),
             ),
           )
-          .innerJoin(documentRevisions, query.currentRevisionJoin)
+          .innerJoin(issueDocumentRevisions, query.currentRevisionJoin)
           .innerJoin(users, query.authorJoin)
           .where(
             and(
@@ -87,7 +87,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
                 : undefined,
               search
                 ? or(
-                    matches(documentRevisions.title),
+                    matches(issueDocumentRevisions.title),
                     matches(issueDocuments.reference),
                     matches(issues.identifier),
                     matches(issueDocuments.subtype),
@@ -108,7 +108,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
           const rows = yield* db
             .select({ doc: issueDocuments, rev: query.documentMetadata, author: users })
             .from(issueDocuments)
-            .innerJoin(documentRevisions, query.currentRevisionJoin)
+            .innerJoin(issueDocumentRevisions, query.currentRevisionJoin)
             .innerJoin(users, query.authorJoin)
             .where(query.issueDocuments(issue.id, filter, visible(policy)));
           return { issueId: issue.id, rows };
@@ -119,7 +119,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
       scoped((policy) =>
         db
           .select({ rev: query.revisionMetadata, author: users })
-          .from(documentRevisions)
+          .from(issueDocumentRevisions)
           .innerJoin(users, query.revisionAuthorJoin)
           .where(query.revisions(documentId, undefined, visible(policy))),
       ),

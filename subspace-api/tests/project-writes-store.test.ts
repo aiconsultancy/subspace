@@ -720,7 +720,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           authorId: ids.owner,
           archivedAt: null,
         });
-        yield* db.insert(sqlite.documentRevisions).values({
+        yield* db.insert(sqlite.issueDocumentRevisions).values({
           organisationId: ids.org,
           documentId: ids.specDoc,
           number: 1,
@@ -913,7 +913,7 @@ function postgresBackend(db: PgDb): Backend {
           authorId: ids.owner,
           archivedAt: null,
         });
-        yield* db.insert(postgres.documentRevisions).values({
+        yield* db.insert(postgres.issueDocumentRevisions).values({
           organisationId: ids.org,
           documentId: ids.specDoc,
           number: 1,

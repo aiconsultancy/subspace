@@ -237,7 +237,7 @@ function seedSqlite(db: SqliteDatabase) {
         updatedAt: at(1),
       },
     ]);
-    yield* db.insert(sqlite.documentRevisions).values([
+    yield* db.insert(sqlite.issueDocumentRevisions).values([
       {
         organisationId: ids.home,
         documentId: ids.specDoc,
@@ -489,7 +489,7 @@ function seedPostgres(db: PgDb) {
         updatedAt: at(1),
       },
     ]);
-    yield* db.insert(postgres.documentRevisions).values([
+    yield* db.insert(postgres.issueDocumentRevisions).values([
       {
         organisationId: ids.home,
         documentId: ids.specDoc,
@@ -568,7 +568,7 @@ const reviseSqlite =
   (tx: Pick<SqliteDatabase, "insert" | "update">): Revise =>
   (documentId, number, title) =>
     Effect.gen(function* () {
-      yield* tx.insert(sqlite.documentRevisions).values({
+      yield* tx.insert(sqlite.issueDocumentRevisions).values({
         organisationId: ids.home,
         documentId,
         number,
@@ -588,7 +588,7 @@ const revisePostgres =
   (tx: Pick<PgDb, "insert" | "update">): Revise =>
   (documentId, number, title) =>
     Effect.gen(function* () {
-      yield* tx.insert(postgres.documentRevisions).values({
+      yield* tx.insert(postgres.issueDocumentRevisions).values({
         organisationId: ids.home,
         documentId,
         number,

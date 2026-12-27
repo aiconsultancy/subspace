@@ -7,9 +7,9 @@ import type { DocumentReadStore } from "./contract";
 export function documentQueries(
   {
     issueDocuments: docs,
-    documentRevisions: revs,
+    issueDocumentRevisions: revs,
     users,
-  }: Pick<typeof postgres | typeof sqlite, "issueDocuments" | "documentRevisions" | "users">,
+  }: Pick<typeof postgres | typeof sqlite, "issueDocuments" | "issueDocumentRevisions" | "users">,
   organisationId: string,
 ) {
   const scope = eq(docs.organisationId, organisationId);

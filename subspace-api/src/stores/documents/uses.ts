@@ -28,7 +28,7 @@ export function documentUsesQuery(
   page: { limit: number; after?: ReferenceTarget },
 ) {
   const {
-    projectDocumentReferences: projectLinks,
+    documentLinks: projectLinks,
     issueDocumentReferences: issueLinks,
     projects,
     issues,

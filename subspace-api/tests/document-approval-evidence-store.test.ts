@@ -216,7 +216,7 @@ function seedPostgres(db: PgDb) {
       yield* tx.insert(postgres.labels).values(frontend);
       yield* tx.insert(postgres.issueLabels).values(labelled);
       yield* tx.insert(postgres.issueDocuments).values(document);
-      yield* tx.insert(postgres.documentRevisions).values(revisions);
+      yield* tx.insert(postgres.issueDocumentRevisions).values(revisions);
       yield* tx.insert(postgres.decisions).values(decisions);
       yield* tx.insert(postgres.decisionIssues).values(links);
       yield* tx.insert(postgres.decisionRevisions).values(history);
@@ -242,7 +242,7 @@ function seedSqlite(db: SqliteDb) {
       yield* tx.insert(sqlite.labels).values(frontend);
       yield* tx.insert(sqlite.issueLabels).values(labelled);
       yield* tx.insert(sqlite.issueDocuments).values(document);
-      yield* tx.insert(sqlite.documentRevisions).values(revisions);
+      yield* tx.insert(sqlite.issueDocumentRevisions).values(revisions);
       yield* tx
         .insert(sqlite.decisions)
         .values(decisions.map((row) => ({ ...row, ...decisionTextValues(row) })));

@@ -14,8 +14,8 @@ import { postgresInitiativeAuthorisation } from "./stores/initiative-access/post
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
 import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
 import { documentWritesSqlite } from "./stores/issue-document-writes/sqlite";
-import { projectDocumentEditsPostgres } from "./stores/project-document-references/postgres";
-import { projectDocumentEditsSqlite } from "./stores/project-document-references/sqlite";
+import { projectDocumentEditsPostgres } from "./stores/documents/postgres";
+import { projectDocumentEditsSqlite } from "./stores/documents/sqlite";
 import { DocumentContent, Line, Ref, Uuid } from "./validation";
 
 const body = { baseRevision: Version, title: Line(200), content: DocumentContent };

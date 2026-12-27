@@ -2,7 +2,7 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { problem } from "../../problems";
-import type { documentRevisions, issueDocuments, issues, projects } from "../../schema";
+import type { issueDocumentRevisions, issueDocuments, issues, projects } from "../../schema";
 import type { DocumentTypeLookup } from "../document-types/contract";
 import type { DocumentReadStore, ReviewKindValue } from "../document-reads/contract";
 import type { EarlierApproval } from "../decision-writes/contract";
@@ -32,7 +32,7 @@ export type DocumentInsert = Pick<
   | "authorId"
 >;
 export type RevisionInsert = Pick<
-  typeof documentRevisions.$inferInsert,
+  typeof issueDocumentRevisions.$inferInsert,
   "organisationId" | "documentId" | "number" | "title" | "content" | "note" | "authorId"
 >;
 
@@ -112,4 +112,4 @@ export type DocumentWriteStore = {
 };
 
 export type DocumentRecord = typeof issueDocuments.$inferSelect;
-export type RevisionRecord = typeof documentRevisions.$inferSelect;
+export type RevisionRecord = typeof issueDocumentRevisions.$inferSelect;

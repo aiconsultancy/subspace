@@ -4,7 +4,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import type { ReferenceKind as ReferenceKindSchema, Uses } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
-import type { projectDocumentRevisions, projectDocuments, projects } from "../../schema";
+import type { documentRevisions, documents, projects } from "../../schema";
 import type { DocumentType, DocumentTypeLookup } from "../document-types/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueEditStore } from "../issue-edits/contract";
@@ -12,7 +12,7 @@ import type { ScopedIssue } from "../issue-scope/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
 export type ProjectRow = typeof projects.$inferSelect;
-export type DocumentRow = typeof projectDocuments.$inferSelect;
+export type DocumentRow = typeof documents.$inferSelect;
 export type ProjectProblem = ReturnType<typeof problem>;
 type ReadError = EffectDrizzleQueryError | ProjectProblem;
 export type Query<A> = Effect.Effect<A, ReadError>;
@@ -56,7 +56,7 @@ export type DocumentOrder = { readonly direction: "asc" | "desc" } & (
 
 export type RevisionKey = { readonly id: string } | { readonly number: number };
 export type RevisionRow = Pick<
-  typeof projectDocumentRevisions.$inferSelect,
+  typeof documentRevisions.$inferSelect,
   "id" | "number" | "title" | "authorId" | "restoredFromNumber" | "createdAt"
 >;
 
@@ -110,7 +110,7 @@ export type ProjectDocumentEdits = ProjectDocumentReads & {
   /** Adds a revision by the caller. */
   readonly insertRevision: (
     values: Pick<
-      typeof projectDocumentRevisions.$inferInsert,
+      typeof documentRevisions.$inferInsert,
       "documentId" | "number" | "title" | "content" | "restoredFromNumber"
     >,
   ) => Query<void>;

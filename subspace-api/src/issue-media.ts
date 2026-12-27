@@ -4,7 +4,7 @@ import { marked } from "marked";
 import { type Database } from "./db";
 import { type Member } from "./identity";
 import { problem } from "./problems";
-import { comments, documentRevisions, issueDocuments, uploads } from "./schema";
+import { comments, issueDocumentRevisions, issueDocuments, uploads } from "./schema";
 import {
   issueMediaPath,
   issueMediaQueries,
@@ -26,7 +26,7 @@ export type IssueForMediaRemoval = {
 };
 
 const media = issueMediaQueries(
-  { uploads, comments, issueDocuments, documentRevisions },
+  { uploads, comments, issueDocuments, issueDocumentRevisions },
   sql`${uploads.id}::text`,
   (body, target) => sql`position(${target} in lower(${body})) > 0`,
 );

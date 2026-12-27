@@ -204,7 +204,7 @@ test("SQLite resolves managed media and guards linked attachments", () =>
         yield* verify(data, (id, body, lock) => localMediaSqlite(tx, member!, id, body, lock));
         yield* tx.insert(sqlite.comments).values(data.comments);
         yield* tx.insert(sqlite.issueDocuments).values(data.document);
-        yield* tx.insert(sqlite.documentRevisions).values(data.revisions);
+        yield* tx.insert(sqlite.issueDocumentRevisions).values(data.revisions);
         yield* verifyRemoval(data, (issue, ids) => mediaRemovalSqlite(tx, issue, ids));
         const removal = yield* mediaRemovalSqlite(
           tx,
@@ -240,7 +240,7 @@ describe.skipIf(!testDatabase)("PostgreSQL issue media references", () => {
               yield* verify(data, (id, body, lock) => localMedia(tx, member!, id, body, lock));
               yield* tx.insert(postgres.comments).values(data.comments);
               yield* tx.insert(postgres.issueDocuments).values(data.document);
-              yield* tx.insert(postgres.documentRevisions).values(data.revisions);
+              yield* tx.insert(postgres.issueDocumentRevisions).values(data.revisions);
               yield* verifyRemoval(data, (issue, ids) => mediaRemoval(tx, issue, ids));
             }),
           );

@@ -7,7 +7,7 @@ import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { DocumentHome, DocumentRow } from "./contract";
 
-type Documents = typeof postgres.projectDocuments | typeof sqlite.projectDocuments;
+type Documents = typeof postgres.documents | typeof sqlite.documents;
 
 /** `legacySources` selects one `project_id` for each recorded source of the document. */
 function projectDocumentVisibility(
@@ -37,13 +37,13 @@ function projectDocumentVisibility(
 
 export const documentVisibility = {
   postgres: projectDocumentVisibility(
-    postgres.projectDocuments,
-    sql`select project_id from unnest(${postgres.projectDocuments.sourceProjectIds}) as legacy(project_id)`,
+    postgres.documents,
+    sql`select project_id from unnest(${postgres.documents.sourceProjectIds}) as legacy(project_id)`,
     readableProjectIds,
   ),
   sqlite: projectDocumentVisibility(
-    sqlite.projectDocuments,
-    sql`select value as project_id from json_each(${sqlite.projectDocuments.sourceProjectIds})`,
+    sqlite.documents,
+    sql`select value as project_id from json_each(${sqlite.documents.sourceProjectIds})`,
     readableProjectIdsSqlite,
   ),
 };

@@ -13,9 +13,9 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { issueJoins } from "../issue-list/query";
 import { projectLeadJoin, projectScope } from "../project-lookup/query";
-import { documentVisibility } from "../project-document-references/access";
-import { documentsLinkedTo } from "../project-document-references/links";
-import { currentDocumentRevision } from "../project-document-references/query";
+import { documentVisibility } from "../documents/access";
+import { documentsLinkedTo } from "../documents/links";
+import { currentDocumentRevision } from "../documents/query";
 
 export function searchQueries(
   backend: "postgres" | "sqlite",
@@ -53,7 +53,7 @@ export function searchQueries(
   const decisionExact = eq(decisions.identifier, first);
   const projectExact = eq(projects.key, first);
 
-  const { projectDocuments: documents, projectDocumentRevisions: revisions } = tables;
+  const { documents, documentRevisions: revisions } = tables;
   const documentTitle = textMatch(revisions.title);
   const projectId = sql`(select ${projects.id} from ${projects} where ${and(visible, projectFilter)})`;
   const documentScope = project

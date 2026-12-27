@@ -26,9 +26,9 @@ type Tables = LinkTables &
   Pick<
     typeof postgres | typeof sqlite,
     | "initiatives"
-    | "projectDocumentRevisions"
+    | "documentRevisions"
     | "projectDocumentTypes"
-    | "projectDocuments"
+    | "documents"
     | "projects"
   >;
 
@@ -43,9 +43,9 @@ type Dialect = {
 };
 
 export function currentDocumentRevision({
-  projectDocuments: documents,
-  projectDocumentRevisions: revisions,
-}: Pick<Tables, "projectDocuments" | "projectDocumentRevisions">) {
+  documents,
+  documentRevisions: revisions,
+}: Pick<Tables, "documents" | "documentRevisions">) {
   return and(
     eq(revisions.organisationId, documents.organisationId),
     eq(revisions.documentId, documents.id),
@@ -60,8 +60,8 @@ export function projectDocumentQueries<S extends Tables>(
   member: Member,
   policy: InitiativePolicy | null,
 ) {
-  const documents = column(schema, "projectDocuments");
-  const revisions = column(schema, "projectDocumentRevisions");
+  const documents = column(schema, "documents");
+  const revisions = column(schema, "documentRevisions");
   const types = column(schema, "projectDocumentTypes");
   const projects = column(schema, "projects");
   const initiatives = column(schema, "initiatives");

@@ -29,8 +29,8 @@ export const readyImageCandidateFilter = (
 export function humanApprovalEvidenceQueries(
   {
     issueDocuments: docs,
-    documentRevisions: revs,
-  }: Pick<typeof postgres | typeof sqlite, "issueDocuments" | "documentRevisions">,
+    issueDocumentRevisions: revs,
+  }: Pick<typeof postgres | typeof sqlite, "issueDocuments" | "issueDocumentRevisions">,
   organisationId: string,
 ) {
   const evidence = (issueId: string) =>
