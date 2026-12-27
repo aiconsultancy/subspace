@@ -332,9 +332,8 @@ async function lengthenNames(page: Page) {
 
 /**
  * From a desktop's room to the narrowest phone's, nothing in the table is too
- * narrow for what it holds. A cell that is hides part of a name under the next
- * cell, and a label that is cuts it short. Wide initials may touch the border
- * of their avatar.
+ * narrow for what it holds: no name runs under the next cell, and no label is
+ * cut short. Wide initials may touch the border of their avatar.
  */
 async function expectFitsAnyRoom(region: Locator) {
   const tooNarrow = await region.evaluate((element) => {
@@ -422,9 +421,10 @@ test.describe("with long names", () => {
       .toBeGreaterThan(80);
     await expectNoViolations(page);
 
-    // So does a browser set to enlarge small text.
+    // The table also fits in a browser that enlarges small text.
     await page.addStyleTag({
-      content: "button { font-size: 20px !important }",
+      content:
+        "tbody * { font-size: 20px !important; transition: none !important }",
     });
     await expectNoSidewaysTables(page);
   });
