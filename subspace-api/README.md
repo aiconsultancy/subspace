@@ -652,7 +652,7 @@ when documents have a `home`. `documentIssueLinks` enables issue reference targe
 | Route under `/api/v1`                                     | What it does                                                                                                                 |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `GET /documents`                                          | Lists the documents you can read, newest save first.                                                                         |
-| `POST /documents`                                         | Creates a document from `title`, `content`, an optional `documentTypeId`, and a `home` or a `referenceContext`.              |
+| `POST /documents`                                         | Creates a document from `title`, `content`, an optional `documentTypeId`, and a `home`, `parentId` or `referenceContext`.    |
 | `GET /documents/{id}`                                     | Reads a document with its Markdown.                                                                                          |
 | `PUT /documents/{id}`                                     | Replaces `title` and `content`. Send the `version` you read. A missing `documentTypeId` keeps the type and `null` clears it. |
 | `POST /documents/{id}/archive`, `/unarchive`              | Archives or unarchives. Takes no body, and repeating it changes nothing.                                                     |
@@ -660,6 +660,7 @@ when documents have a `home`. `documentIssueLinks` enables issue reference targe
 | `GET /documents/{id}/revisions/{revisionId}`              | Reads one revision by its UUID or its number.                                                                                |
 | `POST /documents/{id}/revisions/{revisionId}/restore`     | Copies an earlier title and text into a new revision. Send `version`.                                                        |
 | `PUT /documents/{id}/home`                                | Moves a document. Send `home` and `version`.                                                                                 |
+| `PUT /documents/{id}/parent`                              | Moves or reorders a page within its home. Send `version` and `parentId` (a UUID or `null`).                                  |
 | `GET /documents/{id}/references`                          | Lists the projects and issues that link to a document and that you can open.                                                 |
 | `GET /document-references/{kind}/{target}`                | Lists linked documents, with the target's `version` and `canChangeReferences`. `query` searches titles.                      |
 | `GET /document-references/{kind}/{target}/candidates`     | Lists active documents to link. `group` is `available` or `attached`. Needs the right to change the target's links.          |
@@ -670,11 +671,30 @@ when documents have a `home`. `documentIssueLinks` enables issue reference targe
 `{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
 `{"target": {"kind": "project", "id": "…"}, "version": 7}` with the project's
 version: it links the new document to that project, which also becomes the home
-when no `home` is given. For `"kind": "issue"`, use the issue's UUID and
-version and also send an explicit `home`. You need creation rights in the home
-and the right to edit the issue. Creating a document in a project, or moving it there,
+when neither `home` nor `parentId` is given. For `"kind": "issue"`, use the
+issue's UUID and version, and supply the home directly or through `parentId`.
+You need creation rights in the home and the right to edit the issue. Creating a document in a project, or moving it there,
 also links it. That link can be removed later without changing the home. A move
 keeps the existing links and gives the document the new home's readers.
+
+With `documentNesting` in `/me.features`, list rows and documents include
+`parentId` (null at the top) and `childCount` (active children). A document also
+includes its ancestor `path`, from the top, with each ancestor's `id` and
+`title`. Use `parentId=none` for top-level pages or a parent's UUID for its
+children, with `sort=position` for sibling order. The default list stays flat.
+
+On create, `parentId` supplies the home when `home` is omitted. On a parent
+change, send an optional `position` with `before` or `after` a sibling UUID,
+or `at` set to `first` or `last`. A new page or a page entering a sibling list
+goes last by default. Changing the parent needs the same access as a save.
+Pages can nest up to five levels and must share a project or initiative home.
+Legacy pages without a home stay at the top and cannot take children.
+
+Changing the home moves the whole subtree, including archived pages, and
+makes the moved page top-level. Archiving a page with active children needs
+`children=archive` to archive its subtree, or `children=moveUp` to put the
+children in its place in order. Without a choice it returns 409. Unarchiving
+restores just that page, under its parent if active or at the top otherwise.
 
 Reference targets are `project` and `issue`. The path accepts either the
 target's key or its UUID and returns its UUID. Changing issue links requires
@@ -683,7 +703,7 @@ access to a document. A changed batch raises the target version once. An
 unchanged batch keeps it.
 
 `GET /documents` takes `q` (literal text in the current title or content),
-`updatedBy`, `includeArchived`, `sort` (`updatedAt` or `title`), `direction`,
+`updatedBy`, `includeArchived`, `sort` (`updatedAt`, `title` or `position`), `direction`,
 and `homeKind` with `homeId`. `totalCount` counts every match. Each row's
 `usedIn` holds the first three visible backlinks, ordered by target kind and ID,
 and its `nextCursor` continues on `GET /documents/{id}/references`. Linked
@@ -2252,21 +2272,23 @@ belongs to a project, or to an initiative.
 | Tool                                                          | What to pass                                                                                                                                       |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `subspace_list_project_documents`                             | `project` (key or UUID), with optional `query` for titles, `sort`, `direction`, `cursor` and `limit`. Also returns the project's `version`.        |
-| `subspace_create_project_document`                            | `project`, the project's current `version`, `title` and `content`, with an optional `documentTypeId`.                                              |
+| `subspace_create_project_document`                            | `title` and `content`, with `project` and its current `version` or a `parentId` to inherit that page's home. Also accepts `documentTypeId`.        |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
-| `subspace_list_documents`, `subspace_create_document`         | `issue`, and the document's `type`, `title` and `content` to create one.                                                                           |
+| `subspace_list_documents`                                     | `issue` to list issue documents, or omit it to list project and initiative documents. Use `parentId` and `sort=position` for sibling pages.        |
+| `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
+| `subspace_set_document_parent`                                | `document` (UUID), its current `version`, a `parentId` UUID or null, and an optional `position`.                                                   |
 | `subspace_update_document`                                    | An issue document's reference or UUID as `document`, `baseRevision`, and the fields to change.                                                     |
 | `subspace_get_document`                                       | Any `document`, with an optional `revision` number for an earlier one.                                                                             |
 | `subspace_list_document_revisions`                            | Any `document`, with `cursor` and `limit`.                                                                                                         |
-| `subspace_archive_document` and `subspace_unarchive_document` | Any `document`.                                                                                                                                    |
+| `subspace_archive_document` and `subspace_unarchive_document` | Any `document`. To archive a page with active children, pass `children` as `archive` or `moveUp`.                                                  |
 
 "Any `document`" is an issue document's reference or UUID, or a project or
 initiative document's UUID. An update tool given the other kind of document
 answers 400 and changes nothing. The tools answer as
 [the document routes](#documents-of-projects-and-initiatives) do, with the same
-rights and conflicts. Each new document raises its project's `version`, so read
-the version again before creating the next one. Sending the same create again
-answers 409 rather than adding a second document.
+rights and conflicts. Creating in a project raises its `version`. When creating
+with an explicit project, read its version again before creating the next page.
+A second request with the same project version answers 409.
 
 ### Issue and project evidence tools
 

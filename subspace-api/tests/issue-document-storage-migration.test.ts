@@ -335,9 +335,72 @@ async function verify(query: Query, upgrade: () => Promise<void>) {
   expect(await query(`${documents} WHERE home_issue_id is null ORDER BY id`)).toEqual(oldCore);
 }
 
+async function verifyNesting(query: Query, upgrade: () => Promise<void>, sqlite = false) {
+  const [original] = await query(
+    "SELECT id FROM project_documents WHERE home_issue_id IS NULL ORDER BY id",
+  );
+  const tied = id();
+  const earliest = id();
+  await query(
+    `INSERT INTO project_documents (id, organisation_id, home_initiative_id, author_id, created_at)
+     SELECT $1, organisation_id, home_initiative_id, author_id, created_at
+     FROM project_documents WHERE id = $2`,
+    tied,
+    String(original!.id),
+  );
+  await query(
+    `INSERT INTO project_documents (id, organisation_id, home_initiative_id, author_id, created_at)
+     SELECT $1, organisation_id, home_initiative_id, author_id,
+        ${sqlite ? "created_at - 1000" : "created_at - interval '1 second'"}
+     FROM project_documents WHERE id = $2`,
+    earliest,
+    String(original!.id),
+  );
+
+  const tables = [
+    "project_document_revisions",
+    "issue_documents",
+    "document_drafts",
+    "issue_reviews",
+    "project_document_references",
+    "issue_document_references",
+  ];
+  const dependants = () => Promise.all(tables.map((table) => query(`SELECT * FROM ${table}`)));
+  const before = await query("SELECT * FROM project_documents ORDER BY id");
+  const existing = await dependants();
+  await upgrade();
+  const after = await query("SELECT * FROM project_documents ORDER BY id");
+  expect(
+    after.map(({ rank: _rank, parent_id, ...row }) => {
+      expect(parent_id).toBeNull();
+      return row;
+    }),
+  ).toEqual(before);
+  expect(await dependants()).toEqual(existing);
+  const siblings = await query(
+    `SELECT id, cast(rank as integer) as rank FROM project_documents
+     WHERE home_initiative_id = (SELECT home_initiative_id FROM project_documents WHERE id = $1)
+     ORDER BY rank`,
+    earliest,
+  );
+  expect(siblings).toEqual(
+    [earliest, ...[String(original!.id), tied].sort()].map((id, i) => ({
+      id,
+      rank: (i + 1) * 1_048_576,
+    })),
+  );
+  const issueRanks = await query(
+    "SELECT DISTINCT cast(rank as integer) as rank FROM project_documents WHERE home_issue_id IS NOT NULL",
+  );
+  expect(issueRanks).toEqual([{ rank: 0 }]);
+  await expect(
+    query("UPDATE project_documents SET parent_id = $1 WHERE id = $2", id(), earliest),
+  ).rejects.toThrow(/foreign key/i);
+}
+
 for (const engine of ["sqlite", "postgres"] as const) {
   test.skipIf(engine === "postgres" && !testDatabase)(
-    `preserves each document and its dependants on ${engine}`,
+    `preserves documents and their dependants through storage and nesting upgrades on ${engine}`,
     async () => {
       const root = await mkdtemp(join(tmpdir(), "subspace-issue-document-storage-"));
       const folder = join(root, "migrations");
@@ -345,7 +408,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const source = engine === "sqlite" ? sqliteMigrationsFolder : postgresMigrationsFolder;
         const entries = await readdir(source);
         const migration = entries.find((name) => name.endsWith("_issue_document_storage"));
-        if (!migration) throw new Error("Missing issue document storage migration.");
+        const nesting = entries.find((name) => name.endsWith("_document_nesting"));
+        if (!migration || !nesting) throw new Error("Missing document migration.");
         await mkdir(folder);
         const add = (name: string) => symlink(join(source, name), join(folder, name), "dir");
         await Promise.all(entries.filter((name) => name < migration || name === "legacy").map(add));
@@ -358,6 +422,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
             await seed(query, false);
             await verify(query, async () => {
               await add(migration);
+              await applyMigrations(fixture.url, folder);
+            });
+            await verifyNesting(query, async () => {
+              await add(nesting);
               await applyMigrations(fixture.url, folder);
             });
           } finally {
@@ -382,6 +450,16 @@ for (const engine of ["sqlite", "postgres"] as const) {
           await Effect.runPromise(migrateSqlite(path, folder));
           expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
         });
+
+        await verifyNesting(
+          sqliteQuery(db),
+          async () => {
+            await add(nesting);
+            await Effect.runPromise(migrateSqlite(path, folder));
+            expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+          },
+          true,
+        );
 
         using enforced = new Sqlite(copy);
         enforced.run("PRAGMA foreign_keys = ON");

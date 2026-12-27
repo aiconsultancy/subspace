@@ -382,6 +382,7 @@ describe("requests on the agent listener", () => {
           "globalSearch",
           "documents",
           "documentHomes",
+          "documentNesting",
           "documentIssueLinks",
           "issueDocuments",
         ],

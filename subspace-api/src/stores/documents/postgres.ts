@@ -24,6 +24,8 @@ import type {
   ProjectDocumentStore,
 } from "./contract";
 import { documentRevisionQueries, projectDocumentQueries } from "./query";
+import { documentReadStorePostgres } from "../document-reads/postgres";
+import { documentPath, treeEdits } from "./tree-queries";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 type Db = (typeof Database)["Service"];
@@ -96,6 +98,7 @@ function projectDocumentReadsPostgres(
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
+    path: (id) => db.execute(documentPath(member.organisationId, id), "objects"),
     countDocuments: (filter) =>
       db
         .select(query.count)
@@ -148,6 +151,8 @@ function editsPostgres(
   const query = projectDocumentQueries(postgres, documentDialect, member, policy);
   return {
     ...projectDocumentReadsPostgres(tx, member, policy),
+    ...treeEdits(organisationId, (statement) => tx.execute(statement, "objects")),
+    issueDocument: documentReadStorePostgres(tx, member).document,
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
