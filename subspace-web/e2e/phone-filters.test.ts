@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { expectNoViolations } from "./helpers.ts";
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 const asAdmin = "as=admin&latency=0";
 const phone = { width: 393, height: 660 };
@@ -43,6 +43,24 @@ const pages = [
 
 function filters(page: Page) {
   return page.getByRole("main").getByRole("button", { name: /^Filters/u });
+}
+
+/** How many pixels a select lacks to show its longest choice in full. */
+async function shortfall(select: Locator) {
+  return select.evaluate((element) => {
+    const { width } = element.getBoundingClientRect();
+
+    element.setAttribute(
+      "style",
+      "position: fixed; width: max-content; max-width: none",
+    );
+
+    const needed = element.getBoundingClientRect().width;
+
+    element.removeAttribute("style");
+
+    return needed - width;
+  });
 }
 
 test.describe("on a phone", () => {
@@ -114,6 +132,28 @@ test.describe("on a phone", () => {
       await expect(page.getByRole(role, { name })).toBeHidden();
     });
   }
+
+  test("Project evidence never cuts the project name short", async ({
+    page,
+  }) => {
+    await page.goto(`/project-evidence?project=PLAT&${asAdmin}`);
+
+    const project = page.getByRole("combobox", { name: "Project" });
+    const state = page.getByRole("group", { name: "State" });
+
+    await expect(project).toBeVisible();
+    await expect.poll(async () => shortfall(project)).toBeLessThan(1);
+
+    // On the narrowest phone it needs a line of its own.
+    await page.setViewportSize({ width: 320, height: 660 });
+    await expect.poll(async () => shortfall(project)).toBeLessThan(1);
+
+    const line = await project.boundingBox();
+
+    expect((await state.boundingBox())?.y).toBeGreaterThanOrEqual(
+      (line?.y ?? 0) + (line?.height ?? 0),
+    );
+  });
 
   test("a phone reaches the rarer decision statuses in the filters", async ({
     page,

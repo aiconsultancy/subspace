@@ -11,7 +11,7 @@ bar in mock mode:
 | ---------------- | ------------------- | ------ | ------------------- | ------ |
 | Decisions        | 237 px              | 139 px | 300 px              | 167 px |
 | Inbox            | 279 px              | 139 px | 305 px              | 139 px |
-| Project evidence | 222 px              | 187 px | 289 px              | 187 px |
+| Project evidence | 222 px              | 187 px | 289 px              | 219 px |
 
 - **What is set stays in sight.** The button shows how many filters are set.
   **Clear**, beside it, does what each page's own Clear filters does, without
@@ -19,7 +19,9 @@ bar in mock mode:
   also the state. The focus stays on the button.
 - **What stays outside the fold.** The search, and the tabs that say what the
   list shows: the decision status, read or unread, the evidence state. The
-  project picker stays on Project evidence. The two rarer decision statuses,
+  project picker stays on Project evidence. It takes a line of its own when the
+  project names need one, as at 320 px in the table, which adds 32 px. A name is
+  cut only when it is wider than the page. The two rarer decision statuses,
   Withdrawn and Superseded, go with the filters so that the tabs take one line
   at 360 px and up. When one of them is chosen, it shows with the tabs.
 - **Issues, My issues and Trackers.** They had this button already and now
@@ -35,7 +37,7 @@ other. The addresses of filtered lists have not changed.
 The shared parts are `FoldingFilters` and `FiltersButton` in
 `src/components/patterns/`. `e2e/phone-filters.test.ts` checks the folded, open
 and wide layouts of the three pages, their keyboard order and their
-accessibility.
+accessibility, and the room the project picker takes.
 
 The captures are from mock mode in Chromium at 393 × 660. The cards compare
 Decisions ([dark](evidence/card-decisions-dark.png),

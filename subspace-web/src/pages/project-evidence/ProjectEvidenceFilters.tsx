@@ -41,7 +41,7 @@ export function ProjectEvidenceFilters({
       <ProjectSelect
         selection={selection}
         onSelect={onProject}
-        className="max-w-full min-w-28 @max-filters:flex-1"
+        className="max-w-full @max-filters:flex-auto"
       />
       <ToggleTabs
         label="State"
