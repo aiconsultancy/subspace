@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { ReferenceKind, ReferenceTarget } from "./contract";
@@ -26,7 +26,7 @@ export function referenceLinks(tables: LinkTables, kind: ReferenceKind) {
 export function documentsLinkedTo(
   tables: LinkTables,
   organisationId: string,
-  target: ReferenceTarget,
+  target: { readonly kind: ReferenceKind; readonly id: string | SQL },
 ) {
   const { table, hostId } = referenceLinks(tables, target.kind);
   return sql`(select ${table.documentId} from ${table}

@@ -1,6 +1,10 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { documentFieldProblem } from "../../core-documents/fields";
-import type { CandidateQuery, CoreDocumentQuery } from "../../core-documents/schemas";
+import {
+  ReferenceKind as ReferenceKindSchema,
+  type CandidateQuery,
+  type CoreDocumentQuery,
+} from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import { cursorAfter, cursorAnchor, encodeInboxCursor, readInboxCursor } from "../../paging";
 import { problem } from "../../problems";
@@ -139,14 +143,7 @@ function documentPage(
   cursor?: string,
 ) {
   return Effect.gen(function* () {
-    const host = filter.host;
-    const scope = {
-      ...filter,
-      // Preserve cursors issued by the project routes before issue targets were added.
-      host: host?.kind === "project" ? { projectId: host.id, linked: host.linked } : host,
-      ...sorted,
-      org: reads.actor.organisationId,
-    };
+    const scope = { ...filter, ...sorted, org: reads.actor.organisationId };
     const order = yield* orderAfter(sorted, scope, cursor);
     const found = yield* reads.documents(filter, order, limit + 1);
     const rows = found.slice(0, limit);
@@ -280,13 +277,11 @@ export function documentRevisionWith(
   );
 }
 
+const isReferenceKind = Schema.is(ReferenceKindSchema);
+
 function useAnchor(anchor: string): ReferenceTarget | undefined {
-  // Before issue links, a reference cursor held only a project ID.
-  if (isUuid(anchor)) return { kind: "project", id: anchor };
-  const [kind, id, extra] = anchor.split(":");
-  if (extra !== undefined || !id || !isUuid(id) || (kind !== "project" && kind !== "issue"))
-    return undefined;
-  return { kind, id };
+  const [kind, id] = anchor.split(":");
+  return isReferenceKind(kind) && id && isUuid(id) ? { kind, id } : undefined;
 }
 
 export function documentUsesWith(

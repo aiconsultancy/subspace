@@ -1,7 +1,6 @@
 import { Effect } from "effect";
 import { problem } from "../../problems";
 import { newDocumentHome } from "./access";
-import { updateVersionedIssue } from "../issue-edits/versioned";
 import type {
   DocumentHome,
   DocumentRow,
@@ -51,12 +50,12 @@ function updateHost(tx: ProjectDocumentEdits, host: ReferenceHost) {
     case "project":
       return tx.bumpProject(host.row.id, host.row.version + 1);
     case "issue":
-      return Effect.gen(function* () {
-        yield* updateVersionedIssue(tx.issueEdits, host.row, {});
-        yield* tx.issueEdits.recordActivity(tx.actor, host.row.id, "issue.changed", {
+      return Effect.andThen(
+        tx.issueEdits.updateLockedIssue(host.row.id, { version: host.row.version + 1 }),
+        tx.issueEdits.recordActivity(tx.actor, host.row.id, "issue.changed", {
           fields: ["documentReferences"],
-        });
-      });
+        }),
+      );
   }
 }
 
@@ -87,20 +86,21 @@ export function createStoredDocument(
   {
     home,
     typeId,
-    hosts,
+    host,
     title,
     content,
   }: NewText & {
     readonly home: DocumentHome;
     readonly typeId: string | null;
-    readonly hosts: readonly ReferenceHost[];
+    readonly host?: ReferenceHost;
   },
 ) {
   return Effect.gen(function* () {
     const id = crypto.randomUUID();
     yield* tx.insertDocument({ id, typeId, ...newDocumentHome(home) });
     yield* tx.insertRevision({ documentId: id, number: 1, title, content });
-    yield* Effect.forEach(hosts, (host) => changeLinks(tx, host, [id], true), { discard: true });
+    if (home.kind === "project") yield* linkToProject(tx, home.id, id);
+    if (host) yield* changeLinks(tx, host, [id], true);
     return id;
   });
 }

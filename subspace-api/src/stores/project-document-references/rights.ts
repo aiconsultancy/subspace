@@ -134,11 +134,7 @@ export function requireCreationRights(
   home: DocumentHome,
   host?: ReferenceHost,
 ) {
-  if (!host) return managesHome(tx, home);
-  const targetRight = requireReferenceWrite(tx, host);
-  return host.kind === home.kind && host.row.id === home.id
-    ? targetRight
-    : requireAll([managesHome(tx, home), targetRight]);
+  return requireAll([managesHome(tx, home), ...(host ? [requireReferenceWrite(tx, host)] : [])]);
 }
 
 /** Creating, archiving and moving documents. Null is the place of a document without a home. */

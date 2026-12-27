@@ -161,7 +161,6 @@ export function createProjectDocumentWith(
       const id = yield* createStoredDocument(tx, {
         home: { kind: "project", id: project.id },
         typeId: documentType?.id ?? null,
-        hosts: [{ kind: "project", row: project }],
         title: input.title,
         content: input.content,
       });

@@ -127,7 +127,7 @@ export type ProjectDocumentEdits = ProjectDocumentReads & {
     ids: readonly string[],
     attach: boolean,
   ) => Query<number>;
-  readonly issueEdits: Pick<IssueEditStore, "issue" | "updateIssue" | "recordActivity">;
+  readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
   readonly bumpProject: (projectId: string, version: number) => Query<void>;
 };
 

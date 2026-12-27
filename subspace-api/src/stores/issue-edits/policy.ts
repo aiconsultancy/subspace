@@ -23,12 +23,7 @@ import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
 import type { IssueEditRow, IssueEditStore, TrackerMoveType } from "./contract";
 
 import { requireFleetOfferWith } from "./fleet-offers";
-import {
-  requireIssue,
-  requireIssueActive,
-  requireIssueVersion,
-  updateVersionedIssue,
-} from "./versioned";
+import { requireIssueActive, requireIssueVersion } from "./versioned";
 
 type TrackerMove = { readonly id: string; readonly type: TrackerMoveType };
 
@@ -39,6 +34,14 @@ export function clearReadyForAgents(issue: Pick<IssueEditRow, "readyForAgents">,
     set: cleared ? { readyForAgents: false } : {},
     fields: cleared ? ["readyForAgents"] : [],
   };
+}
+
+function requireIssue(store: Pick<IssueEditStore, "issue">, reference: string) {
+  return Effect.gen(function* () {
+    const issue = yield* store.issue(reference);
+    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+    return issue;
+  });
 }
 
 /** Whether an edit leaves the issue in a terminal state, including through a duplicate link. */
@@ -265,17 +268,26 @@ export function editIssueWith(
       subIssuePosition,
       moving: issue,
     });
-    const updated = yield* updateVersionedIssue(store, issue, {
-      ...editable,
-      ...placement,
-      ...(tracker && { stateId: undefined }),
-      ...(editable.cycleId !== undefined && editable.cycleId !== issue.cycleId
-        ? { cycleJoinedAt: editable.cycleId ? new Date() : null }
-        : {}),
-      ...(!tracker && state ? datesForState(state, issue) : {}),
-      readyForAgents: ready.readyForAgents,
-      fleetOffer: issue.readyForAgents && ready.readyForAgents ? undefined : null,
-    });
+    const updated = yield* store.updateIssue(
+      issue.id,
+      {
+        ...editable,
+        ...placement,
+        ...(tracker && { stateId: undefined }),
+        ...(editable.cycleId !== undefined && editable.cycleId !== issue.cycleId
+          ? { cycleJoinedAt: editable.cycleId ? new Date() : null }
+          : {}),
+        ...(!tracker && state ? datesForState(state, issue) : {}),
+        readyForAgents: ready.readyForAgents,
+        fleetOffer: issue.readyForAgents && ready.readyForAgents ? undefined : null,
+        version: version + 1,
+      },
+      version,
+    );
+    if (!updated) {
+      const current = yield* requireIssue(store, issue.id);
+      return yield* Effect.fail(problem(409, "The issue version is stale.", current.version));
+    }
     yield* store.media(issue.id, editable.description);
     const labels = yield* writeLabelsWith(store, issue.id, labelIds);
     const relationActivity = relations
@@ -356,8 +368,7 @@ export function setIssueArchivedWith(
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
     yield* readIssueProjectForWriteWith(store, member, issue);
-    if (version !== undefined && issue.version !== version)
-      return yield* Effect.fail(problem(409, "The issue version is stale.", issue.version));
+    if (version !== undefined) yield* requireIssueVersion(issue, version);
     if (archive !== Boolean(issue.archivedAt)) {
       const cleared = clearReadyForAgents(issue, archive);
       yield* store.updateLockedIssue(issue.id, {

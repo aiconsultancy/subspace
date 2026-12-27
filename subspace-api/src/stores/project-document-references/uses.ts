@@ -1,9 +1,9 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
-import type { DocumentUses, ReferenceTarget } from "./contract";
+import type { DocumentUses, ReferenceKind, ReferenceTarget } from "./contract";
 import type { LinkTables } from "./links";
 
 type Tables = LinkTables & Pick<typeof postgres | typeof sqlite, "issues" | "projects">;
@@ -35,11 +35,10 @@ export function documentUsesQuery(
   } = tables;
   const visible = visibleProjectFilter(policy, projects.id, projects.initiativeId);
   const { limit, after } = page;
-  return sql`
-    with places as (
-      select ${projectLinks.documentId} as document_id, 'project' as kind, ${projects.id} as id,
-        ${projects.name} as label, ${projects.archivedAt} is not null as archived,
-        null as project_id, null as project_name
+  const places: Record<ReferenceKind, SQL> = {
+    project: sql`
+      select ${projectLinks.documentId}, 'project', ${projects.id},
+        ${projects.name}, ${projects.archivedAt} is not null, null, null
       from ${projectLinks}
       inner join ${projects} on ${and(
         eq(projects.organisationId, projectLinks.organisationId),
@@ -49,8 +48,8 @@ export function documentUsesQuery(
         eq(projectLinks.organisationId, organisationId),
         inArray(projectLinks.documentId, [...ids]),
         visible,
-      )}
-      union all
+      )}`,
+    issue: sql`
       select ${issueLinks.documentId}, 'issue', ${issues.id},
         ${issues.identifier} || ': ' || ${issues.title}, ${issues.archivedAt} is not null,
         ${projects.id}, ${projects.name}
@@ -67,7 +66,11 @@ export function documentUsesQuery(
         eq(issueLinks.organisationId, organisationId),
         inArray(issueLinks.documentId, [...ids]),
         visible,
-      )}
+      )}`,
+  };
+  return sql`
+    with places (document_id, kind, id, label, archived, project_id, project_name) as (
+      ${sql.join(Object.values(places), sql` union all `)}
     ), ranked as (
       select places.*, row_number() over (partition by document_id order by kind, id) as position
       from places

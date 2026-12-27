@@ -14,6 +14,7 @@ import { visibleProjectFilter } from "../initiative-access/query";
 import { issueJoins } from "../issue-list/query";
 import { projectLeadJoin, projectScope } from "../project-lookup/query";
 import { documentVisibility } from "../project-document-references/access";
+import { documentsLinkedTo } from "../project-document-references/links";
 import { currentDocumentRevision } from "../project-document-references/query";
 
 export function searchQueries(
@@ -52,23 +53,16 @@ export function searchQueries(
   const decisionExact = eq(decisions.identifier, first);
   const projectExact = eq(projects.key, first);
 
-  const {
-    projectDocuments: documents,
-    projectDocumentRevisions: revisions,
-    projectDocumentReferences: links,
-  } = tables;
+  const { projectDocuments: documents, projectDocumentRevisions: revisions } = tables;
   const documentTitle = textMatch(revisions.title);
   const projectId = sql`(select ${projects.id} from ${projects} where ${and(visible, projectFilter)})`;
-  const scopedDocuments = project
-    ? inArray(
-        documents.id,
-        sql`(
-    select ${documents.id} from ${documents}
-    where ${and(eq(documents.organisationId, organisationId), eq(documents.homeProjectId, projectId))}
-    union
-    select ${links.documentId} from ${links}
-    where ${and(eq(links.organisationId, organisationId), eq(links.projectId, projectId))}
-  )`,
+  const documentScope = project
+    ? or(
+        eq(documents.homeProjectId, projectId),
+        inArray(
+          documents.id,
+          documentsLinkedTo(tables, organisationId, { kind: "project", id: projectId }),
+        ),
       )
     : undefined;
 
@@ -126,7 +120,7 @@ export function searchQueries(
         eq(documents.organisationId, organisationId),
         isNull(documents.archivedAt),
         documentVisibility[backend](member, policy),
-        scopedDocuments,
+        documentScope,
         or(documentTitle, textMatch(revisions.content)),
       )}
       order by (${documentTitle}) desc, ${revisions.createdAt} desc, ${documents.id}

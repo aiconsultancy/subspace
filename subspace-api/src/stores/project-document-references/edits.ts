@@ -85,13 +85,10 @@ export function createDocumentWith(
       yield* requireCreationRights(tx, home, host);
       if (host && referenceContext) yield* requireHostVersion(host, referenceContext.version);
       const typeId = documentTypeId ? yield* requireActiveType(tx, documentTypeId) : null;
-      const hosts = host ? [host] : [];
-      if (home.kind === "project" && !(host?.kind === "project" && host.row.id === home.id))
-        hosts.push(yield* referenceHost(tx, "project", home.id));
       const id = yield* createStoredDocument(tx, {
         home,
         typeId,
-        hosts,
+        host,
         title,
         content: content ?? "",
       });
