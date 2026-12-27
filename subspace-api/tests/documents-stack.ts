@@ -85,7 +85,11 @@ export async function documentsStack(engine: Engine) {
 
   async function send(path: string, by: Caller, method: string, body?: unknown) {
     const response = await api.call(`/api/v1${path}`, await by.token(), method, body);
-    return { status: response.status, headers: response.headers, body: await response.json() };
+    return {
+      status: response.status,
+      headers: response.headers,
+      body: response.status === 204 ? undefined : await response.json(),
+    };
   }
   async function call<T = Record<string, unknown>>(
     status: number,

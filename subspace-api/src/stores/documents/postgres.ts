@@ -2,7 +2,7 @@ import { issueEditsPostgres } from "../issue-edits/postgres";
 import { readableIssue } from "../issue-scope/policy";
 import { issueScopeReadsPostgres } from "../issue-scope/postgres";
 import { changeLinkRows } from "./links";
-import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, getColumns, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { postgresLiteralSearch } from "../../db/literal-search";
@@ -16,6 +16,8 @@ import { recordAuditPostgres } from "../audit/postgres";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { documentVisibility } from "./access";
+import { favouriteEdits } from "./favourites";
+import { templateQueries } from "./template-queries";
 import { currentRevisionPostgres } from "./current-revision";
 import type {
   DocumentDiscussionReads,
@@ -42,8 +44,10 @@ const {
   documents,
   documentComments: comments,
   documentSubscriptions: subscriptions,
+  documentTemplates: templates,
   projects,
 } = postgres;
+const { content: _content, ...templateSummary } = getColumns(templates);
 
 export const documentDialect = {
   visibility: documentVisibility.postgres,
@@ -110,6 +114,7 @@ function projectDocumentReadsPostgres(
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
   const query = projectDocumentQueries(postgres, documentDialect, member, policy);
+  const templateQuery = templateQueries(postgres, member, policy);
   const authorisation = postgresInitiativeAuthorisation(db);
   return {
     actor: member,
@@ -147,6 +152,19 @@ function projectDocumentReadsPostgres(
             )
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
+    template: (id) =>
+      db
+        .select({ template: templates, project: templateQuery.project })
+        .from(templates)
+        .leftJoin(projects, templateQuery.projectJoin)
+        .where(templateQuery.byId(id))
+        .pipe(Effect.map(([row]) => row)),
+    templates: (projectId) =>
+      db
+        .select({ template: templateSummary, project: templateQuery.project })
+        .from(templates)
+        .leftJoin(projects, templateQuery.projectJoin)
+        .where(templateQuery.inHome(projectId)),
     ...documentRevisionReadsPostgres(db, member),
     ...commentReadsPostgres(db, member),
   };
@@ -211,6 +229,7 @@ function editsPostgres(
     ...projectDocumentReadsPostgres(tx, member, policy),
     ...treeEdits(organisationId, (statement) => tx.execute(statement, "objects")),
     issueDocument: documentReadStorePostgres(tx, member).document,
+    ...favouriteEdits(member, (statement) => tx.execute(statement, "objects")),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -224,6 +243,17 @@ function editsPostgres(
       tx
         .execute(changeLinkRows(postgres, organisationId, target, ids, attach), "objects")
         .pipe(Effect.map((rows) => rows.length)),
+    insertTemplate: (values) =>
+      tx
+        .insert(templates)
+        .values({ organisationId, ...values })
+        .pipe(Effect.asVoid),
+    updateTemplate: (id, changes) =>
+      tx
+        .update(templates)
+        .set(changes)
+        .where(and(eq(templates.organisationId, organisationId), eq(templates.id, id)))
+        .pipe(Effect.asVoid),
     issueEdits: issueEditsPostgres(tx, member),
     bumpProject: (projectId, version) =>
       tx

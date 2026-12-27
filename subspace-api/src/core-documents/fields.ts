@@ -3,17 +3,19 @@ import { problem, validationProblem } from "../problems";
 
 /** What to do about each field that a document request can get wrong. */
 const messages = {
+  documentId: "Use a document UUID.",
   title: "Use 1 to 200 characters on one line.",
   content: "Use at most 200,000 characters, without a NUL character.",
   body: "Use at most 200,000 characters, without a NUL character.",
   note: "Use at most 2,000 characters, without a NUL character.",
   subtype: "Use 1 to 120 characters on one line.",
   version: "Send the version from your last read.",
+  templateId: "Choose an active template that applies to this home.",
   documentTypeId: "Choose an active document type in this organisation.",
   systemTypeId: "Use the ID of one of the four built-in types.",
   customSubtypeId: "Choose an active document type in this organisation, for a general document.",
   archived: "Use true or false.",
-  home: "Choose a project or an initiative.",
+  home: "Choose a project or an initiative, or for a template the organisation or a project.",
   homeKind: "Use project or initiative.",
   homeId: "Send homeKind and homeId together, with a UUID.",
   referenceContext: "Name a project or issue by its UUID, with its version.",

@@ -383,6 +383,8 @@ describe("requests on the agent listener", () => {
           "documents",
           "documentHomes",
           "documentNesting",
+          "documentTemplates",
+          "documentFavourites",
           "documentIssueLinks",
           "issueDocuments",
           "documentComments",

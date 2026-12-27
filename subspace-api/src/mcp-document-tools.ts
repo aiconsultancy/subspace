@@ -2,10 +2,12 @@ import { Effect, Schema } from "effect";
 import {
   ArchiveDocumentQuery,
   CoreDocumentQuery,
+  NewCoreDocument,
   ReferenceQuery,
   SaveDocument,
   SetDocumentParent,
 } from "./core-documents/schemas";
+import { TemplateQuery } from "./core-documents/template-schemas";
 import type { SelectedDatabase } from "./db/selected";
 import {
   archiveAnyDocument,
@@ -26,12 +28,14 @@ import { listTypes, TypeQuery } from "./project-documents/types";
 import { readSelectedProject } from "./projects";
 import { documentReferencesWith, listDocumentsWith } from "./stores/documents/documents";
 import { createDocumentWith, setDocumentParentWith } from "./stores/documents/edits";
+import { listTemplatesWith } from "./stores/documents/templates";
 import { PageQuery, Ref, Uuid } from "./validation";
 
 const issue = { issue: Ref };
 const document = { document: Ref };
 const project = { project: Ref };
-const { version: _version, ...text } = SaveDocument.fields;
+const { title, content, documentTypeId, templateId } = NewCoreDocument.fields;
+const text = { title, content, documentTypeId, templateId };
 const ChildDocument = Schema.Struct({ ...text, parentId: Uuid });
 
 export const documentTools = {
@@ -68,6 +72,12 @@ export const documentTools = {
     false,
     Schema.Struct({ ...issue, ...CreateDocument.fields }),
     (member, { issue, ...input }) => createDocument(member, issue, input),
+  ),
+  subspace_list_document_templates: tool(
+    "List document templates you can read. Send homeKind and a project or initiative UUID as homeId to find the templates for a new document there.",
+    true,
+    TemplateQuery,
+    (member, query) => withStore((store) => listTemplatesWith(store, member, query)),
   ),
   subspace_list_project_document_types: tool(
     "List organisation document types and their stable IDs. Retired types cannot be newly assigned.",
@@ -107,9 +117,9 @@ export const documentTools = {
       withStore((store) => documentReferencesWith(store, member, "project", project, query, false)),
   ),
   subspace_create_project_document: tool(
-    "Create a Markdown document in a project, by key or UUID, without an issue. title is one line of at most 200 characters and content at most 200,000. version is the project's: read it first with subspace_list_project_documents or subspace_get_project, and again before the next document, as each one raises it. For a type, use documentTypeId from subspace_list_project_document_types. Requires the project's lead, the initiative's owner or an organisation administrator. To create a child page, send parentId instead of project and version: the page takes its parent's project or initiative home.",
+    "Create a Markdown document in a project, by key or UUID, without an issue. title is one line of at most 200 characters and content at most 200,000. version is the project's: read it first with subspace_list_project_documents or subspace_get_project, and again before the next document, as each one raises it. For a type, use documentTypeId from subspace_list_project_document_types. Requires the project's lead, the initiative's owner or an organisation administrator. To create a child page, send parentId instead of project and version: the page takes its parent's project or initiative home. Send templateId from subspace_list_document_templates to start from its text and type.",
     false,
-    Schema.Union([Schema.Struct({ ...project, ...SaveDocument.fields }), ChildDocument]),
+    Schema.Union([Schema.Struct({ ...project, version: Version, ...text }), ChildDocument]),
     (member, args) => {
       if ("parentId" in args) return withStore((store) => createDocumentWith(store, member, args));
       const { project, version, ...input } = args;

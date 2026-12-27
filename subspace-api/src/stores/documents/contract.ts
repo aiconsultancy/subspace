@@ -6,7 +6,13 @@ import type { Member } from "../../identity";
 import type { IssueSubscriptionState } from "../../issue-contract";
 import type { InboxCursorAnchor } from "../../paging";
 import type { problem } from "../../problems";
-import type { documentComments, documentRevisions, documents, projects } from "../../schema";
+import type {
+  documentComments,
+  documentRevisions,
+  documents,
+  documentTemplates,
+  projects,
+} from "../../schema";
 import type { DocumentChangeEvent } from "../../updates/document-change";
 import type { AuditFields } from "../audit/contract";
 import type { DocumentReadStore } from "../document-reads/contract";
@@ -43,11 +49,23 @@ export type DocumentSummary = {
   readonly childCount: number;
   /** Whether the document is linked to the target that `DocumentFilter.host` names. */
   readonly linked: boolean;
+  /** Its place among the caller's favourites, or null when it is not one. */
+  readonly favouriteRank: number | null;
+};
+
+export type TemplateRow = typeof documentTemplates.$inferSelect;
+/** What decides who manages a template. The organisation's own templates have no project. */
+export type TemplateProject = Pick<ProjectRow, "id" | "leadId" | "initiativeId" | "archivedAt">;
+export type OwnedTemplate<T = TemplateRow> = {
+  readonly template: T;
+  readonly project: TemplateProject | null;
 };
 
 export type DocumentFilter = {
   readonly ids?: readonly string[];
   readonly activeOnly?: boolean;
+  /** The person whose favourites to list. */
+  readonly favouritesOf?: string;
   /** A target whose links are read. With `linked`, only documents with or without that link. */
   readonly host?: ReferenceTarget & { readonly linked?: boolean };
   readonly home?: DocumentHome;
@@ -60,7 +78,10 @@ export type DocumentFilter = {
 /** `after` is the last row of the page before, by the sort's own key. */
 export type DocumentOrder = { readonly direction: "asc" | "desc" } & (
   | { readonly sort: "updatedAt"; readonly after?: { readonly key: Date; readonly id: string } }
-  | { readonly sort: "position"; readonly after?: { readonly key: number; readonly id: string } }
+  | {
+      readonly sort: "position" | "favourite";
+      readonly after?: { readonly key: number; readonly id: string };
+    }
   | { readonly sort: "title"; readonly after?: { readonly key: string; readonly id: string } }
 );
 
@@ -155,6 +176,11 @@ export type ProjectDocumentReads = StoredDocumentReads & {
     limit: number,
     after?: ReferenceTarget,
   ) => Query<ReadonlyMap<string, DocumentUses>>;
+  readonly template: (id: string) => Query<OwnedTemplate | undefined>;
+  /** The organisation's templates and, unless `projectId` is null, those of one or every project. */
+  readonly templates: (
+    projectId?: string | null,
+  ) => Query<OwnedTemplate<Omit<TemplateRow, "content">>[]>;
 };
 
 /** Every column that places a document. A new home column fails to compile until each home sets it. */
@@ -223,6 +249,16 @@ export type ProjectDocumentEdits = ProjectDocumentReads &
       ids: readonly string[],
       attach: boolean,
     ) => Query<number>;
+    /** Adds the document to the caller's favourites, or moves it there. */
+    readonly setFavourite: (id: string, place?: Place) => Query<void>;
+    readonly removeFavourite: (id: string) => Query<void>;
+    readonly insertTemplate: (
+      values: Pick<TemplateRow, "id" | "projectId" | "title" | "content" | "typeId">,
+    ) => Query<void>;
+    readonly updateTemplate: (
+      id: string,
+      changes: Partial<TemplateRow> & Pick<TemplateRow, "version">,
+    ) => Query<void>;
     readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
     readonly bumpProject: (projectId: string, version: number) => Query<void>;
   };
