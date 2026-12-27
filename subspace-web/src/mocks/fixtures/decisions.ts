@@ -1,106 +1,27 @@
 /**
- * Sample decisions in PLAT, MOB and the archived LEG project: proposals with
- * and without options, design and document approvals, and every outcome.
+ * Sample decisions in PLAT, MOB, WEB and the archived LEG project: proposals
+ * with and without options, design and document approvals, and every outcome.
  * The mock store (`handlers/decisions.ts`) copies them and works out what
  * the signed-in persona may see and do.
  */
+import {
+  agentMade,
+  decision,
+  decisionId,
+  link,
+  logged,
+  revised,
+  uuid,
+} from "./decision-seeds.ts";
 import { legacyDecisions } from "./decisions-legacy.ts";
 import { issueDocumentIds } from "./documents.ts";
-import { issueIdOf, issueSeeds } from "./issues.ts";
 import { people } from "./people.ts";
+import { designRuleVersion } from "./projects.ts";
+import { webDecisions } from "./web/decisions.ts";
 
-import type {
-  ApprovalProgress,
-  ChatAnswerSource,
-  DecisionChoices,
-  DecisionDetail,
-  DecisionStatus,
-  EvidenceKind,
-} from "@/integrations/decisions/types.ts";
+import type { FixtureDecision } from "./decision-seeds.ts";
 
-/** A linked issue, with what the scope rules and assignment need. */
-export interface FixtureLink {
-  readonly id: string;
-  readonly identifier: string;
-  readonly title: string;
-  readonly ownerId: string | null;
-}
-
-export interface FixtureRevision {
-  readonly number: number;
-  readonly savedAt: string;
-  readonly savedById: string;
-  readonly changedFields: readonly string[];
-}
-
-export interface FixtureDecision {
-  readonly id: string;
-  readonly identifier: string;
-  readonly projectKey: string;
-  readonly title: string;
-  readonly status: DecisionStatus;
-  readonly decidedOn: string;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly decision: string;
-  readonly why: string;
-  readonly context: string;
-  readonly alternatives: string;
-  readonly implications: string;
-  readonly choices: DecisionChoices | null;
-  /** An approval's reviewer rule and votes, when the project sets one. */
-  readonly approvalProgress: ApprovalProgress | null;
-  readonly selectedOptionId: string | null;
-  readonly customAnswer?: string | null;
-  readonly answerChanges?: DecisionDetail["answerChanges"];
-  readonly answerNotes: string | null;
-  readonly chatAnswerSource: ChatAnswerSource | null;
-  readonly answeredAt: string | null;
-  readonly answeredById: string | null;
-  readonly withdrawalReason: string | null;
-  readonly madeByType: "human" | "agent";
-  readonly madeById: string | null;
-  readonly agentRank: "rearAdmiral" | "captain" | "crew" | null;
-  readonly agentModel: string | null;
-  readonly evidenceKind: EvidenceKind | null;
-  readonly evidenceReference: string | null;
-  readonly evidenceExcerpt: string | null;
-  readonly recordedById: string;
-  readonly assigneeId: string | null;
-  readonly primaryIssueId: string | null;
-  readonly requiredApproverId: string | null;
-  readonly supersedesId: string | null;
-  readonly supersededById: string | null;
-  readonly links: readonly FixtureLink[];
-  readonly tags: readonly string[];
-  readonly version: number;
-  readonly revisions: readonly FixtureRevision[];
-}
-
-/** Fixture IDs: decisions 4xx. */
-function uuid(block: number, sequence: number) {
-  return `00000000-0000-4000-8000-000000${String(block)}${String(sequence).padStart(3, "0")}`;
-}
-
-/** The version of PLAT's design reviewer rule. */
-export const designRuleVersion = "00000000-0000-4000-8000-000000004900";
-
-export function decisionId(sequence: number) {
-  return uuid(4, sequence);
-}
-
-/** A linked issue as the issue fixtures have it, so its key, title and owner agree. */
-function link(key: string): FixtureLink {
-  const seed = issueSeeds.find((issue) => issue.key === key);
-  const owner = seed?.owner === undefined ? "ada" : seed.owner;
-
-  return {
-    id: issueIdOf(key),
-    identifier: key,
-    title: seed?.title ?? key,
-    ownerId: owner === null ? null : people[owner].id,
-  };
-}
+export { designRuleVersion } from "./projects.ts";
 
 /** Issues that decisions link to, by key. */
 export const linkedIssues = {
@@ -124,80 +45,6 @@ const perseus = people.perseus.id;
 const lynx = people.lynx.id;
 const ada = people.ada.id;
 const rui = people.rui.id;
-
-function logged(at: string, by: string): FixtureRevision {
-  return { number: 1, savedAt: at, savedById: by, changedFields: ["created"] };
-}
-
-function then(
-  number: number,
-  at: string,
-  by: string,
-  changedFields: readonly string[],
-): FixtureRevision {
-  return { number, savedAt: at, savedById: by, changedFields };
-}
-
-type Spec = Pick<
-  FixtureDecision,
-  "identifier" | "projectKey" | "title" | "status" | "decidedOn" | "decision"
-> &
-  Partial<FixtureDecision> & { readonly sequence: number };
-
-function decision(spec: Spec): FixtureDecision {
-  const createdAt = spec.createdAt ?? `${spec.decidedOn}T10:00:00Z`;
-  const recordedById = spec.recordedById ?? spec.madeById ?? ada;
-  const revisions = spec.revisions ?? [logged(createdAt, recordedById)];
-  const last = revisions.at(-1);
-
-  return {
-    id: decisionId(spec.sequence),
-    createdAt,
-    updatedAt: last?.savedAt ?? createdAt,
-    why: "",
-    context: "",
-    alternatives: "",
-    implications: "",
-    choices: null,
-    approvalProgress: null,
-    selectedOptionId: null,
-    answerNotes: null,
-    chatAnswerSource: null,
-    answeredAt: null,
-    answeredById: null,
-    withdrawalReason: null,
-    madeByType: "human",
-    madeById: ada,
-    agentRank: null,
-    agentModel: null,
-    evidenceKind: "meeting",
-    evidenceReference: "Weekly platform review",
-    evidenceExcerpt: null,
-    recordedById,
-    assigneeId: null,
-    primaryIssueId: null,
-    requiredApproverId: null,
-    supersedesId: null,
-    supersededById: null,
-    links: [],
-    tags: [],
-    revisions,
-    version: revisions.length,
-    ...spec,
-  };
-}
-
-function agentMade(id: string, rank: "captain" | "crew") {
-  return {
-    madeByType: "agent",
-    madeById: id,
-    recordedById: id,
-    agentRank: rank,
-    agentModel: "example-model-2",
-    evidenceKind: null,
-    evidenceReference: null,
-  } as const;
-}
 
 const current: readonly FixtureDecision[] = [
   decision({
@@ -326,7 +173,7 @@ const current: readonly FixtureDecision[] = [
     links: [linkedIssues.plat12, linkedIssues.plat23, linkedIssues.plat25],
     revisions: [
       logged("2026-11-30T09:12:00Z", perseus),
-      then(2, "2026-11-30T11:40:00Z", ada, ["assigneeId"]),
+      revised(2, "2026-11-30T11:40:00Z", ada, ["assigneeId"]),
     ],
   }),
   decision({
@@ -368,7 +215,7 @@ const current: readonly FixtureDecision[] = [
     tags: ["audit", "storage"],
     revisions: [
       logged("2026-11-26T10:00:00Z", rui),
-      then(2, "2026-11-26T15:02:00Z", ada, ["status", "answerNotes"]),
+      revised(2, "2026-11-26T15:02:00Z", ada, ["status", "answerNotes"]),
     ],
   }),
   decision({
@@ -377,7 +224,8 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Drop XML responses from the API",
     status: "rejected",
-    decidedOn: "2026-11-24",
+    decidedOn: "2026-11-25",
+    createdAt: "2026-11-24T10:00:00Z",
     madeById: rui,
     recordedById: rui,
     decision: "The API answers JSON only.",
@@ -388,7 +236,7 @@ const current: readonly FixtureDecision[] = [
     answerNotes: "Two integrations still read XML. Not before March.",
     revisions: [
       logged("2026-11-24T10:00:00Z", rui),
-      then(2, "2026-11-25T09:30:00Z", ada, ["status", "answerNotes"]),
+      revised(2, "2026-11-25T09:30:00Z", ada, ["status", "answerNotes"]),
     ],
   }),
   decision({
@@ -397,7 +245,8 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Move the API to a second region",
     status: "withdrawn",
-    decidedOn: "2026-11-20",
+    decidedOn: "2026-11-21",
+    createdAt: "2026-11-20T10:00:00Z",
     ...agentMade(perseus, "captain"),
     decision: "Run a second copy of the API in another region.",
     withdrawalReason: "Out of scope until the launch is done.",
@@ -405,7 +254,7 @@ const current: readonly FixtureDecision[] = [
     answeredById: ada,
     revisions: [
       logged("2026-11-20T10:00:00Z", perseus),
-      then(2, "2026-11-21T08:15:00Z", ada, ["status", "withdrawalReason"]),
+      revised(2, "2026-11-21T08:15:00Z", ada, ["status", "withdrawalReason"]),
     ],
   }),
   decision({
@@ -414,7 +263,8 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Page lists with cursors, not offsets",
     status: "accepted",
-    decidedOn: "2026-11-18",
+    decidedOn: "2026-11-19",
+    createdAt: "2026-11-18T10:00:00Z",
     ...agentMade(perseus, "captain"),
     decision: "Every list endpoint pages with an opaque cursor.",
     choices: {
@@ -456,12 +306,12 @@ const current: readonly FixtureDecision[] = [
     answeredById: ada,
     revisions: [
       logged("2026-11-18T10:00:00Z", perseus),
-      then(2, "2026-11-18T14:02:00Z", rui, [
+      revised(2, "2026-11-18T14:02:00Z", rui, [
         "status",
         "selectedOptionId",
         "answerNotes",
       ]),
-      then(3, "2026-11-19T10:15:00Z", ada, [
+      revised(3, "2026-11-19T10:15:00Z", ada, [
         "answerChange",
         "selectedOptionId",
         "customAnswer",
@@ -475,7 +325,8 @@ const current: readonly FixtureDecision[] = [
     projectKey: "PLAT",
     title: "Sign off the session API spec (PLAT-DOC-2 revision 1)",
     status: "accepted",
-    decidedOn: "2026-11-16",
+    decidedOn: "2026-11-17",
+    createdAt: "2026-11-16T10:00:00Z",
     ...agentMade(lynx, "crew"),
     recordedById: perseus,
     decision: "PLAT-DOC-2 revision 1 is ready for sign-off.",
@@ -499,7 +350,7 @@ const current: readonly FixtureDecision[] = [
     primaryIssueId: linkedIssues.plat12.id,
     revisions: [
       logged("2026-11-16T10:00:00Z", perseus),
-      then(2, "2026-11-17T09:00:00Z", ada, ["status", "selectedOptionId"]),
+      revised(2, "2026-11-17T09:00:00Z", ada, ["status", "selectedOptionId"]),
     ],
   }),
   decision({
@@ -527,7 +378,7 @@ const current: readonly FixtureDecision[] = [
     answeredById: ada,
     revisions: [
       logged("2026-11-12T10:00:00Z", perseus),
-      then(2, "2026-11-12T16:20:00Z", ada, [
+      revised(2, "2026-11-12T16:20:00Z", ada, [
         "status",
         "selectedOptionId",
         "chatAnswerSource",
@@ -548,7 +399,7 @@ const current: readonly FixtureDecision[] = [
     supersededById: decisionId(38),
     revisions: [
       logged("2026-10-30T10:00:00Z", ada),
-      then(2, "2026-11-26T10:00:00Z", rui, ["supersededById"]),
+      revised(2, "2026-11-26T10:00:00Z", rui, ["supersededById"]),
     ],
   }),
   decision({
@@ -560,7 +411,8 @@ const current: readonly FixtureDecision[] = [
     decidedOn: "2026-12-01",
     ...agentMade(lynx, "crew"),
     recordedById: perseus,
-    decision: "The app keeps the last issue list it read, for MOB-2.",
+    decision:
+      "MOB-2 keeps the last issue list on the test phones. Turn it on for every phone.",
     links: [linkedIssues.mob2],
   }),
   decision({
@@ -595,7 +447,7 @@ const current: readonly FixtureDecision[] = [
     answeredById: rui,
     revisions: [
       logged("2026-11-19T10:00:00Z", perseus),
-      then(2, "2026-11-19T15:00:00Z", rui, ["status", "answerNotes"]),
+      revised(2, "2026-11-19T15:00:00Z", rui, ["status", "answerNotes"]),
     ],
   }),
   decision({
@@ -630,7 +482,6 @@ const current: readonly FixtureDecision[] = [
 /** Every sample decision, newest first. */
 export const decisions: readonly FixtureDecision[] = [
   ...current,
+  ...webDecisions,
   ...legacyDecisions.map((spec) => decision(spec)),
 ].toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-export type LegacySpec = Spec;

@@ -19,7 +19,7 @@ const roles = [
 
 /** Each screen's address, and text of its own that shows once it has loaded. */
 const screens = [
-  ["/channels", ", 6 requests"],
+  ["/channels", ", 7 requests"],
   ["/channels/comms", "Rotate agent API tokens every 30 days"],
   [`/channels/${fleet}/${beacon}`, "Rotate agent API tokens every 30 days"],
   [`/channels/${fleet}/${harbour}?tab=history`, "Soak run 23 passed"],
@@ -62,7 +62,7 @@ async function failStatuses(page: Page) {
 test("reads a status, its request and the ship's history", async ({ page }) => {
   await page.goto(`/channels/${fleet}/${beacon}?${mock}`);
   await expect(
-    headline(page, "Rotate agent API tokens every 30 days"),
+    headline(page, "Sign off the release plan for self-service billing"),
   ).toBeVisible();
   await expectNoViolations(page);
 
@@ -74,8 +74,8 @@ test("reads a status, its request and the ship's history", async ({ page }) => {
     .getByRole("navigation", { name: "Channel views" })
     .getByRole("link", { name: "Status", exact: true })
     .click();
-  await page.getByRole("link", { name: "View decision" }).click();
-  await expect(page).toHaveURL(/\/decisions\/D-00042-PLAT/u);
+  await page.getByRole("link", { name: "View decision" }).first().click();
+  await expect(page).toHaveURL(/\/decisions\/D-00023-WEB/u);
 });
 
 for (const [persona, fleets] of roles)
@@ -169,7 +169,7 @@ test("shows the list and the channel as separate screens on a phone", async ({
 
   await list.getByRole("link", { name: /^Beacon/u }).click();
   await expect(
-    headline(page, "Rotate agent API tokens every 30 days"),
+    headline(page, "Sign off the release plan for self-service billing"),
   ).toBeVisible();
   await expect(list).toBeHidden();
 

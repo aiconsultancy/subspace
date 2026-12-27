@@ -23,7 +23,7 @@ describe("an initiative's page", () => {
         HttpResponse.json({
           project: "LEG",
           version: 1,
-          items: [{ repository: "example/platform-api" }],
+          items: [{ repository: "marsh/tracker" }],
         }),
       ),
     );
@@ -36,11 +36,15 @@ describe("an initiative's page", () => {
     await expect(
       within(list).findByRole("link", { name: "Legacy importer" }),
     ).resolves.toHaveAttribute("href", "/projects/LEG");
-    const linked = within(list).getByRole("list", { name: "Linked projects" });
-    expect(linked).toHaveTextContent("Legacy importer (archived)");
-    expect(
-      within(list).getByRole("button", { name: "Remove example/platform-api" }),
-    ).toBeDisabled();
+
+    const remove = within(list).getByRole("button", {
+      name: "Remove marsh/tracker",
+    });
+
+    expect(remove.closest("li")).toHaveTextContent(
+      "Legacy importer (archived)",
+    );
+    expect(remove).toBeDisabled();
   });
 
   it("protects the repository during a failed check and shows the linked project on retry", async () => {
@@ -53,7 +57,7 @@ describe("an initiative's page", () => {
     });
 
     const remove = screen.getByRole("button", {
-      name: "Remove example/platform-api",
+      name: "Remove marsh/tracker",
     });
 
     expect(remove).toBeDisabled();
@@ -64,7 +68,9 @@ describe("an initiative's page", () => {
     ).resolves.toBeVisible();
     expect(retry).not.toBeInTheDocument();
     expect(remove).toBeDisabled();
-    expect(screen.getByText("Unlink from projects to remove")).toBeVisible();
+    expect(remove.closest("li")).toHaveTextContent(
+      "Unlink from projects to remove",
+    );
   });
 
   it("explains why a confirmation expired when the catalogue changed", async () => {
@@ -111,7 +117,7 @@ describe("an initiative's page", () => {
     const { router } = await renderApp("/projects/PLAT");
 
     const option = await screen.findByRole("checkbox", {
-      name: "example/platform-api",
+      name: "marsh/tracker",
     });
 
     await waitFor(() => expect(option).toBeChecked());
@@ -128,7 +134,7 @@ describe("an initiative's page", () => {
     );
 
     const remove = await screen.findByRole("button", {
-      name: "Remove example/platform-api",
+      name: "Remove marsh/tracker",
     });
 
     await waitFor(() => expect(remove).toBeEnabled());

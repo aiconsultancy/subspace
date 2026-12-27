@@ -4,7 +4,7 @@
  * returns the saved record or a problem response. Like the API, a refusal
  * names no field: its `detail` is the message.
  */
-import { decisionId } from "@/mocks/fixtures/decisions.ts";
+import { decisionId } from "@/mocks/fixtures/decision-seeds.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import {
   allRecords,
@@ -39,7 +39,7 @@ import type { Project } from "@/integrations/projects/types.ts";
 import type {
   FixtureDecision,
   FixtureLink,
-} from "@/mocks/fixtures/decisions.ts";
+} from "@/mocks/fixtures/decision-seeds.ts";
 
 type Outcome = FixtureDecision | Response;
 

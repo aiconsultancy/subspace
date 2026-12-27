@@ -69,7 +69,7 @@ describe("Log a decision", () => {
       await user.click(screen.getByRole("button", { name: "Log decision" }));
 
       await waitFor(() => {
-        expect(router.state.location.pathname).toBe("/decisions/D-00013-MOB");
+        expect(router.state.location.pathname).toBe("/decisions/D-00026-WEB");
       });
       expect(router.state.location.state.decisionLogged).toBe(true);
       await expect(

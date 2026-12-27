@@ -6,7 +6,7 @@ import type {
   FleetGrant,
 } from "@/integrations/fleets/types.ts";
 
-/** Fixture IDs: ships 70xxx, officers only fleets know 71xxx. */
+/** Fixture IDs: ships 70xxx, officers 71xxx. */
 export const ships = {
   beacon: "00000000-0000-4000-8000-000000070001",
   harbour: "00000000-0000-4000-8000-000000070002",
@@ -82,7 +82,7 @@ export const exampleFleet = {
     "00000000-0000-4000-8000-000000000040",
     "Example fleet",
     "example",
-    { userId: "00000000-0000-4000-8000-000000071001", name: "Rowan" },
+    { userId: people.rowan.id, name: people.rowan.displayName },
     [
       {
         userId: "00000000-0000-4000-8000-000000071002",

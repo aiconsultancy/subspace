@@ -118,7 +118,8 @@ describe("private document editing", () => {
   it("restores an earlier issue revision privately, then discards it", async () => {
     await renderApp(`${issue}?revision=2`);
     await click("Restore as draft");
-    expect(markdown().value).toContain("This is revision 2.");
+    // Revision 2 ends here: the later rounds are not in it.
+    expect(markdown().value).toMatch(/Nobody has to sign in again\.$/u);
     await click("Save draft");
     await screen.findByText("Saved privately");
     await click("Discard draft");
@@ -127,7 +128,9 @@ describe("private document editing", () => {
       await screen.findByRole("link", { name: "Revision 5" }),
     );
     await click("Edit document");
-    expect(markdown().value).toContain("This is revision 5.");
+    expect(markdown().value).toContain(
+      "They can sign out one device or all the others.",
+    );
   });
 
   it("closes a confirmed restoration without re-opening the replacement prompt", async () => {

@@ -1,8 +1,9 @@
 import {
+  evidencePictures,
   issueEvidenceFixtures,
-  issueEvidenceSeedBytes,
 } from "@/mocks/fixtures/issues-evidence.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
+import { picture } from "@/mocks/fixtures/pictures.ts";
 import { problem } from "@/mocks/http.ts";
 import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
@@ -14,7 +15,15 @@ import type { IssueEvidence } from "@/integrations/issues/types.ts";
 import type { IssueRecord } from "./issues-store.ts";
 
 export const entries = new Map<string, IssueEvidence>();
-export const screenshots = new Map<string, Uint8Array<ArrayBuffer>>();
+
+type ImageBytes = Uint8Array<ArrayBuffer>;
+
+/** Each image's bytes; the sample ones load when they are first read. */
+export const screenshots = new Map<
+  string,
+  () => ImageBytes | Promise<ImageBytes>
+>();
+
 export const evidenceRequests = new Map<string, string>();
 export const keyedScreenshotOwners = new Map<string, string>();
 
@@ -33,12 +42,10 @@ function resetEvidence() {
   evidenceRequests.clear();
   keyedScreenshotOwners.clear();
 
-  for (const entry of issueEvidenceFixtures) {
-    entries.set(entry.id, entry);
+  for (const entry of issueEvidenceFixtures) entries.set(entry.id, entry);
 
-    for (const { id } of entry.media)
-      screenshots.set(id, issueEvidenceSeedBytes);
-  }
+  for (const [id, name] of evidencePictures)
+    screenshots.set(id, picture(name).bytes);
 }
 
 resetEvidence();

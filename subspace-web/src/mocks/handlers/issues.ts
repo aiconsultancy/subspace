@@ -217,6 +217,7 @@ function createIssue(body: Record<string, unknown>) {
     dueDate: null,
     estimate: null,
     milestoneId: null,
+    cycleNumber: null,
     readyForAgents: false,
     createdAt: now,
     updatedAt: now,

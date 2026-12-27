@@ -13,7 +13,7 @@ import { renderApp } from "@/test/render.tsx";
 const path = "/projects/PLAT/repositories";
 const catalogue = "/initiatives/" + initiativeIds.platform + "/repositories";
 const api = "*/api/v1";
-const linked = "example/platform-api";
+const linked = "marsh/tracker";
 
 function failRead(endpoint: string) {
   for (let attempt = 0; attempt < 3; attempt += 1)

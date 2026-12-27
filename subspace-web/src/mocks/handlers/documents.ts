@@ -1,8 +1,7 @@
 /**
  * Documents (`/documents/{reference}…`), of issues by key and of projects by
- * ID, a project's lists of both kinds, and an issue's document approvals
- * (`/issues/{reference}/human-approval-status`): readable when their
- * project is, revisions newest first, review status by revision.
+ * ID, and a project's lists of both kinds: readable when their project is,
+ * revisions newest first, review status by revision.
  */
 import { HttpResponse, http } from "msw";
 
@@ -28,7 +27,7 @@ import type {
   FixtureIssueDocument,
   FixtureProjectDocument,
   FixtureRevision,
-} from "@/mocks/fixtures/documents.ts";
+} from "@/mocks/fixtures/document-seeds.ts";
 
 function readableIssueDocument(reference: string) {
   const wanted = reference.toUpperCase();
@@ -69,7 +68,7 @@ function detail(document: FixtureIssueDocument) {
     reference: document.reference,
     type: document.type,
     subtype: document.subtype,
-    documentTypeId: null,
+    documentTypeId: document.documentTypeId ?? null,
     title: latest.title,
     revision: latest.number,
     authorUserId: latest.author.id,
@@ -358,45 +357,6 @@ export const handlers = [
         documentId: document.id,
         documentRevision: number,
         subject: document.reference,
-      });
-    }),
-  ),
-
-  http.get<{ reference: string }>(
-    "*/api/v1/issues/:reference/human-approval-status",
-    mockRoute(({ params }) => {
-      const issue = findIssue(params.reference);
-
-      if (!issue)
-        return problem(
-          404,
-          "This issue isn't available. It doesn't exist, or you don't have access to it.",
-        );
-
-      const items = issueDocuments.flatMap((document) => {
-        const latest = document.revisions.at(-1);
-
-        return document.issueId === issue.id &&
-          document.archivedAt === null &&
-          document.approval !== null &&
-          latest
-          ? [
-              {
-                documentId: document.id,
-                documentReference: document.reference,
-                documentType: document.type,
-                title: latest.title,
-                revision: latest.number,
-                ...document.approval,
-              },
-            ]
-          : [];
-      });
-
-      return HttpResponse.json({
-        items,
-        allMet: items.every((item) => item.status === "approved"),
-        frontendDesignRequired: false,
       });
     }),
   ),
