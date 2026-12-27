@@ -40,6 +40,8 @@ export interface FleetStatuses {
   readonly items: readonly ChannelStatus[] | undefined;
   /** Why the last read failed; the items are then from an earlier one. */
   readonly error: Error | null;
+  /** Whether a read has ended, well or not, since the page opened. */
+  readonly isFetchedAfterMount: boolean;
   readonly refetch: () => unknown;
 }
 
@@ -57,13 +59,19 @@ function fleetStatuses({
   dataUpdatedAt,
   error,
   errorUpdatedAt,
+  isFetchedAfterMount,
   refetch,
 }: UseQueryResult<ChannelStatus[]>): FleetStatuses {
   const kept =
     error === null ||
     (passes(error) && errorUpdatedAt - dataUpdatedAt < retentionMs);
 
-  return { items: kept ? data : undefined, error, refetch };
+  return {
+    items: kept ? data : undefined,
+    error,
+    isFetchedAfterMount,
+    refetch,
+  };
 }
 
 /**

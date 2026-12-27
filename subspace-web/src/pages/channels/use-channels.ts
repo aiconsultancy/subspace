@@ -12,19 +12,28 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { fleetChannels, requestChannel } from "./channels.ts";
 import { openRequests } from "./requests.ts";
 
+import type { FleetStatuses } from "@/integrations/channels/queries.ts";
+import type { ChannelRequest } from "@/integrations/channels/types.ts";
+import type { Channel, FleetChannels } from "./channels.ts";
+
 const route = getRouteApi("/_shell/channels");
 
 /** While Channels is open, its statuses are read this often. */
 const refreshMs = 15_000;
 
-/** The fleets the person operates, with their channels and statuses, for every Channels page. */
-export function useChannels() {
+/** Something a fleet needs from the person, and the channel that asks. */
+export interface FleetRequest {
+  readonly fleet: FleetChannels;
+  readonly channel: Channel;
+  readonly request: ChannelRequest;
+}
+
+/** The fleets the person operates, with their channels, and their statuses read every `intervalMs`. */
+export function useOperatedChannels(intervalMs: number) {
   const { api } = useServices();
-  const { initiatives } = useIdentity();
-  const { initiative: selected } = route.useSearch();
   const directory = useQuery(fleetDirectoryQuery(api));
   const operated = useQuery(operatedFleetsQuery(api));
-  const statuses = useChannelStatuses(operated.data ?? [], refreshMs);
+  const statuses = useChannelStatuses(operated.data ?? [], intervalMs);
 
   // Undefined until both the roles and the directory are known.
   const fleets =
@@ -32,6 +41,33 @@ export function useChannels() {
     directory.data
       ?.filter(({ id }) => operated.data.includes(id))
       .map((fleet) => fleetChannels(fleet));
+
+  return { directory, operated, fleets, statuses };
+}
+
+/** What needs the person in these fleets, fleet by fleet. */
+export function fleetRequests(
+  fleets: readonly FleetChannels[],
+  statuses: ReadonlyMap<string, FleetStatuses>,
+): FleetRequest[] {
+  return fleets.flatMap((fleet) => {
+    const items = statuses.get(fleet.id)?.items ?? [];
+
+    return openRequests(items).map((request) => ({
+      fleet,
+      channel: requestChannel(fleet, items, request),
+      request,
+    }));
+  });
+}
+
+/** The operated fleets and the list's initiative filter, for every Channels page. */
+export function useChannels() {
+  const { initiatives } = useIdentity();
+  const { initiative: selected } = route.useSearch();
+
+  const { directory, operated, fleets, statuses } =
+    useOperatedChannels(refreshMs);
 
   // An initiative names fleets, not ships, so it can narrow the list only by fleet.
   const filters =
@@ -59,15 +95,7 @@ export function useChannels() {
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
-    requests: (listed ?? []).flatMap((fleet) => {
-      const items = statuses.get(fleet.id)?.items ?? [];
-
-      return openRequests(items).map((request) => ({
-        fleet,
-        channel: requestChannel(fleet, items, request),
-        request,
-      }));
-    }),
+    requests: fleetRequests(listed ?? [], statuses),
     filters,
     filter,
     statuses,
