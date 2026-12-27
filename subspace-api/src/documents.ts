@@ -3,12 +3,14 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { onBackend } from "./db/selected";
 import {
+  ArchiveDocumentQuery,
   CoreDocument,
   CoreRevision,
   CoreRevisionList,
   SaveDocument,
   SavedDocument,
 } from "./core-documents/schemas";
+import { documentFieldProblem } from "./core-documents/fields";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { readableProjectIds } from "./initiative-policy";
@@ -307,9 +309,22 @@ export const saveAnyDocument = (
         : saveDocumentWith(store, member, reference, input),
   );
 
-export const archiveAnyDocument = (member: Member, reference: string, archive: boolean) =>
-  eitherDocument(member, reference, changeDocument(member, reference, archive), (store) =>
-    archiveDocumentWith(store, member, reference, archive),
+export const archiveAnyDocument = (
+  member: Member,
+  reference: string,
+  archive: boolean,
+  children?: typeof ArchiveDocumentQuery.Type.children,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    children
+      ? Effect.andThen(
+          readDocument(member, reference),
+          Effect.fail(documentFieldProblem("children", "Issue documents do not have child pages.")),
+        )
+      : changeDocument(member, reference, archive),
+    (store) => archiveDocumentWith(store, member, reference, archive, children),
   );
 
 export const listAnyDocumentRevisions = (
@@ -382,6 +397,7 @@ export const documentGroup = HttpApiGroup.make("documents")
     }),
     HttpApiEndpoint.post("archive", "/documents/:reference/archive", {
       params,
+      query: ArchiveDocumentQuery,
       success: EitherDocument,
       error: endpointErrors,
     }),
@@ -462,10 +478,10 @@ export const documentHandlers = (
         ),
       ),
     )
-    .handle("archive", ({ params }) =>
+    .handle("archive", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          archiveAnyDocument(member, params.reference, true),
+          archiveAnyDocument(member, params.reference, true, query.children),
         ),
       ),
     )

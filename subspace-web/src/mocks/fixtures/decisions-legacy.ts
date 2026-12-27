@@ -4,7 +4,7 @@
  */
 import { people } from "./people.ts";
 
-import type { LegacySpec } from "./decisions.ts";
+import type { DecisionSpec } from "./decision-seeds.ts";
 
 const topics = [
   ["Import projects", "one project per source board"],
@@ -23,7 +23,7 @@ const topics = [
 const variants = ["in batches of 500", "overnight", "twice", "on request"];
 
 /** 44 accepted decisions from the summer, oldest last. */
-export const legacyDecisions: readonly LegacySpec[] = topics.flatMap(
+export const legacyDecisions: readonly DecisionSpec[] = topics.flatMap(
   ([subject, rule], topic) =>
     variants.map((variant, index) => {
       const number = topic * variants.length + index + 1;
@@ -43,6 +43,6 @@ export const legacyDecisions: readonly LegacySpec[] = topics.flatMap(
         decision: `${subject} ${variant}: ${rule}.`,
         answeredAt: `${date}T12:00:00Z`,
         answeredById: people.ada.id,
-      } satisfies LegacySpec;
+      } satisfies DecisionSpec;
     }),
 );

@@ -75,7 +75,7 @@ test("uses the initiative repository catalogue and protects linked repositories"
   await page.getByRole("button", { name: "Remove repository" }).click();
   await expect(checkout).toHaveCount(0);
   await expect(
-    settings.getByRole("button", { name: "Remove example/platform-api" }),
+    settings.getByRole("button", { name: "Remove marsh/tracker" }),
   ).toBeDisabled();
   await expect(
     settings.getByRole("link", { name: "Platform API" }),

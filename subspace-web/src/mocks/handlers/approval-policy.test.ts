@@ -11,10 +11,12 @@ const update = { version: 1, name: "Platform API" };
 describe("project approval API", () => {
   it("exposes writable human candidates only to the project lead or an administrator", async () => {
     expect((await call(candidates)).body).toStrictEqual({
-      items: [people.ada, people.rui].map((person) => ({
-        userId: person.id,
-        displayName: person.displayName,
-      })),
+      items: [people.ada, people.rui, people.jane, people.joe].map(
+        (person) => ({
+          userId: person.id,
+          displayName: person.displayName,
+        }),
+      ),
     });
     setPersona("contributor");
     expect((await call(candidates)).status).toBe(403);

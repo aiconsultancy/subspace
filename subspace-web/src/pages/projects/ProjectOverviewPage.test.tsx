@@ -200,7 +200,7 @@ describe("a project's overview", () => {
     await renderApp("/projects/PLAT", { persona: "admin" });
 
     const repository = await screen.findByRole("checkbox", {
-      name: "example/platform-api",
+      name: "marsh/tracker",
     });
 
     await user.click(repository);
@@ -219,7 +219,7 @@ describe("a project's overview", () => {
     });
     expect(within(timeline).getByText("Hardening")).toBeVisible();
     expect(
-      screen.getByRole("checkbox", { name: "example/platform-api" }),
+      screen.getByRole("checkbox", { name: "marsh/tracker" }),
     ).not.toBeChecked();
     expect(
       screen.getByRole("button", { name: "Save repositories" }),

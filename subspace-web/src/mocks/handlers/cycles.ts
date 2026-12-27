@@ -9,6 +9,7 @@ import {
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 
+import { releaseIssues } from "./cycles-release.ts";
 import { writable } from "./project-guard.ts";
 import { saveProject } from "./project-store.ts";
 
@@ -38,8 +39,8 @@ function readSettings(body: Record<string, unknown>) {
 
 type Schedule = Project["cycleSettings"];
 
-// Fixtures start without cycles or enrolled issues. Count upcoming slots plus
-// a current cycle when first enabling on today's UTC weekday.
+// Count upcoming slots plus a current cycle when first enabling on today's
+// UTC weekday.
 function changes(previous: Schedule, next: Schedule) {
   const before = previous.enabled ? previous.cyclesAhead : 0;
   const after = next.enabled ? next.cyclesAhead : 0;
@@ -56,8 +57,6 @@ function changes(previous: Schedule, next: Schedule) {
     cyclesCreated: Math.max(0, after - before) + Number(startsNow),
     cyclesRemoved: Math.max(0, before - after),
     cyclesRedated: retimed ? Math.min(before, after) : 0,
-    // The mock has no issue enrolments, even when removing upcoming cycles.
-    issuesReleased: 0,
   };
 }
 
@@ -89,7 +88,10 @@ export const handlers = [
 
       return HttpResponse.json({
         project: changed ? saveProject(project, { cycleSettings }) : project,
-        changes: changes(previous, cycleSettings),
+        changes: {
+          ...changes(previous, cycleSettings),
+          issuesReleased: releaseIssues(project.key, cycleSettings),
+        },
       });
     }),
   ),

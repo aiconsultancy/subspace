@@ -1,16 +1,26 @@
+/**
+ * People's approval of documents: the status and evidence of one revision,
+ * and what an issue's documents still need
+ * (`/issues/{reference}/human-approval-status`).
+ */
 import { HttpResponse, http } from "msw";
 
-import { people } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 
-import { allRecords, canReadKey, projectOf } from "./decisions-store.ts";
+import {
+  allRecords,
+  canReadKey,
+  member,
+  projectOf,
+} from "./decisions-store.ts";
+import {
+  issueApprovalStatus,
+  revisionApprovalStatus,
+} from "./document-approvals.ts";
 import { issueDocuments } from "./documents-store.ts";
 import { findIssue } from "./issues-store.ts";
 
-import type {
-  RevisionApprovalEvidence,
-  RevisionApprovalStatus,
-} from "@/integrations/documents/types.ts";
+import type { RevisionApprovalEvidence } from "@/integrations/documents/types.ts";
 
 function approvalEvidence(
   record: ReturnType<typeof allRecords>[number],
@@ -29,9 +39,7 @@ function approvalEvidence(
   const changes =
     status === "rejected" && selectedOptionId === "request-changes";
 
-  const human = Object.values(people).some(
-    (person) => person.id === answeredById && person.kind === "human",
-  );
+  const human = member(answeredById)?.kind === "human";
 
   return {
     decisionId: record.id,
@@ -77,34 +85,11 @@ export const handlers = [
       )
         return problem(404, "Document revision not found.");
 
-      const required = document.approval !== null;
+      const status = revisionApprovalStatus(document, number);
 
-      const applies =
-        required &&
-        document.archivedAt === null &&
-        number === document.revisions.at(-1)?.number;
-
-      const approval = applies ? document.approval : null;
-
-      return HttpResponse.json({
-        revision: number,
-        required,
-        appliesToCurrentRevision: applies,
-        satisfiesCurrentRule: applies ? approval?.status === "approved" : null,
-        previousProject: false,
-        status: approval?.status ?? "missing",
-        decisionReference: approval?.decisionReference ?? null,
-        mode: required ? "any" : null,
-        approvers: required
-          ? [people.ada, people.rui].map(({ id, displayName }) => ({
-              userId: id,
-              displayName,
-              eligible: true,
-              approved: approval?.status === "approved" && id === people.ada.id,
-            }))
-          : [],
-        missingScreenshot: false,
-      } satisfies RevisionApprovalStatus);
+      return status
+        ? HttpResponse.json(status)
+        : problem(404, "Document revision not found.");
     }),
   ),
   http.get<{ reference: string; number: string }>(
@@ -144,6 +129,20 @@ export const handlers = [
         .toSorted((a, b) => a.decisionId.localeCompare(b.decisionId));
 
       return pageResponse(items, new URL(request.url));
+    }),
+  ),
+  http.get<{ reference: string }>(
+    "*/api/v1/issues/:reference/human-approval-status",
+    mockRoute(({ params }) => {
+      const issue = findIssue(params.reference);
+
+      if (!issue)
+        return problem(
+          404,
+          "This issue isn't available. It doesn't exist, or you don't have access to it.",
+        );
+
+      return HttpResponse.json(issueApprovalStatus(issue));
     }),
   ),
 ];

@@ -22,7 +22,11 @@ describe("the decisions mock", () => {
       const page = await json<Page>(await get("/decisions?status=proposed"));
 
       expect(page.items.map((item) => item.identifier)).toStrictEqual([
+        "D-00025-WEB",
+        "D-00024-WEB",
+        "D-00023-WEB",
         "D-00042-PLAT",
+        "D-00021-WEB",
         "D-00041-PLAT",
         "D-00012-MOB",
         "D-00040-PLAT",
@@ -88,6 +92,8 @@ describe("the decisions mock", () => {
       expect(page.items.map((person) => person.displayName)).toStrictEqual([
         "Ada Kim",
         "Rui Barros",
+        "Jane Adeyemi",
+        "Joe Santos",
       ]);
     });
   });

@@ -10,3 +10,5 @@ another row, choosing another fleet or leaving the page asks before
 discarding it. Who can change what, and the
 [review of a grant that someone else changed](../fleet-grant-review/README.md),
 are as before.
+
+The captures are from mock mode in Chromium.

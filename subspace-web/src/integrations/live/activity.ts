@@ -6,8 +6,9 @@ import { useServices } from "@/app/services-context.ts";
 import type { QueryKey } from "@tanstack/react-query";
 
 /**
- * Refreshes the reads under `queryKey` when an issue or a decision changes
- * and after a reconnection. Pass a constant key: a new array subscribes again.
+ * Refreshes the reads under `queryKey` when an issue, a decision or a
+ * document changes and after a reconnection. Pass a constant key: a new array
+ * subscribes again.
  */
 export function useActivityRefresh(queryKey: QueryKey) {
   const { live, queryClient } = useServices();
@@ -18,6 +19,7 @@ export function useActivityRefresh(queryKey: QueryKey) {
         if (
           event.type === "issueChanged" ||
           event.type === "decisionChanged" ||
+          event.type === "documentChanged" ||
           (event.type === "ready" && event.reconnected)
         )
           void queryClient.invalidateQueries(

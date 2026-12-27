@@ -32,10 +32,12 @@ describe("mock channel statuses", () => {
       ships.anvil,
     ]);
     expect(references(body.items, null)).toStrictEqual([
+      "D-00023-WEB",
       "marsh/tracker#43",
       "D-00042-PLAT",
     ]);
     expect(references(body.items, ships.beacon)).toStrictEqual([
+      "D-00023-WEB",
       "D-00042-PLAT",
     ]);
   });

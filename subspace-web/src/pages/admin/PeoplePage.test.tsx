@@ -76,7 +76,7 @@ describe("the People page", () => {
     expect(
       screen.getByRole("heading", { name: "Awaiting access 2" }),
     ).toBeVisible();
-    expect(screen.getByRole("heading", { name: "People 7" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "People 9" })).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
