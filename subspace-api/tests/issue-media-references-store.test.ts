@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -203,8 +204,8 @@ test("SQLite resolves managed media and guards linked attachments", () =>
         yield* tx.insert(sqlite.uploads).values(data.uploads);
         yield* verify(data, (id, body, lock) => localMediaSqlite(tx, member!, id, body, lock));
         yield* tx.insert(sqlite.comments).values(data.comments);
-        yield* tx.insert(sqlite.issueDocuments).values(data.document);
-        yield* tx.insert(sqlite.issueDocumentRevisions).values(data.revisions);
+        yield* insertIssueDocumentsSqlite(tx, data.document);
+        yield* tx.insert(sqlite.documentRevisions).values(data.revisions);
         yield* verifyRemoval(data, (issue, ids) => mediaRemovalSqlite(tx, issue, ids));
         const removal = yield* mediaRemovalSqlite(
           tx,
@@ -239,8 +240,8 @@ describe.skipIf(!testDatabase)("PostgreSQL issue media references", () => {
             Effect.gen(function* () {
               yield* verify(data, (id, body, lock) => localMedia(tx, member!, id, body, lock));
               yield* tx.insert(postgres.comments).values(data.comments);
-              yield* tx.insert(postgres.issueDocuments).values(data.document);
-              yield* tx.insert(postgres.issueDocumentRevisions).values(data.revisions);
+              yield* insertIssueDocumentsPostgres(tx, data.document);
+              yield* tx.insert(postgres.documentRevisions).values(data.revisions);
               yield* verifyRemoval(data, (issue, ids) => mediaRemoval(tx, issue, ids));
             }),
           );

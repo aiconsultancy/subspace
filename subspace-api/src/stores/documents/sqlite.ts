@@ -11,7 +11,7 @@ import { changeLinkRows } from "./links";
 import { desc, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
-import { sqliteReadSnapshot } from "../../db/sqlite";
+import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { readProjectSqlite } from "../../projects";
@@ -20,7 +20,12 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { documentVisibility } from "./access";
-import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
+import type {
+  DocumentInserts,
+  ProjectDocumentEdits,
+  ProjectDocumentReads,
+  ProjectDocumentStore,
+} from "./contract";
 import { projectDocumentQueries } from "./query";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
@@ -103,6 +108,26 @@ function projectDocumentReadsSqlite(
   };
 }
 
+export function documentInsertsSqlite(
+  tx: Pick<SqliteDatabase, "insert">,
+  member: Member,
+): DocumentInserts {
+  const organisationId = member.organisationId.toLowerCase();
+  return {
+    insertDocument: (values) =>
+      tx
+        .insert(documents)
+        .values({ organisationId, authorId: member.id.toLowerCase(), ...values })
+        .returning({ createdAt: documents.createdAt })
+        .pipe(Effect.map(([row]) => row!.createdAt)),
+    insertRevision: (values) =>
+      tx
+        .insert(revisions)
+        .values({ organisationId, authorId: member.id.toLowerCase(), ...values })
+        .pipe(Effect.asVoid),
+  };
+}
+
 function editsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
@@ -121,16 +146,7 @@ function editsSqlite(
         .where(query.ownedInitiative(id))
         .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypeSqlite(tx),
-    insertDocument: (values) =>
-      tx
-        .insert(documents)
-        .values({ organisationId, authorId: member.id, ...values })
-        .pipe(Effect.asVoid),
-    insertRevision: (values) =>
-      tx
-        .insert(revisions)
-        .values({ organisationId, authorId: member.id, ...values })
-        .pipe(Effect.asVoid),
+    ...documentInsertsSqlite(tx, member),
     updateDocument: (id, changes) =>
       tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
     changeLinks: (target, ids, attach) =>

@@ -3,6 +3,7 @@ import { approvalType } from "../../document-approval-policy";
 import type { Member } from "../../identity";
 import { documentConflict, problem } from "../../problems";
 import { readTypeWith } from "../../project-documents/types";
+import type { DocumentRecord } from "../document-reads/contract";
 import { docDto, requireDocument } from "../document-reads/policy";
 import {
   clearHumanApprovalReadinessWith,
@@ -11,7 +12,6 @@ import {
 } from "../human-approvals/policy";
 import type {
   DocumentEditInput,
-  DocumentRecord,
   DocumentWriteStore,
   NewDocumentInput,
   ProjectRow,
@@ -128,29 +128,39 @@ export function createDocumentWith(
     const number = yield* store.nextDocumentNumber(project.id);
     if (number === undefined)
       return yield* Effect.fail(problem(409, "The project has reached its document number limit."));
-    const doc = yield* store.insertDocument({
-      organisationId: member.organisationId,
-      issueId: issue.id,
-      originalProjectId: project.id,
-      reference: `${project.key}-DOC-${number}`,
-      type: input.type,
-      subtype: input.subtype,
-      documentTypeId: input.documentTypeId,
-      authorId: member.id,
+    const id = crypto.randomUUID();
+    const issueId = issue.id;
+    const documentTypeId = input.documentTypeId?.toLowerCase() ?? null;
+    const createdAt = yield* store.insertDocument({
+      id,
+      homeIssueId: issueId,
+      typeId: documentTypeId,
     });
-    if (!doc) return yield* Effect.fail(problem(500, "The document could not be created."));
-    const rev = yield* store.insertRevision({
-      organisationId: member.organisationId,
-      documentId: doc.id,
-      number: 1,
-      title: input.title,
-      content: input.content,
-      note: input.note,
+    const metadata = yield* store.insertMetadata(
+      {
+        id,
+        organisationId: member.organisationId.toLowerCase(),
+        originalProjectId: project.id,
+        reference: `${project.key}-DOC-${number}`,
+        type: input.type,
+        subtype: input.subtype,
+      },
+      createdAt,
+    );
+    const doc: DocumentRecord = {
+      ...metadata,
+      issueId,
+      documentTypeId,
       authorId: member.id,
-    });
+      currentRevision: 1,
+      archivedAt: null,
+      createdAt,
+    };
+    const { title, content, note } = input;
+    yield* store.insertRevision({ documentId: id, number: 1, title, content, note });
     yield* recordDocumentEvent(store, doc, "document.created");
     yield* submitForApproval(store, member, doc, project);
-    return docDto({ doc, rev: rev!, author: member });
+    return docDto({ doc, rev: { title, content }, author: member });
   });
 }
 
@@ -173,9 +183,9 @@ export function changeDocumentWith(
         return yield* Effect.fail(
           problem(403, "Ask a person to archive a document that requires human approval."),
         );
-      const saved = yield* store.updateDocument(doc.id, {
-        archivedAt: change ? new Date() : null,
-      });
+      const archivedAt = change ? new Date() : null;
+      const updatedAt = yield* store.updateDocument(doc.id, { archivedAt });
+      const saved = { ...doc, archivedAt, updatedAt };
       if (
         !change &&
         issue.readyForAgents &&
@@ -187,10 +197,10 @@ export function changeDocumentWith(
       }
       yield* recordDocumentEvent(
         store,
-        saved!,
+        saved,
         change ? "document.archived" : "document.unarchived",
       );
-      return docDto({ doc: saved!, rev, author });
+      return docDto({ doc: saved, rev, author });
     }
     if (doc.archivedAt) return yield* Effect.fail(documentConflict());
     if (doc.currentRevision !== change.baseRevision)
@@ -200,18 +210,11 @@ export function changeDocumentWith(
     if (title === rev.title && content === rev.content) return docDto({ doc, rev, author });
     yield* store.media(doc.issueId, content);
     const number = doc.currentRevision + 1;
-    const saved = yield* store.updateDocument(doc.id, { currentRevision: number });
-    const revision = yield* store.insertRevision({
-      organisationId: member.organisationId,
-      documentId: doc.id,
-      number,
-      title,
-      content,
-      note: change.note,
-      authorId: member.id,
-    });
-    yield* recordDocumentEvent(store, saved!, "document.revised");
-    yield* submitForApproval(store, member, saved!, project);
-    return docDto({ doc: saved!, rev: revision!, author });
+    const updatedAt = yield* store.updateDocument(doc.id, { currentRevision: number });
+    const saved = { ...doc, currentRevision: number, updatedAt };
+    yield* store.insertRevision({ documentId: doc.id, number, title, content, note: change.note });
+    yield* recordDocumentEvent(store, saved, "document.revised");
+    yield* submitForApproval(store, member, saved, project);
+    return docDto({ doc: saved, rev: { title, content }, author });
   });
 }

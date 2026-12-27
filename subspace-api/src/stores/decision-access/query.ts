@@ -3,7 +3,9 @@ import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
-type ApprovalTargetTables = Pick<typeof postgres | typeof sqlite, "issueDocuments" | "issues">;
+import { issueDocumentJoin, type IssueDocumentTables } from "../documents/issue-home";
+
+type ApprovalTargetTables = IssueDocumentTables & Pick<typeof postgres | typeof sqlite, "issues">;
 
 export type ApprovalTargetRef = {
   readonly documentId: string;
@@ -23,23 +25,27 @@ export const approvalDecision = (choices: SQLWrapper) =>
  * be in the backend's stored form.
  */
 export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S) {
-  const documents = column(schema, "issueDocuments");
+  const documents = column(schema, "documents");
+  const metadata = column(schema, "issueDocuments");
   const issues = column(schema, "issues");
   const scope = (organisationId: string, target: ApprovalTargetRef) =>
     and(
       eq(documents.organisationId, organisationId),
       eq(documents.id, target.documentId),
-      eq(documents.issueId, target.issueId),
+      eq(documents.homeIssueId, target.issueId),
     );
   return {
     type: {
-      type: column(documents, "type"),
-      documentTypeId: column(documents, "documentTypeId"),
+      type: column(metadata, "type"),
+      documentTypeId: column(documents, "typeId"),
     },
-    reference: column(documents, "reference"),
+    reference: column(metadata, "reference"),
+    metadataJoin: issueDocumentJoin(schema),
+    // The metadata join only accepts issue homes.
+    issueId: sql`${documents.homeIssueId}`.mapWith(documents.id),
     issueJoin: and(
       eq(issues.organisationId, documents.organisationId),
-      eq(issues.id, documents.issueId),
+      eq(issues.id, documents.homeIssueId),
     ),
     scope,
     current: (
@@ -50,13 +56,13 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
     ) =>
       and(
         scope(organisationId, target),
-        field === "designApproval" ? eq(documents.type, "design") : ne(documents.type, "design"),
-        eq(documents.currentRevision, target.documentRevision),
+        field === "designApproval" ? eq(metadata.type, "design") : ne(metadata.type, "design"),
+        eq(documents.revisionNumber, target.documentRevision),
         isNull(documents.archivedAt),
         eq(issues.projectId, projectId),
         isNull(issues.archivedAt),
       ),
     visible: (projectIds: SQL, issueVisible: SQL) =>
-      and(inArray(documents.originalProjectId, projectIds), issueVisible),
+      and(inArray(metadata.originalProjectId, projectIds), issueVisible),
   };
 }

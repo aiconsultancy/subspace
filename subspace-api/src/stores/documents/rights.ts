@@ -2,6 +2,7 @@ import { requireIssueActive, requireIssueVersion } from "../issue-edits/versione
 import { Effect } from "effect";
 import { isAdministrator } from "../../identity";
 import { isProblem, problem } from "../../problems";
+import { documentHome } from "./access";
 import { isUuid } from "../../validation";
 import type {
   DocumentHome,
@@ -121,11 +122,16 @@ const requireOwner = (tx: ProjectDocumentEdits, initiativeId: string) =>
   });
 
 function managesHome(tx: ProjectDocumentEdits, home: DocumentHome | null): Query<unknown> {
-  if (home?.kind === "project") return requireProjectManager(tx, home.id);
-  if (home) return requireAll([tx.requireInitiativeWrite(home.id), requireOwner(tx, home.id)]);
-  return isAdministrator(tx.actor)
-    ? Effect.void
-    : Effect.fail(problem(403, "Documents without a home require an organisation admin."));
+  switch (home?.kind) {
+    case "project":
+      return requireProjectManager(tx, home.id);
+    case "initiative":
+      return requireAll([tx.requireInitiativeWrite(home.id), requireOwner(tx, home.id)]);
+    case undefined:
+      return isAdministrator(tx.actor)
+        ? Effect.void
+        : Effect.fail(problem(403, "Documents without a home require an organisation admin."));
+  }
 }
 
 /** Creating with a context needs permission in both places. */
@@ -146,19 +152,28 @@ export const requireHomeManager = (
 /** Changing a document's title, text or type, in its home or in every legacy source. */
 export function requireDocumentEditor(
   reads: ProjectDocumentReads,
-  { homeInitiativeId, homeProjectId, sourceProjectIds }: DocumentRow,
+  document: DocumentRow,
 ): Query<unknown> {
-  if (homeInitiativeId) return reads.requireInitiativeWrite(homeInitiativeId);
-  const projects = homeProjectId ? [homeProjectId] : sourceProjectIds;
-  if (!projects.length || !projects.every(isUuid))
-    return Effect.fail(
-      problem(403, "An organisation admin must give this document a home before it can change."),
+  const home = documentHome(document);
+  const editProject = (id: string) =>
+    Effect.flatMap(reads.project(id), ({ project }) =>
+      requireAll([reads.requireProjectWrite(project), requireActiveProject(project)]),
     );
-  return requireAll(
-    projects.map((id) =>
-      Effect.flatMap(reads.project(id), ({ project }) =>
-        requireAll([reads.requireProjectWrite(project), requireActiveProject(project)]),
-      ),
-    ),
-  );
+  switch (home?.kind) {
+    case "initiative":
+      return reads.requireInitiativeWrite(home.id);
+    case "project":
+      return editProject(home.id);
+    case undefined: {
+      const projects = document.sourceProjectIds;
+      if (!projects.length || !projects.every(isUuid))
+        return Effect.fail(
+          problem(
+            403,
+            "An organisation admin must give this document a home before it can change.",
+          ),
+        );
+      return requireAll(projects.map(editProject));
+    }
+  }
 }

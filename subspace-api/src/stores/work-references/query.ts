@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
+import { issueDocumentJoin, type IssueDocumentTables } from "../documents/issue-home";
 import type { ReferenceIds } from "../../db/reference-ids";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -25,13 +26,9 @@ type ReferenceTable = Table & {
 };
 type ProjectReferenceTable = ReferenceTable & { readonly projectId: Column };
 
-interface WorkReferenceTables {
+interface WorkReferenceTables extends IssueDocumentTables {
   readonly projects: ReferenceTable;
   readonly issues: ReferenceTable;
-  readonly issueDocuments: ReferenceTable & {
-    readonly issueId: Column;
-    readonly originalProjectId: Column;
-  };
   readonly decisions: ProjectReferenceTable;
   readonly states: ProjectReferenceTable;
   readonly cycles: ProjectReferenceTable;
@@ -80,6 +77,7 @@ export function workReferenceStore(
         projects,
         issues,
         issueDocuments,
+        documents,
         decisions,
         states,
         cycles,
@@ -94,12 +92,18 @@ export function workReferenceStore(
               WHERE ${and(referenceIds(issues.id, request.issues), inArray(issues.id, ids.issues))}
             `).pipe(Effect.map((rows) => rows.map(({ id }) => id)))
           : Effect.succeed([]),
-        documents: visibleIds(
-          issueDocuments,
-          request.documents,
-          issueDocuments.originalProjectId,
-          inArray(issueDocuments.issueId, ids.issues),
-        ),
+        documents: request.documents.length
+          ? read<{ id: string }>(sql`
+              SELECT ${documents.id} AS id FROM ${documents}
+              INNER JOIN ${issueDocuments} ON ${issueDocumentJoin(tables)}
+              WHERE ${and(
+                eq(documents.organisationId, org),
+                inArray(documents.id, request.documents),
+                inArray(issueDocuments.originalProjectId, ids.projects),
+                inArray(documents.homeIssueId, ids.issues),
+              )}
+            `).pipe(Effect.map((rows) => rows.map(({ id }) => id)))
+          : Effect.succeed([]),
         decisions: visibleIds(decisions, request.decisions, decisions.projectId),
         states: visibleIds(states, request.states, states.projectId),
         cycles: visibleIds(cycles, request.cycles, cycles.projectId),

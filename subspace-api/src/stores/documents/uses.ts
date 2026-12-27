@@ -4,9 +4,11 @@ import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
 import type { DocumentUses, ReferenceKind, ReferenceTarget } from "./contract";
+import { isCoreDocument } from "./access";
 import type { LinkTables } from "./links";
 
-type Tables = LinkTables & Pick<typeof postgres | typeof sqlite, "issues" | "projects">;
+type Tables = LinkTables &
+  Pick<typeof postgres | typeof sqlite, "documents" | "issues" | "projects">;
 
 export type UseRow = {
   documentId: string;
@@ -32,6 +34,7 @@ export function documentUsesQuery(
     issueDocumentReferences: issueLinks,
     projects,
     issues,
+    documents,
   } = tables;
   const visible = visibleProjectFilter(policy, projects.id, projects.initiativeId);
   const { limit, after } = page;
@@ -69,8 +72,15 @@ export function documentUsesQuery(
       )}`,
   };
   return sql`
-    with places (document_id, kind, id, label, archived, project_id, project_name) as (
+    with links (document_id, kind, id, label, archived, project_id, project_name) as (
       ${sql.join(Object.values(places), sql` union all `)}
+    ), places as (
+      select links.* from links
+      inner join ${documents} on ${and(
+        eq(documents.organisationId, organisationId),
+        eq(documents.id, sql`links.document_id`),
+        isCoreDocument(documents),
+      )}
     ), ranked as (
       select places.*, row_number() over (partition by document_id order by kind, id) as position
       from places

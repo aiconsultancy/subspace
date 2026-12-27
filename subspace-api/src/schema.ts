@@ -2057,6 +2057,7 @@ export const documents = pgTable(
     sourceProjectIds: uuid("source_project_ids").array().notNull().default([]),
     homeProjectId: uuid("home_project_id"),
     homeInitiativeId: uuid("home_initiative_id"),
+    homeIssueId: uuid("home_issue_id"),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().default(1).notNull(),
@@ -2070,10 +2071,22 @@ export const documents = pgTable(
     unique().on(t.organisationId, t.id),
     check(
       "project_documents_one_home",
-      sql`${t.homeProjectId} is null or ${t.homeInitiativeId} is null`,
+      sql`(case when ${t.homeProjectId} is null then 0 else 1 end) +
+          (case when ${t.homeInitiativeId} is null then 0 else 1 end) +
+          (case when ${t.homeIssueId} is null then 0 else 1 end) <= 1`,
     ),
     index("project_documents_home_project_idx").on(t.organisationId, t.homeProjectId),
     index("project_documents_home_initiative_idx").on(t.organisationId, t.homeInitiativeId),
+    index("project_documents_home_issue_idx")
+      .on(t.organisationId, t.homeIssueId)
+      .where(sql`${t.homeIssueId} is not null`),
+    index("project_documents_core_idx")
+      .on(t.organisationId, t.id)
+      .where(sql`${t.homeIssueId} is null`),
+    foreignKey({
+      columns: [t.organisationId, t.homeIssueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.homeProjectId],
       foreignColumns: [projects.organisationId, projects.id],
@@ -2106,6 +2119,7 @@ export const documentRevisions = pgTable(
     number: integer().notNull(),
     title: text().notNull(),
     content: text().notNull(),
+    note: text(),
     authorId: uuid("author_id"),
     /** The revision whose title and text a restore copied into this one. */
     restoredFromNumber: integer("restored_from_number"),
@@ -2173,39 +2187,24 @@ export const reviewVerdicts = ["approved", "changesRequested", "commented"] as c
 export const issueDocuments = pgTable(
   "issue_documents",
   {
-    id: id(),
+    id: uuid().primaryKey(),
     organisationId: organisationId(),
-    issueId: uuid("issue_id").notNull(),
     originalProjectId: uuid("original_project_id").notNull(),
     reference: text().notNull(),
     type: text({ enum: reviewKinds }).notNull(),
     subtype: text(),
-    documentTypeId: uuid("document_type_id"),
-    authorId: uuid("author_id").notNull(),
-    currentRevision: integer("current_revision").notNull().default(1),
-    archivedAt: timestamp("archived_at", { withTimezone: true }),
-    createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique().on(t.organisationId, t.id),
     unique().on(t.organisationId, t.reference),
-    index().on(t.organisationId, t.issueId),
     foreignKey({
-      columns: [t.organisationId, t.issueId],
-      foreignColumns: [issues.organisationId, issues.id],
+      columns: [t.organisationId, t.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.originalProjectId],
       foreignColumns: [projects.organisationId, projects.id],
-    }),
-    foreignKey({
-      columns: [t.organisationId, t.documentTypeId],
-      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
-    }),
-    foreignKey({
-      columns: [t.organisationId, t.authorId],
-      foreignColumns: [users.organisationId, users.id],
     }),
   ],
 );
@@ -2215,57 +2214,22 @@ export const documentDrafts = pgTable(
   {
     organisationId: organisationId(),
     authorId: uuid("author_id").notNull(),
-    issueDocumentId: uuid("issue_document_id"),
-    projectDocumentId: uuid("project_document_id"),
+    documentId: uuid("document_id").notNull(),
     token: uuid("token").notNull(),
     baseRevision: integer("base_revision").notNull(),
     title: text().notNull(),
     content: text().notNull(),
   },
   (t) => [
-    check(
-      "document_drafts_one_document",
-      sql`(${t.issueDocumentId} is null) <> (${t.projectDocumentId} is null)`,
-    ),
-    unique().on(t.organisationId, t.issueDocumentId, t.authorId),
-    unique().on(t.organisationId, t.projectDocumentId, t.authorId),
+    unique().on(t.organisationId, t.documentId, t.authorId),
     foreignKey({
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
     }).onDelete("cascade"),
-    foreignKey({
-      columns: [t.organisationId, t.issueDocumentId],
-      foreignColumns: [issueDocuments.organisationId, issueDocuments.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [t.organisationId, t.projectDocumentId],
-      foreignColumns: [documents.organisationId, documents.id],
-    }).onDelete("cascade"),
-  ],
-);
-
-export const issueDocumentRevisions = pgTable(
-  "issue_document_revisions",
-  {
-    organisationId: organisationId(),
-    documentId: uuid("document_id").notNull(),
-    number: integer().notNull(),
-    title: text().notNull(),
-    content: text().notNull(),
-    note: text(),
-    authorId: uuid("author_id").notNull(),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [issueDocuments.organisationId, issueDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
-    foreignKey({
-      columns: [t.organisationId, t.authorId],
-      foreignColumns: [users.organisationId, users.id],
-    }),
   ],
 );
 
@@ -2339,9 +2303,9 @@ export const issueReviews = pgTable(
     foreignKey({
       columns: [t.organisationId, t.documentId, t.documentRevision],
       foreignColumns: [
-        issueDocumentRevisions.organisationId,
-        issueDocumentRevisions.documentId,
-        issueDocumentRevisions.number,
+        documentRevisions.organisationId,
+        documentRevisions.documentId,
+        documentRevisions.number,
       ],
     }).onDelete("cascade"),
     check(

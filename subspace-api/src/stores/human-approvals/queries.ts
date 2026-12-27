@@ -1,6 +1,8 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
+import { currentDocumentRevision } from "../documents/query";
+import { issueDocumentJoin, type IssueDocumentTables } from "../documents/issue-home";
 import { issueMediaFilter } from "../media-reads/query";
 import type { ApprovalScope } from "./contract";
 
@@ -27,33 +29,28 @@ export const readyImageCandidateFilter = (
   );
 
 export function humanApprovalEvidenceQueries(
-  {
-    issueDocuments: docs,
-    issueDocumentRevisions: revs,
-  }: Pick<typeof postgres | typeof sqlite, "issueDocuments" | "issueDocumentRevisions">,
+  schema: IssueDocumentTables & Pick<typeof postgres | typeof sqlite, "documentRevisions">,
   organisationId: string,
 ) {
+  const { documents: docs, issueDocuments: metadata } = schema;
   const evidence = (issueId: string) =>
     and(
       eq(docs.organisationId, organisationId),
-      eq(docs.issueId, issueId),
+      eq(docs.homeIssueId, issueId),
       isNull(docs.archivedAt),
     );
   return {
-    currentRevisionJoin: and(
-      eq(docs.organisationId, revs.organisationId),
-      eq(docs.id, revs.documentId),
-      eq(docs.currentRevision, revs.number),
-    ),
+    metadataJoin: issueDocumentJoin(schema),
+    currentRevisionJoin: currentDocumentRevision(schema),
     documents: (issueId: string, scope: ApprovalScope) =>
       and(
         evidence(issueId),
         or(
-          and(isNull(docs.documentTypeId), inArray(docs.type, scope.builtIn)),
-          inArray(docs.documentTypeId, scope.custom),
-          scope.frontend ? eq(docs.type, "design") : sql`false`,
+          and(isNull(docs.typeId), inArray(metadata.type, scope.builtIn)),
+          inArray(docs.typeId, scope.custom),
+          scope.frontend ? eq(metadata.type, "design") : sql`false`,
         ),
       ),
-    designs: (issueId: string) => and(evidence(issueId), eq(docs.type, "design")),
+    designs: (issueId: string) => and(evidence(issueId), eq(metadata.type, "design")),
   };
 }

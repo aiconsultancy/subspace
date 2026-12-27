@@ -49,15 +49,16 @@ export function humanApprovalReadsSqlite(
     documents: (issueId, scope) =>
       tx
         .select({
-          id: sqlite.issueDocuments.id,
+          id: sqlite.documents.id,
           reference: sqlite.issueDocuments.reference,
           type: sqlite.issueDocuments.type,
-          documentTypeId: sqlite.issueDocuments.documentTypeId,
-          revision: sqlite.issueDocuments.currentRevision,
-          title: sqlite.issueDocumentRevisions.title,
+          documentTypeId: sqlite.documents.typeId,
+          revision: sqlite.documents.revisionNumber,
+          title: sqlite.documentRevisions.title,
         })
-        .from(sqlite.issueDocuments)
-        .innerJoin(sqlite.issueDocumentRevisions, evidence.currentRevisionJoin)
+        .from(sqlite.documents)
+        .innerJoin(sqlite.issueDocuments, evidence.metadataJoin)
+        .innerJoin(sqlite.documentRevisions, evidence.currentRevisionJoin)
         .where(
           evidence.documents(canonical(issueId), {
             ...scope,
@@ -112,12 +113,13 @@ export function humanApprovalReadsSqlite(
     designs: (issueId) =>
       tx
         .select({
-          documentId: sqlite.issueDocuments.id,
-          revision: sqlite.issueDocumentRevisions.number,
-          content: sqlite.issueDocumentRevisions.content,
+          documentId: sqlite.documents.id,
+          revision: sqlite.documentRevisions.number,
+          content: sqlite.documentRevisions.content,
         })
-        .from(sqlite.issueDocuments)
-        .innerJoin(sqlite.issueDocumentRevisions, evidence.currentRevisionJoin)
+        .from(sqlite.documents)
+        .innerJoin(sqlite.issueDocuments, evidence.metadataJoin)
+        .innerJoin(sqlite.documentRevisions, evidence.currentRevisionJoin)
         .where(evidence.designs(canonical(issueId))),
     designOutcomes: (issue) =>
       tx

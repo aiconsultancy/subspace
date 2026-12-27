@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { getDecision, changeDecision, type StatusChange } from "../src/decisions";
 import { editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
@@ -996,7 +997,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           ...workflowStateNameValues({ name: "Runbook" }),
         });
         for (const document of documents) {
-          yield* db.insert(sqlite.issueDocuments).values({
+          yield* insertIssueDocumentsSqlite(db, {
             id: document.id,
             organisationId: ids.org,
             issueId: ids.issue,
@@ -1007,7 +1008,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
             authorId: ids.owner,
             archivedAt: document.archived ? new Date() : null,
           });
-          yield* db.insert(sqlite.issueDocumentRevisions).values({
+          yield* db.insert(sqlite.documentRevisions).values({
             organisationId: ids.org,
             documentId: document.id,
             number: 1,
@@ -1028,7 +1029,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
         .pipe(Effect.asVoid),
     revise: (documentId, number, content) =>
       Effect.gen(function* () {
-        yield* db.insert(sqlite.issueDocumentRevisions).values({
+        yield* db.insert(sqlite.documentRevisions).values({
           organisationId: ids.org,
           documentId,
           number,
@@ -1037,24 +1038,21 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           authorId: ids.owner,
         });
         yield* db
-          .update(sqlite.issueDocuments)
-          .set({ currentRevision: number })
+          .update(sqlite.documents)
+          .set({ revisionNumber: number, version: number })
           .where(
-            and(
-              eq(sqlite.issueDocuments.organisationId, ids.org),
-              eq(sqlite.issueDocuments.id, documentId),
-            ),
+            and(eq(sqlite.documents.organisationId, ids.org), eq(sqlite.documents.id, documentId)),
           );
       }),
     setContent: (documentId, number, content) =>
       db
-        .update(sqlite.issueDocumentRevisions)
+        .update(sqlite.documentRevisions)
         .set({ content })
         .where(
           and(
-            eq(sqlite.issueDocumentRevisions.organisationId, ids.org),
-            eq(sqlite.issueDocumentRevisions.documentId, documentId),
-            eq(sqlite.issueDocumentRevisions.number, number),
+            eq(sqlite.documentRevisions.organisationId, ids.org),
+            eq(sqlite.documentRevisions.documentId, documentId),
+            eq(sqlite.documentRevisions.number, number),
           ),
         )
         .pipe(Effect.asVoid),
@@ -1328,7 +1326,7 @@ function postgresBackend(db: PgDb): Backend {
           name: "Runbook",
         });
         for (const document of documents) {
-          yield* db.insert(postgres.issueDocuments).values({
+          yield* insertIssueDocumentsPostgres(db, {
             id: document.id,
             organisationId: ids.org,
             issueId: ids.issue,
@@ -1339,7 +1337,7 @@ function postgresBackend(db: PgDb): Backend {
             authorId: ids.owner,
             archivedAt: document.archived ? new Date() : null,
           });
-          yield* db.insert(postgres.issueDocumentRevisions).values({
+          yield* db.insert(postgres.documentRevisions).values({
             organisationId: ids.org,
             documentId: document.id,
             number: 1,
@@ -1360,7 +1358,7 @@ function postgresBackend(db: PgDb): Backend {
         .pipe(Effect.asVoid),
     revise: (documentId, number, content) =>
       Effect.gen(function* () {
-        yield* db.insert(postgres.issueDocumentRevisions).values({
+        yield* db.insert(postgres.documentRevisions).values({
           organisationId: ids.org,
           documentId,
           number,
@@ -1369,24 +1367,24 @@ function postgresBackend(db: PgDb): Backend {
           authorId: ids.owner,
         });
         yield* db
-          .update(postgres.issueDocuments)
-          .set({ currentRevision: number })
+          .update(postgres.documents)
+          .set({ revisionNumber: number, version: number })
           .where(
             and(
-              eq(postgres.issueDocuments.organisationId, ids.org),
-              eq(postgres.issueDocuments.id, documentId),
+              eq(postgres.documents.organisationId, ids.org),
+              eq(postgres.documents.id, documentId),
             ),
           );
       }),
     setContent: (documentId, number, content) =>
       db
-        .update(postgres.issueDocumentRevisions)
+        .update(postgres.documentRevisions)
         .set({ content })
         .where(
           and(
-            eq(postgres.issueDocumentRevisions.organisationId, ids.org),
-            eq(postgres.issueDocumentRevisions.documentId, documentId),
-            eq(postgres.issueDocumentRevisions.number, number),
+            eq(postgres.documentRevisions.organisationId, ids.org),
+            eq(postgres.documentRevisions.documentId, documentId),
+            eq(postgres.documentRevisions.number, number),
           ),
         )
         .pipe(Effect.asVoid),

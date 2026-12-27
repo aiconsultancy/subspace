@@ -5,7 +5,7 @@ import { attachmentKinds } from "../uploads/query";
 
 type MediaTables = Pick<
   typeof postgres | typeof sqlite,
-  "uploads" | "comments" | "issueDocuments" | "issueDocumentRevisions"
+  "uploads" | "comments" | "documents" | "documentRevisions"
 >;
 
 export const issueMediaPath = "/api/v1/issues/";
@@ -20,7 +20,7 @@ type LinkedIssue = {
 
 /** Bind the media rules to native tables and the engine's text expressions. */
 export function issueMediaQueries(
-  { uploads, comments, issueDocuments, issueDocumentRevisions }: MediaTables,
+  { uploads, comments, documents, documentRevisions }: MediaTables,
   idText: SQLWrapper,
   contains: (body: SQLWrapper, target: SQLWrapper) => SQL,
 ) {
@@ -51,12 +51,12 @@ export function issueMediaQueries(
             where ${comments.organisationId} = ${uploads.organisationId}
               and ${comments.issueId} = ${uploads.issueId}
               and ${comments.deletedAt} is null and ${references(comments.body)})
-          or exists (select 1 from ${issueDocuments}
-            join ${issueDocumentRevisions} on ${issueDocumentRevisions.documentId} = ${issueDocuments.id}
-              and ${issueDocumentRevisions.organisationId} = ${issueDocuments.organisationId}
-            where ${issueDocuments.organisationId} = ${uploads.organisationId}
-              and ${issueDocuments.issueId} = ${uploads.issueId}
-              and ${references(issueDocumentRevisions.content)})
+          or exists (select 1 from ${documents}
+            join ${documentRevisions} on ${documentRevisions.documentId} = ${documents.id}
+              and ${documentRevisions.organisationId} = ${documents.organisationId}
+            where ${documents.organisationId} = ${uploads.organisationId}
+              and ${documents.homeIssueId} = ${uploads.issueId}
+              and ${references(documentRevisions.content)})
         )`,
       ),
     /** Ready images and files a body may reference. Evidence screenshots cannot be embedded. */

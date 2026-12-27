@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
 import type { Database } from "../src/db";
@@ -138,8 +139,8 @@ export function seedSqlite(db: SqliteDatabase) {
     yield* db.insert(sqlite.issues).values(issue);
     yield* db.insert(sqlite.labels).values(label);
     yield* db.insert(sqlite.issueLabels).values(tagged);
-    yield* db.insert(sqlite.issueDocuments).values(designs);
-    yield* db.insert(sqlite.issueDocumentRevisions).values(revisions);
+    yield* insertIssueDocumentsSqlite(db, designs);
+    yield* db.insert(sqlite.documentRevisions).values(revisions);
     yield* db.insert(sqlite.decisions).values(proposals);
     yield* db.insert(sqlite.decisionIssues).values(links);
   });
@@ -153,8 +154,8 @@ export function seedPostgres(db: (typeof Database)["Service"]) {
     yield* db.insert(pg.issues).values(issue);
     yield* db.insert(pg.labels).values(label);
     yield* db.insert(pg.issueLabels).values(tagged);
-    yield* db.insert(pg.issueDocuments).values(designs);
-    yield* db.insert(pg.issueDocumentRevisions).values(revisions);
+    yield* insertIssueDocumentsPostgres(db, designs);
+    yield* db.insert(pg.documentRevisions).values(revisions);
     yield* db.insert(pg.decisions).values(proposals);
     yield* db.insert(pg.decisionIssues).values(links);
   });

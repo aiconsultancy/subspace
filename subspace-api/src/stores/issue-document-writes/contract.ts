@@ -2,9 +2,14 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { problem } from "../../problems";
-import type { issueDocumentRevisions, issueDocuments, issues, projects } from "../../schema";
+import type { issueDocuments, issues, projects } from "../../schema";
 import type { DocumentTypeLookup } from "../document-types/contract";
-import type { DocumentReadStore, ReviewKindValue } from "../document-reads/contract";
+import type {
+  DocumentReadStore,
+  DocumentRecord,
+  ReviewKindValue,
+} from "../document-reads/contract";
+import type { DocumentInserts } from "../documents/contract";
 import type { EarlierApproval } from "../decision-writes/contract";
 import type { HumanApprovalStore } from "../human-approvals/contract";
 
@@ -20,21 +25,7 @@ export type ProjectRow = Pick<
   typeof projects.$inferSelect,
   "id" | "key" | "archivedAt" | "requireFrontendDesignApproval" | "requiredHumanApprovalTypes"
 >;
-export type DocumentInsert = Pick<
-  typeof issueDocuments.$inferInsert,
-  | "organisationId"
-  | "issueId"
-  | "originalProjectId"
-  | "reference"
-  | "type"
-  | "subtype"
-  | "documentTypeId"
-  | "authorId"
->;
-export type RevisionInsert = Pick<
-  typeof issueDocumentRevisions.$inferInsert,
-  "organisationId" | "documentId" | "number" | "title" | "content" | "note" | "authorId"
->;
+type MetadataInsert = Omit<typeof issueDocuments.$inferInsert, "updatedAt">;
 
 /** The columns a document change sets. Each backend stamps its own update time. */
 export type DocumentChange = {
@@ -66,7 +57,7 @@ export type DocumentEditInput = {
  * BEGIN IMMEDIATE. Each store is bound to one caller and organisation, and every read and write
  * applies that caller's initiative scope.
  */
-export type DocumentWriteStore = {
+export type DocumentWriteStore = DocumentInserts & {
   readonly documents: DocumentReadStore;
   /** The issue a reference names, when the caller can see its project. */
   readonly issue: (reference: string) => Query<IssueRow | undefined>;
@@ -87,12 +78,11 @@ export type DocumentWriteStore = {
   ) => Effect.Effect<unknown, EffectDrizzleQueryError | ProblemError>;
   /** Advances the project's document counter, or returns `undefined` at its limit. */
   readonly nextDocumentNumber: (projectId: string) => Query<number | undefined>;
-  readonly insertDocument: (values: DocumentInsert) => Query<DocumentRecord | undefined>;
-  readonly insertRevision: (values: RevisionInsert) => Query<RevisionRecord | undefined>;
-  readonly updateDocument: (
-    documentId: string,
-    change: DocumentChange,
-  ) => Query<DocumentRecord | undefined>;
+  readonly insertMetadata: (
+    values: MetadataInsert,
+    createdAt: Date,
+  ) => Query<typeof issueDocuments.$inferSelect>;
+  readonly updateDocument: (documentId: string, change: DocumentChange) => Query<Date>;
   readonly touchIssue: (issueId: string) => Query<void>;
   readonly recordActivity: (
     issueId: string,
@@ -110,6 +100,3 @@ export type DocumentWriteStore = {
     older: EarlierApproval,
   ) => Effect.Effect<void, ApprovalError>;
 };
-
-export type DocumentRecord = typeof issueDocuments.$inferSelect;
-export type RevisionRecord = typeof issueDocumentRevisions.$inferSelect;

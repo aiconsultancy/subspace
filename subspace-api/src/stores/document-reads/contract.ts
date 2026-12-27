@@ -1,11 +1,22 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { problem } from "../../problems";
-import type { issueDocumentRevisions, issueDocuments, reviewKinds, users } from "../../schema";
+import type {
+  documentRevisions,
+  documents,
+  issueDocuments,
+  reviewKinds,
+  users,
+} from "../../schema";
 
 export type ReviewKindValue = (typeof reviewKinds)[number];
-export type DocumentRecord = typeof issueDocuments.$inferSelect;
-export type RevisionRecord = typeof issueDocumentRevisions.$inferSelect;
+export type DocumentRecord = typeof issueDocuments.$inferSelect &
+  Pick<typeof documents.$inferSelect, "authorId" | "archivedAt" | "createdAt"> & {
+    readonly issueId: string;
+    readonly documentTypeId: string | null;
+    readonly currentRevision: number;
+  };
+export type RevisionRecord = typeof documentRevisions.$inferSelect;
 export type UserRecord = typeof users.$inferSelect;
 
 export type DocumentRow = {

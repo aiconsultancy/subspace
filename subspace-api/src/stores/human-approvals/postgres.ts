@@ -5,7 +5,8 @@ import type { Member } from "../../identity";
 import {
   decisionIssues,
   decisions,
-  issueDocumentRevisions,
+  documentRevisions,
+  documents,
   issueDocuments,
   issueLabels,
   issues,
@@ -31,21 +32,25 @@ type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
 /** The PostgreSQL approval statements. The caller's transaction supplies the locks and snapshot. */
 export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprovalStore {
   const org = member.organisationId;
-  const evidence = humanApprovalEvidenceQueries({ issueDocuments, issueDocumentRevisions }, org);
+  const evidence = humanApprovalEvidenceQueries(
+    { documents, issueDocuments, documentRevisions },
+    org,
+  );
   const outcomes = humanApprovalDesignOutcomeQuery({ decisionIssues, decisions, users }, org);
   return {
     documents: (issueId, scope) =>
       db
         .select({
-          id: issueDocuments.id,
+          id: documents.id,
           reference: issueDocuments.reference,
           type: issueDocuments.type,
-          documentTypeId: issueDocuments.documentTypeId,
-          revision: issueDocuments.currentRevision,
-          title: issueDocumentRevisions.title,
+          documentTypeId: documents.typeId,
+          revision: documents.revisionNumber,
+          title: documentRevisions.title,
         })
-        .from(issueDocuments)
-        .innerJoin(issueDocumentRevisions, evidence.currentRevisionJoin)
+        .from(documents)
+        .innerJoin(issueDocuments, evidence.metadataJoin)
+        .innerJoin(documentRevisions, evidence.currentRevisionJoin)
         .where(evidence.documents(issueId, scope))
         .orderBy(issueDocuments.reference),
     decisions: (issue) =>
@@ -90,14 +95,15 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
     designs: (issueId, lockEvidence) => {
       const designRows = db
         .select({
-          documentId: issueDocuments.id,
-          revision: issueDocumentRevisions.number,
-          content: issueDocumentRevisions.content,
+          documentId: documents.id,
+          revision: documentRevisions.number,
+          content: documentRevisions.content,
         })
-        .from(issueDocuments)
-        .innerJoin(issueDocumentRevisions, evidence.currentRevisionJoin)
+        .from(documents)
+        .innerJoin(issueDocuments, evidence.metadataJoin)
+        .innerJoin(documentRevisions, evidence.currentRevisionJoin)
         .where(evidence.designs(issueId));
-      return lockEvidence ? designRows.for("share", { of: issueDocuments }) : designRows;
+      return lockEvidence ? designRows.for("share", { of: documents }) : designRows;
     },
     designOutcomes: (issue) =>
       db

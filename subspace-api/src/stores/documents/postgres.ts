@@ -15,8 +15,13 @@ import { lookupDocumentTypePostgres } from "../document-types/postgres";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { documentVisibility } from "./access";
-import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
-import { projectDocumentQueries } from "./query";
+import type {
+  DocumentInserts,
+  ProjectDocumentEdits,
+  ProjectDocumentReads,
+  ProjectDocumentStore,
+} from "./contract";
+import { currentDocumentRevision, projectDocumentQueries } from "./query";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 type Db = (typeof Database)["Service"];
@@ -41,7 +46,19 @@ function projectDocumentReadsPostgres(
   member: Member,
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
-  const query = projectDocumentQueries(postgres, dialect, member, policy);
+  // Probe the revision key for each core document. A hash join can scan every issue revision.
+  const current = db
+    .select({
+      title: revisions.title,
+      content: revisions.content,
+      createdAt: revisions.createdAt,
+      authorId: revisions.authorId,
+    })
+    .from(revisions)
+    .where(currentDocumentRevision(postgres))
+    .limit(1)
+    .as("current_revision");
+  const query = projectDocumentQueries(postgres, dialect, member, policy, current);
   const authorisation = postgresInitiativeAuthorisation(db);
   return {
     actor: member,
@@ -54,7 +71,7 @@ function projectDocumentReadsPostgres(
       const rows = db
         .select(query.fields(filter.host))
         .from(documents)
-        .innerJoin(revisions, query.currentRevision)
+        .innerJoinLateral(current, sql`true`)
         .leftJoin(types, query.type)
         .leftJoin(projects, query.homeProject)
         .leftJoin(initiatives, query.homeInitiative)
@@ -66,7 +83,7 @@ function projectDocumentReadsPostgres(
       db
         .select(query.count)
         .from(documents)
-        .innerJoin(revisions, query.currentRevision)
+        .innerJoinLateral(current, sql`true`)
         .where(query.matches(filter))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     uses: (ids, limit, after) =>
@@ -101,6 +118,23 @@ function projectDocumentReadsPostgres(
   };
 }
 
+export function documentInsertsPostgres(tx: Db, member: Member): DocumentInserts {
+  const organisationId = member.organisationId;
+  return {
+    insertDocument: (values) =>
+      tx
+        .insert(documents)
+        .values({ organisationId, authorId: member.id, ...values })
+        .returning({ createdAt: documents.createdAt })
+        .pipe(Effect.map(([row]) => row!.createdAt)),
+    insertRevision: (values) =>
+      tx
+        .insert(revisions)
+        .values({ organisationId, authorId: member.id, ...values })
+        .pipe(Effect.asVoid),
+  };
+}
+
 function editsPostgres(
   tx: Db,
   member: Member,
@@ -117,16 +151,7 @@ function editsPostgres(
         .where(query.ownedInitiative(id))
         .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypePostgres(tx),
-    insertDocument: (values) =>
-      tx
-        .insert(documents)
-        .values({ organisationId, authorId: member.id, ...values })
-        .pipe(Effect.asVoid),
-    insertRevision: (values) =>
-      tx
-        .insert(revisions)
-        .values({ organisationId, authorId: member.id, ...values })
-        .pipe(Effect.asVoid),
+    ...documentInsertsPostgres(tx, member),
     updateDocument: (id, changes) =>
       tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
     changeLinks: (target, ids, attach) =>

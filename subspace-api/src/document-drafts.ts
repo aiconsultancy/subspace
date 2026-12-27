@@ -44,7 +44,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
                 drafts: draftQueries(
                   (statement) => tx.execute(statement, "objects"),
                   actor,
-                  target,
+                  target.documentId,
                 ),
                 issues: documentWritesPostgres(tx, actor),
                 projects: yield* projectDocumentEditsPostgres(tx, actor),
@@ -62,7 +62,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
           const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
           return yield* runDraftAction(
             {
-              drafts: draftQueries((statement) => tx.all(statement), actor, target),
+              drafts: draftQueries((statement) => tx.all(statement), actor, target.documentId),
               issues: documentWritesSqlite(tx, actor, append, activity.publishAfterCommit),
               projects: yield* projectDocumentEditsSqlite(
                 tx,

@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
@@ -709,7 +710,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           createdById: ids.owner,
           readyForAgents: true,
         });
-        yield* db.insert(sqlite.issueDocuments).values({
+        yield* insertIssueDocumentsSqlite(db, {
           id: ids.specDoc,
           organisationId: ids.org,
           issueId: ids.issue,
@@ -720,7 +721,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           authorId: ids.owner,
           archivedAt: null,
         });
-        yield* db.insert(sqlite.issueDocumentRevisions).values({
+        yield* db.insert(sqlite.documentRevisions).values({
           organisationId: ids.org,
           documentId: ids.specDoc,
           number: 1,
@@ -902,7 +903,7 @@ function postgresBackend(db: PgDb): Backend {
           createdById: ids.owner,
           readyForAgents: true,
         });
-        yield* db.insert(postgres.issueDocuments).values({
+        yield* insertIssueDocumentsPostgres(db, {
           id: ids.specDoc,
           organisationId: ids.org,
           issueId: ids.issue,
@@ -913,7 +914,7 @@ function postgresBackend(db: PgDb): Backend {
           authorId: ids.owner,
           archivedAt: null,
         });
-        yield* db.insert(postgres.issueDocumentRevisions).values({
+        yield* db.insert(postgres.documentRevisions).values({
           organisationId: ids.org,
           documentId: ids.specDoc,
           number: 1,

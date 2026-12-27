@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
@@ -215,8 +216,8 @@ function seedPostgres(db: PgDb) {
       yield* tx.insert(postgres.issues).values(issue);
       yield* tx.insert(postgres.labels).values(frontend);
       yield* tx.insert(postgres.issueLabels).values(labelled);
-      yield* tx.insert(postgres.issueDocuments).values(document);
-      yield* tx.insert(postgres.issueDocumentRevisions).values(revisions);
+      yield* insertIssueDocumentsPostgres(tx, document);
+      yield* tx.insert(postgres.documentRevisions).values(revisions);
       yield* tx.insert(postgres.decisions).values(decisions);
       yield* tx.insert(postgres.decisionIssues).values(links);
       yield* tx.insert(postgres.decisionRevisions).values(history);
@@ -241,8 +242,8 @@ function seedSqlite(db: SqliteDb) {
       yield* tx.insert(sqlite.issues).values({ ...issue, ...issueTextValues(issue) });
       yield* tx.insert(sqlite.labels).values(frontend);
       yield* tx.insert(sqlite.issueLabels).values(labelled);
-      yield* tx.insert(sqlite.issueDocuments).values(document);
-      yield* tx.insert(sqlite.issueDocumentRevisions).values(revisions);
+      yield* insertIssueDocumentsSqlite(tx, document);
+      yield* tx.insert(sqlite.documentRevisions).values(revisions);
       yield* tx
         .insert(sqlite.decisions)
         .values(decisions.map((row) => ({ ...row, ...decisionTextValues(row) })));
@@ -268,12 +269,19 @@ function statusScenarios(reader: Member, members: readonly Omit<Member, "source"
       sqlite: ({ db }) =>
         db.update(sqlite.decisions).set(change).where(eq(sqlite.decisions.id, newer.id)),
     });
-  const updateDocument = (change: Partial<typeof postgres.issueDocuments.$inferInsert>) =>
+  const updateDocument = (change: Partial<typeof postgres.documents.$inferInsert>) =>
     onBackend({
       postgres: (db) =>
-        db.update(postgres.issueDocuments).set(change).where(eq(postgres.issueDocuments.id, doc)),
+        db.update(postgres.documents).set(change).where(eq(postgres.documents.id, doc)),
       sqlite: ({ db }) =>
-        db.update(sqlite.issueDocuments).set(change).where(eq(sqlite.issueDocuments.id, doc)),
+        db.update(sqlite.documents).set(change).where(eq(sqlite.documents.id, doc)),
+    });
+  const updateKind = (type: "spec" | "design") =>
+    onBackend({
+      postgres: (db) =>
+        db.update(postgres.issueDocuments).set({ type }).where(eq(postgres.issueDocuments.id, doc)),
+      sqlite: ({ db }) =>
+        db.update(sqlite.issueDocuments).set({ type }).where(eq(sqlite.issueDocuments.id, doc)),
     });
   const latest = () => revisionApprovalStatus(reader, "nav1-doc-1", 2);
   return Effect.gen(function* () {
@@ -355,7 +363,8 @@ function statusScenarios(reader: Member, members: readonly Omit<Member, "source"
       appliesToCurrentRevision: false,
       satisfiesCurrentRule: null,
     });
-    yield* updateDocument({ archivedAt: null, type: "design" });
+    yield* updateDocument({ archivedAt: null });
+    yield* updateKind("design");
     yield* updateProject({ requireFrontendDesignApproval: true });
     expect(yield* latest()).toMatchObject({
       required: true,
@@ -363,7 +372,7 @@ function statusScenarios(reader: Member, members: readonly Omit<Member, "source"
       status: "missing",
       satisfiesCurrentRule: false,
     });
-    yield* updateDocument({ type: "spec" });
+    yield* updateKind("spec");
     yield* updateProject({ requireFrontendDesignApproval: false });
 
     yield* updateDecision({ projectId: original });

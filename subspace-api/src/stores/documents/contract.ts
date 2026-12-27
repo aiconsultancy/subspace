@@ -98,38 +98,49 @@ export type ProjectDocumentReads = {
   readonly people: (ids: readonly string[]) => Query<readonly Member[]>;
 };
 
-type DocumentPlace = Pick<DocumentRow, "homeProjectId" | "homeInitiativeId" | "sourceProjectIds">;
+export type DocumentPlace = Pick<
+  DocumentRow,
+  "homeProjectId" | "homeInitiativeId" | "sourceProjectIds"
+>;
 
-/** The reads and writes of one change, inside the transaction that holds the write lock. */
-export type ProjectDocumentEdits = ProjectDocumentReads & {
-  readonly ownsInitiative: (id: string) => Query<boolean>;
-  readonly documentType: DocumentTypeLookup;
+export type DocumentInserts = {
   readonly insertDocument: (
-    values: DocumentPlace & { readonly id: string; readonly typeId?: string | null },
-  ) => Query<void>;
-  /** Adds a revision by the caller. */
+    values: Partial<DocumentPlace> & {
+      readonly id: string;
+      readonly typeId?: string | null;
+      readonly homeIssueId?: string;
+    },
+  ) => Query<Date>;
   readonly insertRevision: (
     values: Pick<
       typeof documentRevisions.$inferInsert,
-      "documentId" | "number" | "title" | "content" | "restoredFromNumber"
+      "documentId" | "number" | "title" | "content" | "note" | "restoredFromNumber"
     >,
   ) => Query<void>;
-  readonly updateDocument: (
-    id: string,
-    changes: Partial<
-      DocumentPlace &
-        Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
-    >,
-  ) => Query<void>;
-  /** Changes the links, returning how many were added or removed. */
-  readonly changeLinks: (
-    target: ReferenceTarget,
-    ids: readonly string[],
-    attach: boolean,
-  ) => Query<number>;
-  readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
-  readonly bumpProject: (projectId: string, version: number) => Query<void>;
 };
+
+/** The reads and writes of one change, inside the transaction that holds the write lock. */
+export type ProjectDocumentEdits = ProjectDocumentReads &
+  DocumentInserts & {
+    readonly ownsInitiative: (id: string) => Query<boolean>;
+    readonly documentType: DocumentTypeLookup;
+
+    readonly updateDocument: (
+      id: string,
+      changes: Partial<
+        DocumentPlace &
+          Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
+      >,
+    ) => Query<void>;
+    /** Changes the links, returning how many were added or removed. */
+    readonly changeLinks: (
+      target: ReferenceTarget,
+      ids: readonly string[],
+      attach: boolean,
+    ) => Query<number>;
+    readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
+    readonly bumpProject: (projectId: string, version: number) => Query<void>;
+  };
 
 export type ProjectDocumentStore = {
   readonly reads: <A, E>(
