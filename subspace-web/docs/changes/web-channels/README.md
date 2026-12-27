@@ -25,7 +25,8 @@ shows as a tile wherever issue, decision and document keys do. The tile opens
 GitHub in a new tab, and its card shows the title, state, branches, review
 and last update. A pull request that Subspace does not know stays as written:
 plain text, or the ordinary link. An address that goes further, such as to a
-comment, and a link with its own text stay ordinary links too.
+comment, and a link with its own text stay ordinary links too. Tiles are read
+again every minute while the page is visible.
 
 ## Evidence
 
