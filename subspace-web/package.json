@@ -9,6 +9,7 @@
     "dev:mock": "vite --mode mock",
     "build": "vite build && vite build --mode teams-files",
     "build:mock": "vite build --mode mock --outDir dist-mock",
+    "build:demo": "vite build --mode demo --outDir dist-demo",
     "preview": "vite preview",
     "format": "node scripts/format.ts",
     "fmt:check": "oxfmt --check",
@@ -19,7 +20,8 @@
     "typecheck:tsc": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check:dist": "pnpm build && node scripts/conventions/check-dist.ts && pnpm build:mock && node scripts/conventions/check-dist.ts --expect-mock",
+    "check:dist": "pnpm build && node scripts/conventions/check-dist.ts && pnpm build:mock && node scripts/conventions/check-dist.ts --expect-mock && SUBSPACE_DEMO_BASE=/subspace/demo/ pnpm check:demo",
+    "check:demo": "pnpm build:demo && node scripts/check-demo.ts",
     "check": "pnpm lint && pnpm conventions && pnpm typecheck && pnpm test && pnpm check:dist",
     "e2e": "playwright test",
     "api-types": "openapi-typescript ../subspace-api/openapi.json -o src/lib/api/generated/schema.d.ts"

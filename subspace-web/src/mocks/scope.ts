@@ -4,6 +4,7 @@
  */
 import { issueThreadArchiveFeature } from "@/integrations/identity/types.ts";
 
+import { listedFleets } from "./fixtures/fleets.ts";
 import { initiatives } from "./fixtures/initiatives.ts";
 import { personaPeople } from "./fixtures/people.ts";
 import { projects } from "./handlers/project-store.ts";
@@ -47,6 +48,8 @@ export const features = [
   "documents",
   "documentHomes",
   "documentIssueLinks",
+  "issueDocuments",
+  "documentComments",
 ];
 
 /** True when the persona is not an admin and has no initiative or project access. */
@@ -147,6 +150,9 @@ export function memberInitiatives(): MemberInitiative[] {
 
     if (access === undefined) return [];
 
+    // The API names one primary fleet, the first.
+    const [fleetId = null] = initiative.fleetIds;
+
     return [
       {
         id: initiative.id,
@@ -154,8 +160,8 @@ export function memberInitiatives(): MemberInitiative[] {
         channels: initiative.channels,
         stakeholders: [],
         access,
-        fleetId: null,
-        fleet: null,
+        fleetId,
+        fleet: listedFleets.find(({ id }) => id === fleetId) ?? null,
         fleetIds: [...initiative.fleetIds],
         effectiveFleetIds: [...initiative.fleetIds],
       },

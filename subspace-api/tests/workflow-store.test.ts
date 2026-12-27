@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { Database as SqliteFile } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
@@ -335,7 +336,7 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
       seedDocument: (issueId, reference) => {
         const documentId = id();
         return Effect.gen(function* () {
-          yield* db.insert(sqlite.issueDocuments).values({
+          yield* insertIssueDocumentsSqlite(db, {
             id: documentId,
             organisationId: data.org,
             issueId,
@@ -464,7 +465,7 @@ function postgresBackend(db: (typeof Database)["Service"], notified: Notice[]) {
       seedDocument: (issueId, reference) => {
         const documentId = id();
         return Effect.gen(function* () {
-          yield* db.insert(postgres.issueDocuments).values({
+          yield* insertIssueDocumentsPostgres(db, {
             id: documentId,
             organisationId: data.org,
             issueId,

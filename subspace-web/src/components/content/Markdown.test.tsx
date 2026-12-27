@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { sampleFileUrl, sampleFiles } from "@/mocks/fixtures/files.ts";
 
@@ -29,6 +29,26 @@ async function renderMarkdown(source: string) {
 }
 
 describe("Markdown", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("opens a link into the app in the folder it is served from", async () => {
+    vi.stubEnv("BASE_URL", "/subspace/demo/");
+    await renderMarkdown(
+      "[the board](/issues?layout=board) and [a guide](https://example.com/a)",
+    );
+
+    expect(screen.getByRole("link", { name: "the board" })).toHaveAttribute(
+      "href",
+      "/subspace/demo/issues?layout=board",
+    );
+    expect(screen.getByRole("link", { name: /^a guide/u })).toHaveAttribute(
+      "href",
+      "https://example.com/a",
+    );
+  });
+
   it("shifts headings, shows raw HTML as text and tiles keys", async () => {
     await renderMarkdown(
       "# Plan\n\n<b>bold?</b> PLAT-1 and `PLAT-2` and PLAT-404.",

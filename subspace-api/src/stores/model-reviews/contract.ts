@@ -1,8 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { ReviewRequirementsInput, StoredReviewRequirements } from "../../model-review-policy";
-import type { problem } from "../../problems";
-import type { issueReviews, issues, users } from "../../schema";
+import type { issueReviews, users } from "../../schema";
 import type { DocumentReadStore, ReviewKindValue } from "../document-reads/contract";
 import type { IssueActivity } from "../issue-activity/activity";
 import type { ProjectReads } from "../project-access/contract";
@@ -11,7 +10,6 @@ type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
 
 export type ReviewRow = typeof issueReviews.$inferSelect;
 export type ReviewInsert = typeof issueReviews.$inferInsert;
-export type ReviewIssue = typeof issues.$inferSelect;
 export type ReviewAuthor = typeof users.$inferSelect;
 export type ReviewWithAuthor = { readonly row: ReviewRow; readonly author: ReviewAuthor };
 
@@ -34,9 +32,6 @@ export type ReviewEvidence =
 /** The reads a review operation makes, in the caller's transaction or read snapshot. */
 export type ModelReviewReads = ProjectReads & {
   readonly documents: DocumentReadStore;
-  readonly issue: (
-    reference: string,
-  ) => Query<ReviewIssue | undefined, ReturnType<typeof problem<404>>>;
   readonly requirements: (projectId: string) => Query<StoredReviewRequirements>;
   readonly reviews: (issueId: string, filter: ReviewFilter) => Query<ReviewWithAuthor[]>;
   readonly approvedReviews: (

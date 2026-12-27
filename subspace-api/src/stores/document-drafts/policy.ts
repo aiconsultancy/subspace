@@ -4,10 +4,10 @@ import { isProblem, problem } from "../../problems";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
-import { changeStoredDocument, revisionLimit } from "../project-document-references/changes";
-import type { DocumentRow, ProjectDocumentEdits } from "../project-document-references/contract";
-import { requireDocumentEditor } from "../project-document-references/rights";
-import { requireRevision } from "../project-document-references/summaries";
+import { saveStoredDocument } from "../documents/changes";
+import type { DocumentRow, ProjectDocumentEdits } from "../documents/contract";
+import { requireDocumentEditor } from "../documents/rights";
+import { requireRevision } from "../documents/summaries";
 import type { Draft, DraftAction, DraftStore, DraftTarget } from "./contract";
 
 type Store = {
@@ -52,7 +52,7 @@ function editableIssueDocument(
     const refusal = issueDocumentEditRefusal(member);
     if (refusal) return yield* Effect.fail(refusal);
     const { doc, rev } = yield* requireDocument(store.documents, id);
-    const issue = yield* store.issue(doc.issueId);
+    const issue = yield* store.documents.issue(doc.issueId);
     if (doc.archivedAt || !issue || issue.archivedAt || issue.projectId !== hostId)
       return yield* Effect.fail(unavailable());
     return {
@@ -94,12 +94,11 @@ function publishDraft(store: Store, member: Member, id: string, document: Curren
     if (draft.baseRevision !== latestRevision) return yield* Effect.fail(stale(latestRevision));
     if (document.title === draft.title && document.content === draft.content) return latestRevision;
     if (document.kind === "issue") {
-      if (latestRevision === 2147483647) return yield* Effect.fail(revisionLimit());
       const published = yield* changeDocumentWith(store.issues, member, id, draft);
       return published.revision;
     }
     const { title, content } = draft;
-    yield* changeStoredDocument(store.projects, document.stored, { text: { title, content } });
+    yield* saveStoredDocument(store.projects, document.stored, { text: { title, content } });
     return latestRevision + 1;
   });
 }

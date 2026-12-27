@@ -2,7 +2,8 @@
  * Checks the production build in `dist/`: no mock code (the mock marker,
  * the fixture e-mail domain or MSW's worker), no font inlined as a `data:`
  * URL, and an entry bundle within its Brotli budget. With `--expect-mock`, checks the reverse on a mock build,
- * which proves the scan finds what it looks for.
+ * which proves the scan finds what it looks for. `scripts/check-demo.ts`
+ * checks the demo build.
  *
  * Usage: node scripts/conventions/check-dist.ts [--expect-mock] [dir]
  */
@@ -10,6 +11,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
+import { lackingPictures, strayPictures } from "./sample-pictures.ts";
 import { formatFindings, projectRoot } from "./shared.ts";
 
 import type { Finding } from "./shared.ts";
@@ -159,21 +161,29 @@ export function checkProductionDist(files: readonly DistFile[]): Finding[] {
   return findings;
 }
 
-export function checkMockDist(files: readonly DistFile[]): Finding[] {
+/** The names from `expected` that a build shows no trace of. */
+export function missingTraces(
+  files: readonly DistFile[],
+  expected: readonly string[],
+) {
   const traces = mockTraces(files);
 
-  const missing = [...mockMarkers, ...mockOnlyFiles].filter(
+  return expected.filter(
     (marker) =>
       !traces.some(
         (trace) =>
           trace.message.includes(marker) || trace.file.endsWith(marker),
       ),
   );
+}
 
-  return missing.map((marker) => ({
-    file: "dist-mock",
-    message: `the mock build lacks "${marker}", so the production scan proves nothing`,
-  }));
+export function checkMockDist(files: readonly DistFile[]): Finding[] {
+  return missingTraces(files, [...mockMarkers, ...mockOnlyFiles]).map(
+    (marker) => ({
+      file: "dist-mock",
+      message: `the mock build lacks "${marker}", so the production scan proves nothing`,
+    }),
+  );
 }
 
 function main(argv: readonly string[]) {
@@ -186,8 +196,8 @@ function main(argv: readonly string[]) {
   const files = readDist(join(projectRoot, directory));
 
   const findings = expectMock
-    ? checkMockDist(files)
-    : checkProductionDist(files);
+    ? [...checkMockDist(files), ...lackingPictures(files)]
+    : [...checkProductionDist(files), ...strayPictures(files)];
 
   if (findings.length > 0) {
     console.error(formatFindings(findings));

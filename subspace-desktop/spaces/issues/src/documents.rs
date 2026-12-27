@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use gpui_kit::{AppContext as _, Context, Task};
 use subspace_api_client::{
-    Backend, Error,
+    Error,
     documents::{DocumentLink, DocumentRead, DocumentSummary, DocumentTarget},
     hub::IssueSnapshot,
     model::{IssueMedia, Page},
@@ -113,18 +113,12 @@ impl Issues {
     }
 
     fn open_issue_document(&mut self, item: &DocumentSummary, cx: &mut Context<Self>) {
-        let Some(hub) = self.hub.as_ref() else { return };
         let Some((issue, _)) = self.issue_view.documents.read.as_ref() else {
             return;
         };
-        let target = match hub.service() {
-            Backend::Subspace => {
-                let Some(link) = item.reference.as_deref().and_then(DocumentLink::parse) else {
-                    return;
-                };
-                DocumentTarget::Reference(link)
-            }
-            Backend::Nett => DocumentTarget::NettIssue {
+        let target = match item.reference.as_deref().and_then(DocumentLink::parse) {
+            Some(link) => DocumentTarget::Reference(link),
+            None => DocumentTarget::Issue {
                 issue: issue.clone(),
                 document: item.id.clone(),
             },

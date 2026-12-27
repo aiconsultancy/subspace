@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -174,7 +175,7 @@ function seedSqlite(db: SqliteDatabase) {
       { organisationId: ids.home, identifier: "NAV-3", issueId: ids.issue },
       { organisationId: ids.foreign, identifier: "NAV-3", issueId: ids.foreignIssue },
     ]);
-    yield* db.insert(sqlite.issueDocuments).values([
+    yield* insertIssueDocumentsSqlite(db, [
       {
         id: ids.specDoc,
         organisationId: ids.home,
@@ -426,7 +427,7 @@ function seedPostgres(db: PgDb) {
       { organisationId: ids.home, identifier: "NAV-3", issueId: ids.issue },
       { organisationId: ids.foreign, identifier: "NAV-3", issueId: ids.foreignIssue },
     ]);
-    yield* db.insert(postgres.issueDocuments).values([
+    yield* insertIssueDocumentsPostgres(db, [
       {
         id: ids.specDoc,
         organisationId: ids.home,
@@ -579,9 +580,9 @@ const reviseSqlite =
         createdAt: at(number + 10),
       });
       yield* tx
-        .update(sqlite.issueDocuments)
-        .set({ currentRevision: number })
-        .where(eq(sqlite.issueDocuments.id, documentId));
+        .update(sqlite.documents)
+        .set({ revisionNumber: number, version: number })
+        .where(eq(sqlite.documents.id, documentId));
     });
 
 const revisePostgres =
@@ -599,9 +600,9 @@ const revisePostgres =
         createdAt: at(number + 10),
       });
       yield* tx
-        .update(postgres.issueDocuments)
-        .set({ currentRevision: number })
-        .where(eq(postgres.issueDocuments.id, documentId));
+        .update(postgres.documents)
+        .set({ revisionNumber: number, version: number })
+        .where(eq(postgres.documents.id, documentId));
     });
 
 /** An organisation administrator, whose initiative scope is the whole organisation. */

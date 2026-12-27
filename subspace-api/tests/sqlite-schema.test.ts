@@ -402,16 +402,20 @@ describe("foreign keys and cascades", () => {
     const project = seedProject(client, organisationId, userId);
     const issueId = seedIssue(client, organisationId, project, userId);
     const documentId = id();
+    insert(client, "project_documents", {
+      id: documentId,
+      organisation_id: organisationId,
+      home_issue_id: issueId,
+      author_id: userId,
+    });
     insert(client, "issue_documents", {
       id: documentId,
       organisation_id: organisationId,
-      issue_id: issueId,
       original_project_id: project.projectId,
       reference: "SPEC-1",
       type: "spec",
-      author_id: userId,
     });
-    insert(client, "issue_document_revisions", {
+    insert(client, "project_document_revisions", {
       organisation_id: organisationId,
       document_id: documentId,
       number: 1,

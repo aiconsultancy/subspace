@@ -1,5 +1,6 @@
 import { createElement } from "react";
 
+import { publicPath } from "@/lib/base-path.ts";
 import {
   FILE_IMAGE_SOURCE_ATTRIBUTE,
   FILE_INDEX_ATTRIBUTE,
@@ -85,9 +86,13 @@ function elementProps(element: Element, key: string) {
   for (const { name, value } of Array.from(element.attributes)) {
     if (name === "style" || name.startsWith("on")) continue;
 
+    // A link into the app opens it in the folder it is served from.
+    const text =
+      name === "href" && value.startsWith("/") ? publicPath(value) : value;
+
     props[REACT_NAMES[name] ?? name] = BOOLEAN_ATTRIBUTES.has(name)
       ? true
-      : value;
+      : text;
   }
 
   return props;

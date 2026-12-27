@@ -13,7 +13,7 @@ import { signInNotices } from "./sign-in-notices.ts";
 
 import type { ProviderButtonsProps } from "./ProviderButtons.tsx";
 
-const mockBuild = import.meta.env.MODE === "mock";
+const mockBuild = import.meta.env.MOCK_API;
 
 /* The mock tools exist only in the mock build; production drops them. */
 const MockTools = mockBuild

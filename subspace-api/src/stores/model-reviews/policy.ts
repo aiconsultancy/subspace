@@ -7,7 +7,7 @@ import { problem } from "../../problems";
 import { reviewReasoning } from "../../schema";
 import { dateTime } from "../../validation";
 import type { ReviewKindValue } from "../document-reads/contract";
-import { requireDocument, requireRevision } from "../document-reads/policy";
+import { requireDocument, requireIssue, requireRevision } from "../document-reads/policy";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
   readIssueProjectForWriteWith,
@@ -109,12 +109,6 @@ function matches(requirement: RequirementEntry, review: ReviewRow) {
   );
 }
 
-function requireIssue(store: Pick<ModelReviewReads, "issue">, reference: string) {
-  return Effect.flatMap(store.issue(reference), (issue) =>
-    issue ? Effect.succeed(issue) : Effect.fail(problem(404, "Issue not found.")),
-  );
-}
-
 /** Each requirement, in order, takes the first approved review of its target that meets it and is unused. */
 export function reviewStatusWith(
   store: Pick<ModelReviewReads, "requirements" | "approvedReviews">,
@@ -186,17 +180,17 @@ export function setRequirementsWith(
   });
 }
 
-const reviewKey = ({ row }: ReviewWithAuthor) =>
+export const reviewKey = ({ row }: ReviewWithAuthor) =>
   `${String(Number.MAX_SAFE_INTEGER - row.createdAt.valueOf()).padStart(16, "0")}:${row.id}`;
 
 export function listReviewsWith(
-  store: Pick<ModelReviewReads, "documents" | "issue" | "reviews">,
+  store: Pick<ModelReviewReads, "documents" | "reviews">,
   member: Pick<Member, "organisationId">,
   reference: string,
   query: ReviewListQuery,
 ) {
   return Effect.gen(function* () {
-    const issue = yield* requireIssue(store, reference);
+    const issue = yield* requireIssue(store.documents, reference);
     const document = query.document
       ? (yield* requireDocument(store.documents, query.document)).doc
       : null;
@@ -239,7 +233,7 @@ export function recordReviewWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
-    const issue = yield* requireIssue(store, reference);
+    const issue = yield* requireIssue(store.documents, reference);
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
     if (issue.archivedAt || project.archivedAt)
       return yield* Effect.fail(
@@ -284,12 +278,12 @@ export function recordReviewWith(
 }
 
 export function issueReviewStatusWith(
-  store: Pick<ModelReviewReads, "issue" | "requirements" | "approvedReviews">,
+  store: Pick<ModelReviewReads, "documents" | "requirements" | "approvedReviews">,
   reference: string,
   query: IssueReviewStatusQuery,
 ) {
   return Effect.gen(function* () {
-    const issue = yield* requireIssue(store, reference);
+    const issue = yield* requireIssue(store.documents, reference);
     return yield* reviewStatusWith(store, issue, {
       ...query,
       documentId: null,
@@ -299,13 +293,13 @@ export function issueReviewStatusWith(
 }
 
 export function documentReviewStatusWith(
-  store: Pick<ModelReviewReads, "documents" | "issue" | "requirements" | "approvedReviews">,
+  store: Pick<ModelReviewReads, "documents" | "requirements" | "approvedReviews">,
   reference: string,
   requested?: number,
 ) {
   return Effect.gen(function* () {
     const { doc } = yield* requireDocument(store.documents, reference);
-    const issue = yield* requireIssue(store, doc.issueId);
+    const issue = yield* requireIssue(store.documents, doc.issueId);
     const revision = requested ?? doc.currentRevision;
     if (requested !== undefined) yield* requireRevision(store.documents, doc.id, revision);
     return yield* reviewStatusWith(store, issue, {

@@ -87,7 +87,9 @@ export function useRecordIssueReturn(
         const { key } = location.state;
 
         if (action.type !== "PUSH" || !key) return;
-        const route = router.getMatchedRoutes(location.pathname)[2];
+        // The history has the browser's address; the router, the app's path.
+        const { pathname } = router.parseLocation(location);
+        const route = router.getMatchedRoutes(pathname)[2];
 
         if (route?.id === "/_shell/issues/$issueKey") record(key);
       }),

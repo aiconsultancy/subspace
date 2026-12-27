@@ -1,5 +1,9 @@
-/** The strip above the top bar in the mock build. */
+import { DemoBanner } from "./DemoBanner.tsx";
+
+/** The strip above the top bar in the mock builds. */
 export function MockBanner() {
+  if (import.meta.env.DEMO) return <DemoBanner />;
+
   return (
     <aside
       aria-label="Mock mode"

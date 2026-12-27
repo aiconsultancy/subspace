@@ -13,6 +13,8 @@ interface RenderRequest {
 
 interface FakeSandbox {
   readonly frameCount: () => number;
+  /** The address of each frame, as the page set it. */
+  readonly addresses: (string | null)[];
   readonly requests: RenderRequest[];
   setHandler: (
     handler: (
@@ -36,6 +38,7 @@ function defaultReply(
 
 function installFakeSandbox(): FakeSandbox {
   let frames = 0;
+  const addresses: (string | null)[] = [];
   const requests: RenderRequest[] = [];
   const ports: MessagePort[] = [];
   let handler = defaultReply;
@@ -46,6 +49,7 @@ function installFakeSandbox(): FakeSandbox {
         if (!(node instanceof HTMLIFrameElement)) continue;
 
         frames += 1;
+        addresses.push(node.getAttribute("src"));
 
         const { port1, port2 } = new MessageChannel();
 
@@ -82,6 +86,7 @@ function installFakeSandbox(): FakeSandbox {
 
   return {
     frameCount: () => frames,
+    addresses,
     requests,
     setHandler(next) {
       handler = next;
@@ -112,6 +117,7 @@ describe("renderMermaid", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     sandbox.stop();
     clearMermaidCache();
 
@@ -124,6 +130,19 @@ describe("renderMermaid", () => {
         originalDecode,
       );
     }
+  });
+
+  it("loads its frame from the folder the app is served from", async () => {
+    const { signal } = new AbortController();
+
+    await renderMermaid("graph TD\nA-->B", "dark", signal);
+    vi.stubEnv("BASE_URL", "/subspace/demo/");
+    await renderMermaid("graph TD\nB-->C", "dark", signal);
+
+    expect(sandbox.addresses).toStrictEqual([
+      "/assets/mermaid/index.html",
+      "/subspace/demo/assets/mermaid/index.html",
+    ]);
   });
 
   it("isolates each cache-miss diagram in its own fresh sandboxed iframe and serves cache hits without booting another", async () => {

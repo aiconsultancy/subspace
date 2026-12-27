@@ -3,6 +3,7 @@
  * read back in the API's shapes. `resetMockState` puts them back.
  */
 import {
+  activitySeeds,
   commentSeeds,
   todoSeeds,
 } from "@/mocks/fixtures/issues-conversation.ts";
@@ -43,6 +44,7 @@ export interface IssueRecord {
   dueDate: string | null;
   estimate: number | null;
   milestoneId: string | null;
+  cycleNumber: number | null;
   readyForAgents: boolean;
   createdAt: string;
   updatedAt: string;
@@ -130,9 +132,38 @@ function stateFor(projectKey: string, key: string) {
   return states.find((state) => state.name === names[key]) ?? states[0];
 }
 
-function datesFor(type: StateType | undefined, updated: string) {
+/** When the seeded activity first moved an issue, or a tracker's sub-issue, to a started state. */
+function startedAtFor(key: string) {
+  const started = new Set(
+    (workflows[splitKey(key).projectKey] ?? [])
+      .filter(({ type }) => type === "started")
+      .map(({ id }) => id),
+  );
+
+  const keys = new Set([
+    key,
+    ...issueSeeds
+      .filter(({ parent }) => parent === key)
+      .map((item) => item.key),
+  ]);
+
+  return activitySeeds
+    .filter(({ issue, data }) => {
+      const state = data?.["stateId"];
+
+      return keys.has(issue) && typeof state === "string" && started.has(state);
+    })
+    .map(({ at }) => at)
+    .toSorted()
+    .at(0);
+}
+
+function datesFor(key: string, type: StateType | undefined, updated: string) {
   return {
-    startedAt: type === "started" || type === "completed" ? updated : null,
+    startedAt:
+      type === "started" || type === "completed"
+        ? (startedAtFor(key) ?? updated)
+        : null,
     completedAt: type === "completed" ? updated : null,
     canceledAt: type === "canceled" || type === "duplicate" ? updated : null,
   };
@@ -168,10 +199,11 @@ function seedIssues(): IssueRecord[] {
         seed.milestone === undefined
           ? null
           : (milestoneNamed(projectKey, seed.milestone)?.id ?? null),
+      cycleNumber: seed.cycle ?? null,
       readyForAgents: seed.ready ?? false,
       createdAt: seed.created,
       updatedAt: seed.updated,
-      ...datesFor(state?.type, seed.updated),
+      ...datesFor(seed.key, state?.type, seed.updated),
       archivedAt: seed.archived?.at ?? null,
       archivedById: seed.archived ? people[seed.archived.by].id : null,
       version: 1,
@@ -208,6 +240,7 @@ function seedComments(): CommentRecord[] {
 function seedTodos(): TodoRecord[] {
   return todoSeeds.map((seed, position) => {
     const { projectKey, number } = splitKey(seed.issue);
+    const doneAt = seed.done ? (seed.doneAt ?? "2026-11-29T15:40:00Z") : null;
 
     return {
       id: seed.id,
@@ -215,11 +248,11 @@ function seedTodos(): TodoRecord[] {
       position,
       text: seed.text,
       done: seed.done,
-      doneAt: seed.done ? "2026-11-29T15:40:00Z" : null,
+      doneAt,
       createdById: people[seed.by].id,
       doneById: seed.done ? people[seed.by].id : null,
       updatedById: null,
-      updatedAt: seed.done ? "2026-11-29T15:40:00Z" : "2026-11-23T09:00:00Z",
+      updatedAt: doneAt ?? "2026-11-23T09:00:00Z",
       version: 1,
     };
   });

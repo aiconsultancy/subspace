@@ -27,7 +27,7 @@ describe("Channels", () => {
 
     const list = within(screen.getByRole("navigation", { name: "Channels" }));
     expect(list.getByRole("link", { name: /^Comms/u })).toHaveAccessibleName(
-      "Comms, 6 requests",
+      "Comms, 7 requests",
     );
 
     const fleet = within(list.getByRole("region", { name: "Example fleet" }));
@@ -37,15 +37,15 @@ describe("Channels", () => {
         .getAllByRole("link")
         .map((link) => link.textContent.replace(/^#/u, "")),
     ).toStrictEqual([
-      "starbase2, 2 requests",
+      "starbase3, 3 requests",
       "command",
       "Anvil",
-      "Beacon1, 1 request",
+      "Beacon2, 2 requests",
       "Compass",
       "Harbour",
     ]);
     expect(
-      fleet.getByRole("link", { name: "Beacon, 1 request" }),
+      fleet.getByRole("link", { name: "Beacon, 2 requests" }),
     ).toHaveAttribute("aria-current", "page");
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
@@ -79,10 +79,10 @@ describe("Channels", () => {
     const requests = await main().findByRole("list", { name: "Requests" });
 
     await waitFor(() => {
-      expect(within(requests).getAllByRole("listitem")).toHaveLength(6);
+      expect(within(requests).getAllByRole("listitem")).toHaveLength(7);
     });
     expect(within(requests).getAllByRole("listitem")[0]).toHaveTextContent(
-      "Urgent · MOB-13",
+      "Urgent · MOB-3",
     );
     await expect(axe(container)).resolves.toHaveNoViolations();
 

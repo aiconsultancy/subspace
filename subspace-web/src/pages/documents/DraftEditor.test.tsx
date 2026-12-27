@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { http } from "msw";
+import { HttpResponse, http } from "msw";
 import { assert, describe, expect, it, onTestFinished } from "vitest";
 
 import {
@@ -118,7 +118,8 @@ describe("private document editing", () => {
   it("restores an earlier issue revision privately, then discards it", async () => {
     await renderApp(`${issue}?revision=2`);
     await click("Restore as draft");
-    expect(markdown().value).toContain("This is revision 2.");
+    // Revision 2 ends here: the later rounds are not in it.
+    expect(markdown().value).toMatch(/Nobody has to sign in again\.$/u);
     await click("Save draft");
     await screen.findByText("Saved privately");
     await click("Discard draft");
@@ -127,7 +128,9 @@ describe("private document editing", () => {
       await screen.findByRole("link", { name: "Revision 5" }),
     );
     await click("Edit document");
-    expect(markdown().value).toContain("This is revision 5.");
+    expect(markdown().value).toContain(
+      "They can sign out one device or all the others.",
+    );
   });
 
   it("closes a confirmed restoration without re-opening the replacement prompt", async () => {
@@ -288,6 +291,31 @@ describe("private document editing", () => {
     await click("Publish revision");
     await click("Edit document");
     expect(markdown()).toHaveValue("The draft");
+  });
+
+  it("advises checking the edits only when they could be at fault", async () => {
+    await renderApp(issue);
+    await click("Edit document");
+    edit("Kept text");
+    server.use(
+      http.put(
+        `*/api/v1${path}`,
+        () =>
+          HttpResponse.json(
+            { title: "Conflict", status: 409, detail: "Drafts are closed." },
+            { status: 409 },
+          ),
+        { once: true },
+      ),
+    );
+    await click("Save draft");
+    await screen.findByText("Drafts are closed.");
+    expect(screen.queryByText(/Check your edits/u)).toBeNull();
+
+    failNext({ method: "PUT", path: "document-drafts", status: 500 });
+    await click("Save draft");
+    await screen.findByText(/Check your edits and try again/u);
+    expect(markdown()).toHaveValue("Kept text");
   });
 
   it("leaves a refused draft hidden after editing access is revoked", async () => {

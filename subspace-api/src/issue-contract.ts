@@ -20,6 +20,7 @@ import {
   Ref,
   Timestamp,
   Uuid,
+  siblingPositionSchema,
 } from "./validation";
 
 export const Mention = Schema.Struct({
@@ -160,11 +161,7 @@ export const IssueDetail = Schema.Struct({
 }).annotate({ identifier: "IssueDetail" });
 // HTTP normally ignores extra fields. Keep these options mutually exclusive on every transport.
 const absent = Schema.optionalKey(Schema.Never);
-export const IssuePosition = Schema.Union([
-  Schema.Struct({ before: Ref, after: absent, at: absent }),
-  Schema.Struct({ after: Ref, before: absent, at: absent }),
-  Schema.Struct({ at: Schema.Literals(["first", "last"]), before: absent, after: absent }),
-]).annotate({
+export const IssuePosition = siblingPositionSchema(Ref).annotate({
   identifier: "IssuePosition",
   description: "Choose one neighbour by issue key or UUID, or one end of the list.",
 });

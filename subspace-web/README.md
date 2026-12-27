@@ -160,6 +160,12 @@ checks each visible project, including archived projects, for links.
 The server also blocks removal if a project outside your view uses the repository.
 Unlink it from those projects before confirming removal from the catalogue.
 
+## Account menu
+
+The dark mode switch, live status and **Sign out** are in the account menu,
+at the top right. If live updates fail, the account button is marked until
+they are back. See the [change record](docs/changes/account-menu/README.md).
+
 ## Fleet access
 
 In **People → Fleet access**, choose a person with the Admiral or Fleet
@@ -262,9 +268,9 @@ Without an API, in mock mode:
 mise run dev:mock
 ```
 
-Mock mode serves the API from the browser with MSW and sample data. Mock
-code is only in mock builds; the production build is checked for it. The
-address takes mock-only parameters:
+Mock mode serves the API from the browser with MSW and
+[sample data](docs/sample-data.md). Mock code is only in mock builds; the
+production build is checked for it. The address takes mock-only parameters:
 
 | Parameter               | Effect                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------ |
@@ -273,12 +279,49 @@ address takes mock-only parameters:
 | `?auth=<mode>`          | Offer sign-in by `dev` (the default), `pairing` alone, or `both`.                          |
 | `?latency=<ms>`         | Delay every response (default 120).                                                        |
 | `?fail=<status>:<path>` | Fail the next request under `path` with 403, 409, 422, 500, 503, or `0` (network failure). |
+| `?now=real`             | Use the real time, not the sample data's.                                                  |
 
 The persona and modes last for the browser tab; the account menu and the
 sign-in page also switch them. With `?auth=pairing`, `?as=` pairs the
 browser instead of using development sign-in. To pair by hand in mock
 mode, paste the sample invite, which works once per tab:
 `spair1.EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEx`.
+
+The sample data is written around 3 December 2026, 17:45 UTC, so in mock
+mode the app's clock starts there on every load and runs on. Dates, overdue
+marks and "today" then look the same on any day (`src/mocks/clock.ts`).
+
+### The public demo
+
+The demo is mock mode for visitors, as a static site. It needs no server of
+its own, can sit in a folder of another site, and saves nothing:
+
+```sh
+SUBSPACE_DEMO_BASE=/subspace/demo/ pnpm build:demo   # writes dist-demo/
+SUBSPACE_DEMO_BASE=/subspace/demo/ pnpm check:demo   # builds and checks it
+SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
+```
+
+- **Folder.** `SUBSPACE_DEMO_BASE` is where the site serves it, `/` when it is
+  not set. Copy `dist-demo/` there. The host must answer the pages' addresses
+  with the demo's `index.html`: `route-prefixes.json` lists their first
+  segments, such as `issues`, from the app's own route tree. A page's address
+  then opens that page.
+- **API.** The app's requests for `/api/`, `/config.json` and `/health` are
+  answered in the page by the mock handlers, without a service worker. They
+  never reach the host.
+- **Read-only.** Every request that is not a read is refused with one
+  sentence, which the page shows where it shows any refusal.
+  `src/mocks/read-only.ts` decides, before any handler, and lists the few
+  reads that use `POST`. A new endpoint is refused without a change there.
+- **Visitors.** Any address signs in as Ada Kim, an administrator. The account
+  menu can switch to a contributor or a viewer. The mock parameters above do
+  nothing, except `?now=real`.
+- **Search engines and installing.** The page asks not to be indexed, and has
+  no web manifest.
+- **Host headers.** The demo works under the policy the API serves the app
+  with (`subspace-api/src/web.ts`). Diagrams render in a frame of the same
+  site, so `X-Frame-Options` must be `SAMEORIGIN` or absent, not `DENY`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.

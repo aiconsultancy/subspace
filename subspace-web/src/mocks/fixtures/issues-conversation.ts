@@ -1,8 +1,12 @@
 /** Comments, activity and to-dos on the sample issues. */
-import { decisionId } from "./decisions.ts";
+import { moved } from "./activity-seeds.ts";
+import { decisionId } from "./decision-seeds.ts";
 import { sampleFiles } from "./files.ts";
+import { webActivitySeeds } from "./web/activity.ts";
+import { webCommentSeeds, webTodoSeeds } from "./web/conversation.ts";
 
 import type { Comment } from "@/integrations/issues/types.ts";
+import type { ActivitySeed } from "./activity-seeds.ts";
 import type { PersonKey } from "./issues.ts";
 
 export interface CommentSeed {
@@ -127,15 +131,8 @@ export const commentSeeds: readonly CommentSeed[] = [
     body: "Should we also test a five-minute outage before release?",
     at: "2026-12-01T11:34:00Z",
   },
+  ...webCommentSeeds,
 ];
-
-export interface ActivitySeed {
-  readonly issue: string;
-  readonly kind: string;
-  readonly actor: PersonKey;
-  readonly at: string;
-  readonly data?: Readonly<Record<string, unknown>>;
-}
 
 export const activitySeeds: readonly ActivitySeed[] = [
   {
@@ -158,18 +155,10 @@ export const activitySeeds: readonly ActivitySeed[] = [
   },
   {
     issue: "PLAT-31",
-    kind: "decision.logged",
-    actor: "ada",
-    at: "2026-11-28T12:00:00Z",
-    // D-00042-PLAT, which links PLAT-31.
-    data: { decisionId: decisionId(42) },
-  },
-  {
-    issue: "PLAT-31",
     kind: "item.completed",
     actor: "perseus",
     at: "2026-11-29T15:40:00Z",
-    data: { todoId: "00000000-0000-4000-8000-000000000901" },
+    data: { todoId: "00000000-0000-4000-8000-000000000902" },
   },
   {
     issue: "PLAT-31",
@@ -179,12 +168,38 @@ export const activitySeeds: readonly ActivitySeed[] = [
     data: { fields: ["priority", "labelIds"] },
   },
   {
+    issue: "PLAT-31",
+    kind: "decision.logged",
+    actor: "perseus",
+    at: "2026-12-02T10:00:00Z",
+    // D-00042-PLAT, which links PLAT-31.
+    data: { decisionId: decisionId(42) },
+  },
+  {
     issue: "PLAT-1",
     kind: "issue.state-derived",
     actor: "perseus",
     at: "2026-11-25T08:15:00Z",
     data: { stateId: "00000000-0000-4000-8000-000000000514" },
   },
+  moved("PLAT-2", "perseus", "2026-11-16T09:10:00Z", "started"),
+  moved("PLAT-2", "ada", "2026-11-21T11:00:00Z", "done"),
+  moved("PLAT-3", "lynx", "2026-11-27T09:00:00Z", "started"),
+  moved("PLAT-3", "lynx", "2026-12-02T16:45:00Z", "review"),
+  moved("PLAT-4", "ada", "2026-12-01T11:20:00Z", "started"),
+  moved("PLAT-8", "lynx", "2026-11-04T09:30:00Z", "started"),
+  moved("PLAT-8", "rui", "2026-11-10T14:00:00Z", "done"),
+  moved("PLAT-9", "rui", "2026-11-30T09:15:00Z", "started"),
+  moved("PLAT-23", "perseus", "2026-11-25T14:00:00Z", "started"),
+  moved("PLAT-23", "rui", "2026-11-30T16:00:00Z", "done"),
+  moved("MOB-2", "lynx", "2026-11-09T09:30:00Z", "started"),
+  moved("MOB-2", "ada", "2026-11-19T09:00:00Z", "done"),
+  moved("MOB-3", "ada", "2026-11-23T10:00:00Z", "started"),
+  moved("MOB-7", "lynx", "2026-11-20T10:00:00Z", "started"),
+  moved("MOB-7", "ada", "2026-11-23T09:00:00Z", "done"),
+  moved("MOB-12", "rui", "2026-11-04T09:00:00Z", "started"),
+  moved("MOB-12", "ada", "2026-11-14T09:00:00Z", "done"),
+  ...webActivitySeeds,
 ];
 
 export interface TodoSeed {
@@ -192,6 +207,7 @@ export interface TodoSeed {
   readonly issue: string;
   readonly text: string;
   readonly done: boolean;
+  readonly doneAt?: string;
   readonly by: PersonKey;
 }
 
@@ -205,13 +221,15 @@ export const todoSeeds: readonly TodoSeed[] = [
     issue: "PLAT-31",
     text: "Add the events endpoint",
     done: true,
+    doneAt: "2026-11-27T17:05:00Z",
     by: "perseus",
   },
   {
     id: todoId(2),
     issue: "PLAT-31",
     text: "Send a keepalive every 15 seconds",
-    done: false,
+    done: true,
+    doneAt: "2026-11-29T15:40:00Z",
     by: "perseus",
   },
   {
@@ -235,4 +253,5 @@ export const todoSeeds: readonly TodoSeed[] = [
     done: false,
     by: "ada",
   },
+  ...webTodoSeeds,
 ];

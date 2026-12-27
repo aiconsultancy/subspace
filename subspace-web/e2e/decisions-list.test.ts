@@ -20,9 +20,9 @@ for (const theme of ["dark", "light"] as const) {
 
     test("has no accessibility violations", async ({ page }) => {
       await page.goto(`/decisions?${asAdmin}`);
-      await expect(rows(page)).toHaveCount(6);
+      await expect(rows(page)).toHaveCount(10);
       await expect(
-        page.getByRole("button", { name: "Proposed 6", pressed: true }),
+        page.getByRole("button", { name: "Proposed 10", pressed: true }),
       ).toBeVisible();
       await expect(page).toHaveTitle(/^Decisions/u);
 
@@ -65,7 +65,7 @@ test("keeps the filter tools on one line on a wide screen", async ({
 test.describe("the decisions log by keyboard", () => {
   test("changes tab, filters and opens a decision", async ({ page }) => {
     await page.goto(`/decisions?${asAdmin}`);
-    await expect(rows(page)).toHaveCount(6);
+    await expect(rows(page)).toHaveCount(10);
 
     await page.getByRole("button", { name: /^All \d+$/u }).focus();
     await page.keyboard.press("Enter");
@@ -94,13 +94,13 @@ test.describe("the decisions log by keyboard", () => {
     page,
   }) => {
     await page.goto(`/decisions?${asAdmin}`);
-    await expect(rows(page)).toHaveCount(6);
+    await expect(rows(page)).toHaveCount(10);
 
     await page.getByLabel("Project").selectOption("MOB");
     await expect(page).toHaveURL(/project=MOB/u);
     await expect(rows(page)).toHaveCount(2);
 
     await page.goBack();
-    await expect(rows(page)).toHaveCount(6);
+    await expect(rows(page)).toHaveCount(10);
   });
 });

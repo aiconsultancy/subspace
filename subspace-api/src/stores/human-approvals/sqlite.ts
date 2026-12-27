@@ -49,14 +49,15 @@ export function humanApprovalReadsSqlite(
     documents: (issueId, scope) =>
       tx
         .select({
-          id: sqlite.issueDocuments.id,
+          id: sqlite.documents.id,
           reference: sqlite.issueDocuments.reference,
           type: sqlite.issueDocuments.type,
-          documentTypeId: sqlite.issueDocuments.documentTypeId,
-          revision: sqlite.issueDocuments.currentRevision,
+          documentTypeId: sqlite.documents.typeId,
+          revision: sqlite.documents.revisionNumber,
           title: sqlite.documentRevisions.title,
         })
-        .from(sqlite.issueDocuments)
+        .from(sqlite.documents)
+        .innerJoin(sqlite.issueDocuments, evidence.metadataJoin)
         .innerJoin(sqlite.documentRevisions, evidence.currentRevisionJoin)
         .where(
           evidence.documents(canonical(issueId), {
@@ -112,11 +113,12 @@ export function humanApprovalReadsSqlite(
     designs: (issueId) =>
       tx
         .select({
-          documentId: sqlite.issueDocuments.id,
+          documentId: sqlite.documents.id,
           revision: sqlite.documentRevisions.number,
           content: sqlite.documentRevisions.content,
         })
-        .from(sqlite.issueDocuments)
+        .from(sqlite.documents)
+        .innerJoin(sqlite.issueDocuments, evidence.metadataJoin)
         .innerJoin(sqlite.documentRevisions, evidence.currentRevisionJoin)
         .where(evidence.designs(canonical(issueId))),
     designOutcomes: (issue) =>
