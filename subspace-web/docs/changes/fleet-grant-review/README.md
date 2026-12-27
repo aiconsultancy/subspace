@@ -1,6 +1,6 @@
 # Review fleet grant changes
 
-Open **People → Fleet access** and choose a recipient. A link from a person’s
+Open **Admin → Fleets** and choose a recipient. A link from a person’s
 access drawer selects that person. **All members** always requires a choice
 in the picker. Former members keep a numbered label while the editor is open
 so removing one grant does not rename the others.
