@@ -77,6 +77,10 @@ test("keeps project scope and shows only tracker cards on the board", async ({
     .getByRole("navigation", { name: "Main menu" })
     .getByRole("link", { name: "Trackers" })
     .click();
+  // The Issues page has the same project box and stays up while Trackers opens.
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Trackers" }),
+  ).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Project" })).toHaveValue(
     "MOB",
   );
