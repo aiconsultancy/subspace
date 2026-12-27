@@ -112,7 +112,7 @@ export const managementTools = {
     (member, { initiativeId, ...input }) => assignFleet(member, initiativeId, input),
   ),
   subspace_create_project: tool(
-    "Create a project in an active or planned initiative, or pass a null initiativeId for none. The key is 2 to 10 capital letters and digits, starting with a letter, that no other project uses. Returns the project's UUID, key and version for later calls. Set review requirements afterwards with subspace_set_review_requirements. Requires a human organisation administrator in scoped mode, or any person in organisation mode.",
+    "Create a project in an active or planned initiative, or pass a null initiativeId for none. The key must be unused. leadId defaults to you. Returns the project's UUID, key and version for later calls. Set review requirements afterwards with subspace_set_review_requirements. Requires a human organisation administrator in scoped mode, or any person in organisation mode.",
     false,
     NewProject,
     createProject,

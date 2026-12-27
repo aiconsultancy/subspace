@@ -296,7 +296,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
       const setMode = (mode: string) =>
         stack.run(`update organisations set initiative_access_mode = '${mode}'`);
-      const project = { key: "AGENT", name: "By an agent", leadId: stack.lead.id };
+      const project = { key: "AGENT", name: "By an agent" };
       await tool("subspace_create_project", { ...project, initiativeId: null }, agent, 403);
       await setMode("organisation");
       try {
