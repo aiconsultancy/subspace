@@ -74,19 +74,16 @@ async function openSettled() {
   services.live.subscribe((event) => {
     reopened ||= event.type === "ready" && event.reconnected;
   });
-  await waitFor(
-    () => {
-      expect(reopened).toBe(true);
-      expect(live.watched()).toContain("PLAT");
-      expect(services.queryClient.isFetching()).toBe(0);
-    },
-    { timeout: 10_000 },
-  );
+  await waitFor(() => {
+    expect(reopened).toBe(true);
+    expect(live.watched()).toContain("PLAT");
+    expect(services.queryClient.isFetching()).toBe(0);
+  });
 
   return live;
 }
 
-describe("a project's open decisions", { timeout: 15_000 }, () => {
+describe("a project's open decisions", () => {
   it("lists what is still proposed in the project, with a link to all of it", async () => {
     const items = await listed();
 

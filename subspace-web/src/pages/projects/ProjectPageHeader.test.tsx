@@ -35,34 +35,30 @@ async function links(name = "Platform API pages") {
 }
 
 describe("a project's tabs", () => {
-  it(
-    "lead through the project's pages and mark the one that is open",
-    { timeout: 15_000 },
-    async () => {
-      const user = userEvent.setup();
-      const { container, router } = await renderApp("/projects/plat");
+  it("lead through the project's pages and mark the one that is open", async () => {
+    const user = userEvent.setup();
+    const { container, router } = await renderApp("/projects/plat");
 
-      for (const [label, href, title] of pages) {
-        const nav = within(
-          await screen.findByRole("navigation", { name: "Platform API pages" }),
-        );
+    for (const [label, href, title] of pages) {
+      const nav = within(
+        await screen.findByRole("navigation", { name: "Platform API pages" }),
+      );
 
-        await user.click(nav.getByRole("link", { name: label }));
-        await screen.findByRole("heading", { level: 1, name: title });
-        expect(router.state.location.href).toBe(href);
-        await expect(links()).resolves.toStrictEqual(
-          pages.map(([tab, to]) => [tab, to]),
-        );
-        expect(
-          within(screen.getByRole("navigation", { name: "Platform API pages" }))
-            .getAllByRole("link", { current: "page" })
-            .map((link) => link.textContent),
-        ).toStrictEqual([label]);
-      }
+      await user.click(nav.getByRole("link", { name: label }));
+      await screen.findByRole("heading", { level: 1, name: title });
+      expect(router.state.location.href).toBe(href);
+      await expect(links()).resolves.toStrictEqual(
+        pages.map(([tab, to]) => [tab, to]),
+      );
+      expect(
+        within(screen.getByRole("navigation", { name: "Platform API pages" }))
+          .getAllByRole("link", { current: "page" })
+          .map((link) => link.textContent),
+      ).toStrictEqual([label]);
+    }
 
-      await expect(axe(container)).resolves.toHaveNoViolations();
-    },
-  );
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
 
   it("offer a viewer the same pages, settings included", async () => {
     await renderApp("/projects/PLAT", { persona: "viewer" });
