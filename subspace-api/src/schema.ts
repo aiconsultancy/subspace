@@ -2146,6 +2146,27 @@ export const projectDocumentReferences = pgTable(
   ],
 );
 
+export const issueDocumentReferences = pgTable(
+  "issue_document_references",
+  {
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    documentId: uuid("document_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.issueId, t.documentId] }),
+    index("issue_document_references_document_idx").on(t.organisationId, t.documentId),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const reviewReasoning = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export const reviewVerdicts = ["approved", "changesRequested", "commented"] as const;
 
