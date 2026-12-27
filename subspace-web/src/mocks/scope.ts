@@ -155,6 +155,8 @@ export function memberInitiatives(): MemberInitiative[] {
         access,
         fleetId: null,
         fleet: null,
+        fleetIds: [...initiative.fleetIds],
+        effectiveFleetIds: [...initiative.fleetIds],
       },
     ];
   });

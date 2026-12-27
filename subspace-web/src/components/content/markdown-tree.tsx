@@ -62,7 +62,12 @@ const TABLE_PARTS: ReadonlySet<string> = new Set([
   "tr",
 ]);
 
-const REF_KINDS: readonly RefKind[] = ["decision", "document", "issue"];
+const REF_KINDS: readonly RefKind[] = [
+  "decision",
+  "document",
+  "issue",
+  "pullRequest",
+];
 
 function readRefKind(value: string | null): RefKind | undefined {
   return REF_KINDS.find((kind) => kind === value);
@@ -112,7 +117,11 @@ function convertChildren(
   return nodes;
 }
 
-function refElement(element: Element, key: string): ReactNode {
+function refElement(
+  element: Element,
+  actions: MarkdownTreeActions,
+  key: string,
+): ReactNode {
   const kind = readRefKind(element.getAttribute(REF_KIND_ATTRIBUTE));
   const refKey = element.getAttribute(REF_KEY_ATTRIBUTE);
 
@@ -125,6 +134,15 @@ function refElement(element: Element, key: string): ReactNode {
       refKey={refKey}
       label={element.textContent}
       revision={readIndex(element.getAttribute(REF_REVISION_ATTRIBUTE))}
+      link={
+        element.localName === "a"
+          ? createElement(
+              "a",
+              elementProps(element, key),
+              ...convertChildren(element, actions, key),
+            )
+          : undefined
+      }
     />
   );
 }
@@ -137,7 +155,8 @@ function convertElement(
   const tag = element.localName;
   const fileIndex = readIndex(element.getAttribute(FILE_INDEX_ATTRIBUTE));
 
-  if (element.hasAttribute(REF_KIND_ATTRIBUTE)) return refElement(element, key);
+  if (element.hasAttribute(REF_KIND_ATTRIBUTE))
+    return refElement(element, actions, key);
 
   if (tag === "img" && element.hasAttribute(FILE_IMAGE_SOURCE_ATTRIBUTE)) {
     return (

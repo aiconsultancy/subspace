@@ -1,11 +1,14 @@
 import { formatAge } from "@/lib/format/dates.ts";
 import { describeStatus, humanise } from "@/lib/format/statuses.ts";
 
+import { pullRequestState } from "./pull-request-state.ts";
+
 import type {
   RefPerson,
   ResolvedDecision,
   ResolvedDocument,
   ResolvedIssue,
+  ResolvedPullRequest,
   ResolvedRef,
 } from "@/integrations/refs/types.ts";
 
@@ -108,6 +111,39 @@ function documentContent(
   };
 }
 
+const reviews = {
+  approved: "Approved",
+  changesRequested: "Changes requested",
+};
+
+function pullRequestContent(
+  pull: ResolvedPullRequest,
+  now: Date,
+): RefCardContent {
+  // Null until GitHub sends a review, which says nothing about the pull request.
+  const review = pull.review === null ? null : reviews[pull.review];
+
+  return {
+    meta: pull.key,
+    badge: pullRequestState(pull).label,
+    title: pull.title,
+    line: `${pull.headBranch} into ${pull.baseBranch}`,
+    footer: {
+      avatar:
+        pull.authorLogin === null
+          ? "none"
+          : { name: pull.authorLogin, agent: false },
+      byline: [pull.authorLogin, review]
+        .filter((part) => part !== null)
+        .join(" · "),
+      time: {
+        value: pull.githubUpdatedAt,
+        text: formatAge(pull.githubUpdatedAt, now),
+      },
+    },
+  };
+}
+
 /** The card for a resolved key; `revision` is the one the text names, if any. */
 export function refCardContent(
   target: ResolvedRef,
@@ -125,6 +161,10 @@ export function refCardContent(
 
     case "document": {
       return documentContent(target, revision);
+    }
+
+    case "pullRequest": {
+      return pullRequestContent(target, now);
     }
   }
 }

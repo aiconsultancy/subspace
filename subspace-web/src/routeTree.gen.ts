@@ -17,6 +17,7 @@ import { Route as SignInRouteImport } from "./routes/sign-in.tsx"
 import { Route as ShellIndexRouteImport } from "./routes/_shell/index.tsx"
 import { Route as ShellSplatRouteImport } from "./routes/_shell/$.tsx"
 import { Route as ShellAdminRouteImport } from "./routes/_shell/admin.tsx"
+import { Route as ShellChannelsRouteImport } from "./routes/_shell/channels.tsx"
 import { Route as ShellInboxRouteImport } from "./routes/_shell/inbox.tsx"
 import { Route as ShellTrackersRouteImport } from "./routes/_shell/trackers.tsx"
 import { Route as AuthCallbackRouteImport } from "./routes/auth/callback.tsx"
@@ -26,6 +27,8 @@ import { Route as ShellAdminAccessRouteImport } from "./routes/_shell/admin/acce
 import { Route as ShellAdminFleetActivityRouteImport } from "./routes/_shell/admin/fleet-activity.tsx"
 import { Route as ShellAdminPeopleRouteImport } from "./routes/_shell/admin/people.tsx"
 import { Route as ShellAdminFleetAccessRouteImport } from "./routes/_shell/admin_.fleet-access.tsx"
+import { Route as ShellChannelsIndexRouteImport } from "./routes/_shell/channels/index.tsx"
+import { Route as ShellChannelsCommsRouteImport } from "./routes/_shell/channels/comms.tsx"
 import { Route as ShellDecisionsIndexRouteImport } from "./routes/_shell/decisions/index.tsx"
 import { Route as ShellDecisionsDecisionIdRouteImport } from "./routes/_shell/decisions/$decisionId.tsx"
 import { Route as ShellDocumentsIndexRouteImport } from "./routes/_shell/documents/index.tsx"
@@ -35,6 +38,7 @@ import { Route as ShellIssuesIssueKeyRouteImport } from "./routes/_shell/issues/
 import { Route as ShellIssuesMineRouteImport } from "./routes/_shell/issues/mine.tsx"
 import { Route as ShellProjectEvidenceIndexRouteImport } from "./routes/_shell/project-evidence/index.tsx"
 import { Route as ShellProjectsIndexRouteImport } from "./routes/_shell/projects/index.tsx"
+import { Route as ShellChannelsFleetChannelRouteImport } from "./routes/_shell/channels/$fleet/$channel.tsx"
 import { Route as ShellProjectsProjectKeyIndexRouteImport } from "./routes/_shell/projects/$projectKey/index.tsx"
 import { Route as ShellProjectsProjectKeySettingsRouteImport } from "./routes/_shell/projects/$projectKey/settings.tsx"
 import { Route as ShellDocumentsProjectProjectKeyDocumentIdRouteImport } from "./routes/_shell/documents/project/$projectKey/$documentId.tsx"
@@ -77,6 +81,11 @@ const ShellSplatRoute = ShellSplatRouteImport.update({
 const ShellAdminRoute = ShellAdminRouteImport.update({
   id: "/admin",
   path: "/admin",
+  getParentRoute: () => ShellRoute,
+} as any)
+const ShellChannelsRoute = ShellChannelsRouteImport.update({
+  id: "/channels",
+  path: "/channels",
   getParentRoute: () => ShellRoute,
 } as any)
 const ShellInboxRoute = ShellInboxRouteImport.update({
@@ -123,6 +132,16 @@ const ShellAdminFleetAccessRoute = ShellAdminFleetAccessRouteImport.update({
   id: "/admin_/fleet-access",
   path: "/admin/fleet-access",
   getParentRoute: () => ShellRoute,
+} as any)
+const ShellChannelsIndexRoute = ShellChannelsIndexRouteImport.update({
+  id: "/",
+  path: "/",
+  getParentRoute: () => ShellChannelsRoute,
+} as any)
+const ShellChannelsCommsRoute = ShellChannelsCommsRouteImport.update({
+  id: "/comms",
+  path: "/comms",
+  getParentRoute: () => ShellChannelsRoute,
 } as any)
 const ShellDecisionsIndexRoute = ShellDecisionsIndexRouteImport.update({
   id: "/decisions/",
@@ -171,6 +190,12 @@ const ShellProjectsIndexRoute = ShellProjectsIndexRouteImport.update({
   path: "/projects/",
   getParentRoute: () => ShellRoute,
 } as any)
+const ShellChannelsFleetChannelRoute =
+  ShellChannelsFleetChannelRouteImport.update({
+    id: "/$fleet/$channel",
+    path: "/$fleet/$channel",
+    getParentRoute: () => ShellChannelsRoute,
+  } as any)
 const ShellProjectsProjectKeyIndexRoute =
   ShellProjectsProjectKeyIndexRouteImport.update({
     id: "/projects/$projectKey/",
@@ -204,6 +229,7 @@ export interface FileRoutesByFullPath {
   "/sign-in": typeof SignInRoute
   "/$": typeof ShellSplatRoute
   "/admin": typeof ShellAdminRouteWithChildren
+  "/channels": typeof ShellChannelsRouteWithChildren
   "/inbox": typeof ShellInboxRoute
   "/trackers": typeof ShellTrackersRoute
   "/auth/callback": typeof AuthCallbackRoute
@@ -212,16 +238,19 @@ export interface FileRoutesByFullPath {
   "/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/admin/people": typeof ShellAdminPeopleRoute
   "/admin/fleet-access": typeof ShellAdminFleetAccessRoute
+  "/channels/comms": typeof ShellChannelsCommsRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/documents/$reference": typeof ShellDocumentsReferenceRoute
   "/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
   "/issues/mine": typeof ShellIssuesMineRoute
   "/admin/": typeof ShellAdminIndexRoute
+  "/channels/": typeof ShellChannelsIndexRoute
   "/decisions/": typeof ShellDecisionsIndexRoute
   "/documents/": typeof ShellDocumentsIndexRoute
   "/issues/": typeof ShellIssuesIndexRoute
   "/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/projects/": typeof ShellProjectsIndexRoute
+  "/channels/$fleet/$channel": typeof ShellChannelsFleetChannelRoute
   "/projects/$projectKey/settings": typeof ShellProjectsProjectKeySettingsRoute
   "/projects/$projectKey/": typeof ShellProjectsProjectKeyIndexRoute
   "/documents/project/$projectKey/$documentId": typeof ShellDocumentsProjectProjectKeyDocumentIdRoute
@@ -242,16 +271,19 @@ export interface FileRoutesByTo {
   "/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/admin/people": typeof ShellAdminPeopleRoute
   "/admin/fleet-access": typeof ShellAdminFleetAccessRoute
+  "/channels/comms": typeof ShellChannelsCommsRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/documents/$reference": typeof ShellDocumentsReferenceRoute
   "/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
   "/issues/mine": typeof ShellIssuesMineRoute
   "/admin": typeof ShellAdminIndexRoute
+  "/channels": typeof ShellChannelsIndexRoute
   "/decisions": typeof ShellDecisionsIndexRoute
   "/documents": typeof ShellDocumentsIndexRoute
   "/issues": typeof ShellIssuesIndexRoute
   "/project-evidence": typeof ShellProjectEvidenceIndexRoute
   "/projects": typeof ShellProjectsIndexRoute
+  "/channels/$fleet/$channel": typeof ShellChannelsFleetChannelRoute
   "/projects/$projectKey/settings": typeof ShellProjectsProjectKeySettingsRoute
   "/projects/$projectKey": typeof ShellProjectsProjectKeyIndexRoute
   "/documents/project/$projectKey/$documentId": typeof ShellDocumentsProjectProjectKeyDocumentIdRoute
@@ -266,6 +298,7 @@ export interface FileRoutesById {
   "/sign-in": typeof SignInRoute
   "/_shell/$": typeof ShellSplatRoute
   "/_shell/admin": typeof ShellAdminRouteWithChildren
+  "/_shell/channels": typeof ShellChannelsRouteWithChildren
   "/_shell/inbox": typeof ShellInboxRoute
   "/_shell/trackers": typeof ShellTrackersRoute
   "/auth/callback": typeof AuthCallbackRoute
@@ -275,16 +308,19 @@ export interface FileRoutesById {
   "/_shell/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/_shell/admin/people": typeof ShellAdminPeopleRoute
   "/_shell/admin_/fleet-access": typeof ShellAdminFleetAccessRoute
+  "/_shell/channels/comms": typeof ShellChannelsCommsRoute
   "/_shell/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/_shell/documents/$reference": typeof ShellDocumentsReferenceRoute
   "/_shell/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
   "/_shell/issues/mine": typeof ShellIssuesMineRoute
   "/_shell/admin/": typeof ShellAdminIndexRoute
+  "/_shell/channels/": typeof ShellChannelsIndexRoute
   "/_shell/decisions/": typeof ShellDecisionsIndexRoute
   "/_shell/documents/": typeof ShellDocumentsIndexRoute
   "/_shell/issues/": typeof ShellIssuesIndexRoute
   "/_shell/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/_shell/projects/": typeof ShellProjectsIndexRoute
+  "/_shell/channels/$fleet/$channel": typeof ShellChannelsFleetChannelRoute
   "/_shell/projects/$projectKey/settings": typeof ShellProjectsProjectKeySettingsRoute
   "/_shell/projects/$projectKey/": typeof ShellProjectsProjectKeyIndexRoute
   "/_shell/documents/project/$projectKey/$documentId": typeof ShellDocumentsProjectProjectKeyDocumentIdRoute
@@ -300,6 +336,7 @@ export interface FileRouteTypes {
     | "/sign-in"
     | "/$"
     | "/admin"
+    | "/channels"
     | "/inbox"
     | "/trackers"
     | "/auth/callback"
@@ -308,16 +345,19 @@ export interface FileRouteTypes {
     | "/admin/fleet-activity"
     | "/admin/people"
     | "/admin/fleet-access"
+    | "/channels/comms"
     | "/decisions/$decisionId"
     | "/documents/$reference"
     | "/issues/$issueKey"
     | "/issues/mine"
     | "/admin/"
+    | "/channels/"
     | "/decisions/"
     | "/documents/"
     | "/issues/"
     | "/project-evidence/"
     | "/projects/"
+    | "/channels/$fleet/$channel"
     | "/projects/$projectKey/settings"
     | "/projects/$projectKey/"
     | "/documents/project/$projectKey/$documentId"
@@ -338,16 +378,19 @@ export interface FileRouteTypes {
     | "/admin/fleet-activity"
     | "/admin/people"
     | "/admin/fleet-access"
+    | "/channels/comms"
     | "/decisions/$decisionId"
     | "/documents/$reference"
     | "/issues/$issueKey"
     | "/issues/mine"
     | "/admin"
+    | "/channels"
     | "/decisions"
     | "/documents"
     | "/issues"
     | "/project-evidence"
     | "/projects"
+    | "/channels/$fleet/$channel"
     | "/projects/$projectKey/settings"
     | "/projects/$projectKey"
     | "/documents/project/$projectKey/$documentId"
@@ -361,6 +404,7 @@ export interface FileRouteTypes {
     | "/sign-in"
     | "/_shell/$"
     | "/_shell/admin"
+    | "/_shell/channels"
     | "/_shell/inbox"
     | "/_shell/trackers"
     | "/auth/callback"
@@ -370,16 +414,19 @@ export interface FileRouteTypes {
     | "/_shell/admin/fleet-activity"
     | "/_shell/admin/people"
     | "/_shell/admin_/fleet-access"
+    | "/_shell/channels/comms"
     | "/_shell/decisions/$decisionId"
     | "/_shell/documents/$reference"
     | "/_shell/issues/$issueKey"
     | "/_shell/issues/mine"
     | "/_shell/admin/"
+    | "/_shell/channels/"
     | "/_shell/decisions/"
     | "/_shell/documents/"
     | "/_shell/issues/"
     | "/_shell/project-evidence/"
     | "/_shell/projects/"
+    | "/_shell/channels/$fleet/$channel"
     | "/_shell/projects/$projectKey/settings"
     | "/_shell/projects/$projectKey/"
     | "/_shell/documents/project/$projectKey/$documentId"
@@ -453,6 +500,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ShellAdminRouteImport
       parentRoute: typeof ShellRoute
     }
+    "/_shell/channels": {
+      id: "/_shell/channels"
+      path: "/channels"
+      fullPath: "/channels"
+      preLoaderRoute: typeof ShellChannelsRouteImport
+      parentRoute: typeof ShellRoute
+    }
     "/_shell/inbox": {
       id: "/_shell/inbox"
       path: "/inbox"
@@ -515,6 +569,20 @@ declare module "@tanstack/react-router" {
       fullPath: "/admin/fleet-access"
       preLoaderRoute: typeof ShellAdminFleetAccessRouteImport
       parentRoute: typeof ShellRoute
+    }
+    "/_shell/channels/": {
+      id: "/_shell/channels/"
+      path: "/"
+      fullPath: "/channels/"
+      preLoaderRoute: typeof ShellChannelsIndexRouteImport
+      parentRoute: typeof ShellChannelsRoute
+    }
+    "/_shell/channels/comms": {
+      id: "/_shell/channels/comms"
+      path: "/comms"
+      fullPath: "/channels/comms"
+      preLoaderRoute: typeof ShellChannelsCommsRouteImport
+      parentRoute: typeof ShellChannelsRoute
     }
     "/_shell/decisions/": {
       id: "/_shell/decisions/"
@@ -579,6 +647,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ShellProjectsIndexRouteImport
       parentRoute: typeof ShellRoute
     }
+    "/_shell/channels/$fleet/$channel": {
+      id: "/_shell/channels/$fleet/$channel"
+      path: "/$fleet/$channel"
+      fullPath: "/channels/$fleet/$channel"
+      preLoaderRoute: typeof ShellChannelsFleetChannelRouteImport
+      parentRoute: typeof ShellChannelsRoute
+    }
     "/_shell/projects/$projectKey/": {
       id: "/_shell/projects/$projectKey/"
       path: "/projects/$projectKey"
@@ -630,9 +705,26 @@ const ShellAdminRouteWithChildren = ShellAdminRoute._addFileChildren(
   ShellAdminRouteChildren,
 )
 
+interface ShellChannelsRouteChildren {
+  ShellChannelsCommsRoute: typeof ShellChannelsCommsRoute
+  ShellChannelsIndexRoute: typeof ShellChannelsIndexRoute
+  ShellChannelsFleetChannelRoute: typeof ShellChannelsFleetChannelRoute
+}
+
+const ShellChannelsRouteChildren: ShellChannelsRouteChildren = {
+  ShellChannelsCommsRoute: ShellChannelsCommsRoute,
+  ShellChannelsIndexRoute: ShellChannelsIndexRoute,
+  ShellChannelsFleetChannelRoute: ShellChannelsFleetChannelRoute,
+}
+
+const ShellChannelsRouteWithChildren = ShellChannelsRoute._addFileChildren(
+  ShellChannelsRouteChildren,
+)
+
 interface ShellRouteChildren {
   ShellSplatRoute: typeof ShellSplatRoute
   ShellAdminRoute: typeof ShellAdminRouteWithChildren
+  ShellChannelsRoute: typeof ShellChannelsRouteWithChildren
   ShellInboxRoute: typeof ShellInboxRoute
   ShellTrackersRoute: typeof ShellTrackersRoute
   ShellIndexRoute: typeof ShellIndexRoute
@@ -655,6 +747,7 @@ interface ShellRouteChildren {
 const ShellRouteChildren: ShellRouteChildren = {
   ShellSplatRoute: ShellSplatRoute,
   ShellAdminRoute: ShellAdminRouteWithChildren,
+  ShellChannelsRoute: ShellChannelsRouteWithChildren,
   ShellInboxRoute: ShellInboxRoute,
   ShellTrackersRoute: ShellTrackersRoute,
   ShellIndexRoute: ShellIndexRoute,

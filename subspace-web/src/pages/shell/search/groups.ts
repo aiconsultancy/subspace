@@ -58,7 +58,8 @@ function directReference(
 
   const [ref] = findRefs(key, compileRefPattern([projectKey]));
 
-  if (ref?.key !== key || ref.kind === "document") return;
+  if (ref?.key !== key || ref.kind === "document" || ref.kind === "pullRequest")
+    return;
 
   if (filter !== "all" && filter !== ref.kind) return;
 

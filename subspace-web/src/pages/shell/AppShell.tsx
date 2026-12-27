@@ -13,10 +13,13 @@ import { useSignOut } from "./use-sign-out.ts";
 
 const mockBuild = import.meta.env.MODE === "mock";
 
+const padded = "px-4 pt-4 pb-8 sm:px-6";
+
 const widths = {
-  wide: "max-w-(--page-wide)",
-  narrow: "max-w-(--page-narrow)",
-  full: "",
+  wide: `max-w-(--page-wide) ${padded}`,
+  narrow: `max-w-(--page-narrow) ${padded}`,
+  full: padded,
+  fill: "flex min-h-0 flex-1 flex-col",
 } as const;
 
 /**
@@ -42,6 +45,8 @@ export function AppShell() {
     menuRef,
     closeRef,
   } = useRailLayout();
+
+  const width = chrome?.width ?? "wide";
 
   const onSignOut = () => {
     void signOut();
@@ -76,7 +81,10 @@ export function AppShell() {
             className="fixed inset-0 z-30 bg-overlay"
           />
         ) : null}
-        <div className="flex min-w-0 flex-col" inert={open}>
+        <div
+          className={cn("flex min-w-0 flex-col", width === "fill" && "h-dvh")}
+          inert={open}
+        >
           {mockBuild ? <MockBanner /> : null}
           <TopBar
             title={chrome?.title ?? ""}
@@ -92,10 +100,7 @@ export function AppShell() {
             id="main"
             ref={mainRef}
             tabIndex={-1}
-            className={cn(
-              "mx-auto w-full px-4 pt-4 pb-8 outline-none sm:px-6",
-              widths[chrome?.width ?? "wide"],
-            )}
+            className={cn("mx-auto w-full outline-none", widths[width])}
           >
             <Outlet />
           </main>

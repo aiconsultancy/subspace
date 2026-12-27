@@ -63,6 +63,15 @@ the number of notifications shown. Select several notifications to
 mark them read or unread together. See [Inbox triage](docs/changes/inbox-triage/README.md)
 for selecting across pages, retrying failed updates and saving the Important filter.
 
+## Channels
+
+**Channels** shows the status of each ship and Starbase in the fleets you
+command or administer, with a count of the requests that need you. **Comms**
+lists those requests together. Statuses and Comms are read only: messages
+still open in the desktop app. Pull requests written as `owner/name#12` or as
+a GitHub address show as tiles, here and in issues, comments and documents.
+See [Channels with Status](docs/changes/web-channels/README.md).
+
 ## Issue properties
 
 Open a property with its pencil or focus the pencil and press F2.
@@ -340,6 +349,15 @@ device was removed, or its person can no longer sign in) is the key
 forgotten, and the sign-in page says so. If the API has stopped pairing or
 now expects another token audience, the key is kept and the sign-in page
 says that pairing has changed; with no answer, the key is kept too.
+
+## Installing
+
+Install the app from the browser: on iPhone or iPad with **Add to Home
+Screen** in Safari's share sheet, on a Mac with **File > Add to Dock** in
+Safari, or with **Install** in the menu of Chrome or Edge. It is the same
+website, so keep the connection the website needs, such as Tailscale, turned
+on. On iPhone and iPad, pair inside the installed app, because its storage is
+separate from Safari's.
 
 ## Global search
 

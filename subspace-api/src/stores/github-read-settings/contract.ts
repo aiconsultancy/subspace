@@ -9,6 +9,7 @@ import type {
   pullRequests,
 } from "../../schema";
 import type { Member } from "../../identity";
+import type { PullRequestReference } from "../../project-repositories";
 import type {
   InitiativeAccessMode,
   InitiativeCaller,
@@ -16,6 +17,7 @@ import type {
   InitiativePolicy,
 } from "../initiative-access/policy";
 import type { ProjectLookup } from "../project-lookup/lookup";
+import type { PullReview } from "../pull-reviews";
 
 export type ProjectRow = typeof projects.$inferSelect;
 export type IssueRow = typeof issues.$inferSelect;
@@ -72,6 +74,11 @@ export type GithubReadReads = {
     includeInactive: boolean,
     scoped: boolean,
   ) => Query<LinkedPullRequest[]>;
+  readonly pullsByReference: (
+    organisationId: string,
+    policy: InitiativePolicy | null,
+    references: readonly PullRequestReference[],
+  ) => Query<{ pr: PullRequestRow; review: PullReview }[]>;
   readonly deploymentStatuses: (
     organisationId: string,
     projectId: string,

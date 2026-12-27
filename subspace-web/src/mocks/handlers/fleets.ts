@@ -76,6 +76,20 @@ function accessFor(
   };
 }
 
+/**
+ * The person's effective role, as the API's status reads check it: an
+ * organisation administrator acts as a fleet administrator everywhere.
+ */
+export function fleetRole(fleetId: string) {
+  if (signedInPerson().isAdmin) return "fleetAdmin";
+
+  const record = readsFleet(fleetId);
+
+  return record === undefined
+    ? null
+    : accessFor(record.fleet, record.state).role;
+}
+
 function readsFleet(id: unknown) {
   const fleet = fleets.find(({ id: fleetId }) => id === fleetId);
   const state = fleet === undefined ? undefined : stores.get(fleet.id);
@@ -116,10 +130,26 @@ const entry = {
 
 export const handlers = [
   http.get(
+    "*/api/v1/me/fleets",
+    mockRoute(() =>
+      HttpResponse.json({
+        items: fleets.flatMap(({ id, name }) => {
+          const role = fleetRole(id);
+
+          return role === null
+            ? []
+            : [{ id, name, role, canMessage: role !== "observer" }];
+        }),
+      }),
+    ),
+  ),
+  http.get(
     "*/api/v1/fleets",
     mockRoute(({ request }) =>
       pageResponse(
-        fleets.map(({ id, name }) => ({ id, name })),
+        fleets.map(
+          ({ services: _services, grants: _grants, ...fleet }) => fleet,
+        ),
         new URL(request.url),
       ),
     ),

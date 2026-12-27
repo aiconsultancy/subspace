@@ -5,11 +5,20 @@ import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 import { homePath } from "@/lib/auth/return-url.ts";
 
-/** An admin page opened by someone who is not an administrator. */
-export function NoAccessPage() {
+import type { ReactNode } from "react";
+
+export interface NoAccessPageProps {
+  /** The page's own title. */
+  readonly title: string;
+  /** Who can see it, and who decides that. */
+  readonly children: ReactNode;
+}
+
+/** A page opened by someone whose role does not include it. */
+export function NoAccessPage({ title, children }: NoAccessPageProps) {
   return (
     <>
-      <PageHeader title="Administration" width="narrow" />
+      <PageHeader title={title} width="narrow" />
       <EmptyState
         framed
         icon="lock"
@@ -23,8 +32,7 @@ export function NoAccessPage() {
           </Link>
         }
       >
-        Only Subspace administrators manage people and initiative access.
-        Administrators are set outside this app.
+        {children}
       </EmptyState>
     </>
   );

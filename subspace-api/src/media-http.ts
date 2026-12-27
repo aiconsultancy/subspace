@@ -15,7 +15,7 @@ import {
   listFiles,
   listImages,
   listRemovedFiles,
-  resolveUploads,
+  resolveReferences,
   restoreFile,
 } from "./media";
 import {
@@ -215,7 +215,7 @@ export const mediaHandlers = (
     )
     .handle("resolve", ({ payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => resolveUploads(member, payload.references)),
+        Effect.flatMap(CurrentMember, (member) => resolveReferences(member, payload.references)),
       ),
     )
     .handle("images", ({ params, query }) =>

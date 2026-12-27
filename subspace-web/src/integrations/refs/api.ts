@@ -3,6 +3,8 @@ import { documentQuery } from "@/integrations/documents/queries.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
+import { readPullRequest } from "./pull-requests.ts";
+
 import type {
   DecisionDetail,
   IssueDetail,
@@ -19,8 +21,9 @@ import type { IssueDocument } from "@/integrations/documents/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 
 /**
- * Reads issue, decision and document keys for tiles. Read-only: one `GET`
- * per key, by the key itself, through the record's own query.
+ * Reads keys for tiles. Read-only: one `GET` per issue, decision or
+ * document, by the key itself, through the record's own query, and one
+ * shared call for the pull requests on the page.
  */
 
 function person(
@@ -141,6 +144,12 @@ export function apiRefResolver(
         );
 
         return document === null ? null : documentRef(document);
+      }
+
+      case "pullRequest": {
+        const pull = await settle(readPullRequest(api, key));
+
+        return pull === null ? null : { ...pull, kind, key };
       }
     }
   }

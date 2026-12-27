@@ -97,6 +97,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
         const lead = await officer("Osprey");
         const captain = await officer("Raven", "Bridge");
         const foreign = await officer("Kestrel", undefined, "other");
+        const fleets = await api.call("/api/v1/me/fleets", await lead.token());
+        expect(fleets.status).toBe(200);
+        expect(await fleets.json()).toEqual({ items: [] });
         expect((await api.call(path, admin.token)).status).toBe(403);
         expect(
           (await api.call(path, undefined, "GET", undefined, { "X-Subspace-Agent": "Raven" }))

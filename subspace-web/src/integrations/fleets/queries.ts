@@ -21,6 +21,22 @@ export const fleetDirectoryQuery = (api: ApiClient) =>
     },
   });
 
+/**
+ * The IDs of the fleets the person commands or administers, by their
+ * effective role: what Channels shows. An access change reads them again.
+ */
+export const operatedFleetsQuery = (api: ApiClient) =>
+  queryOptions({
+    queryKey: ["fleets", "mine"],
+    queryFn: async () => {
+      const { items } = await api.unwrap(api.client.GET("/api/v1/me/fleets"));
+
+      return items;
+    },
+    select: (items) =>
+      items.filter(({ role }) => role !== "observer").map(({ id }) => id),
+  });
+
 export const fleetActivityQuery = (
   api: ApiClient,
   fleetId: string,

@@ -5,6 +5,7 @@ import {
   REF_REVISION_ATTRIBUTE,
   linkRefs,
 } from "@/lib/refs/ref-dom.ts";
+import { findRefs } from "@/lib/refs/ref-pattern.ts";
 
 import {
   FILE_IMAGE_SOURCE_ATTRIBUTE,
@@ -16,7 +17,7 @@ import { MENTION_CLASS, MENTION_MEMBER_ATTRIBUTE } from "./mentions.ts";
 import { sanitiseMarkdownHtml } from "./sanitise.ts";
 
 import type { MarkdownParserOptions } from "./markdown-parser.ts";
-import type { RefKind, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
+import type { Ref, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
 
 /**
  * Renders the API's Markdown to sanitised HTML for the UI to place, and
@@ -30,6 +31,8 @@ import type { RefKind, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
  *   then it puts a tile in the span's place (or leaves it, if the key does
  *   not resolve). Touching punctuation shares a `ref-group` span with it,
  *   which should not wrap;
+ * - a pull request's bare address is a link already, so that link carries
+ *   the attributes and stays a link until the pull request resolves;
  * - mentions are `<span class="mention" data-member-id>`;
  * - links to managed files carry `data-file-index`, their place in `files`.
  *   They need the sign-in token, so the UI opens them in the viewer on
@@ -48,12 +51,7 @@ export interface MarkdownMention {
 }
 
 /** A key in the text, to resolve before showing its tile. */
-export interface MarkdownReference {
-  readonly kind: RefKind;
-  readonly key: string;
-  readonly projectKey: string;
-  readonly revision: number | null;
-}
+export type MarkdownReference = Ref;
 
 /** A managed file the text links to or shows. */
 export interface MarkdownFile {
@@ -105,18 +103,32 @@ function pageOrigin(): string | null {
   return typeof location === "undefined" ? null : location.origin;
 }
 
+function markRef(element: Element, match: RefMatch) {
+  element.setAttribute(REF_KIND_ATTRIBUTE, match.kind);
+  element.setAttribute(REF_KEY_ATTRIBUTE, match.key);
+
+  if (match.revision !== null)
+    element.setAttribute(REF_REVISION_ATTRIBUTE, String(match.revision));
+}
+
 function refSpan(document: Document, match: RefMatch): Element {
   const span = document.createElement("span");
 
-  span.setAttribute(REF_KIND_ATTRIBUTE, match.kind);
-  span.setAttribute(REF_KEY_ATTRIBUTE, match.key);
-
-  if (match.revision !== null)
-    span.setAttribute(REF_REVISION_ATTRIBUTE, String(match.revision));
-
+  markRef(span, match);
   span.textContent = match.label;
 
   return span;
+}
+
+/** Marks the links that show a pull request's bare address. */
+function markPullRequestLinks(root: ParentNode, pattern: RefPattern | null) {
+  for (const link of Array.from(root.querySelectorAll("a[href]"))) {
+    const address = link.textContent;
+    const [match] = findRefs(address, pattern);
+
+    if (match?.label === address && link.getAttribute("href") === address)
+      markRef(link, match);
+  }
 }
 
 /**
@@ -200,19 +212,16 @@ export function renderMarkdown(
   const fragment = sanitiseMarkdownHtml(parser.parse(source, { async: false }));
   const document = fragment.ownerDocument;
   const references = new Map<string, MarkdownReference>();
+  const pattern = options.refPattern ?? null;
 
+  markPullRequestLinks(fragment, pattern);
   linkRefs(
     fragment,
-    options.refPattern ?? null,
+    pattern,
     (match) => {
-      const { kind, key, projectKey, revision } = match;
+      const { label: _label, index: _index, ...reference } = match;
 
-      references.set(`${key} ${revision ?? ""}`, {
-        kind,
-        key,
-        projectKey,
-        revision,
-      });
+      references.set(`${reference.key} ${reference.revision ?? ""}`, reference);
 
       return refSpan(document, match);
     },

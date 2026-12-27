@@ -4,6 +4,7 @@ import { Uuid } from "./validation";
 
 export const FleetRole = Schema.Literals(["observer", "admiral", "fleetAdmin"]);
 export type FleetRole = typeof FleetRole.Type;
+export const officerMessagingRoles: readonly FleetRole[] = ["admiral", "fleetAdmin"];
 export const FleetSubject = Schema.Union([Schema.Literal("all"), Uuid]);
 export const FleetReadService = Schema.Literals(["stargate", "agentsview"]);
 export type FleetReadService = typeof FleetReadService.Type;

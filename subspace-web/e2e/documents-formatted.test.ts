@@ -35,3 +35,22 @@ test("edits a table in formatted mode on a narrow screen without rewriting untou
     page.getByText("Saved privately", { exact: true }),
   ).toBeVisible();
 });
+
+test.describe("formatted mode by touch", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("headings stay larger than the text", async ({ page }) => {
+    await page.goto(
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000901?as=admin&latency=0",
+    );
+    await page.getByRole("button", { name: "Edit document" }).click();
+    await page.getByText("Formatted", { exact: true }).click();
+    const editor = page.getByRole("textbox", { name: "Formatted content" });
+
+    await expect(editor).toHaveCSS("font-size", "16px");
+    await expect(editor.getByRole("heading", { level: 2 }).first()).toHaveCSS(
+      "font-size",
+      "18px",
+    );
+  });
+});

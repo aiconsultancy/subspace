@@ -307,6 +307,20 @@ describe("references", () => {
     ).toStrictEqual([]);
   });
 
+  it("marks a pull request's bare address, but no other link to it", () => {
+    const address = "https://github.com/marsh/tracker/pull/42";
+
+    const rendered = renderMarkdown(`${address} or [the fix](${address})`, {
+      refPattern: PATTERN,
+    });
+
+    const link = `<a href="${address}" target="_blank" rel="noopener noreferrer"`;
+
+    expect(rendered.html).toBe(
+      `<p>${link} data-ref-kind="pullRequest" data-ref-key="marsh/tracker#42">${address}</a> or ${link}>the fix</a></p>\n`,
+    );
+  });
+
   it("leaves keys as text without a pattern", () => {
     expect(html("PLAT-12")).toBe("<p>PLAT-12</p>\n");
   });
