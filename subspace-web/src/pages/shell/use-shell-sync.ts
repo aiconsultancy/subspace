@@ -9,11 +9,13 @@ import {
   useLiveConnection,
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
+import { usePullRequestRefresh } from "@/integrations/refs/pull-request-refresh.ts";
 
 /**
- * Keeps the shell in step with the person's access: holds the live
- * connection open, refetches everything and re-runs the route guards when
- * access changes, and leaves for the waiting page when the person waits.
+ * Keeps the shell in step with the server and the person's access: holds the
+ * live connection open, refreshes pull requests, refetches everything and
+ * re-runs the route guards when access changes, and leaves for the waiting
+ * page when the person waits.
  */
 export function useShellSync() {
   const { accessResets, queryClient } = useServices();
@@ -22,6 +24,7 @@ export function useShellSync() {
   const navigate = useNavigate();
 
   useLiveConnection();
+  usePullRequestRefresh();
 
   useEffect(
     () =>
