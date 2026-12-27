@@ -89,7 +89,7 @@ export class ChatClient {
     if (this.status.state !== "closed") return;
 
     globalThis.addEventListener("online", this.checkNow);
-    globalThis.addEventListener("visibilitychange", this.checkNow);
+    globalThis.addEventListener("visibilitychange", this.pageShown);
     this.setStatus({ state: "connecting" });
     void this.connect();
   }
@@ -97,7 +97,7 @@ export class ChatClient {
   /** Ends the connection and forgets everything that was said. */
   public close() {
     globalThis.removeEventListener("online", this.checkNow);
-    globalThis.removeEventListener("visibilitychange", this.checkNow);
+    globalThis.removeEventListener("visibilitychange", this.pageShown);
     this.disconnect();
     clearTimeout(this.retryTimer);
     this.logs.clear();
@@ -112,8 +112,11 @@ export class ChatClient {
       (channel) => !this.logs.has(foldName(channel)),
     );
 
-    for (const key of this.logs.keys())
-      if (!wanted.has(key)) this.logs.delete(key);
+    const removed = [...this.logs.keys()].filter((key) => !wanted.has(key));
+
+    if (added.length + removed.length === 0) return;
+
+    for (const key of removed) this.logs.delete(key);
 
     for (const channel of added)
       this.logs.set(foldName(channel), new ChannelLog(channel));
@@ -205,6 +208,10 @@ export class ChatClient {
   public readonly checkNow = () => {
     if (this.status.state === "offline") this.reconnect();
     else if (this.status.state === "connected") this.askForLife();
+  };
+
+  private readonly pageShown = () => {
+    if (document.visibilityState === "visible") this.checkNow();
   };
 
   private reconnect() {

@@ -65,6 +65,9 @@ interface Channel {
 const pageLines = 100;
 const missedLines = 500;
 
+/** How long the server may take to answer a send or a request for history. */
+const patienceMs = 30_000;
+
 /** `JOIN` names several channels at once, within one line. */
 const joinLength = 400;
 
@@ -101,6 +104,7 @@ export class IrcSession {
   /** The folded nicks of those the server says are away. */
   private readonly away = new Set<string>();
   private readonly sends = new Map<string, (result: SendResult) => void>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private me: Identity;
   private stage: "ended" | "registered" | "signedIn" | "signingIn" =
     "signingIn";
@@ -142,6 +146,10 @@ export class IrcSession {
   public end() {
     this.stage = "ended";
 
+    for (const timer of this.timers) clearTimeout(timer);
+
+    this.timers.clear();
+
     for (const settle of this.sends.values()) settle({ status: "unconfirmed" });
 
     this.sends.clear();
@@ -177,6 +185,9 @@ export class IrcSession {
     const { promise, resolve } = Promise.withResolvers<SendResult>();
 
     this.sends.set(label, resolve);
+    this.afterPatience(() => {
+      if (this.sends.delete(label)) resolve({ status: "unconfirmed" });
+    });
 
     for (const line of lines) this.options.send(line);
 
@@ -236,8 +247,17 @@ export class IrcSession {
 
   private requestHistory(wanted: HistoryRequest) {
     const limit = Math.min(wanted.limit, this.historyLimit);
+    const request = { ...wanted, limit };
 
-    this.requests.push({ ...wanted, limit });
+    this.requests.push(request);
+    this.afterPatience(() => {
+      const index = this.requests.indexOf(request);
+
+      if (index === -1) return;
+
+      this.requests.splice(index, 1);
+      this.reportFailure(request);
+    });
     this.options.send(
       formatMessage("CHATHISTORY", [
         wanted.subcommand,
@@ -246,6 +266,20 @@ export class IrcSession {
         limit.toString(),
       ]),
     );
+  }
+
+  private reportFailure({ channel }: HistoryRequest) {
+    this.options.emit({ type: "historyFailed", channel: channel.name });
+  }
+
+  /** Gives up on an answer that does not come, unless the connection ends first. */
+  private afterPatience(giveUp: () => void) {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      giveUp();
+    }, patienceMs);
+
+    this.timers.add(timer);
   }
 
   private refuse(reason: string) {
@@ -662,10 +696,6 @@ export class IrcSession {
     // What we held may be gone from the server: start from its newest page.
     if (request.place === "missed" && request.selector !== newest)
       this.requestHistory({ ...request, selector: newest, limit: pageLines });
-    else
-      this.options.emit({
-        type: "historyFailed",
-        channel: request.channel.name,
-      });
+    else this.reportFailure(request);
   }
 }

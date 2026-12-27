@@ -27,6 +27,11 @@ const accounts = ["mira", "tavi"].map((name) => ({
   password: `${name}-password`,
 }));
 
+const channels = ["#ops", "#design"].map((name) => ({
+  name,
+  topic: "Work in progress",
+}));
+
 export function setup(project: TestProject) {
   const context = fileURLToPath(new URL("../../subspace-irc", import.meta.url));
 
@@ -42,7 +47,7 @@ export function setup(project: TestProject) {
     "--env=IRC_OPER_NAME=operator",
     "--env=IRC_OPER_PASSWORD=operator-password",
     `--env=IRC_ACCOUNTS_JSON=${JSON.stringify(accounts)}`,
-    `--env=IRC_CHANNELS_JSON=${JSON.stringify([{ name: "#ops", topic: "Work in progress" }])}`,
+    `--env=IRC_CHANNELS_JSON=${JSON.stringify(channels)}`,
     image,
   );
 

@@ -138,6 +138,24 @@ describe("the chat client and the real IRC server", () => {
       expect(view(elsewhere)?.unread).toBe(2);
     }, patience);
 
+    // The server says nothing of a channel its account is already in.
+    const other = "#design";
+
+    elsewhere.setChannels([channel, other]);
+    await vi.waitFor(() => {
+      expect(elsewhere.getChannel(other)?.older).toBe("none");
+    }, patience);
+    await elsewhere.send(other, "A first sketch");
+    mira.setChannels([channel, other]);
+    await vi.waitFor(() => {
+      expect(mira.getChannel(other)).toMatchObject({
+        joined: true,
+        topic: "Work in progress",
+        lines: elsewhere.getChannel(other)?.lines,
+      });
+      expect(view(mira)?.older).toBe("none");
+    }, patience);
+
     await mira.send(channel, "Back again");
     await vi.waitFor(() => {
       expect(texts(tavi)).toHaveLength(4);

@@ -297,6 +297,7 @@ describe("the chat client", () => {
 
     network.latest.takeSent();
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+
     expect(network.latest.takeSent()).toStrictEqual(["PING subspace"]);
     await vi.advanceTimersByTimeAsync(15_000);
 
@@ -402,6 +403,25 @@ describe("the chat client", () => {
     expect(network.latest.takeSent()).toStrictEqual([
       "CHATHISTORY LATEST #design * 100",
     ]);
+  });
+
+  it("gives up on a page or a send that the server never answers", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(":irc.test KICK #ops mira", joined);
+    network.latest.takeSent();
+
+    const sent = client.send(channel, "Is anyone there?");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await expect(sent).resolves.toStrictEqual({ status: "unconfirmed" });
+    expect(client.getStatus().state).toBe("connected");
+    expect(client.getChannel(channel)?.older).toBe("failed");
+    client.loadOlder(channel);
+    expect(network.latest.takeSent()).toContain(
+      "CHATHISTORY LATEST #ops msgid=m1 500",
+    );
   });
 
   it("goes on past a page that holds only reactions", async () => {
