@@ -20,10 +20,9 @@ if (!relayAuthResponse(globalThis.window)) {
    * mock modules with it. The `check-dist` convention check proves it.
    */
   if (import.meta.env.MOCK_API) {
-    const { startMockApi, signInForMock } = await import("./mocks/browser.ts");
-    const persona = await startMockApi();
+    const { startMockApi } = await import("./mocks/browser.ts");
 
-    if (persona) await signInForMock(services.auth);
+    await startMockApi(services.auth);
   }
 
   const router = createAppRouter({ services });

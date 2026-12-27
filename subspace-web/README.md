@@ -267,12 +267,17 @@ address takes mock-only parameters:
 | `?auth=<mode>`          | Offer sign-in by `dev` (the default), `pairing` alone, or `both`.                          |
 | `?latency=<ms>`         | Delay every response (default 120).                                                        |
 | `?fail=<status>:<path>` | Fail the next request under `path` with 403, 409, 422, 500, 503, or `0` (network failure). |
+| `?now=real`             | Use the real time, not the sample data's.                                                  |
 
 The persona and modes last for the browser tab; the account menu and the
 sign-in page also switch them. With `?auth=pairing`, `?as=` pairs the
 browser instead of using development sign-in. To pair by hand in mock
 mode, paste the sample invite, which works once per tab:
 `spair1.EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEx`.
+
+The sample data is written around 3 December 2026, 17:45 UTC, so in mock
+mode the app's clock starts there on every load and runs on. Dates, overdue
+marks and "today" then look the same on any day (`src/mocks/clock.ts`).
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.

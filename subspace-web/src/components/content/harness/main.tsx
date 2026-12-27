@@ -8,9 +8,9 @@ import "@/styles/app.css";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
 import { createServices } from "@/app/services.ts";
+import { startMockApi } from "@/mocks/browser.ts";
 
 import { createGalleryRouter } from "./gallery-router.tsx";
-import { startGalleryMock } from "./start-gallery-mock.ts";
 
 /*
  * The content gallery, served by `pnpm dev:mock` at
@@ -20,7 +20,7 @@ import { startGalleryMock } from "./start-gallery-mock.ts";
 
 const services = createServices();
 
-await startGalleryMock(services);
+await startMockApi(services.auth);
 
 const container = document.querySelector("#root");
 

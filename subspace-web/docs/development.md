@@ -358,7 +358,8 @@ in the runtime-config module.
   (`src/mocks/handlers/`), as the admin persona with no latency. Tests switch
   persona or API mode with `setPersona` and `setApiMode`, inject a failure
   with `failNext`, or override a route with `server.use(...)`; the state is
-  reset after each test. The server fails on any unhandled request.
+  reset after each test. The server fails on any unhandled request. The
+  sample clock of mock mode does not run in unit tests.
 - Helpers in `src/test/`: `renderApp(path, { persona, api })` in
   `render.tsx` renders the whole app at an address, signed in through
   development sign-in (`persona: null` stays signed out), and
