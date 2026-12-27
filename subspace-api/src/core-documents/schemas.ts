@@ -80,6 +80,14 @@ const ListItem = Schema.Struct({ ...Summary, usedIn: Uses }).annotate({
   identifier: "DocumentListItem",
 });
 export const CoreDocumentList = Schema.Struct({ ...pageOf(ListItem).fields, totalCount: Count });
+const SearchListItem = Schema.Struct({
+  ...ListItem.fields,
+  snippet: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "DocumentSearchListItem" });
+export const CoreDocumentSearchList = Schema.Struct({
+  ...pageOf(SearchListItem).fields,
+  totalCount: Count,
+});
 
 const RevisionSummary = Schema.Struct({
   id: Uuid,

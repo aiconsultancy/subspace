@@ -4876,6 +4876,33 @@ export interface components {
                 explicitChoice: boolean;
             };
         };
+        DocumentSearchListItem: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+            version: number;
+            revisionNumber: number;
+            lastSavedAt: string;
+            lastSavedBy: components["schemas"]["Person"] | null;
+            archivedAt: string | null;
+            documentType: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                isActive: boolean;
+            } | null;
+            home: {
+                /** @enum {string} */
+                kind: "project" | "initiative";
+                /** Format: uuid */
+                id: string;
+                name: string;
+            } | null;
+            parentId: string | null;
+            childCount: number;
+            usedIn: components["schemas"]["DocumentUses"];
+            snippet: string | null;
+        };
         CoreDocumentRevision: {
             /** Format: uuid */
             id: string;
@@ -18062,6 +18089,7 @@ export interface operations {
                                 /** Format: uuid */
                                 id: string;
                                 title: string;
+                                snippet: string | null;
                             }[];
                             hasMore: boolean;
                         };
@@ -24352,7 +24380,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        items: components["schemas"]["DocumentListItem"][];
+                        items: components["schemas"]["DocumentSearchListItem"][];
                         nextCursor: string | null;
                         totalCount: number;
                     };
