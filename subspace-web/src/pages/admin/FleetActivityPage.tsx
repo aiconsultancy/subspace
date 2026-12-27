@@ -54,7 +54,7 @@ export function FleetActivityPage() {
           <div className="@container">
             <div className="flex flex-wrap items-end gap-3">
               {/* As wide as on Fleet access, or what Outcome leaves of a line. */}
-              <div className="max-w-sm grow @min-filters:basis-sm">
+              <div className="max-w-sm min-w-0 grow @min-filters:basis-sm">
                 <FleetSelect
                   onSelect={handleSelectFleet}
                   fleetId={fleetId}
