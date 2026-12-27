@@ -700,9 +700,9 @@ with the filters and sort it came from.
 A move needs the right in both homes. While a home is archived, changes to its
 documents answer 409 and reading still works. With scoped initiative access, an
 archived initiative also stops changes to the documents of its projects. A link
-belongs to its project or issue, so adding or removing one depends on whether
-that target is archived, not on the document's home. An archived document can
-only be unarchived, moved or unlinked.
+belongs to its project or issue, not to the document's home. It can change while
+that project, or the issue and its project, is not archived. An archived document
+can only be unarchived, moved or unlinked.
 [Private drafts](#private-document-drafts) need a project that links to the
 document, so save a document that only an initiative holds directly.
 

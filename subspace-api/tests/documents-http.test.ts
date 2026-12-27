@@ -67,6 +67,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const projectKey = `P${keys}`;
       const projectRef = `/document-references/project/${nav.id}`;
       const title = await stack.create(nav, "Über voyage %_", "Old landmark");
+      // Saved before the match in the text, so only the ranking puts it first.
+      const saved = await stack.put(`/documents/${title.id}`, {
+        title: title.title,
+        version: title.version,
+        content: "Published notes",
+      });
       const content = await stack.create(atlas, "Guide", "Sets out the ÜBER VOYAGE %_ ahead.");
       const secret = await stack.create(hidden, "Über voyage %_ hidden");
       await stack.post(`${projectRef}/add`, {
@@ -76,11 +82,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await stack.post(`${projectRef}/remove`, {
         version: await projectVersion(nav.id),
         documentIds: [title.id],
-      });
-      const saved = await stack.put(`/documents/${title.id}`, {
-        title: title.title,
-        version: title.version,
-        content: "Published notes",
       });
       const draftProject = await newProject();
       const draftDoc = await stack.create(draftProject, "Draftable");

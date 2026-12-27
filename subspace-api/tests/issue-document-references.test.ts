@@ -326,6 +326,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
           ...input,
           home: { kind: "project", projectId: hidden.id },
         });
+        const unseen = await newIssue("Unseen issue", hidden);
+        await stack.call(404, "/documents", stack.lead, "POST", {
+          ...input,
+          referenceContext: { target: { kind: "issue", id: unseen.id }, version: unseen.version },
+        });
         const created = await stack.post("/documents", input, stack.lead, 201);
         expect(created.document.home).toEqual(visible);
         expect((await uses(created.document.id)).items.map(({ target }) => target)).toEqual([
