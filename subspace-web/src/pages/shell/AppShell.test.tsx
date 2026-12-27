@@ -108,7 +108,7 @@ describe("the shell", () => {
     ).toHaveAttribute("aria-current", "page");
   });
 
-  it("says when live updates are on, and when they are paused", async () => {
+  it("says when live updates are on, and leaves the account button unmarked", async () => {
     const live: UpdateTransport = {
       open: async (request) => {
         request.onEvent({ event: "ready", data: "null", id: null });
@@ -116,6 +116,20 @@ describe("the shell", () => {
       },
     };
 
+    await renderApp("/issues/mine", {
+      services: createTestServices({ transport: live }),
+    });
+
+    const { button, panel } = await openAccount();
+
+    await expect(
+      within(panel).findByText("Live updates on"),
+    ).resolves.toBeVisible();
+    expect(button).toHaveAccessibleName("Account: Ada Kim");
+    expect(button.querySelector("svg")).toBeNull();
+  });
+
+  it("marks the account button while live updates are paused", async () => {
     const paused: UpdateTransport = {
       open: async () => {
         throw new ApiError({
@@ -127,29 +141,18 @@ describe("the shell", () => {
       },
     };
 
-    const first = await renderApp("/issues/mine", {
-      services: createTestServices({ transport: live }),
-    });
-
-    const working = await openAccount();
-
-    await expect(
-      within(working.panel).findByText("Live updates on"),
-    ).resolves.toBeVisible();
-    expect(working.button).toHaveAccessibleName("Account: Ada Kim");
-    first.unmount();
-
     const { container } = await renderApp("/issues/mine", {
       services: createTestServices({ transport: paused }),
     });
 
     // The button says so before anyone opens the menu.
-    const failing = await openAccount("Account: Ada Kim. Live updates paused");
+    const { button, panel } = await openAccount(
+      "Account: Ada Kim. Live updates paused",
+    );
 
-    expect(failing.button).toHaveAttribute("title", "Live updates paused");
-    expect(
-      within(failing.panel).getByText("Live updates paused"),
-    ).toBeVisible();
+    expect(button).toHaveAttribute("title", "Live updates paused");
+    expect(button.querySelector("svg")).toBeInTheDocument();
+    expect(within(panel).getByText("Live updates paused")).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
