@@ -71,7 +71,7 @@ pub struct DocumentRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentTarget {
     Reference(DocumentLink),
-    NettIssue { issue: String, document: String },
+    Issue { issue: String, document: String },
     Project { project: String, document: String },
 }
 
@@ -82,18 +82,14 @@ impl Client {
         issue: &str,
         cursor: Option<&str>,
     ) -> Result<Page<DocumentSummary>, Error> {
-        self.current()?;
-        let resource = match self.service() {
-            Backend::Subspace => "documents",
-            Backend::Nett => "issue-documents",
-        };
-        let query = cursor
-            .map(|cursor| ("cursor".to_owned(), cursor.to_owned()))
-            .into_iter()
-            .collect::<Vec<_>>();
-        let page = self.get(&["issues", issue, resource], &query)?;
-        self.current()?;
-        Ok(page)
+        self.read_documents(requests::Request {
+            path: vec!["issues", issue, "issue-documents"],
+            query: cursor
+                .map(|cursor| ("cursor".into(), cursor.into()))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
     }
 
     pub fn read_document(&self, target: &DocumentTarget) -> Result<DocumentContent, Error> {
@@ -107,8 +103,11 @@ impl Client {
                 }
                 self.get(&path, &[])?
             }
-            DocumentTarget::NettIssue { issue, document } if self.service() == Backend::Nett => {
-                self.get(&["issues", issue, "issue-documents", document], &[])?
+            DocumentTarget::Issue { issue, document } => {
+                self.read_documents(requests::Request {
+                    path: vec!["issues", issue, "issue-documents", document],
+                    ..Default::default()
+                })?
             }
             DocumentTarget::Project { project, document } => {
                 self.read_documents(requests::Request {
@@ -117,7 +116,7 @@ impl Client {
                     ..Default::default()
                 })?
             }
-            _ => return Err(Error::NotFound),
+            DocumentTarget::Reference(_) => return Err(Error::NotFound),
         };
         self.current()?;
         Ok(content)

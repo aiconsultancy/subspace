@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
+import { documentStorageSqlite } from "../documents/sqlite";
 import type { Member } from "../../identity";
 import { readProjectForWriteSqlite } from "../../projects";
 import type { EarlierApproval } from "../decision-writes/contract";
@@ -10,10 +11,6 @@ import {
 } from "../decision-writes/sqlite";
 import { documentReadStoreSqlite } from "../document-reads/sqlite";
 import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
-import {
-  lookupReadableIssueSqlite,
-  sqliteInitiativeAuthorisation,
-} from "../initiative-access/sqlite";
 import { humanApprovalStoreSqlite } from "../human-approvals/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
@@ -21,21 +18,13 @@ import {
   touchIssueSqlite,
   type AppendSqliteIssueActivity,
   type IssueActivityPublisher,
-  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { localMediaSqlite } from "../issue-media/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
-import {
-  type DocumentChange,
-  type DocumentEditInput,
-  type DocumentWriteStore,
-  type NewDocumentInput,
-} from "./contract";
-import { changeDocumentWith, createDocumentWith } from "./policy";
+import type { DocumentWriteStore } from "./contract";
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
-const canonicalOrNull = (id: string | null | undefined) => (id ? canonical(id) : id);
 
 /**
  * The SQLite document write statements for one caller, inside the caller's BEGIN IMMEDIATE
@@ -50,13 +39,8 @@ export function documentWritesSqlite(
   publishAfterCommit: IssueActivityPublisher,
 ): DocumentWriteStore {
   const org = canonical(member.organisationId);
-  const orgScope = eq(sqlite.issueDocuments.organisationId, org);
   return {
     documents: documentReadStoreSqlite(tx, member),
-    issue: (reference) =>
-      Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
-        lookupReadableIssueSqlite(tx, { organisationId: org }, policy, reference),
-      ),
     writableProject: (projectId) =>
       readProjectForWriteSqlite(tx, member, projectId).pipe(Effect.map(({ project }) => project)),
     project: (reference) =>
@@ -74,37 +58,19 @@ export function documentWritesSqlite(
         })
         .returning()
         .pipe(Effect.map(([counter]) => counter?.number)),
-    insertDocument: (values) =>
-      tx
-        .insert(sqlite.issueDocuments)
-        .values({
-          ...values,
-          organisationId: org,
-          issueId: canonical(values.issueId),
-          originalProjectId: canonical(values.originalProjectId),
-          documentTypeId: canonicalOrNull(values.documentTypeId),
-          authorId: canonical(values.authorId),
-        })
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
-    insertRevision: (values) =>
-      tx
-        .insert(sqlite.documentRevisions)
-        .values({
-          ...values,
-          organisationId: org,
-          documentId: canonical(values.documentId),
-          authorId: canonical(values.authorId),
-        })
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
-    updateDocument: (documentId, change: DocumentChange) =>
+    ...documentStorageSqlite(tx, member),
+    insertMetadata: (values) => tx.insert(sqlite.issueDocuments).values(values).pipe(Effect.asVoid),
+    touchDocument: (documentId) =>
       tx
         .update(sqlite.issueDocuments)
-        .set({ ...change, updatedAt: sqlite.epochMilliseconds })
-        .where(and(orgScope, eq(sqlite.issueDocuments.id, canonical(documentId))))
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
+        .set({ updatedAt: sqlite.epochMilliseconds })
+        .where(
+          and(
+            eq(sqlite.issueDocuments.organisationId, org),
+            eq(sqlite.issueDocuments.id, documentId),
+          ),
+        )
+        .pipe(Effect.asVoid),
     touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(member, canonical(issueId), kind, data)).pipe(Effect.asVoid),
@@ -122,38 +88,4 @@ export function documentWritesSqlite(
         older,
       ),
   };
-}
-
-/** Creates a document in one BEGIN IMMEDIATE transaction. Published events go out only after the commit. */
-export function createDocumentSqlite(
-  activity: SqliteIssueActivity,
-  member: Member,
-  reference: string,
-  input: NewDocumentInput,
-) {
-  return activity.withIssueActivity((tx, append) =>
-    createDocumentWith(
-      documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
-      member,
-      reference,
-      input,
-    ),
-  );
-}
-
-/** Archives, restores or revises a document in one BEGIN IMMEDIATE transaction. */
-export function changeDocumentSqlite(
-  activity: SqliteIssueActivity,
-  member: Member,
-  reference: string,
-  change: DocumentEditInput | boolean,
-) {
-  return activity.withIssueActivity((tx, append) =>
-    changeDocumentWith(
-      documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
-      member,
-      reference,
-      change,
-    ),
-  );
 }

@@ -382,7 +382,12 @@ describe("requests on the agent listener", () => {
           "globalSearch",
           "documents",
           "documentHomes",
+          "documentNesting",
+          "documentTemplates",
+          "documentFavourites",
           "documentIssueLinks",
+          "issueDocuments",
+          "documentComments",
         ],
         initiativeAccessMode: "organisation",
         accessStatus: "available",
@@ -482,6 +487,7 @@ describe("requests on the agent listener", () => {
       (await list.json()) as { result: { tools: { name: string }[] } }
     ).result.tools.map(({ name }) => name);
     expect(names).toContain("subspace_create_issue");
+    expect(names).toContain("subspace_update_project_document");
     // A fleet agent's harness cannot render an MCP Apps view, so the listener offers neither tool.
     expect(
       Object.entries(mcpTools)

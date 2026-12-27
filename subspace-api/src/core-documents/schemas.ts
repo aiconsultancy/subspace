@@ -1,5 +1,6 @@
 import { Schema, SchemaGetter } from "effect";
 import { Version } from "../initiative-contract";
+import { IssueSubscriptionState } from "../issue-contract";
 import { TypeSummary } from "../project-documents/types";
 import { Person } from "../projects";
 import {
@@ -8,13 +9,15 @@ import {
   PageQuery,
   pageOf,
   Paragraph,
+  siblingPositionSchema,
   Timestamp,
   unixLines,
   Uuid,
 } from "../validation";
 
-const Title = Schema.Trim.pipe(Schema.decodeTo(Line(200)));
-const Content = Schema.String.pipe(
+export const DocumentTitle = Schema.Trim.pipe(Schema.decodeTo(Line(200)));
+/** Text with one kind of line ending, whatever the client sent. */
+export const DocumentText = Schema.String.pipe(
   Schema.decodeTo(DocumentContent, {
     decode: SchemaGetter.transform(unixLines),
     encode: SchemaGetter.passthrough(),
@@ -52,6 +55,8 @@ const Summary = {
   documentType: Schema.NullOr(TypeSummary),
   /** Null for a document from before documents had homes, until someone moves it. */
   home: Schema.NullOr(Home),
+  parentId: Schema.NullOr(Uuid),
+  childCount: Count,
 };
 export const CoreDocument = Schema.Struct({
   ...Summary,
@@ -60,8 +65,11 @@ export const CoreDocument = Schema.Struct({
   createdAt: Timestamp,
   createdBy: Person,
   archivedBy: Schema.NullOr(Person),
+  path: Schema.Array(Schema.Struct({ id: Uuid, title: Line(200) })),
   mentions: NoItems,
   media: NoItems,
+  /** Whether the caller follows the document. */
+  subscription: IssueSubscriptionState,
 }).annotate({ identifier: "CoreDocument" });
 export const SavedDocument = Schema.Struct({
   document: CoreDocument,
@@ -103,7 +111,9 @@ const Sorted = {
 };
 export const CoreDocumentQuery = Schema.Struct({
   ...PageQuery,
-  ...Sorted,
+  direction: Sorted.direction,
+  sort: Schema.optional(Schema.Literals(["updatedAt", "title", "position"])),
+  parentId: Schema.optional(Schema.Union([Uuid, Schema.Literal("none")])),
   q: Schema.optional(Schema.Trim.pipe(Schema.decodeTo(Line(200)))),
   updatedBy: Schema.optional(Uuid),
   includeArchived: Schema.optional(Schema.Boolean),
@@ -117,10 +127,12 @@ const NewHome = Schema.Union([
 ]);
 const documentTypeId = Schema.optionalKey(Schema.NullOr(Uuid));
 export const NewCoreDocument = Schema.Struct({
-  title: Title,
-  content: Schema.optionalKey(Schema.NullOr(Content)),
+  title: DocumentTitle,
+  content: Schema.optionalKey(Schema.NullOr(DocumentText)),
   documentTypeId,
   home: Schema.optionalKey(NewHome),
+  parentId: Schema.optionalKey(Uuid),
+  templateId: Schema.optionalKey(Uuid),
   /** The host to link to and its version. Only a project can also supply the home. */
   referenceContext: Schema.optionalKey(
     Schema.Struct({ target: ReferenceTarget, version: Version }),
@@ -132,12 +144,24 @@ export const NewCoreDocument = Schema.Struct({
  */
 export const SaveDocument = Schema.Struct({
   version: Version,
-  title: Title,
-  content: Content,
+  title: DocumentTitle,
+  content: DocumentText,
   documentTypeId,
 });
 export const RestoreRevision = Schema.Struct({ version: Version });
 export const MoveDocument = Schema.Struct({ home: NewHome, version: Version });
+export const DocumentPosition = siblingPositionSchema(Uuid).annotate({
+  identifier: "DocumentPosition",
+});
+export const SetDocumentParent = Schema.Struct({
+  version: Version,
+  parentId: Schema.NullOr(Uuid),
+  position: Schema.optionalKey(DocumentPosition),
+});
+export const SetFavourite = Schema.Struct({ position: Schema.optionalKey(DocumentPosition) });
+export const ArchiveDocumentQuery = Schema.Struct({
+  children: Schema.optional(Schema.Literals(["archive", "moveUp"])),
+});
 
 export const ReferenceQuery = Schema.Struct({
   ...PageQuery,

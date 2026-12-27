@@ -67,6 +67,8 @@ export const Paragraph = (max: number) =>
   );
 export const maxDocumentLength = 200_000;
 export const DocumentContent = Paragraph(maxDocumentLength);
+/** How much text a passage keeps on each side, and the most a client can send to tell it apart. */
+export const passageContextLength = 200;
 /** One kind of line ending, so that text pasted from Windows does not count as a change. */
 export const unixLines = (text: string) => text.replaceAll(/\r\n?/g, "\n");
 export const Line = (max: number) =>
@@ -77,6 +79,21 @@ export const Line = (max: number) =>
     }),
   );
 export const Ref = Line(120);
+
+/** Keep the three sibling placement options exclusive even when the transport ignores extra keys. */
+export function siblingPositionSchema<S extends Schema.Constraint>(neighbour: S) {
+  const absent = Schema.optionalKey(Schema.Never);
+  return Schema.Union([
+    Schema.Struct({ before: neighbour, after: absent, at: absent }),
+    Schema.Struct({ after: neighbour, before: absent, at: absent }),
+    Schema.Struct({ at: Schema.Literals(["first", "last"]), before: absent, after: absent }),
+  ]);
+}
+
+export type SiblingPosition = ReturnType<
+  typeof siblingPositionSchema<typeof Schema.String>
+>["Type"];
+
 export const IdempotencyKey = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(128),

@@ -3,12 +3,14 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { onBackend } from "./db/selected";
 import {
+  ArchiveDocumentQuery,
   CoreDocument,
   CoreRevision,
   CoreRevisionList,
   SaveDocument,
   SavedDocument,
 } from "./core-documents/schemas";
+import { documentFieldProblem } from "./core-documents/fields";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { readableProjectIds } from "./initiative-policy";
@@ -39,7 +41,7 @@ import {
   sqliteInitiativeAuthorisation,
 } from "./stores/initiative-access/sqlite";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
-import type { ProjectDocumentStore } from "./stores/project-document-references/contract";
+import type { ProjectDocumentStore } from "./stores/documents/contract";
 import {
   docDto,
   listDocumentsWith,
@@ -56,14 +58,15 @@ import {
   issueDocumentEditRefusal,
 } from "./stores/issue-document-writes/policy";
 import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
-import { changeDocumentSqlite, createDocumentSqlite } from "./stores/issue-document-writes/sqlite";
+import type { DocumentWriteStore } from "./stores/issue-document-writes/contract";
+import { documentWritesSqlite } from "./stores/issue-document-writes/sqlite";
 import {
   documentRevisionsWith,
   documentRevisionWith,
   documentWith,
   isCoreDocumentWith,
-} from "./stores/project-document-references/documents";
-import { archiveDocumentWith, saveDocumentWith } from "./stores/project-document-references/edits";
+} from "./stores/documents/documents";
+import { archiveDocumentWith, saveDocumentWith } from "./stores/documents/edits";
 import {
   DocumentContent,
   isUuid,
@@ -127,7 +130,7 @@ export const DocumentQuery = Schema.Struct({
   includeArchived: Schema.optional(Schema.Boolean),
 });
 
-function withDocumentReads<A, E, R>(
+export function withDocumentReads<A, E, R>(
   member: Member,
   use: (store: DocumentReadStore) => Effect.Effect<A, E, R>,
 ) {
@@ -146,27 +149,9 @@ export function readDocument(member: Member, reference: string) {
   return withDocumentReads(member, (store) => requireDocument(store, reference));
 }
 
-export function getDocument(member: Member, reference: string) {
-  return Effect.map(readDocument(member, reference), docDto);
-}
-
 export function listDocuments(member: Member, reference: string, query: typeof DocumentQuery.Type) {
   return withDocumentReads(member, (store) =>
     listDocumentsWith(store, member.organisationId, reference, query),
-  );
-}
-
-export function documentRevision(member: Member, id: string, revision: number) {
-  return withDocumentReads(member, (store) => requireRevision(store, id, revision));
-}
-
-export function listDocumentRevisions(
-  member: Member,
-  reference: string,
-  query: { limit?: number; cursor?: string },
-) {
-  return withDocumentReads(member, (store) =>
-    listRevisionsWith(store, member.organisationId, reference, query),
   );
 }
 
@@ -238,26 +223,32 @@ function withApprovalReads<A, E, R>(
   });
 }
 
+/** Holds the write lock for the whole change, and publishes its activity after the commit. */
+export function withDocumentWrites<A, E, R>(
+  member: Member,
+  use: (store: DocumentWriteStore) => Effect.Effect<A, E, R>,
+) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.andThen(
+          lockInitiativeWrites(tx, member.organisationId),
+          use(documentWritesPostgres(tx, member)),
+        ),
+      ),
+    sqlite: (activity) =>
+      activity.withIssueActivity((tx, append) =>
+        use(documentWritesSqlite(tx, member, append, activity.publishAfterCommit)),
+      ),
+  });
+}
+
 export function createDocument(
   member: Member,
   reference: string,
   input: typeof CreateDocument.Type,
 ) {
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          return yield* createDocumentWith(
-            documentWritesPostgres(tx, member),
-            member,
-            reference,
-            input,
-          );
-        }),
-      ),
-    sqlite: (activity) => createDocumentSqlite(activity, member, reference, input),
-  });
+  return withDocumentWrites(member, (store) => createDocumentWith(store, member, reference, input));
 }
 
 export function changeDocument(
@@ -267,51 +258,108 @@ export function changeDocument(
 ) {
   const refusal = issueDocumentEditRefusal(member);
   if (refusal) return Effect.fail(refusal);
-
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          return yield* changeDocumentWith(
-            documentWritesPostgres(tx, member),
-            member,
-            reference,
-            change,
-          );
-        }),
-      ),
-    sqlite: (activity) => changeDocumentSqlite(activity, member, reference, change),
-  });
+  return withDocumentWrites(member, (store) =>
+    changeDocumentWith(store, member, reference, change),
+  );
 }
 
 /**
- * Issue documents and core documents, which belong to a project or an initiative, share these
- * paths. The reference names one of them: a key is always an issue document's.
+ * Issue documents and core documents, which belong to a project or an initiative, share the routes
+ * and MCP tools below. The reference names one of them: a key is always an issue document's.
  */
 function eitherDocument<A, E, R, B, E2, R2>(
+  member: Member,
   reference: string,
-  issue: (member: Member) => Effect.Effect<A, E, R>,
-  core: (store: ProjectDocumentStore, member: Member) => Effect.Effect<B, E2, R2>,
+  issue: Effect.Effect<A, E, R>,
+  core: (store: ProjectDocumentStore) => Effect.Effect<B, E2, R2>,
 ) {
-  return handleDb(
-    Effect.gen(function* () {
-      const member = yield* CurrentMember;
-      const isCore =
-        isUuid(reference) &&
-        (yield* withStore((store) => isCoreDocumentWith(store, member, reference)));
-      return isCore ? yield* withStore((store) => core(store, member)) : yield* issue(member);
-    }),
-  );
+  return Effect.gen(function* () {
+    const isCore =
+      isUuid(reference) &&
+      (yield* withStore((store) => isCoreDocumentWith(store, member, reference)));
+    return isCore ? yield* withStore(core) : yield* issue;
+  });
 }
 /** The request suits the other kind of document. */
-const wrongKind = () => Effect.fail(problem(400, "The request contains invalid fields."));
+const wrongKind = (detail = "The request contains invalid fields.") =>
+  Effect.fail(problem(400, detail));
 
-const archiveEither = (reference: string, archive: boolean) =>
+export const readAnyDocument = (member: Member, reference: string) =>
+  eitherDocument(member, reference, Effect.map(readDocument(member, reference), docDto), (store) =>
+    documentWith(store, member, reference),
+  );
+
+export const saveAnyDocument = (
+  member: Member,
+  reference: string,
+  input: typeof EditDocument.Type | typeof SaveDocument.Type,
+) =>
   eitherDocument(
+    member,
     reference,
-    (member) => changeDocument(member, reference, archive),
-    (store, member) => archiveDocumentWith(store, member, reference, archive),
+    "baseRevision" in input
+      ? changeDocument(member, reference, input)
+      : Effect.andThen(
+          readDocument(member, reference),
+          wrongKind("This is an issue document. Save it with baseRevision."),
+        ),
+    (store) =>
+      "baseRevision" in input
+        ? wrongKind("This is a project or initiative document. Save it with its version.")
+        : saveDocumentWith(store, member, reference, input),
+  );
+
+export const archiveAnyDocument = (
+  member: Member,
+  reference: string,
+  archive: boolean,
+  children?: typeof ArchiveDocumentQuery.Type.children,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    children
+      ? Effect.andThen(
+          readDocument(member, reference),
+          Effect.fail(documentFieldProblem("children", "Issue documents do not have child pages.")),
+        )
+      : changeDocument(member, reference, archive),
+    (store) => archiveDocumentWith(store, member, reference, archive, children),
+  );
+
+export const listAnyDocumentRevisions = (
+  member: Member,
+  reference: string,
+  query: { readonly limit?: number; readonly cursor?: string },
+) =>
+  eitherDocument(
+    member,
+    reference,
+    withDocumentReads(member, (store) =>
+      listRevisionsWith(store, member.organisationId, reference, query),
+    ),
+    (store) => documentRevisionsWith(store, member, reference, query),
+  );
+
+/** A revision by its number or, for a core document, its UUID. */
+export const readAnyDocumentRevision = (
+  member: Member,
+  reference: string,
+  revision: number | string,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    typeof revision === "number"
+      ? withDocumentReads(member, (store) => requireRevision(store, reference, revision))
+      : Effect.andThen(readDocument(member, reference), wrongKind()),
+    (store) =>
+      documentRevisionWith(
+        store,
+        member,
+        reference,
+        typeof revision === "number" ? { number: revision } : { id: revision },
+      ),
   );
 
 const params = { reference: Ref };
@@ -349,6 +397,7 @@ export const documentGroup = HttpApiGroup.make("documents")
     }),
     HttpApiEndpoint.post("archive", "/documents/:reference/archive", {
       params,
+      query: ArchiveDocumentQuery,
       success: EitherDocument,
       error: endpointErrors,
     }),
@@ -417,52 +466,44 @@ export const documentHandlers = (
         ),
       ),
     )
-    .handle("document", ({ params: { reference } }) =>
-      eitherDocument(
-        reference,
-        (member) => getDocument(member, reference),
-        (store, member) => documentWith(store, member, reference),
+    .handle("document", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => readAnyDocument(member, params.reference)),
       ),
     )
-    .handle("edit", ({ params: { reference }, payload }) =>
-      eitherDocument(
-        reference,
-        (member) =>
-          "baseRevision" in payload
-            ? changeDocument(member, reference, payload)
-            : Effect.andThen(readDocument(member, reference), wrongKind()),
-        (store, member) =>
-          "baseRevision" in payload
-            ? wrongKind()
-            : saveDocumentWith(store, member, reference, payload),
+    .handle("edit", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          saveAnyDocument(member, params.reference, payload),
+        ),
       ),
     )
-    .handle("archive", ({ params }) => archiveEither(params.reference, true))
-    .handle("restore", ({ params }) => archiveEither(params.reference, false))
-    .handle("revisions", ({ params: { reference }, query }) =>
-      eitherDocument(
-        reference,
-        (member) => listDocumentRevisions(member, reference, query),
-        (store, member) => documentRevisionsWith(store, member, reference, query),
+    .handle("archive", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          archiveAnyDocument(member, params.reference, true, query.children),
+        ),
       ),
     )
-    .handle("revision", ({ params: { reference, number } }) =>
-      eitherDocument(
-        reference,
-        (member) =>
-          Effect.gen(function* () {
-            const { doc } = yield* readDocument(member, reference);
-            return yield* typeof number === "number"
-              ? documentRevision(member, doc.id, number)
-              : wrongKind();
-          }),
-        (store, member) =>
-          documentRevisionWith(
-            store,
-            member,
-            reference,
-            typeof number === "number" ? { number } : { id: number },
-          ),
+    .handle("restore", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          archiveAnyDocument(member, params.reference, false),
+        ),
+      ),
+    )
+    .handle("revisions", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          listAnyDocumentRevisions(member, params.reference, query),
+        ),
+      ),
+    )
+    .handle("revision", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          readAnyDocumentRevision(member, params.reference, params.number),
+        ),
       ),
     )
     .handle("revisionApprovalStatus", ({ params }) =>

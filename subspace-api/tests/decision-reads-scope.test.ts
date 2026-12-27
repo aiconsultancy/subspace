@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
@@ -471,7 +472,7 @@ function seedSqlite(db: SqliteDatabase) {
     yield* db
       .insert(sqlite.issues)
       .values(issueRows.map((row) => ({ ...row, ...issueTextValues(row) })));
-    yield* db.insert(sqlite.issueDocuments).values(hiddenDocument);
+    yield* insertIssueDocumentsSqlite(db, hiddenDocument);
     yield* db
       .insert(sqlite.decisions)
       .values(decisionRows.map((row) => ({ ...row, ...decisionTextValues(row) })));
@@ -491,7 +492,7 @@ function seedPostgres(db: PgDb) {
     yield* db.insert(postgres.projects).values(projectRows);
     yield* db.insert(postgres.states).values(stateRows);
     yield* db.insert(postgres.issues).values(issueRows);
-    yield* db.insert(postgres.issueDocuments).values(hiddenDocument);
+    yield* insertIssueDocumentsPostgres(db, hiddenDocument);
     yield* db.insert(postgres.decisions).values(decisionRows);
     yield* db.insert(postgres.decisionIssues).values(decisionIssueRows);
     yield* db.insert(postgres.decisionRevisions).values(revisionRows);

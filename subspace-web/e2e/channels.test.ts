@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations, expectTheme, sideways } from "./helpers.ts";
+import { expectNoViolations, expectTheme } from "./helpers.ts";
 
 import type { Page } from "@playwright/test";
 
@@ -27,6 +27,20 @@ const screens = [
 
 function headline(page: Page, name: string) {
   return page.getByRole("main").getByRole("heading", { level: 3, name });
+}
+
+/** How far the page, or any part that scrolls, reaches past its width. */
+async function sideways(page: Page) {
+  return page
+    .locator("html")
+    .evaluate((root) =>
+      Math.max(
+        root.scrollWidth - root.clientWidth,
+        ...[...root.querySelectorAll("main, main nav, main [role=region]")].map(
+          (part) => part.scrollWidth - part.clientWidth,
+        ),
+      ),
+    );
 }
 
 /** Lets the page's own refreshes run until it shows `text`. */

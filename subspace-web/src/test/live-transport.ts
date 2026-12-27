@@ -42,6 +42,13 @@ export function liveTestTransport() {
         id: null,
       });
     },
+    documentChanged: () => {
+      streams.at(-1)?.onEvent({
+        event: "documentChanged",
+        data: "{}",
+        id: null,
+      });
+    },
     evidenceChanged: (projectKey: string) => {
       streams.at(-1)?.onEvent({
         event: "projectEvidenceChanged",

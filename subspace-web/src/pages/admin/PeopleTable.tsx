@@ -31,7 +31,16 @@ export interface PeopleTableProps {
   readonly onChange: (person: PersonRow) => void;
 }
 
-/** Everyone who has signed in, with what each reaches. */
+/** A cell; in a narrow region, a row stacks into a block of lines. */
+const stackedCellClass = `${cellClass} @max-people-table:border-t-0 @max-people-table:p-0`;
+
+/** One that takes a line of its own there. */
+const lineCellClass = `${stackedCellClass} @max-people-table:col-span-full`;
+
+/**
+ * Everyone who has signed in, with what each reaches. In a narrow region each
+ * row stacks: the name and its action, then a line for each other column.
+ */
 export function PeopleTable({
   projectAccess,
   people,
@@ -51,8 +60,8 @@ export function PeopleTable({
 
   return (
     <ScrollRegion label={label} className={scrollRegionClass}>
-      <table className="w-full min-w-[720px] border-collapse text-left">
-        <thead>
+      <table className="w-full border-collapse text-left @max-people-table:block">
+        <thead className="@max-people-table:sr-only">
           <tr>
             <th scope="col" className={headCellClass}>
               Name
@@ -71,18 +80,25 @@ export function PeopleTable({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="@max-people-table:block">
           {people.map((person) => {
             const grant = projectAccess?.get(person.id);
             const admin = adminIds.has(person.id);
 
             return (
-              <tr key={person.id}>
-                <td className={cellClass}>
+              <tr
+                key={person.id}
+                className="@max-people-table:grid @max-people-table:grid-cols-[minmax(0,1fr)_auto] @max-people-table:items-center @max-people-table:gap-x-3 @max-people-table:gap-y-1.5 @max-people-table:border-t @max-people-table:border-line @max-people-table:px-4 @max-people-table:py-3"
+              >
+                <td className={stackedCellClass}>
                   <PersonChip person={{ name: person.displayName }} />
                 </td>
-                <td className={cellClass}>{person.username ?? "—"}</td>
-                <td className={cellClass}>
+                <td
+                  className={`${lineCellClass} @max-people-table:wrap-anywhere @max-people-table:text-[13px] @max-people-table:text-muted-foreground ${person.username ? "" : "@max-people-table:sr-only"}`}
+                >
+                  {person.username ?? "—"}
+                </td>
+                <td className={lineCellClass}>
                   {grant ? (
                     <>
                       <strong>{grant.role}</strong>
@@ -98,7 +114,9 @@ export function PeopleTable({
                     />
                   )}
                 </td>
-                <td className={`${cellClass} whitespace-nowrap`}>
+                <td
+                  className={`${lineCellClass} whitespace-nowrap @max-people-table:text-xs @max-people-table:text-muted-foreground @max-people-table:before:content-['Last_active:_']`}
+                >
                   {person.lastActiveAt === null ||
                   person.lastActiveAt === undefined ? (
                     "Never"
@@ -106,7 +124,9 @@ export function PeopleTable({
                     <DateText value={person.lastActiveAt} />
                   )}
                 </td>
-                <td className={`${cellClass} text-right`}>
+                <td
+                  className={`${stackedCellClass} text-right @max-people-table:col-start-2 @max-people-table:row-start-1`}
+                >
                   {readOnlyAdminIds.has(person.id) ? null : (
                     <Button
                       type="button"
@@ -125,8 +145,11 @@ export function PeopleTable({
             );
           })}
           {people.length === 0 ? (
-            <tr>
-              <td colSpan={5} className={cellClass}>
+            <tr className="@max-people-table:block">
+              <td
+                colSpan={5}
+                className={`${cellClass} @max-people-table:block`}
+              >
                 Nobody matches that filter.
               </td>
             </tr>

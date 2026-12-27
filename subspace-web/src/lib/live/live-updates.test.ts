@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiErrorFor } from "@/lib/api/errors.ts";
 import { LiveUpdates, stallTimeoutMs } from "./live-updates.ts";
 
-import type { LiveEvent, LiveUpdatesOptions } from "./live-updates.ts";
+import type {
+  LiveEvent,
+  LiveStatus,
+  LiveUpdatesOptions,
+} from "./live-updates.ts";
 import type { UpdateRequest, UpdateTransport } from "./transport.ts";
 
 interface OpenStream {
@@ -213,6 +217,101 @@ describe("LiveUpdates", () => {
     await settle(1000);
 
     expect(streams).toHaveLength(2);
+  });
+
+  it("does not report a routine reconnection as a failure", async () => {
+    const { live, streams } = setup();
+    const statuses: LiveStatus[] = [];
+
+    live.subscribeStatus(() => statuses.push(live.getStatus()));
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready");
+    streams[0]?.end();
+    await settle();
+    streams[1]?.send("ready");
+
+    expect(statuses).toStrictEqual([
+      "connecting",
+      "live",
+      "reconnecting",
+      "live",
+    ]);
+  });
+
+  it("stays unavailable through each retry until the server is ready", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready");
+    streams[0]?.end();
+    await settle();
+
+    const statuses: LiveStatus[] = [];
+
+    live.subscribeStatus(() => statuses.push(live.getStatus()));
+    streams[1]?.fail(apiErrorFor(503, null));
+    await settle(1000);
+    streams[2]?.fail(apiErrorFor(0, null));
+    await settle(2000);
+
+    expect(streams).toHaveLength(4);
+    expect(statuses).toStrictEqual(["unavailable"]);
+
+    streams[3]?.send("ready");
+
+    expect(statuses).toStrictEqual(["unavailable", "live"]);
+  });
+
+  it("reports a stream that closes before it is ready", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.end();
+    await settle();
+
+    expect(live.getStatus()).toBe("unavailable");
+
+    await settle(1000);
+
+    expect(streams).toHaveLength(2);
+    expect(live.getStatus()).toBe("unavailable");
+  });
+
+  it("reports a connection that hangs until the stall limit", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    await settle(stallTimeoutMs - 1);
+
+    expect(live.getStatus()).toBe("connecting");
+
+    await settle(1);
+
+    expect(streams[0]?.request.signal.aborted).toBe(true);
+    expect(live.getStatus()).toBe("unavailable");
+  });
+
+  it("goes idle after a failure when nothing is watched any more", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    const unwatch = live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.fail(apiErrorFor(503, null));
+    await settle();
+    unwatch();
+    await settle(250);
+
+    expect(live.getStatus()).toBe("idle");
+    expect(streams).toHaveLength(1);
   });
 
   it("reconnects a stream that goes silent", async () => {

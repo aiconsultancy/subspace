@@ -2,7 +2,8 @@
  * Checks the production build in `dist/`: no mock code (the mock marker,
  * the fixture e-mail domain or MSW's worker), no font inlined as a `data:`
  * URL, and an entry bundle within its Brotli budget. With `--expect-mock`, checks the reverse on a mock build,
- * which proves the scan finds what it looks for.
+ * which proves the scan finds what it looks for. `scripts/check-demo.ts`
+ * checks the demo build.
  *
  * Usage: node scripts/conventions/check-dist.ts [--expect-mock] [dir]
  */
@@ -23,8 +24,11 @@ import type { Finding } from "./shared.ts";
  * Raised to 121,000 on 27 December 2026: the Channels routes, icon and lazy
  * menu entry brought it from about 119,600 to 120,466 bytes. The pages
  * themselves load on demand.
+ * Raised to 122,000 on 27 December 2026: the rules that stack wide tables and
+ * wrap the top bar on a phone brought it to 121,063 bytes. All styles load
+ * with the entry.
  */
-export const entryBudgetBytes = 121_000;
+export const entryBudgetBytes = 122_000;
 
 /** Strings that exist only in mock code (see src/mocks/markers.ts). */
 export const mockMarkers = ["subspace-web-mock-api", "example.test"];
@@ -156,21 +160,29 @@ export function checkProductionDist(files: readonly DistFile[]): Finding[] {
   return findings;
 }
 
-export function checkMockDist(files: readonly DistFile[]): Finding[] {
+/** The names from `expected` that a build shows no trace of. */
+export function missingTraces(
+  files: readonly DistFile[],
+  expected: readonly string[],
+) {
   const traces = mockTraces(files);
 
-  const missing = [...mockMarkers, ...mockOnlyFiles].filter(
+  return expected.filter(
     (marker) =>
       !traces.some(
         (trace) =>
           trace.message.includes(marker) || trace.file.endsWith(marker),
       ),
   );
+}
 
-  return missing.map((marker) => ({
-    file: "dist-mock",
-    message: `the mock build lacks "${marker}", so the production scan proves nothing`,
-  }));
+export function checkMockDist(files: readonly DistFile[]): Finding[] {
+  return missingTraces(files, [...mockMarkers, ...mockOnlyFiles]).map(
+    (marker) => ({
+      file: "dist-mock",
+      message: `the mock build lacks "${marker}", so the production scan proves nothing`,
+    }),
+  );
 }
 
 function main(argv: readonly string[]) {

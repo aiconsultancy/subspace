@@ -58,8 +58,12 @@ const savedOnce = {
   archivedAt: null,
   archivedBy: null,
   documentType: null,
+  parentId: null,
+  childCount: 0,
+  path: [],
   mentions: [],
   media: [],
+  subscription: { subscribed: false, explicitChoice: false },
   earlier: [],
 };
 

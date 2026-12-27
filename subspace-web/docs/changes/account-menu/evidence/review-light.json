@@ -1,0 +1,12 @@
+{
+  "title": "Account menu while live updates fail · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "light-before.png"
+    },
+    {
+      "image": "light-after.png"
+    }
+  ]
+}

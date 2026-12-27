@@ -14,6 +14,7 @@ interface AppRouterOptions {
 export function createAppRouter({ services, history }: AppRouterOptions) {
   const options = {
     routeTree,
+    basepath: import.meta.env.BASE_URL,
     context: { queryClient: services.queryClient, services },
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

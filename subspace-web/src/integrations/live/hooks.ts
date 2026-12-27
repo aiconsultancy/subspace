@@ -4,7 +4,7 @@ import { useServices } from "@/app/services-context.ts";
 
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
-/** The live connection's status, for the rail. */
+/** The live connection's status, for the account menu. */
 export function useLiveStatus() {
   const { live } = useServices();
 

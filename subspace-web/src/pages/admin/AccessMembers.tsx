@@ -34,6 +34,14 @@ export interface AccessMembersProps {
   readonly onSetHere: (member: InheritedMember) => void;
 }
 
+/** In a narrow region a row stacks: person and action, then the role. */
+const rowClass =
+  "@max-members-table:grid @max-members-table:grid-cols-[minmax(0,1fr)_auto] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
+
+const personCellClass = `${cellClass} @max-members-table:border-t-0 @max-members-table:p-0`;
+const roleCellClass = `${personCellClass} @max-members-table:col-span-full`;
+const actionCellClass = `${personCellClass} text-right @max-members-table:col-start-2 @max-members-table:row-start-1`;
+
 /**
  * One initiative's people by the access rule: owners above (contributors
  * that cannot be changed here), roles set here with a select and Remove,
@@ -62,8 +70,8 @@ export function AccessMembers({
 
   return (
     <ScrollRegion label={label} className={scrollRegionClass}>
-      <table className="w-full border-collapse text-left">
-        <thead>
+      <table className="w-full border-collapse text-left @max-members-table:block">
+        <thead className="@max-members-table:sr-only">
           <tr>
             <th scope="col" className={headCellClass}>
               Person
@@ -76,13 +84,13 @@ export function AccessMembers({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="@max-members-table:block">
           {rows.owners.map((row) => (
-            <tr key={`owner-${row.userId}`}>
-              <td className={cellClass}>
+            <tr key={`owner-${row.userId}`} className={rowClass}>
+              <td className={personCellClass}>
                 <PersonChip person={{ name: nameOf(row.userId) }} />
               </td>
-              <td className={cellClass}>
+              <td className={roleCellClass}>
                 Contributor{" "}
                 <span className={noteClass}>
                   ·{" "}
@@ -97,7 +105,7 @@ export function AccessMembers({
                   </div>
                 )}
               </td>
-              <td className={`${cellClass} text-right`}>
+              <td className={actionCellClass}>
                 {row.member !== null && row.from !== null
                   ? remove(row.member)
                   : null}
@@ -109,11 +117,11 @@ export function AccessMembers({
             const noteId = `replaces-${member.userId}`;
 
             return (
-              <tr key={`member-${member.userId}`}>
-                <td className={cellClass}>
+              <tr key={`member-${member.userId}`} className={rowClass}>
+                <td className={personCellClass}>
                   <PersonChip person={{ name: member.displayName }} />
                 </td>
-                <td className={cellClass}>
+                <td className={roleCellClass}>
                   <label htmlFor={selectId} className="sr-only">
                     Role for {member.displayName}
                   </label>
@@ -144,20 +152,20 @@ export function AccessMembers({
                     </div>
                   )}
                 </td>
-                <td className={`${cellClass} text-right`}>{remove(member)}</td>
+                <td className={actionCellClass}>{remove(member)}</td>
               </tr>
             );
           })}
           {rows.inherited.map((member) => (
-            <tr key={`inherited-${member.userId}`}>
-              <td className={cellClass}>
+            <tr key={`inherited-${member.userId}`} className={rowClass}>
+              <td className={personCellClass}>
                 <PersonChip person={{ name: member.displayName }} />
               </td>
-              <td className={cellClass}>
+              <td className={roleCellClass}>
                 {roleLabels[member.role]}{" "}
                 <span className={noteClass}>· from {member.from.name}</span>
               </td>
-              <td className={`${cellClass} text-right`}>
+              <td className={actionCellClass}>
                 <Button
                   type="button"
                   size="sm"

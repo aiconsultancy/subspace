@@ -2,6 +2,7 @@ import {
   and,
   type Column,
   eq,
+  exists,
   inArray,
   sql,
   type SQL,
@@ -10,6 +11,7 @@ import {
 } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
+import { issueDocumentJoin, type IssueDocumentTables } from "../documents/issue-home";
 import type { ReferenceIds } from "../../db/reference-ids";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -25,13 +27,9 @@ type ReferenceTable = Table & {
 };
 type ProjectReferenceTable = ReferenceTable & { readonly projectId: Column };
 
-interface WorkReferenceTables {
+interface WorkReferenceTables extends IssueDocumentTables {
   readonly projects: ReferenceTable;
   readonly issues: ReferenceTable;
-  readonly issueDocuments: ReferenceTable & {
-    readonly issueId: Column;
-    readonly originalProjectId: Column;
-  };
   readonly decisions: ProjectReferenceTable;
   readonly states: ProjectReferenceTable;
   readonly cycles: ProjectReferenceTable;
@@ -80,6 +78,7 @@ export function workReferenceStore(
         projects,
         issues,
         issueDocuments,
+        documents,
         decisions,
         states,
         cycles,
@@ -98,7 +97,8 @@ export function workReferenceStore(
           issueDocuments,
           request.documents,
           issueDocuments.originalProjectId,
-          inArray(issueDocuments.issueId, ids.issues),
+          exists(sql`(select 1 from ${documents}
+            where ${and(issueDocumentJoin(tables), inArray(documents.homeIssueId, ids.issues))})`),
         ),
         decisions: visibleIds(decisions, request.decisions, decisions.projectId),
         states: visibleIds(states, request.states, states.projectId),

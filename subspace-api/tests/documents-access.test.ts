@@ -25,6 +25,8 @@ const manager = {
   initiative: [403, "Initiative documents require the initiative owner or an organisation admin."],
 } as const;
 const missing = [404, "Document not found."] as const;
+/** The caller's own part of a document that somebody else made. */
+const notFollowed = { subscription: { subscribed: false, explicitChoice: false } };
 const stale = [409, "The document version is stale."] as const;
 const documentArchived = [409, "Unarchive the document before editing."] as const;
 const archivedHome = {
@@ -329,7 +331,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await stack.grant("initiatives", initiative.id, agent, "contributor");
       const doc = await stack.create(nav, "For the agent", "One");
       const path = `/documents/${doc.id}`;
-      expect(await stack.call(200, path, agent)).toEqual(doc as never);
+      expect(await stack.call(200, path, agent)).toEqual({ ...doc, ...notFollowed } as never);
       const save = { title: doc.title, content: "By the agent", version: 1 };
       expect(await stack.put(path, save, agent)).toMatchObject({
         outcome: "updated",
@@ -395,7 +397,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       try {
         const { lead, waiting } = stack;
         const path = `/documents/${doc.id}`;
-        expect(await stack.call(200, path, waiting)).toEqual(doc as never);
+        expect(await stack.call(200, path, waiting)).toEqual({ ...doc, ...notFollowed } as never);
         const found = await stack.call<Page<Row>>(200, "/documents?q=open%20to%20all", waiting);
         expect(found).toMatchObject({ totalCount: 1, items: [{ usedIn: { totalCount: 1 } }] });
         const edit = { title: doc.title, content: "Two", version: 1 };

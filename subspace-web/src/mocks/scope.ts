@@ -47,6 +47,8 @@ export const features = [
   "documents",
   "documentHomes",
   "documentIssueLinks",
+  "issueDocuments",
+  "documentComments",
 ];
 
 /** True when the persona is not an admin and has no initiative or project access. */

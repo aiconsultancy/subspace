@@ -1,8 +1,0 @@
-{
-  "title": "Projects list on a phone · light theme",
-  "layout": "side-by-side",
-  "panels": [
-    { "image": "list-light-before.png" },
-    { "image": "list-light-after.png" }
-  ]
-}

@@ -35,7 +35,10 @@ export function SettingsNavigation({ editable, project, sections }: Props) {
   return (
     <div className="flex flex-col gap-2 text-sm">
       {access ? (
-        <p id="access" className="scroll-mt-36 text-muted-foreground">
+        <p
+          id="access"
+          className="scroll-mt-20 text-muted-foreground max-lg:scroll-mt-36"
+        >
           <span className="font-medium text-strong">Your access</span>
           {" · "}
           {access.role ? `${roleNames[access.role]} · ` : null}

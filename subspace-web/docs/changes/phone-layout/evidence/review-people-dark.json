@@ -1,0 +1,12 @@
+{
+  "title": "People on a phone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "people-dark-before.png"
+    },
+    {
+      "image": "people-dark-after.png"
+    }
+  ]
+}
