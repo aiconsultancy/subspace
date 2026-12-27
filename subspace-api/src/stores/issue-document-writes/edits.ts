@@ -2,21 +2,11 @@ import { Effect } from "effect";
 import { documentFieldProblem } from "../../core-documents/fields";
 import type { NewIssueDocument, UpdateIssueDocument } from "../../issue-documents/schemas";
 import type { Member } from "../../identity";
-import { readTypeWith } from "../../project-documents/types";
 import { unixLines } from "../../validation";
 import type { DocumentRow } from "../document-reads/contract";
 import { issueDocumentDetail, requireIssueDocument } from "../document-reads/documents";
-import { requireActive, requireVersion } from "../documents/changes";
 import type { DocumentWriteStore } from "./contract";
-import {
-  activeIssue,
-  issueDocumentEditRefusal,
-  requireActiveIssue,
-  reviseDocument,
-  setArchived,
-  storeNewDocument,
-  writableIssue,
-} from "./policy";
+import { addDocument, issueDocumentEditRefusal, updateDocument } from "./policy";
 
 const answer = (
   store: DocumentWriteStore,
@@ -24,29 +14,22 @@ const answer = (
   outcome: "created" | "updated" | "unchanged",
 ) => Effect.map(issueDocumentDetail(store.documents, row), (document) => ({ document, outcome }));
 
-/** Creates a document. The organisation's own types are for general documents only. */
-export function createIssueDocumentWith(
+export const createIssueDocumentWith = (
   store: DocumentWriteStore,
   member: Member,
   reference: string,
   { systemTypeId: type, customSubtypeId, body, ...input }: typeof NewIssueDocument.Type,
-) {
-  return Effect.gen(function* () {
-    const home = yield* activeIssue(store, reference);
-    const refuseType = () => documentFieldProblem("customSubtypeId");
-    if (customSubtypeId) {
-      if (type !== "general") return yield* Effect.fail(refuseType());
-      yield* readTypeWith(store.documentType, member, customSubtypeId, refuseType);
-    }
-    const row = yield* storeNewDocument(store, member, home, {
-      ...input,
-      type,
-      documentTypeId: customSubtypeId ?? undefined,
-      content: body,
-    });
-    return yield* answer(store, row, "created");
-  });
-}
+) =>
+  Effect.flatMap(
+    addDocument(
+      store,
+      member,
+      reference,
+      { ...input, type, documentTypeId: customSubtypeId ?? undefined, content: body },
+      () => documentFieldProblem("customSubtypeId"),
+    ),
+    (row) => answer(store, row, "created"),
+  );
 
 /** Refuses a request that does not name exactly one kind of change, before anything is read. */
 function requireOneChange(input: typeof UpdateIssueDocument.Type) {
@@ -84,10 +67,17 @@ export function updateIssueDocumentWith(
     if (refusal) return yield* Effect.fail(refusal);
     const { issue, row } = yield* requireIssueDocument(store.documents, reference, documentId);
     const { doc, rev } = row;
-    const home = yield* writableIssue(store, issue);
-    yield* requireVersion(doc, version);
-    yield* requireActiveIssue(home);
-    if (archived === undefined) yield* requireActive(doc);
+    // Text that differs only in its line endings is the same text, and needs no revision of its own.
+    const sameText =
+      (title === undefined || title === rev.title) && body === unixLines(rev.content);
+    // A type on its own is an edit with no text, which stores nothing.
+    const edit = {
+      baseRevision: doc.currentRevision,
+      title,
+      content: sameText ? undefined : body,
+      note,
+    };
+    const saved = yield* updateDocument(store, member, issue, row, archived ?? edit, version);
     if (
       type !== undefined &&
       (type !== doc.type || (customSubtypeId?.toLowerCase() ?? null) !== doc.documentTypeId)
@@ -95,15 +85,6 @@ export function updateIssueDocumentWith(
       return yield* Effect.fail(
         documentFieldProblem("systemTypeId", "A document keeps the type it was created with."),
       );
-    let saved: DocumentRow | undefined;
-    if (archived !== undefined) saved = yield* setArchived(store, member, home, row, archived);
-    else if (type === undefined)
-      saved = yield* reviseDocument(store, member, home, row, {
-        title,
-        // Text that differs only in its line endings is the same text.
-        content: body === unixLines(rev.content) ? undefined : body,
-        note,
-      });
     return yield* answer(store, saved ?? row, saved ? "updated" : "unchanged");
   });
 }

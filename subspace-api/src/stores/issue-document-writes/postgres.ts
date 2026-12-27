@@ -25,10 +25,8 @@ type Db = (typeof Database)["Service"];
  */
 export function documentWritesPostgres(db: Db, member: Member): DocumentWriteStore {
   const org = member.organisationId;
-  const documents = documentReadStorePostgres(db, member);
   return {
-    documents,
-    issue: documents.issue,
+    documents: documentReadStorePostgres(db, member),
     writableProject: (projectId) =>
       readProjectForWrite(db, member, projectId).pipe(Effect.map(({ project }) => project)),
     project: (reference) =>

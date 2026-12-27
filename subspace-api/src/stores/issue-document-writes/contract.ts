@@ -48,7 +48,6 @@ export type DocumentEditInput = {
  */
 export type DocumentWriteStore = DocumentStorage & {
   readonly documents: DocumentReadStore;
-  readonly issue: DocumentReadStore["issue"];
   /**
    * The project, for a write the caller may make. The caller is re-read in this transaction, and
    * the write is refused unless that caller may write the project.

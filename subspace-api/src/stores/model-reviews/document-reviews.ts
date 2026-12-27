@@ -2,24 +2,19 @@ import { Effect } from "effect";
 import type { IssueDocumentReviewQuery } from "../../issue-documents/schemas";
 import type { Member } from "../../identity";
 import { byKey, page } from "../../paging";
-import { person } from "../../projects";
 import { dateTime } from "../../validation";
 import { requireIssueDocument } from "../document-reads/documents";
-import { requireRevision } from "../documents/summaries";
+import { peopleNamed, requireRevision } from "../documents/summaries";
 import type { ModelReviewReads } from "./contract";
 import { reviewKey } from "./policy";
-
-export type DocumentReviewsRequest = [
-  issue: string,
-  documentId: string,
-  query: typeof IssueDocumentReviewQuery.Type,
-];
 
 /** The model reviews of one issue document, or of one of its revisions, newest first. */
 export function listDocumentReviewsWith(
   store: ModelReviewReads,
   member: Member,
-  ...[reference, documentId, { revisionId, limit = 20, cursor }]: DocumentReviewsRequest
+  reference: string,
+  documentId: string,
+  { revisionId, limit = 20, cursor }: typeof IssueDocumentReviewQuery.Type,
 ) {
   return Effect.gen(function* () {
     const { doc } = (yield* requireIssueDocument(store.documents, reference, documentId)).row;
@@ -46,8 +41,12 @@ export function listDocumentReviewsWith(
       doc.id,
       items.map(({ row }) => row.documentRevision!),
     );
+    const people = yield* peopleNamed(
+      history,
+      items.map(({ row }) => row.recordedById),
+    );
     return {
-      items: items.map(({ row, author }) => ({
+      items: items.map(({ row }) => ({
         id: row.id,
         revisionId: revisionIds.get(row.documentRevision!)!,
         revisionNumber: row.documentRevision!,
@@ -55,7 +54,7 @@ export function listDocumentReviewsWith(
         declaredModel: row.model,
         reasoning: row.reasoning,
         note: row.notes,
-        submittedBy: person(author)!,
+        submittedBy: people(row.recordedById)!,
         submittedAt: dateTime(row.createdAt),
       })),
       nextCursor,

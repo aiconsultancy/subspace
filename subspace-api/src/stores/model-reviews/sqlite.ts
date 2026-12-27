@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
+import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { ReviewRequirementsInput } from "../../model-review-policy";
@@ -18,19 +18,8 @@ import {
   writeReviewRequirementsSqlite,
 } from "../review-settings/sqlite";
 import type { IssueReviewStore, ModelReviewReads, ProjectReviewStore } from "./contract";
-import { type DocumentReviewsRequest, listDocumentReviewsWith } from "./document-reviews";
 import { reviewQueries } from "./queries";
-import {
-  documentReviewStatusWith,
-  getRequirementsWith,
-  issueReviewStatusWith,
-  listReviewsWith,
-  type IssueReviewStatusQuery,
-  type ReviewListQuery,
-  type ReviewRecord,
-  recordReviewWith,
-  setRequirementsWith,
-} from "./policy";
+import { type ReviewRecord, recordReviewWith, setRequirementsWith } from "./policy";
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -44,10 +33,8 @@ export function modelReviewReadsSqlite(
 ): ModelReviewReads {
   const org = canonical(member.organisationId);
   const query = reviewQueries(sqlite, org);
-  const documents = documentReadStoreSqlite(tx, member);
   return {
-    documents,
-    issue: documents.issue,
+    documents: documentReadStoreSqlite(tx, member),
     ...projectAccessSqlite(tx),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
@@ -114,14 +101,6 @@ export function issueReviewStoreSqlite(
   };
 }
 
-export function getRequirementsSqlite(db: SqliteDatabase, member: Member, reference: string) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      getRequirementsWith(modelReviewReadsSqlite(tx, member), member, reference),
-    ),
-  );
-}
-
 export function setRequirementsSqlite(
   db: SqliteDatabase,
   member: Member,
@@ -133,31 +112,6 @@ export function setRequirementsSqlite(
   );
 }
 
-export function listReviewsSqlite(
-  db: SqliteDatabase,
-  member: Member,
-  reference: string,
-  query: ReviewListQuery,
-) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      listReviewsWith(modelReviewReadsSqlite(tx, member), member, reference, query),
-    ),
-  );
-}
-
-export function listDocumentReviewsSqlite(
-  db: SqliteDatabase,
-  member: Member,
-  ...request: DocumentReviewsRequest
-) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      listDocumentReviewsWith(modelReviewReadsSqlite(tx, member), member, ...request),
-    ),
-  );
-}
-
 export function recordReviewSqlite(
   activity: SqliteIssueActivity,
   member: Member,
@@ -166,31 +120,5 @@ export function recordReviewSqlite(
 ) {
   return activity.withIssueActivity((tx, append) =>
     recordReviewWith(issueReviewStoreSqlite(tx, member, append), member, reference, input),
-  );
-}
-
-export function issueReviewStatusSqlite(
-  db: SqliteDatabase,
-  member: Member,
-  reference: string,
-  query: IssueReviewStatusQuery,
-) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      issueReviewStatusWith(modelReviewReadsSqlite(tx, member), reference, query),
-    ),
-  );
-}
-
-export function documentReviewStatusSqlite(
-  db: SqliteDatabase,
-  member: Member,
-  reference: string,
-  requested?: number,
-) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      documentReviewStatusWith(modelReviewReadsSqlite(tx, member), reference, requested),
-    ),
   );
 }

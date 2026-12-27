@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { onBackend } from "./db/selected";
+import { sqliteReadSnapshot } from "./db/sqlite";
 import {
   Model,
   Reasoning,
@@ -15,10 +16,7 @@ import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middlewa
 import { endpointErrors } from "./problems";
 import { Person } from "./projects";
 import { reviewVerdicts } from "./schema";
-import {
-  type DocumentReviewsRequest,
-  listDocumentReviewsWith,
-} from "./stores/model-reviews/document-reviews";
+import type { ModelReviewReads } from "./stores/model-reviews/contract";
 import {
   issueReviewStorePostgres,
   modelReviewReadsPostgres,
@@ -33,11 +31,7 @@ import {
   setRequirementsWith,
 } from "./stores/model-reviews/policy";
 import {
-  documentReviewStatusSqlite,
-  getRequirementsSqlite,
-  issueReviewStatusSqlite,
-  listDocumentReviewsSqlite,
-  listReviewsSqlite,
+  modelReviewReadsSqlite,
   recordReviewSqlite,
   setRequirementsSqlite,
 } from "./stores/model-reviews/sqlite";
@@ -108,11 +102,20 @@ const Review = Schema.Struct({
   createdAt: Timestamp,
 });
 
-export function getRequirements(member: Member, reference: string) {
+/** Runs the review reads of one caller. */
+export function withReviewReads<A, E, R>(
+  member: Member,
+  use: (store: ModelReviewReads) => Effect.Effect<A, E, R>,
+) {
   return onBackend({
-    postgres: (db) => getRequirementsWith(modelReviewReadsPostgres(db, member), member, reference),
-    sqlite: ({ db }) => getRequirementsSqlite(db, member, reference),
+    postgres: (db) => use(modelReviewReadsPostgres(db, member)),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(db.transaction((tx) => use(modelReviewReadsSqlite(tx, member)))),
   });
+}
+
+export function getRequirements(member: Member, reference: string) {
+  return withReviewReads(member, (store) => getRequirementsWith(store, member, reference));
 }
 
 export function setRequirements(
@@ -130,19 +133,7 @@ export function setRequirements(
 }
 
 export function listReviews(member: Member, reference: string, query: typeof ListReviewQuery.Type) {
-  return onBackend({
-    postgres: (db) =>
-      listReviewsWith(modelReviewReadsPostgres(db, member), member, reference, query),
-    sqlite: ({ db }) => listReviewsSqlite(db, member, reference, query),
-  });
-}
-
-export function listDocumentReviews(member: Member, ...request: DocumentReviewsRequest) {
-  return onBackend({
-    postgres: (db) =>
-      listDocumentReviewsWith(modelReviewReadsPostgres(db, member), member, ...request),
-    sqlite: ({ db }) => listDocumentReviewsSqlite(db, member, ...request),
-  });
+  return withReviewReads(member, (store) => listReviewsWith(store, member, reference, query));
 }
 
 export function recordReview(member: Member, reference: string, input: typeof RecordReview.Type) {
@@ -160,18 +151,11 @@ export function issueReviewStatus(
   reference: string,
   query: typeof IssueReviewStatus.Type,
 ) {
-  return onBackend({
-    postgres: (db) => issueReviewStatusWith(modelReviewReadsPostgres(db, member), reference, query),
-    sqlite: ({ db }) => issueReviewStatusSqlite(db, member, reference, query),
-  });
+  return withReviewReads(member, (store) => issueReviewStatusWith(store, reference, query));
 }
 
 export function documentReviewStatus(member: Member, reference: string, requested?: number) {
-  return onBackend({
-    postgres: (db) =>
-      documentReviewStatusWith(modelReviewReadsPostgres(db, member), reference, requested),
-    sqlite: ({ db }) => documentReviewStatusSqlite(db, member, reference, requested),
-  });
+  return withReviewReads(member, (store) => documentReviewStatusWith(store, reference, requested));
 }
 
 const params = { reference: Ref };

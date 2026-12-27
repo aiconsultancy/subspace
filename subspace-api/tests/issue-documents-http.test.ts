@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import type { Named } from "./documents-stack";
+import type { Named, Versioned } from "./documents-stack";
 import { testDatabase } from "./entra-stack";
 import {
   general,
@@ -209,6 +209,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
         document: stored,
         outcome: "unchanged",
       });
+      // A new title makes a revision, which keeps the text as it was sent.
+      expect(await stack.change(stored, { title: "Ledger", body: "One\nTwo" })).toMatchObject({
+        outcome: "updated",
+        document: { title: "Ledger", body: "One\nTwo", revisionNumber: 2 },
+      });
     });
 
     test("archives and unarchives as a change of its own", async () => {
@@ -360,6 +365,32 @@ for (const engine of ["sqlite", "postgres"] as const) {
         ["limit=0", []],
       ] as const)
         expect(await refused(400, `${documents}?${query}`), query).toEqual([...fields]);
+    });
+
+    test("names an agent by its ship's current name, for a save and for a review", async () => {
+      const agent = await stack.captain("alpha");
+      await stack.grant("initiatives", initiative.id, agent, "contributor");
+      const { items } = await stack.call<{ items: Named[] }>(200, "/fleets");
+      const ship = await stack.post<Versioned>(
+        `/fleets/${items[0]!.id}/ships`,
+        { name: "Pioneer" },
+        stack.admin,
+        201,
+      );
+      await stack.run(
+        `update users set agent_rank = 'captain', agent_ship = 'Pioneer', agent_ship_id = '${ship.id}' where id = '${agent.id}'`,
+      );
+      const doc = await stack.add(issue, {}, agent);
+      const review = { document: doc.id, model: "example-model", verdict: "approved" };
+      await stack.post(`/issues/${issue.id}/reviews`, review, agent, 201);
+      const rename = { name: "Endeavour", version: ship.version };
+      await stack.call(200, `/ships/${ship.id}`, stack.admin, "PATCH", rename);
+
+      const named = { userId: agent.id, agent: { ship: "Endeavour" } };
+      expect(await stack.call(200, stack.path(doc))).toMatchObject({ lastSavedBy: named });
+      expect(await stack.call(200, `${stack.path(doc)}/reviews`)).toMatchObject({
+        items: [{ submittedBy: named }],
+      });
     });
 
     test("lists the reviews that an issue's document has", async () => {

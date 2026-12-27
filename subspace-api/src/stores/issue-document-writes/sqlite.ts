@@ -39,10 +39,8 @@ export function documentWritesSqlite(
   publishAfterCommit: IssueActivityPublisher,
 ): DocumentWriteStore {
   const org = canonical(member.organisationId);
-  const documents = documentReadStoreSqlite(tx, member);
   return {
-    documents,
-    issue: documents.issue,
+    documents: documentReadStoreSqlite(tx, member),
     writableProject: (projectId) =>
       readProjectForWriteSqlite(tx, member, projectId).pipe(Effect.map(({ project }) => project)),
     project: (reference) =>

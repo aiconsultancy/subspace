@@ -22,7 +22,7 @@ import {
 import { CurrentMember, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors as error } from "./problems";
-import { listDocumentReviews } from "./reviews";
+import { withReviewReads } from "./reviews";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
 import {
   issueDocumentRevisionsWith,
@@ -35,6 +35,7 @@ import {
   createIssueDocumentWith,
   updateIssueDocumentWith,
 } from "./stores/issue-document-writes/edits";
+import { listDocumentReviewsWith } from "./stores/model-reviews/document-reviews";
 import { PageQuery, Ref, Uuid } from "./validation";
 
 const documents = "/issues/:reference/issue-documents";
@@ -136,7 +137,9 @@ export const issueDocumentHandlers = (
     .handle("reviews", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          listDocumentReviews(member, params.reference, params.documentId, query),
+          withReviewReads(member, (store) =>
+            listDocumentReviewsWith(store, member, params.reference, params.documentId, query),
+          ),
         ),
       ),
     );

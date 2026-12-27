@@ -32,7 +32,6 @@ export type ReviewEvidence =
 /** The reads a review operation makes, in the caller's transaction or read snapshot. */
 export type ModelReviewReads = ProjectReads & {
   readonly documents: DocumentReadStore;
-  readonly issue: DocumentReadStore["issue"];
   readonly requirements: (projectId: string) => Query<StoredReviewRequirements>;
   readonly reviews: (issueId: string, filter: ReviewFilter) => Query<ReviewWithAuthor[]>;
   readonly approvedReviews: (

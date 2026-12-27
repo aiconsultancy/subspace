@@ -21,10 +21,8 @@ const versionCas = projectVersionCas(projects, sql`now()`);
 export function modelReviewReadsPostgres(db: Db, member: Member): ModelReviewReads {
   const org = member.organisationId;
   const query = reviewQueries({ issueReviews, users }, org);
-  const documents = documentReadStorePostgres(db, member);
   return {
-    documents,
-    issue: documents.issue,
+    documents: documentReadStorePostgres(db, member),
     ...projectAccessPostgres(db),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),

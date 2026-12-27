@@ -6,7 +6,12 @@ import { readTypeWith } from "../../project-documents/types";
 import type { DocumentRecord, DocumentRow, IssueRow } from "../document-reads/contract";
 import { docDto, requireDocument, requireIssue } from "../document-reads/policy";
 import { newDocumentHome } from "../documents/access";
-import { changeStoredDocument, type DocumentChange } from "../documents/changes";
+import {
+  changeStoredDocument,
+  type DocumentChange,
+  requireActive,
+  requireVersion,
+} from "../documents/changes";
 import {
   clearHumanApprovalReadinessWith,
   hasFrontendLabelWith,
@@ -41,27 +46,25 @@ function requireProject(store: DocumentWriteStore, projectId: string) {
   });
 }
 
-/** The issue that a write belongs to, and its project, which the caller may write. */
-export type WritableIssue = { readonly issue: IssueRow; readonly project: ProjectRow };
-
-/** The issue and its project may be archived. */
-export function writableIssue(store: DocumentWriteStore, issue: IssueRow) {
-  return Effect.map(store.writableProject(issue.projectId), (project): WritableIssue => ({
-    issue,
-    project,
-  }));
+/**
+ * The issue's project, when the caller may write it and both are active. `current` checks the
+ * version that a client read, which it learns about before an archived issue.
+ */
+function activeProject(
+  store: DocumentWriteStore,
+  issue: IssueRow,
+  current: ReturnType<typeof requireVersion> = Effect.void,
+) {
+  return Effect.gen(function* () {
+    const project = yield* store.writableProject(issue.projectId);
+    yield* current;
+    if (issue.archivedAt || project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Unarchive the issue and project before changing documents."),
+      );
+    return project;
+  });
 }
-
-export const requireActiveIssue = ({ issue, project }: WritableIssue) =>
-  issue.archivedAt || project.archivedAt
-    ? Effect.fail(problem(409, "Unarchive the issue and project before changing documents."))
-    : Effect.void;
-
-export const activeIssue = (store: DocumentWriteStore, reference: string) =>
-  requireIssue(store, reference).pipe(
-    Effect.flatMap((issue) => writableIssue(store, issue)),
-    Effect.tap(requireActiveIssue),
-  );
 
 const appliesTo = (
   document: Pick<DocumentRecord, "type" | "documentTypeId">,
@@ -120,16 +123,28 @@ const saveDocument = (
   });
 
 /**
- * Stores a new document with its number, first revision, activity and any approval it needs, in the
- * caller's write transaction. The caller holds the write lock and has checked the document's type.
+ * Creates a document on an active issue, with its number, first revision, activity and any approval
+ * it needs, in the caller's write transaction, which holds the write lock. Only a general document
+ * takes one of the organisation's own types; `refuseType` words that refusal for a client.
  */
-export function storeNewDocument(
+export function addDocument(
   store: DocumentWriteStore,
   member: Member,
-  { issue, project }: WritableIssue,
+  reference: string,
   { type, subtype, documentTypeId, title, content, note }: NewDocumentInput,
+  refuseType?: Parameters<typeof readTypeWith>[3],
 ) {
   return Effect.gen(function* () {
+    const issue = yield* requireIssue(store.documents, reference);
+    const project = yield* activeProject(store, issue);
+    if (documentTypeId !== undefined) {
+      if (type !== "general")
+        return yield* Effect.fail(
+          refuseType?.() ??
+            problem(400, "Use the general review kind with a custom document type."),
+        );
+      yield* readTypeWith(store.documentType, member, documentTypeId, refuseType);
+    }
     yield* store.media(issue.id, content);
     const number = yield* store.nextDocumentNumber(project.id);
     if (number === undefined)
@@ -157,11 +172,11 @@ export function storeNewDocument(
   });
 }
 
-/** Archives or unarchives a document. Returns the stored document, or undefined with no change. */
-export function setArchived(
+function setArchived(
   store: DocumentWriteStore,
   member: Member,
-  { issue, project }: WritableIssue,
+  issue: IssueRow,
+  project: ProjectRow,
   { doc }: DocumentRow,
   archive: boolean,
 ) {
@@ -191,17 +206,27 @@ export function setArchived(
 }
 
 /**
- * Adds a revision to an active document. An absent title or content keeps its current value.
- * Returns the stored document, or undefined when the text is the same.
+ * Archives, unarchives or revises one of the issue's documents, in the caller's write transaction.
+ * Returns the stored document, or undefined when it already is as the change asks. A client that
+ * read the document's `version` sends it, and an old one is refused before any other conflict.
  */
-export function reviseDocument(
+export function updateDocument(
   store: DocumentWriteStore,
   member: Member,
-  { project }: WritableIssue,
-  { doc, rev }: DocumentRow,
-  { title = rev.title, content = rev.content, note }: Omit<DocumentEditInput, "baseRevision">,
+  issue: IssueRow,
+  row: DocumentRow,
+  change: DocumentEditInput | boolean,
+  version = row.doc.version,
 ) {
   return Effect.gen(function* () {
+    const { doc, rev } = row;
+    const project = yield* activeProject(store, issue, requireVersion(doc, version));
+    if (typeof change === "boolean")
+      return yield* setArchived(store, member, issue, project, row, change);
+    yield* requireActive(doc);
+    if (doc.currentRevision !== change.baseRevision)
+      return yield* Effect.fail(documentConflict(doc.currentRevision));
+    const { title = rev.title, content = rev.content, note } = change;
     if (title === rev.title && content === rev.content) return undefined;
     yield* store.media(doc.issueId, content);
     const saved = yield* saveDocument(store, doc, { text: { title, content, note } });
@@ -211,30 +236,15 @@ export function reviseDocument(
   });
 }
 
-/** Creates a document in the caller's write transaction, which holds the write lock. */
-export function createDocumentWith(
+/** Creates a document for the older routes, MCP and chat. */
+export const createDocumentWith = (
   store: DocumentWriteStore,
   member: Member,
   reference: string,
   input: NewDocumentInput,
-) {
-  return Effect.gen(function* () {
-    const home = yield* activeIssue(store, reference);
-    if (input.documentTypeId !== undefined) {
-      if (input.type !== "general")
-        return yield* Effect.fail(
-          problem(400, "Use the general review kind with a custom document type."),
-        );
-      yield* readTypeWith(store.documentType, member, input.documentTypeId);
-    }
-    return docDto(yield* storeNewDocument(store, member, home, input));
-  });
-}
+) => Effect.map(addDocument(store, member, reference, input), docDto);
 
-/**
- * Archives, restores or revises a document in the caller's write transaction. A no-op change
- * returns the stored document without writing anything.
- */
+/** Changes a document for the older routes, MCP and drafts, whose edits name the revision they read. */
 export function changeDocumentWith(
   store: DocumentWriteStore,
   member: Member,
@@ -243,12 +253,7 @@ export function changeDocumentWith(
 ) {
   return Effect.gen(function* () {
     const row = yield* requireDocument(store.documents, reference);
-    const home = yield* activeIssue(store, row.doc.issueId);
-    if (typeof change === "boolean")
-      return docDto((yield* setArchived(store, member, home, row, change)) ?? row);
-    if (row.doc.archivedAt) return yield* Effect.fail(documentConflict());
-    if (row.doc.currentRevision !== change.baseRevision)
-      return yield* Effect.fail(documentConflict(row.doc.currentRevision));
-    return docDto((yield* reviseDocument(store, member, home, row, change)) ?? row);
+    const issue = yield* requireIssue(store.documents, row.doc.issueId);
+    return docDto((yield* updateDocument(store, member, issue, row, change)) ?? row);
   });
 }
