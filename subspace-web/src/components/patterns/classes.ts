@@ -14,6 +14,15 @@ export const panelClass = `${panelFrameClass} p-4 sm:p-6`;
 /** A panel's heading. */
 export const panelHeadingClass = "text-heading font-semibold text-strong";
 
+/** One tab in a row of them: a `ToggleTabs` button, or a link between pages. */
+export function tabClass(active: boolean) {
+  return `inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[13px] font-semibold no-underline hover:no-underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${
+    active
+      ? "bg-select text-strong ring-1 ring-line ring-inset"
+      : "text-muted-foreground hover:bg-hair hover:text-foreground"
+  }`;
+}
+
 const focusRing =
   "rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
 
@@ -22,14 +31,6 @@ export const textLinkClass = `${focusRing} text-link underline underline-offset-
 
 /** A property's value that links somewhere: the accent, underlined on hover. */
 export const valueLinkClass = `${focusRing} text-primary underline-offset-2 hover:underline`;
-
-/** One of a row of tabs or toggles, filled when it is the current one. Add its height. */
-export const tabClass = (current: boolean) =>
-  `inline-flex items-center rounded-md px-2.5 text-[13px] font-semibold focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${
-    current
-      ? "bg-select text-strong ring-1 ring-line ring-inset"
-      : "text-muted-foreground hover:bg-hair hover:text-foreground"
-  }`;
 
 /** A link inside a callout's sentence: the text's own colour, underlined. */
 export const inTextLinkClass = `${focusRing} font-semibold text-strong underline underline-offset-2`;

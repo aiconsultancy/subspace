@@ -41,7 +41,7 @@ export function ToggleTabs<Id extends string>({
             onClick={() => {
               onSelect(item.id);
             }}
-            className={`${tabClass(active)} h-7 gap-1`}
+            className={tabClass(active)}
           >
             {item.label}
             {item.count === undefined || item.count === null ? null : (

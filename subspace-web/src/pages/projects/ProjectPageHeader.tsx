@@ -86,7 +86,7 @@ export function ProjectPageHeader({
           search={to.startsWith("/projects/") ? {} : { project: project.key }}
           activeOptions={{ exact: true }}
           aria-current={label === current ? "page" : undefined}
-          className={`${tabClass(label === current)} h-8`}
+          className={tabClass(label === current)}
         >
           {label}
         </Link>
