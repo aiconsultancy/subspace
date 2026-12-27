@@ -17,6 +17,9 @@ const channel = "#ops";
 const clients: ChatClient[] = [];
 const patience = { timeout: 15_000, interval: 50 };
 
+/** The server makes its accounts and channels before it lets anyone in. */
+const startPatience = { timeout: 45_000, interval: 50 };
+
 function openChat(account: string, open: OpenLines = openWebSocket) {
   const client = new ChatClient({
     address: inject("ircAddress"),
@@ -86,7 +89,7 @@ async function hasJoined(client: ChatClient) {
       older: "none",
       topic: "Work in progress",
     });
-  }, patience);
+  }, startPatience);
 }
 
 describe("the chat client and the real IRC server", () => {
@@ -162,5 +165,5 @@ describe("the chat client and the real IRC server", () => {
       expect(messages(mira)).toStrictEqual(messages(tavi));
       expect(messages(mira)).toStrictEqual(messages(elsewhere));
     }, patience);
-  }, 60_000);
+  }, 120_000);
 });
