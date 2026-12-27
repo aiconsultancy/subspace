@@ -633,7 +633,9 @@ test.describe("the file viewer", () => {
     await openGallery(page);
 
     const table = page.getByRole("group", { name: "Table", exact: true });
-    const code = page.locator(".markdown pre");
+
+    // By name: the diagram above keeps its source in a code block of its own.
+    const code = page.getByRole("group", { name: "Code block", exact: true });
 
     for (const block of [table, code]) {
       const overflow = await block.evaluate(
