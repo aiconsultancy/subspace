@@ -14,11 +14,23 @@ for (const theme of ["dark", "light"] as const) {
     await expect(
       page.getByRole("heading", { name: "Fleet grants" }),
     ).toBeVisible();
-    const recipient = page.getByRole("combobox", { name: "Grant recipient" });
-    await recipient.selectOption({ label: "Rui Barros" });
-    await expect(
-      page.getByRole("checkbox", { name: "Allow pairing" }),
-    ).toBeChecked();
+
+    const change = page.getByRole("button", {
+      name: "Change the grant for Rui Barros",
+    });
+
+    await change.focus();
+    await change.press("Enter");
+    const row = page.getByRole("region", { name: "Grant for Rui Barros" });
+    await expect(row).toBeFocused();
+    const pairing = row.getByRole("checkbox", { name: "Allow pairing" });
+    await expect(pairing).toBeChecked();
     await expectNoViolations(page);
+
+    // Saving disables the button, which only a browser takes focus from.
+    await pairing.press("Space");
+    await row.getByRole("button", { name: "Save grant" }).press("Enter");
+    await expect(row.getByText("Grant saved.")).toBeVisible();
+    await expect(row).toBeFocused();
   });
 }

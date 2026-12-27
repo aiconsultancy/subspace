@@ -36,8 +36,8 @@ export function readFleetRole(value: string) {
     : null;
 }
 
-export function grantSummary(grant: Omit<GrantDraft, "version">) {
-  if (grant.role === null) return "No direct grant";
+export function grantSummary(grant: Omit<GrantDraft, "version"> | undefined) {
+  if (!grant?.role) return "No direct grant";
 
   return [
     fleetRoleLabels[grant.role],

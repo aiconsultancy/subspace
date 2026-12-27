@@ -12,14 +12,33 @@ import { renderApp } from "@/test/render.tsx";
 
 const pagePath = "/admin/fleet-access";
 
-async function selectRecipient(id: string) {
+const addName = { name: "Give access to" };
+
+/** Opens the row of someone who has a grant. */
+async function openRow(name: string) {
   const user = userEvent.setup();
-  await user.selectOptions(
-    await screen.findByRole("combobox", { name: "Grant recipient" }),
-    id,
+  await user.click(
+    await screen.findByRole("button", { name: `Change the grant for ${name}` }),
   );
 
   return user;
+}
+
+/** Opens a new row for someone who has none. */
+async function addPerson(id: string) {
+  const user = userEvent.setup();
+  await user.selectOptions(await screen.findByRole("combobox", addName), id);
+  await user.click(screen.getByRole("button", { name: "Add" }));
+
+  return user;
+}
+
+/** The text of each row, without the headings. */
+function grantRows() {
+  return within(screen.getByRole("region", { name: "Current fleet grants" }))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => row.textContent);
 }
 
 describe("Fleet access", () => {
@@ -29,12 +48,7 @@ describe("Fleet access", () => {
     const tabs = await screen.findByRole("navigation", { name: "Admin" });
     await user.click(within(tabs).getByRole("link", { name: "Fleets" }));
 
-    const recipient = await screen.findByRole("combobox", {
-      name: "Grant recipient",
-    });
-
-    expect(recipient).toHaveValue("");
-    await user.selectOptions(recipient, "all");
+    await openRow("All members");
     const role = await screen.findByRole("combobox", { name: "Role" });
     expect(
       within(role).getByRole("option", { name: "Observer" }),
@@ -46,7 +60,24 @@ describe("Fleet access", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("opens from a person's access drawer with that person selected", async () => {
+  it("lists the grants by name and offers only the others to add", async () => {
+    await renderApp(pagePath);
+    const add = await screen.findByRole("combobox", addName);
+    expect(grantRows()).toContain("All membersObserverChange");
+    expect(grantRows()).toContain(
+      "Rui BarrosFleet administrator · OfficerCode · PairingChange",
+    );
+
+    const options = within(add)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+
+    expect(options).toContain("Noor Haddad");
+    expect(options).not.toContain("Rui Barros");
+    expect(options).not.toContain("All members");
+  });
+
+  it("opens from a person's access drawer with a row open for that person", async () => {
     const user = userEvent.setup();
     await renderApp("/admin/people");
     await user.click(
@@ -58,22 +89,25 @@ describe("Fleet access", () => {
     await user.click(
       within(drawer).getByRole("link", { name: "Fleet access" }),
     );
-    await expect(
-      screen.findByRole("combobox", { name: "Grant recipient" }),
-    ).resolves.toHaveValue(people.jonas.id);
+
+    const row = await screen.findByRole("region", {
+      name: "Grant for Jonas Weber",
+    });
+
+    expect(within(row).getByRole("combobox", { name: "Role" })).toHaveValue("");
   });
 
-  it.each(["all", "missing"])(
-    "does not preselect All members from a link to %s",
-    async (subject) => {
-      await renderApp(`${pagePath}?subject=${subject}`);
-      await expect(
-        screen.findByRole("combobox", { name: "Grant recipient" }),
-      ).resolves.toHaveValue("");
-      expect(screen.getByRole("button", { name: "Save grant" })).toBeDisabled();
-      expect(screen.queryByRole("button", { name: /Remove/u })).toBeNull();
-    },
-  );
+  it.each([
+    ["all", "Someone without a grant"],
+    ["missing", "Person unavailable. Choose someone."],
+  ])("opens no row from a link to %s", async (subject, text) => {
+    await renderApp(`${pagePath}?subject=${subject}`);
+    await expect(
+      screen.findByRole("combobox", addName),
+    ).resolves.toHaveDisplayValue(text);
+    expect(screen.queryByRole("button", { name: "Save grant" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove/u })).toBeNull();
+  });
 
   it("keeps the same former recipient label when a different grant disappears", async () => {
     const former = {
@@ -97,21 +131,13 @@ describe("Fleet access", () => {
       ),
     );
     await renderApp(pagePath);
-    const user = await selectRecipient(people.jonas.id);
-    expect(screen.getByRole("option", { name: "Former member 2" })).toHaveValue(
-      people.jonas.id,
-    );
+    const user = await openRow("Former member 2");
     expect(screen.queryByText(new RegExp(people.jonas.id, "u"))).toBeNull();
     subjects = [people.jonas.id];
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
-      expect(
-        screen.queryByRole("option", { name: "Former member 1" }),
-      ).toBeNull();
+      expect(grantRows()).toHaveLength(1);
     });
-    expect(screen.getByRole("option", { name: "Former member 2" })).toHaveValue(
-      people.jonas.id,
-    );
     expect(
       screen.getByRole("button", {
         name: "Remove the grant for Former member 2",
@@ -121,7 +147,7 @@ describe("Fleet access", () => {
 
   it("grants a human optional capabilities and revokes their direct role", async () => {
     await renderApp(pagePath);
-    const user = await selectRecipient(people.noor.id);
+    const user = await addPerson(people.noor.id);
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Role" }),
       "admiral",
@@ -129,20 +155,23 @@ describe("Fleet access", () => {
     await user.click(screen.getByRole("checkbox", { name: "Allow pairing" }));
     await user.click(screen.getByRole("button", { name: "Save grant" }));
     await expect(screen.findByText("Grant saved.")).resolves.toBeVisible();
-    const grants = screen.getByRole("list", { name: "Current fleet grants" });
-    expect(grants).toHaveTextContent("Noor HaddadAdmiral · Pairing");
+    const close = { name: "Close the editor for Noor Haddad" };
+    await user.click(screen.getByRole("button", close));
+    expect(grantRows()).toContain("Noor HaddadAdmiral · PairingChange");
+    await openRow("Noor Haddad");
     await user.click(
       screen.getByRole("button", { name: "Remove the grant for Noor Haddad" }),
     );
     await user.click(screen.getByRole("button", { name: /^Remove$/u }));
     await expect(screen.findByText("Grant revoked.")).resolves.toBeVisible();
-    expect(grants).not.toHaveTextContent("Noor Haddad");
     expect(screen.getByText(/also receives Observer access/u)).toBeVisible();
+    await user.click(screen.getByRole("button", close));
+    expect(grantRows().join("\n")).not.toContain("Noor Haddad");
   });
 
   it("grants OfficerCode independently and clears the choice on downgrade", async () => {
     await renderApp(pagePath);
-    const user = await selectRecipient(people.noor.id);
+    const user = await addPerson(people.noor.id);
     const role = screen.getByRole("combobox", { name: "Role" });
     await user.selectOptions(role, "admiral");
     const option = { name: "Allow OfficerCode" };
@@ -151,8 +180,6 @@ describe("Fleet access", () => {
     await user.click(code);
     await user.click(screen.getByRole("button", { name: "Save grant" }));
     await expect(screen.findByText("Grant saved.")).resolves.toBeVisible();
-    const grants = screen.getByRole("list", { name: "Current fleet grants" });
-    expect(grants).toHaveTextContent("Noor HaddadAdmiral · OfficerCode");
     expect(
       screen.getByRole("checkbox", { name: "Allow pairing" }),
     ).not.toBeChecked();
@@ -164,7 +191,7 @@ describe("Fleet access", () => {
 
   it("keeps a conflicting draft and lets the administrator apply it to the refreshed roster", async () => {
     await renderApp(pagePath);
-    const user = await selectRecipient(people.noor.id);
+    const user = await addPerson(people.noor.id);
     const role = screen.getByRole("combobox", { name: "Role" });
     await user.selectOptions(role, "admiral");
     await user.click(
@@ -196,7 +223,7 @@ describe("Fleet access", () => {
 
   it("requires a fresh removal after the grant changes", async () => {
     await renderApp(pagePath);
-    const user = await selectRecipient(people.rui.id);
+    const user = await openRow("Rui Barros");
     await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
       version: 1,
       role: "admiral",
@@ -222,7 +249,7 @@ describe("Fleet access", () => {
 
   it("shows another administrator's grant beside the draft and discards without writing", async () => {
     await renderApp(pagePath);
-    const user = await selectRecipient(people.rui.id);
+    const user = await openRow("Rui Barros");
     const pairing = screen.getByRole("checkbox", { name: "Allow pairing" });
     await user.click(pairing);
     await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
@@ -246,7 +273,7 @@ describe("Fleet access", () => {
 
   it("cannot retain a personal draft that restores a lost permission", async () => {
     await renderApp(pagePath, { persona: "contributor" });
-    const user = await selectRecipient(people.rui.id);
+    const user = await openRow("Rui Barros");
     await user.click(screen.getByRole("checkbox", { name: "Allow pairing" }));
     await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
       version: 1,
@@ -267,7 +294,7 @@ describe("Fleet access", () => {
 
   it("lets a fleet administrator drop OfficerCode without a way to restore it themselves", async () => {
     await renderApp(pagePath, { persona: "contributor" });
-    const user = await selectRecipient(people.rui.id);
+    const user = await openRow("Rui Barros");
     const option = { name: "Allow OfficerCode" };
     await user.click(screen.getByRole("checkbox", option));
     await user.click(screen.getByRole("button", { name: "Save grant" }));
@@ -277,6 +304,96 @@ describe("Fleet access", () => {
     expect(
       screen.getByRole("checkbox", { name: "Allow pairing" }),
     ).toBeChecked();
+  });
+
+  it("changes a grant in its row from the keyboard, with focus following", async () => {
+    const { container } = await renderApp(pagePath);
+    const user = await openRow("Rui Barros");
+    const row = screen.getByRole("region", { name: "Grant for Rui Barros" });
+    expect(row).toHaveFocus();
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    await user.keyboard(" ");
+    await expect(axe(container)).resolves.toHaveNoViolations();
+    await user.tab();
+    await user.tab();
+    await user.keyboard("{Enter}");
+    await expect(screen.findByText("Grant saved.")).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(row).toHaveFocus();
+    });
+    const button = screen.getByRole("button", { name: /^Close the editor/u });
+    button.focus();
+    await user.keyboard("{Enter}");
+    expect(grantRows()).toContain(
+      "Rui BarrosFleet administrator · OfficerCodeChange",
+    );
+    expect(button).toHaveFocus();
+  });
+
+  it("keeps a draft through a refresh and asks before another row, or another page, drops it", async () => {
+    const { router } = await renderApp(pagePath);
+    const user = await openRow("Rui Barros");
+    const pairing = screen.getByRole("checkbox", { name: "Allow pairing" });
+    await user.click(pairing);
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(pairing).toBeEnabled();
+    });
+    expect(pairing).not.toBeChecked();
+
+    const other = screen.getByRole("button", {
+      name: "Change the grant for All members",
+    });
+
+    await user.click(other);
+    await user.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    await waitFor(() => {
+      expect(other).toHaveFocus();
+    });
+    expect(pairing).not.toBeChecked();
+
+    await user.click(other);
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("region", { name: "Grant for All members" }),
+      ).toHaveFocus();
+    });
+
+    // Without a draft nothing asks, and a second draft asks again.
+    await openRow("Rui Barros");
+    const again = screen.getByRole("checkbox", { name: "Allow pairing" });
+    expect(again).toBeChecked();
+    await user.click(again);
+    await user.click(screen.getByRole("link", { name: "People" }));
+    await screen.findByRole("alertdialog", {
+      name: "Discard your changes for Rui Barros?",
+    });
+    expect(router.state.location.pathname).toBe(pagePath);
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/people");
+    });
+  });
+
+  it("closes a row added for someone without giving them anything", async () => {
+    await renderApp(`${pagePath}?fleet=${trainingFleet.id}`);
+    const user = await addPerson(people.noor.id);
+    expect(
+      screen.getByRole("region", { name: "Grant for Noor Haddad" }),
+    ).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Save grant" })).toBeDisabled();
+    await user.click(
+      screen.getByRole("button", { name: "Close the editor for Noor Haddad" }),
+    );
+    expect(grantRows()).toStrictEqual(["This fleet has no grants."]);
+    expect(
+      screen.getByRole("region", { name: "Current fleet grants" }),
+    ).toHaveFocus();
   });
 
   it("keeps a fleet administrator's controls scoped to their fleet", async () => {
@@ -302,9 +419,8 @@ describe("Fleet access", () => {
 
     expect(within(summary).getByText("Observer")).toBeVisible();
     expect(within(summary).getByText("OfficerCode · No grant")).toBeVisible();
-    expect(
-      screen.queryByRole("combobox", { name: "Grant recipient" }),
-    ).toBeNull();
+    expect(screen.queryByRole("combobox", addName)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Change/u })).toBeNull();
   });
 
   it("keeps the initial fleet on reorder and hides grants on removal until another is selected", async () => {

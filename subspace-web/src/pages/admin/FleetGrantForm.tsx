@@ -1,5 +1,3 @@
-import { useState } from "react";
-
 import { Button } from "@/components/ui/button.tsx";
 import { useFleetGrantChange } from "@/integrations/fleets/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
@@ -26,6 +24,9 @@ interface FleetGrantFormProps {
   readonly grant: Omit<GrantDraft, "version"> | undefined;
   readonly version: number;
   readonly stale: boolean;
+  /** The unsaved change. Its owner asks before losing it. */
+  readonly draft: GrantDraft | null;
+  readonly onDraft: (draft: GrantDraft | null) => void;
   readonly onBusy: (busy: boolean) => void;
 }
 
@@ -39,10 +40,11 @@ export function FleetGrantForm({
   grant,
   version,
   stale,
+  draft,
+  onDraft: setDraft,
   onBusy,
 }: FleetGrantFormProps) {
   const mutation = useFleetGrantChange(fleetId);
-  const [draft, setDraft] = useState<GrantDraft | null>(null);
 
   const base = {
     version,

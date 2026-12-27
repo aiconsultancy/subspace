@@ -1,14 +1,17 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
-import { FormField } from "@/components/patterns/FormField.tsx";
+import { DiscardDialog } from "@/components/patterns/DiscardDialog.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
-import { NativeSelect } from "@/components/ui/input.tsx";
+import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { compareNames } from "@/integrations/identity/identity.ts";
 
+import { FleetGrantAdd } from "./FleetGrantAdd.tsx";
 import { FleetGrantForm } from "./FleetGrantForm.tsx";
+import { FleetGrantsTable } from "./FleetGrantsTable.tsx";
 import { allMembers, grantSummary } from "./fleet-access.ts";
 
 import type { FleetAccess } from "@/integrations/fleets/types.ts";
+import type { GrantDraft } from "./fleet-access.ts";
 
 interface FleetGrantsProps {
   readonly access: FleetAccess;
@@ -18,7 +21,7 @@ interface FleetGrantsProps {
   readonly stale: boolean;
 }
 
-/** The current grants and the editor for one eligible person or all members. */
+/** The fleet's grants as a table, and the editor for the row that is open. */
 export function FleetGrants({
   access,
   fleetId,
@@ -30,6 +33,7 @@ export function FleetGrants({
     initialSubject === allMembers ? "" : (initialSubject ?? ""),
   );
 
+  const [draft, setDraft] = useState<GrantDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const names = new Map(access.people.map(({ id, name }) => [id, name]));
 
@@ -63,7 +67,16 @@ export function FleetGrants({
   const selected =
     subject === allMembers || subjects.includes(subject) ? subject : "";
 
-  const grant = access.grants.find((row) => row.subject === selected);
+  const grantFor = (id: string) =>
+    access.grants.find((row) => row.subject === id);
+
+  const grant = grantFor(selected);
+
+  // Someone being given access has a row before they have a grant.
+  const rows = [allMembers, ...subjects].filter(
+    (id) => id === selected || grantFor(id) !== undefined,
+  );
+
   const self = selected === selfId;
 
   const groupWouldIncreaseOwnAccess =
@@ -74,58 +87,28 @@ export function FleetGrants({
       ? !groupWouldIncreaseOwnAccess
       : names.has(selected) && (!self || grant !== undefined);
 
-  return (
-    <Panel title="Fleet grants" headingLevel={2}>
-      {access.grants.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          This fleet has no grants.
-        </p>
-      ) : (
-        <ul
-          aria-label="Current fleet grants"
-          className="divide-y divide-line border-y border-line"
-        >
-          {access.grants.map((row) => (
-            <li
-              key={row.subject}
-              className="flex flex-wrap justify-between gap-x-3 py-2 text-sm"
-            >
-              <span className="break-all font-medium text-strong">
-                {nameOf(row.subject)}
-              </span>
-              <span className="text-muted-foreground">{grantSummary(row)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <FormField
-        id="fleet-access-subject"
-        label="Grant recipient"
-        className="max-w-sm"
-      >
-        <NativeSelect
-          id="fleet-access-subject"
-          value={selected}
-          disabled={busy}
-          onChange={(event) => {
-            setSubject(event.target.value);
-          }}
-        >
-          {selected === "" ? (
-            <option value="" disabled>
-              {subject === ""
-                ? "Choose a recipient"
-                : "Recipient unavailable. Choose a recipient."}
-            </option>
-          ) : null}
-          <option value={allMembers}>All members</option>
-          {subjects.map((id) => (
-            <option key={id} value={id}>
-              {nameOf(id)}
-            </option>
-          ))}
-        </NativeSelect>
-      </FormField>
+  const next = useRef("");
+
+  const guard = useDiscardGuard({
+    dirty:
+      selected !== "" &&
+      draft !== null &&
+      !busy &&
+      grantSummary(draft) !== grantSummary(grant),
+    onClose: () => {
+      setDraft(null);
+      setSubject(next.current);
+    },
+  });
+
+  /** Opens this row, or none, in place of the one that is open. */
+  function handleOpen(id: string) {
+    next.current = id;
+    guard.handleClose();
+  }
+
+  const editor = (
+    <>
       {names.has(selected) &&
       access.grants.some((row) => row.subject === allMembers) ? (
         <p className="text-sm text-muted-foreground">
@@ -141,13 +124,41 @@ export function FleetGrants({
         key={selected}
         fleetId={fleetId}
         subject={selected}
-        name={selected === "" ? "" : nameOf(selected)}
+        name={nameOf(selected)}
         eligible={eligible}
         self={self}
         grant={grant}
         version={access.version}
         stale={stale}
+        draft={draft}
+        onDraft={setDraft}
         onBusy={setBusy}
+      />
+    </>
+  );
+
+  return (
+    <Panel title="Fleet grants" headingLevel={2}>
+      <FleetGrantsTable
+        rows={rows}
+        nameOf={nameOf}
+        summaryOf={(id) => grantSummary(grantFor(id))}
+        open={selected}
+        busy={busy}
+        onOpen={handleOpen}
+      >
+        {editor}
+      </FleetGrantsTable>
+      <FleetGrantAdd
+        subjects={[allMembers, ...subjects].filter((id) => !rows.includes(id))}
+        nameOf={nameOf}
+        unavailable={subject !== selected}
+        busy={busy}
+        onAdd={handleOpen}
+      />
+      <DiscardDialog
+        guard={guard}
+        question={`Discard your changes for ${nameOf(selected)}?`}
       />
     </Panel>
   );
