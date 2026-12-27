@@ -1,0 +1,12 @@
+{
+  "title": "A status that could not be refreshed, 390 px · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "refresh-failed-light-before.png"
+    },
+    {
+      "image": "refresh-failed-light-after.png"
+    }
+  ]
+}

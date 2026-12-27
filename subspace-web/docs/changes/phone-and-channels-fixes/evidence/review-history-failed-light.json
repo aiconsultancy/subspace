@@ -1,0 +1,12 @@
+{
+  "title": "A status history that did not load, 390 px · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "history-failed-light-before.png"
+    },
+    {
+      "image": "history-failed-light-after.png"
+    }
+  ]
+}
