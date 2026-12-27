@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import github_test_server
+from github_sample_data import MARSH
 from github_test_server import Handler
 
 
@@ -110,6 +111,39 @@ class SignInFixtureTests(unittest.TestCase):
                          method="DELETE")
         with urlopen(revoke, timeout=5) as response:
             self.assertEqual(response.status, 204)
+
+
+class SampleDataTests(unittest.TestCase):
+    """The pull requests of --sample-data; test-sample-data.py compares them with the web app's data."""
+
+    def setUp(self):
+        self.addCleanup(vars(github_test_server).update, {name: getattr(github_test_server, name)
+                                                          for name in github_test_server.STORY})
+        github_test_server.tell(MARSH)
+
+    def test_ada_sees_marsh_and_nothing_of_the_default_data(self):
+        self.assertEqual(github_test_server.rest("/user", {}, github_test_server.VIEWER)[1]["name"], "Ada Kim")
+        rows = github_test_server.search("isDraft", {"query": "is:pr is:open review-requested:@me"})["search"]["nodes"]
+        self.assertEqual({row["repository"]["nameWithOwner"] for row in rows}, {"marsh/portal", "marsh/tracker"})
+        said = [github_test_server.detail(pr, "PR") for pr in github_test_server.PRS]
+        for repo in github_test_server.REPOS:
+            for path in ("pulls", "releases", "tags", "environments", "deployments", "actions/runs", "actions/jobs/1/logs"):
+                said.append(github_test_server.rest(f"/repos/{repo}/{path}", {}, "ada"))
+        for run in github_test_server.RUNS:
+            said.append(github_test_server.jobs_json(run))
+        self.assertNotRegex(json.dumps(said), "(?i)acme|octo|mona|hubot")
+
+    def test_a_pull_request_shows_the_files_its_crew_pushed(self):
+        files = github_test_server.rest("/repos/marsh/portal/pulls/26/files", {}, "ada")[1]
+        self.assertEqual([file["filename"] for file in files],
+                         ["src/billing/charge-today.ts", "src/billing/plan-changes.ts"])
+        pr = github_test_server.find_item("marsh", "portal", 26)[0]
+        self.assertEqual([pr["additions"], pr["deletions"]],
+                         [sum(file[key] for file in files) for key in ("additions", "deletions")])
+
+    def test_a_story_has_to_replace_everything(self):
+        with self.assertRaises(ValueError):
+            github_test_server.tell({"VIEWER": "ada"})
 
 
 if __name__ == "__main__":

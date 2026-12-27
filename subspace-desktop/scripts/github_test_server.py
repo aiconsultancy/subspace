@@ -2,7 +2,7 @@
 """Fictional GitHub API for Subspace debug screenshots.
 
 Usage: python3 scripts/github_test_server.py [--port N] [--runs-delay SECONDS]
-    [--item-delay SECONDS]
+    [--item-delay SECONDS] [--sample-data]
 
 Port 0 picks a free port. The first line on stdout names the address as
 SUBSPACE_GITHUB_API_URL=http://127.0.0.1:<port>. scripts/capture.sh starts
@@ -17,6 +17,10 @@ Actions boards with invented data: the organisation `acme`, the repositories
 acme/web, acme/api and acme/design-system, and the people octo-dev, mona,
 hubot, lin-dev, sam-codes and ada-ops. Point a debug build at it with
 SUBSPACE_GITHUB_API_URL=http://127.0.0.1:<port>.
+
+--sample-data answers with the pull requests of the web app's sample data
+instead (scripts/github_sample_data.py): the organisation `marsh`, seen by
+ada.
 
 The token selects the viewer: `fixture-<login>` (the capture script's fake
 gh CLI hands these out) answers as <login>; any other token is octo-dev.
@@ -386,6 +390,12 @@ PR_BODIES = {
     ),
 }
 
+# Files by head branch, for a pull request whose diff the default below would not suit.
+DIFFS = {}
+
+# The team each repository also asks to review.
+TEAMS = {"acme/web": [("acme/frontend", "Frontend")]}
+
 
 def body_html(item, kind):
     if kind == "PR" and item["head"] in PR_BODIES:
@@ -470,8 +480,8 @@ def detail(item, kind):
         "latestOpinionatedReviews": {"nodes": [r for r in latest if r["state"] != "COMMENTED"]},
         "reviewRequests": {"nodes": [
             {"requestedReviewer": {"__typename": "User", **actor(login)}} for login in pending
-        ] + ([{"requestedReviewer": {"__typename": "Team", "combinedSlug": "acme/frontend",
-                                     "name": "Frontend"}}] if item["repo"] == "acme/web" else [])},
+        ] + [{"requestedReviewer": {"__typename": "Team", "combinedSlug": slug, "name": name}}
+             for slug, name in TEAMS.get(item["repo"], ())]},
         "commits": {"nodes": [{"commit": {"statusCheckRollup": {
             "state": item["checks"], "contexts": {"nodes": check_contexts(item)}}}}]},
         "reviews": {"nodes": reviews},
@@ -480,6 +490,8 @@ def detail(item, kind):
 
 
 def diff_files(pr):
+    if pr["head"] in DIFFS:
+        return DIFFS[pr["head"]]
     stem = pr["head"].split("/")[-1]
     return [
         {"filename": f"src/{stem}/index.ts", "status": "modified", "additions": 24, "deletions": 6,
@@ -731,7 +743,7 @@ def jobs_json(run):
             "html_url": f"https://github.com/{repo}/actions/runs/{run_id}/job/{run_id * 10 + index}",
             "started_at": at(index),
             "completed_at": at(index + 1 + (run_id + index * 3) % 7) if job_status == "completed" else None,
-            "runner_name": f"acme-runner-{index}", "labels": ["ubuntu-latest"],
+            "runner_name": f"{repo.split('/')[0]}-runner-{index}", "labels": ["ubuntu-latest"],
             "steps": [{"number": n + 1, "name": step, "status": job_status,
                        "conclusion": job_conclusion, "started_at": at(index),
                        "completed_at": at(index + 1) if job_status == "completed" else None}
@@ -1108,21 +1120,36 @@ def actions(repo, parts):
     return None
 
 
+JOB_LOG = (
+    "##[group]Run actions/checkout@v4", "Syncing repository: acme/web", "##[endgroup]",
+    "##[group]Run npm ci", "added 1184 packages in 21s", "##[endgroup]",
+    "##[group]Run npm test", "> vitest run", "",
+    " ✓ src/palette/index.test.ts (12 tests) 84ms",
+    " ✓ src/settings/form.test.ts (31 tests) 212ms",
+    " × src/audit/pagination.test.ts > returns the next cursor",
+    "   AssertionError: expected undefined to be 'c_20'", "",
+    " Test Files  1 failed | 2 passed (3)", "      Tests  1 failed | 43 passed (44)",
+    "##[error]Process completed with exit code 1.", "##[endgroup]",
+)
+
+
 def job_log(job_id):
-    lines = [
-        "##[group]Run actions/checkout@v4", "Syncing repository: acme/web", "##[endgroup]",
-        "##[group]Run npm ci", "added 1184 packages in 21s", "##[endgroup]",
-        "##[group]Run npm test", "> vitest run", "",
-        " ✓ src/palette/index.test.ts (12 tests) 84ms",
-        " ✓ src/settings/form.test.ts (31 tests) 212ms",
-        " × src/audit/pagination.test.ts > returns the next cursor",
-        "   AssertionError: expected undefined to be 'c_20'", "",
-        " Test Files  1 failed | 2 passed (3)", "      Tests  1 failed | 43 passed (44)",
-        "##[error]Process completed with exit code 1.", "##[endgroup]",
-    ]
     stamp = NOW - timedelta(minutes=20)
     return "\n".join(f"{(stamp + timedelta(seconds=i * 2)).strftime('%Y-%m-%dT%H:%M:%S.0000000Z')} {line}"
-                     for i, line in enumerate(lines)) + "\n"
+                     for i, line in enumerate(JOB_LOG)) + "\n"
+
+
+# What the answers above say, all of it: another story replaces every one of these.
+STORY = frozenset(("VIEWER", "WORK_VIEWER", "PEOPLE", "REPOS", "PRS", "ISSUES", "PR_BODIES", "DIFFS", "TEAMS",
+                   "COMMENTS", "TASKS", "RUNS", "RERUNS", "ENVIRONMENTS", "RELEASES", "SEARCHABLE_REPOS", "JOB_LOG"))
+
+
+def tell(story):
+    """Answers with another story from now on. Most functions of this module read these names, so they are
+    replaced here once, before the server starts, instead of being passed through every call."""
+    if story.keys() != STORY:
+        raise ValueError(f"A story sets exactly: {', '.join(sorted(STORY))}.")
+    globals().update(story)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1261,7 +1288,12 @@ def main():
                         help="seconds to hold each Actions run list")
     parser.add_argument("--item-delay", type=float, default=0.0,
                         help="seconds to hold each issue or pull request detail read")
+    parser.add_argument("--sample-data", action="store_true",
+                        help="serve the web app's sample data: the pull requests of subspace-web/src/mocks")
     args = parser.parse_args()
+    if args.sample_data:
+        import github_sample_data
+        tell(github_sample_data.MARSH)
     RUNS_DELAY = args.runs_delay
     ITEM_DELAY = args.item_delay
     server = Server(("127.0.0.1", args.port), Handler)
