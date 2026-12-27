@@ -33,7 +33,7 @@ export type ProjectDocument = components["schemas"]["CoreDocument"];
  * project named, or on its own when that is null.
  */
 export type DocumentPlace =
-  | { readonly kind: "issue" }
+  | { readonly kind: "issue"; readonly document: IssueDocument }
   | {
       readonly kind: "shared";
       readonly document: ProjectDocument;

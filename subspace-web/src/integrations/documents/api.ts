@@ -123,7 +123,7 @@ export async function fetchDocumentPlace(
 ): Promise<DocumentPlace> {
   const document = await readDocument(api, id);
 
-  if (!("lastSavedAt" in document)) return { kind: "issue" };
+  if (!("lastSavedAt" in document)) return { kind: "issue", document };
 
   if (document.home?.kind === "project")
     return { kind: "shared", document, projectId: document.home.id };

@@ -1,4 +1,4 @@
-import { Navigate, getRouteApi } from "@tanstack/react-router";
+import { getRouteApi } from "@tanstack/react-router";
 
 import { useDocumentPlace } from "@/integrations/documents/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
@@ -7,6 +7,7 @@ import { isDocumentId } from "@/lib/document-search.ts";
 
 import { DocumentPending } from "./components/DocumentPending.tsx";
 import { DocumentPage } from "./DocumentPage.tsx";
+import { OpenInProject } from "./OpenInProject.tsx";
 import { UnplacedDocument } from "./UnplacedDocument.tsx";
 import { missingRevision, parseRevision } from "./document-view.ts";
 
@@ -55,11 +56,10 @@ export function AnyDocumentPage() {
     );
 
   return (
-    <Navigate
-      to="/projects/$projectKey/documents/$documentId"
-      params={{ projectKey: project.key, documentId: reference }}
-      search={search}
-      replace
+    <OpenInProject
+      projectKey={project.key}
+      document={place.document}
+      readAt={query.dataUpdatedAt}
     />
   );
 }
