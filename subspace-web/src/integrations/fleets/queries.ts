@@ -31,10 +31,10 @@ export const operatedFleetsQuery = (api: ApiClient) =>
     queryFn: async () => {
       const { items } = await api.unwrap(api.client.GET("/api/v1/me/fleets"));
 
-      return items
-        .filter(({ role }) => role !== "observer")
-        .map(({ id }) => id);
+      return items;
     },
+    select: (items) =>
+      items.filter(({ role }) => role !== "observer").map(({ id }) => id),
   });
 
 export const fleetActivityQuery = (
