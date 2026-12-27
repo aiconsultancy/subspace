@@ -24,6 +24,7 @@ export function ProjectEvidencePage() {
             search={page.search}
             onProject={page.handleProjectChange}
             onChange={page.handleFiltersChange}
+            onClear={page.handleClearFilters}
           />
         ) : null}
         <ProjectEvidenceContent page={page} />

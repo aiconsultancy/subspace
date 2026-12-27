@@ -12,7 +12,7 @@ import {
   outcomeHeading,
 } from "./answering.ts";
 import { responderOf } from "./wording.ts";
-import { readFilters, searchFor } from "./filters.ts";
+import { filterCount, readFilters, searchFor } from "./filters.ts";
 import {
   listShowsNoPrimaryIssue,
   listsEveryLink,
@@ -80,6 +80,17 @@ describe("the log's filters", () => {
       readFilters({ status: "withdrawn", assignedToMe: true }),
     ).toMatchObject({ status: "withdrawn", assignedToMe: true });
   });
+
+  it.each([
+    [{ status: "all", q: "tokens" }, 0],
+    [{ assignedToMe: true }, 1],
+    [{ project: "PLAT", maker: "agent", assignedToMe: true }, 3],
+  ])(
+    "counts the filters besides the status and the search: %o",
+    (search, count) => {
+      expect(filterCount(readFilters(search))).toBe(count);
+    },
+  );
 
   it("writes Proposed as no status and every status as all", () => {
     expect(

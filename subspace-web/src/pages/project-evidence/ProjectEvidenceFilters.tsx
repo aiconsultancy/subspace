@@ -1,9 +1,11 @@
+import { FoldingFilters } from "@/components/patterns/FoldingFilters.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
 import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 
 import {
+  defaultEvidenceFilters,
   evidenceAuthors,
   evidenceGroupings,
   evidenceStates,
@@ -19,22 +21,27 @@ interface ProjectEvidenceFiltersProps {
   readonly search: SearchDraft;
   readonly onProject: (key: string) => void;
   readonly onChange: (filters: Partial<Filters>, replace?: boolean) => void;
+  readonly onClear: () => void;
 }
 
-/** The project picker, state tabs, grouping, author and search. */
+/**
+ * The project picker, state tabs, grouping, author and search. A narrow page
+ * folds the grouping and author.
+ */
 export function ProjectEvidenceFilters({
   selection,
   filters,
   search,
   onProject,
   onChange,
+  onClear,
 }: ProjectEvidenceFiltersProps) {
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="@container flex flex-wrap items-center gap-x-4 gap-y-2">
       <ProjectSelect
         selection={selection}
         onSelect={onProject}
-        className="max-w-full"
+        className="max-w-full min-w-28 @max-filters:flex-1"
       />
       <ToggleTabs
         label="State"
@@ -44,7 +51,19 @@ export function ProjectEvidenceFilters({
           onChange({ state });
         }}
       />
-      <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+      <FoldingFilters
+        className="sm:ml-auto"
+        count={Number(filters.addedBy !== defaultEvidenceFilters.addedBy)}
+        onClear={onClear}
+        search={
+          <UrlSearchBox
+            label="Search evidence"
+            className="w-52 max-w-full min-w-28 @max-filters:flex-1"
+            search={search}
+            maxLength={200}
+          />
+        }
+      >
         <NativeSelect
           aria-label="Group by"
           value={filters.groupBy}
@@ -79,13 +98,7 @@ export function ProjectEvidenceFilters({
             </option>
           ))}
         </NativeSelect>
-        <UrlSearchBox
-          label="Search evidence"
-          className="w-52 max-w-full"
-          search={search}
-          maxLength={200}
-        />
-      </div>
+      </FoldingFilters>
     </div>
   );
 }
