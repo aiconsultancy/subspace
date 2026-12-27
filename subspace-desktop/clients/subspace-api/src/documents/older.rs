@@ -1,6 +1,7 @@
-//! Document requests for a Subspace API that does not list `documents` in the
-//! features of `/me`. When those servers are no longer supported, delete this
-//! file, its tests and its call in `Client::document_request`.
+//! Document requests for a Subspace API that does not list `documents` or
+//! `issueDocuments` in the features of `/me`. When those servers are no longer
+//! supported, delete this file, its tests and its call in
+//! `Client::document_request`.
 
 use super::requests::Request;
 use crate::Error;
@@ -43,6 +44,7 @@ fn path<'a>(request: &Request<'a>) -> Result<Vec<&'a str>, Error> {
         (["documents", document], Some(project)) => {
             vec!["projects", project, "documents", document]
         }
+        (["issues", issue, "issue-documents"], _) => vec!["issues", issue, "documents"],
         (["document-types"], _) => vec!["project-document-types"],
         (["document-types", id], _) => vec!["project-document-types", id],
         _ => return Err(Error::Unsupported),
