@@ -4,6 +4,7 @@
  */
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
+import type { mcpTools } from "../src/mcp-tools";
 import { agentKey, agentToken } from "./certificates";
 import { entraTenant, isolatedDatabase, signedInPerson, startApi } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -102,6 +103,26 @@ export async function documentsStack(engine: Engine) {
   const put = <T = Saved>(path: string, body?: unknown, by = admin, status = 200) =>
     call<T>(status, path, by, "PUT", body);
 
+  /** Calls an MCP tool. `status` is 200, or that of the problem the tool should answer. */
+  async function tool<T = Record<string, unknown>>(
+    name: keyof typeof mcpTools,
+    args: object,
+    by = admin,
+    status = 200,
+  ) {
+    const params = { name, arguments: args };
+    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params };
+    const response = await api.call("/mcp", await by.token(), "POST", call);
+    const { result } = (await response.json()) as {
+      result: { isError: boolean; structuredContent: { status?: number } };
+    };
+    const answer = JSON.stringify(result).slice(0, 600);
+    expect(result.isError ? result.structuredContent.status : 200, `${name}: ${answer}`).toBe(
+      status,
+    );
+    return result.structuredContent as T;
+  }
+
   async function grant(kind: "projects" | "initiatives", id: string, who: Caller, role: string) {
     const members = `/${kind}/${id}/members`;
     const { version } = await call<Versioned>(200, members);
@@ -177,6 +198,7 @@ export async function documentsStack(engine: Engine) {
     put,
     run,
     send,
+    tool,
     updates: async (project: string, by = admin) =>
       api.call(`/api/v1/updates?project=${project}`, await by.token()),
     /** Creates a document in the home and returns it. */

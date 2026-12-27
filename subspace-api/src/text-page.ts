@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { documentRevision, readDocument } from "./documents";
+import { readAnyDocument, readAnyDocumentRevision } from "./documents";
 import { type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { mediaTextRange, textRange } from "./media";
@@ -46,6 +46,21 @@ function filePage({ bytes, size, truncated }: TextRange, offset: number) {
 export const storedFilePage = (row: typeof uploads.$inferSelect, offset: number) =>
   Effect.flatMap(textRange(row, offset, pageBytes + 1), (range) => filePage(range, offset));
 
+/** The Markdown of an issue, project or initiative document at a revision, by default its current one. */
+function documentText(member: Member, reference: string, revision?: number) {
+  return Effect.gen(function* () {
+    if (revision !== undefined) {
+      const { content } = yield* readAnyDocumentRevision(member, reference, revision);
+      return { content, revision };
+    }
+    const found = yield* readAnyDocument(member, reference);
+    return {
+      content: found.content,
+      revision: "revisionNumber" in found ? found.revisionNumber : found.revision,
+    };
+  });
+}
+
 export function readTextPage(member: Member, input: typeof TextPageInput.Type) {
   return Effect.gen(function* () {
     const { kind, reference, revision, offset = 0 } = input;
@@ -54,19 +69,15 @@ export function readTextPage(member: Member, input: typeof TextPageInput.Type) {
         return yield* Effect.fail(
           problem(400, "Use the document revision returned on the first page."),
         );
-      const { doc, rev } = yield* readDocument(member, reference);
-      const content =
-        revision === undefined || revision === rev.number
-          ? rev.content
-          : (yield* documentRevision(member, doc.id, revision)).content;
-      const bytes = new TextEncoder().encode(content);
+      const text = yield* documentText(member, reference, revision);
+      const bytes = new TextEncoder().encode(text.content);
       if (offset > bytes.length)
         return yield* Effect.fail(problem(400, "The offset is beyond the end of the text."));
       return yield* textPage(
         bytes.subarray(offset, offset + pageBytes + 1),
         bytes.length,
         offset,
-        revision ?? rev.number,
+        text.revision,
       );
     }
     if (revision !== undefined)

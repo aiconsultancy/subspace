@@ -11,9 +11,12 @@ function isLargeUpload(name: unknown): name is keyof typeof largeUploadTools {
   return typeof name === "string" && Object.hasOwn(largeUploadTools, name);
 }
 
-function isDocumentWrite(name: unknown) {
-  return name === "subspace_create_document" || name === "subspace_update_document";
-}
+const documentWrites: ReadonlySet<unknown> = new Set([
+  "subspace_create_document",
+  "subspace_update_document",
+  "subspace_create_project_document",
+  "subspace_update_project_document",
+]);
 
 /**
  * Allow one large string in a tool call. Count UTF-8 bytes, including JSON
@@ -58,7 +61,7 @@ export function largeArgument(raw: Uint8Array): LargeArgument | null {
       const envelope =
         decoder.decode(raw.subarray(0, payloadStart)) + decoder.decode(raw.subarray(end));
       const params = JSON.parse(envelope)?.params;
-      if (isDocumentWrite(params?.name) && params.arguments?.content === "")
+      if (documentWrites.has(params?.name) && params.arguments?.content === "")
         return { document: true };
     } catch {
       return null;
@@ -73,7 +76,7 @@ export function matchesLargeArgument(name: unknown, input: unknown, payload: Lar
   if (typeof input !== "object" || input === null) return false;
   if ("document" in payload)
     return (
-      isDocumentWrite(name) &&
+      documentWrites.has(name) &&
       "content" in input &&
       typeof input.content === "string" &&
       input.content.length > 0 &&
