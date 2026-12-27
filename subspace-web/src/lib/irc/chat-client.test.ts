@@ -195,10 +195,16 @@ describe("the chat client", () => {
     );
 
     expect(client.getChannel(channel)).toMatchObject({ older: "available" });
+    client.loadOlder(channel);
+    network.latest.receive(
+      ":irc.test FAIL CHATHISTORY MESSAGE_ERROR BEFORE #ops :Try later",
+    );
+    expect(client.getChannel(channel)).toMatchObject({ older: "failed" });
     network.latest.receive(said("last", "Just in", 9));
     expect(client.getChannel(channel)).toMatchObject({ older: "none" });
-    network.latest.receive(said("one more", "And another", 9));
+    network.latest.receive(said("m10000", "And another", 9));
     expect(texts(client)).toHaveLength(10_000);
+    expect(texts(client)?.at(-1)).toBe("And another");
   });
 
   it("leaves no gap unnoticed when the line drops before the first page", async () => {

@@ -124,8 +124,7 @@ export class ChannelLog {
       }
 
       case "historyFailed": {
-        // Another page may have brought the same by now.
-        this.page = this.hasMore() ? "failed" : "idle";
+        this.page = "failed";
         break;
       }
 
@@ -297,7 +296,10 @@ export class ChannelLog {
   }
 
   private getOlder(): ChannelView["older"] {
-    if (this.page !== "idle") return this.page;
+    if (this.page === "loading") return "loading";
+
+    // Another page may have brought the same, or there is no room for it.
+    if (this.page === "failed" && this.hasMore()) return "failed";
 
     return this.before === null ? "none" : "available";
   }
