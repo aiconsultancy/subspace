@@ -36,6 +36,7 @@ const PANE_SOURCE: &str = "board-kit/dashboard/src/workspace/pane.rs";
 const DOCKS_SOURCE: &str = "board-kit/dashboard/src/workspace/docks.rs";
 const VIEWS_BOX: (f32, f32) = (240., 320.);
 const NETWORKS_BOX: (f32, f32) = (240., 300.);
+const PROJECTS_BOX: (f32, f32) = (240., 200.);
 const HIDDEN_TITLE_BOX: (f32, f32) = (240., 200.);
 const TOOLBAR_WIDTH: f32 = 640.;
 const NARROW_TOOLBAR_WIDTH: f32 = 360.;
@@ -105,6 +106,7 @@ pub(in crate::samples) fn navigators(
     // app's default or the person's choice.
     let views = navigator_title::preview(views_navigator(cx), true);
     let networks = navigator_title::preview(networks_navigator(tokens, cx), true);
+    let projects = navigator_title::preview(projects_navigator(), true);
     vec![
         sample(
             "A badge, a header action and two sections: selected, plain, counted and quiet rows",
@@ -117,6 +119,15 @@ pub(in crate::samples) fn navigators(
                 NETWORKS_BOX,
                 tokens,
                 networks,
+            ),
+        ),
+        sample(
+            "Parent rows that expand: the open one shows its views, the other is folded",
+            scoped(
+                "gallery-sample:navigator-projects",
+                PROJECTS_BOX,
+                tokens,
+                projects,
             ),
         ),
         sample(
@@ -230,6 +241,33 @@ fn views_navigator(_: &App) -> Navigator {
             row("gallery-sample:navrow-lighthouse", "Lighthouse")
                 .icon(IconName::Folder)
                 .quiet(true),
+        )
+}
+
+/// An expanded parent row above its views, then a folded one.
+fn projects_navigator() -> Navigator {
+    Navigator::new("Projects")
+        .section("Projects")
+        .row(
+            row("gallery-sample:navrow-expanded", "Harbour")
+                .icon(IconName::Folder)
+                .expanded(true),
+        )
+        .row(
+            row("gallery-sample:navrow-overview", "Overview")
+                .icon(IconName::PanelTop)
+                .indent(1),
+        )
+        .row(
+            row("gallery-sample:navrow-documents", "Documents")
+                .icon(IconName::FileText)
+                .indent(1)
+                .selected(true),
+        )
+        .row(
+            row("gallery-sample:navrow-folded", "Lighthouse")
+                .icon(IconName::Folder)
+                .expanded(false),
         )
 }
 

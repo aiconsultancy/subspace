@@ -362,8 +362,11 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
    }
    ```
 
-   `NavRow` also takes `count`, `leading`, `trailing`, `quiet`, `strong` and
-   `indent`.
+   `NavRow` also takes `count`, `leading`, `trailing`, `quiet`, `strong`,
+   `indent` and `expanded`. A row with rows of its own, such as a project
+   with its views, says with `expanded` whether they show: it draws the
+   chevron and tells assistive technology. The Space puts the rows after it
+   with `indent(1)`, while it is expanded, and folds or opens it on a click.
 
 3. **The pane.** A tab strip naming what is open, the toolbar, then the
    content.
