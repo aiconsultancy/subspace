@@ -1,39 +1,16 @@
+/** Pull requests linked to the sample issues. */
+import {
+  pullRequest as anyPullRequest,
+  repository,
+} from "./pull-request-seeds.ts";
+import { webIssuePullRequests } from "./web/pull-requests.ts";
+
 import type { IssuePullRequest } from "@/integrations/issues/types.ts";
 
-const repository = {
-  owner: "marsh",
-  name: "tracker",
-  fullName: "marsh/tracker",
-  url: "https://example.com/marsh/tracker",
-};
+const tracker = repository("tracker");
 
-function pullRequest({
-  at,
-  completion = "none",
-  ...fields
-}: Pick<
-  IssuePullRequest,
-  "id" | "number" | "title" | "headBranch" | "state"
-> & {
-  readonly at: string;
-  readonly completion?: string;
-}): IssuePullRequest {
-  return {
-    ...fields,
-    repository,
-    url: `${repository.url}/pull/${fields.number}`,
-    authorLogin: "perseus",
-    isDraft: false,
-    baseBranch: "main",
-    referenceKind: "closes",
-    referenceSources: ["body"],
-    referenceActive: true,
-    completion,
-    mergedAt: fields.state === "merged" ? at : null,
-    closedAt: fields.state === "open" ? null : at,
-    githubUpdatedAt: at,
-    lastObservedAt: at,
-  };
+function pullRequest(fields: Parameters<typeof anyPullRequest>[0]) {
+  return anyPullRequest(fields, tracker);
 }
 
 export const publishIssueUpdatesPullRequest = pullRequest({
@@ -66,21 +43,42 @@ export const liveUpdatesPullRequest = pullRequest({
   completion: "merged",
 });
 
+export const reconnectPullRequest = pullRequest({
+  id: "00000000-0000-4000-8000-000000000327",
+  number: 43,
+  title: "Back off before reconnecting the update stream",
+  headBranch: "stream-reconnect-backoff",
+  state: "open",
+  at: "2026-12-02T16:45:00Z",
+});
+
+export const auditEventsPullRequest = pullRequest({
+  id: "00000000-0000-4000-8000-000000000332",
+  number: 41,
+  title: "Write audit events with the change they record",
+  headBranch: "audit-events",
+  state: "merged",
+  at: "2026-11-30T15:55:00Z",
+  completion: "merged",
+});
+
+export const passkeyPullRequest = pullRequest({
+  id: "00000000-0000-4000-8000-000000000334",
+  number: 36,
+  title: "Sign in with a passkey",
+  headBranch: "passkey-sign-in",
+  author: "rui",
+  state: "merged",
+  at: "2026-11-14T08:50:00Z",
+  completion: "merged",
+});
+
 /** Pull request records linked to sample issues, keyed by issue identifier. */
 export const issuePullRequests: Readonly<
   Record<string, readonly IssuePullRequest[] | undefined>
 > = {
   "PLAT-2": [publishIssueUpdatesPullRequest],
-  "PLAT-3": [
-    pullRequest({
-      id: "00000000-0000-4000-8000-000000000327",
-      number: 43,
-      title: "Back off before reconnecting the update stream",
-      headBranch: "stream-reconnect-backoff",
-      state: "open",
-      at: "2026-12-02T16:45:00Z",
-    }),
-  ],
+  "PLAT-3": [reconnectPullRequest],
   "PLAT-4": [
     pullRequest({
       id: "00000000-0000-4000-8000-000000000328",
@@ -107,6 +105,9 @@ export const issuePullRequests: Readonly<
       at: "2026-11-26T14:00:00Z",
     }),
   ],
+  "PLAT-23": [auditEventsPullRequest],
   "PLAT-31": [liveUpdatesPullRequest],
   "MOB-2": [offlineListCachePullRequest],
+  "MOB-12": [passkeyPullRequest],
+  ...webIssuePullRequests,
 };

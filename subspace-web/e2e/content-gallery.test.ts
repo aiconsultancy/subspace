@@ -606,9 +606,7 @@ test.describe("the file viewer", () => {
     await expect(dialog).toHaveAccessibleName("screenshot.png");
   });
 
-  test("documents open with Open page; an empty one says so", async ({
-    page,
-  }) => {
+  test("documents open with Open page", async ({ page }) => {
     await openGallery(page);
 
     const documents = page.getByRole("list", { name: "Documents" });
@@ -619,7 +617,7 @@ test.describe("the file viewer", () => {
 
     const dialog = viewer(page);
 
-    await expect(dialog).toContainText("This document is empty.");
+    await expect(dialog).toContainText("Three steps to the app stores");
     await expect(dialog.getByRole("link", { name: "Open page" })).toBeVisible();
 
     await page.keyboard.press("ArrowLeft");

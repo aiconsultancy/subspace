@@ -11,6 +11,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
+import { lackingPictures, strayPictures } from "./sample-pictures.ts";
 import { formatFindings, projectRoot } from "./shared.ts";
 
 import type { Finding } from "./shared.ts";
@@ -195,8 +196,8 @@ function main(argv: readonly string[]) {
   const files = readDist(join(projectRoot, directory));
 
   const findings = expectMock
-    ? checkMockDist(files)
-    : checkProductionDist(files);
+    ? [...checkMockDist(files), ...lackingPictures(files)]
+    : [...checkProductionDist(files), ...strayPictures(files)];
 
   if (findings.length > 0) {
     console.error(formatFindings(findings));

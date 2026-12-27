@@ -1,11 +1,6 @@
 import { HttpResponse, http } from "msw";
 
-import {
-  decisionReplyId,
-  decisionThreadId,
-  linkedDecision,
-} from "@/mocks/fixtures/notifications.ts";
-import { decisionId } from "@/mocks/fixtures/decisions.ts";
+import { decisionCommentSeeds } from "@/mocks/fixtures/decision-comments.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
@@ -15,6 +10,7 @@ import { onMockReset } from "@/mocks/state.ts";
 import { findReadable, projectOf } from "./decisions-store.ts";
 
 import type { DecisionComment } from "@/integrations/decisions/comments.ts";
+import type { FixtureDecision } from "@/mocks/fixtures/decision-seeds.ts";
 
 const rootsPath = "/api/v1/decisions/:id/comments";
 const itemPath = `${rootsPath}/:commentId`;
@@ -26,94 +22,44 @@ const reset = () => {
 
 onMockReset(reset);
 
-function comments(id: string) {
-  const prior = store.get(id);
+function seeded({ id, identifier }: FixtureDecision): DecisionComment[] {
+  const seeds = decisionCommentSeeds.filter(
+    ({ decision }) => decision === identifier,
+  );
 
-  if (prior) return prior;
+  return seeds.map((seed) => {
+    const author = people[seed.author];
 
-  const items: DecisionComment[] =
-    id === linkedDecision
-      ? [
-          fixtureComment(
-            decisionThreadId,
-            null,
-            "Should the review checklist include a reconnect test?",
-            1,
-          ),
-          fixtureComment(
-            decisionReplyId,
-            decisionThreadId,
-            "Yes, include reconnecting after the network is restored.",
-            0,
-          ),
-        ]
-      : [];
-
-  if (id === decisionId(41)) {
-    const { id: userId, displayName } = people.lynx;
-
-    const updates = [
-      "Started the restart test.",
-      "Restarted both test servers.",
-      "All sessions survived the restart.",
-    ];
-
-    for (const [index, body] of updates.entries())
-      items.push({
-        ...fixtureComment(
-          `00000000-0000-4000-8000-00000000091${String(index)}`,
-          null,
-          body,
-          0,
-        ),
-        decisionId: id,
-        kind: "update",
-        authorUserId: userId,
-        author: { userId, displayName, kind: "agent", available: true },
-      });
-    items.push({
-      ...fixtureComment(
-        "00000000-0000-4000-8000-000000000914",
-        null,
-        "Should we include the retry results in the design?",
-        0,
-      ),
+    return {
+      id: seed.id,
       decisionId: id,
-      needsAttention: true,
-      authorUserId: userId,
-      author: { userId, displayName, kind: "agent", available: true },
-    });
-  }
-
-  store.set(id, items);
-
-  return items;
+      kind: seed.kind ?? "comment",
+      needsAttention: seed.needsAttention ?? false,
+      parentCommentId: seed.parent ?? null,
+      body: seed.body,
+      replyCount: seeds.filter(({ parent }) => parent === seed.id).length,
+      version: 1,
+      authorUserId: author.id,
+      author: {
+        userId: author.id,
+        displayName: author.displayName,
+        kind: author.kind,
+        available: true,
+      },
+      createdAt: seed.at,
+      editedAt: null,
+      deletedAt: null,
+      mentions: [],
+    };
+  });
 }
 
-function fixtureComment(
-  id: string,
-  parentCommentId: string | null,
-  body: string,
-  replyCount: number,
-): DecisionComment {
-  const { id: userId, displayName } = people.ada;
+function comments(decision: FixtureDecision) {
+  const items = store.get(decision.id) ?? seeded(decision);
 
-  return {
-    id,
-    decisionId: linkedDecision,
-    kind: "comment",
-    needsAttention: false,
-    parentCommentId,
-    body,
-    replyCount,
-    version: 1,
-    authorUserId: userId,
-    author: { userId, displayName, kind: "human", available: true },
-    createdAt: "2026-12-01T09:00:00Z",
-    editedAt: null,
-    deletedAt: null,
-    mentions: [],
-  };
+  store.set(decision.id, items);
+
+  return items;
 }
 
 async function parsed(request: Request) {
@@ -127,7 +73,7 @@ const read = mockRoute<{ id: string; root?: string }>(({ request, params }) => {
 
   if (decision === undefined) return problem(404, "Decision not found.");
 
-  const rows = comments(decision.id);
+  const rows = comments(decision);
   const parent = params.root ?? null;
 
   if (
@@ -157,7 +103,7 @@ export const handlers = [
 
       if (decision === undefined) return problem(404, "Decision not found.");
 
-      const comment = comments(decision.id).find(
+      const comment = comments(decision).find(
         ({ id }) => id === params.commentId,
       );
 
@@ -180,7 +126,7 @@ export const handlers = [
       const body = await parsed(request);
       const text = body["body"];
       const parent = body["parentCommentId"] ?? null;
-      const rows = comments(decision.id);
+      const rows = comments(decision);
 
       const root = rows.find(
         (row) =>
@@ -245,7 +191,7 @@ function change(remove: boolean) {
     if (projectOf(decision.projectKey)?.archived)
       return problem(409, "Unarchive the project before changing comments.");
 
-    const rows = comments(decision.id);
+    const rows = comments(decision);
     const prior = rows.find((row) => row.id === params.commentId);
 
     if (prior === undefined) return problem(404, "Comment not found.");

@@ -16,6 +16,7 @@ import type { Page as ApiPage } from "@/lib/api/pages.ts";
 interface Row {
   readonly identifier: string;
   readonly version: number;
+  readonly parentId: string | null;
   readonly state: { readonly name: string };
 }
 
@@ -89,6 +90,35 @@ describe("the issue mock", () => {
     expect(keys(rui.body)).toContain("PLAT-4");
     expect(keys(rui.body)).not.toContain("PLAT-1");
     expect(keys(none.body)).toStrictEqual(["PLAT-14"]);
+  });
+
+  it("reads the parent filter as the API does: an issue, none, or missing", async () => {
+    const top = await call<Page>("/issues?project=PLAT&parent=none&limit=200");
+    const all = await call<Page>("/issues?project=PLAT&limit=200");
+
+    expect(keys(top.body)).toContain("PLAT-1");
+    expect(top.body.items).toStrictEqual(
+      all.body.items.filter(({ parentId }) => parentId === null),
+    );
+
+    const grouped = await call<{ groups: { count: number }[] }>(
+      "/issues/groups?project=PLAT&parent=none&groupBy=stateType&limitPerGroup=0",
+    );
+
+    expect(
+      grouped.body.groups.reduce((sum, group) => sum + group.count, 0),
+    ).toBe(top.body.items.length);
+
+    const children = await call<Page>("/issues?parent=PLAT-1&limit=200");
+
+    expect(keys(children.body)).toContain("PLAT-31");
+    expect(keys(children.body)).not.toContain("PLAT-1");
+
+    setPersona("viewer");
+
+    for (const parent of ["PLAT-999", "MOB-1"])
+      for (const path of ["/issues?", "/issues/groups?groupBy=stateType&"])
+        expect((await request(`${path}parent=${parent}`)).status).toBe(404);
   });
 
   it("counts by state type for the tabs", async () => {

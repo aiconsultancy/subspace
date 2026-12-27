@@ -88,24 +88,24 @@ describe("Inbox triage", () => {
   });
 
   it("distinguishes loaded from all matching and forgets selections on access and filter changes", async () => {
+    const latest = "New comment on WEB-3";
+    const items = notificationSeeds.filter(({ title }) => title === latest);
+
     server.use(
-      http.get(
-        endpoint,
-        () =>
-          HttpResponse.json({ items: [notificationSeeds[0]], nextCursor: "1" }),
-        { once: true },
-      ),
+      http.get(endpoint, () => HttpResponse.json({ items, nextCursor: "1" }), {
+        once: true,
+      }),
     );
     const { services } = await renderApp("/inbox", { persona: "contributor" });
     const user = userEvent.setup();
     await user.click(
       await screen.findByRole("button", { name: "Select loaded" }),
     );
-    expect(checkbox(mention)).toBeChecked();
+    expect(checkbox(latest)).toBeChecked();
     await user.click(button("Select all matching"));
     await screen.findByRole("link", { name: reply });
     expect(checkbox(reply)).toBeChecked();
-    expect(checkbox(mention)).toBeChecked();
+    expect(checkbox(latest)).toBeChecked();
     act(() => {
       services.accessResets.run();
     });
@@ -127,22 +127,22 @@ describe("Inbox triage", () => {
 
     const { router } = await renderApp("/inbox", { persona: "contributor" });
     const user = userEvent.setup();
-    await screen.findByRole("button", { name: /^Agents\s*2$/u });
-    await user.click(button(/^Important\s*4$/u));
-    await screen.findByRole("button", { name: /^Agents\s*0$/u });
+    await screen.findByRole("button", { name: /^Agents\s*5$/u });
+    await user.click(button(/^Important\s*6$/u));
+    await screen.findByRole("button", { name: /^Agents\s*1$/u });
     await act(async () =>
       router.navigate({
         to: "/inbox",
         search: { ...search, important: false },
       }),
     );
-    await screen.findByRole("button", { name: /^Agents\s*2$/u });
-    await user.click(button(/^Agents\s*2$/u));
+    await screen.findByRole("button", { name: /^Agents\s*5$/u });
+    await user.click(button(/^Agents\s*5$/u));
     await screen.findByRole("link", { name: "Progress on PLAT-31" });
     expect(router.state.location.search).toMatchObject({ important: false });
     await act(async () => router.navigate({ to: "/inbox", search }));
     await screen.findByRole("button", {
-      name: /^Important\s*4$/u,
+      name: /^Important\s*6$/u,
       pressed: true,
     });
   });

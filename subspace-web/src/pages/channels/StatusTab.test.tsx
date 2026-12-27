@@ -32,14 +32,13 @@ describe("Status", () => {
     expect(main().getByText("Your decision · D-00042-PLAT")).toBeVisible();
     expect(main().getByText("Captain")).toBeVisible();
     expect(
-      main().getByText(
-        "The token work is in review and needs one choice from you.",
-      ),
+      main().getByText("Changing plan works, and waits for three answers."),
     ).toBeVisible();
-    expect(main().getByRole("link", { name: "View decision" })).toHaveAttribute(
-      "href",
-      "/decisions/D-00042-PLAT",
-    );
+    expect(
+      main()
+        .getAllByRole("link", { name: "View decision" })
+        .map((link) => link.getAttribute("href")),
+    ).toStrictEqual(["/decisions/D-00023-WEB", "/decisions/D-00042-PLAT"]);
     expect(main().getByRole("link", { name: "View Starbase" })).toHaveAttribute(
       "href",
       channelPath("starbase"),
@@ -55,14 +54,16 @@ describe("Status", () => {
       "href",
       "https://github.com/marsh/tracker/pull/43",
     );
-    expect(main().getByText("2 requests", { selector: "p" })).toBeVisible();
-    expect(main().getByRole("link", { name: "View decision" })).toBeVisible();
+    expect(main().getByText("3 requests", { selector: "p" })).toBeVisible();
+    expect(main().getAllByRole("link", { name: "View decision" })).toHaveLength(
+      2,
+    );
   });
 
   it("folds more than three requests, and offers no reply to a question in the channel", async () => {
     const user = userEvent.setup();
     await openChannels(`/channels/${trainingFleet.id}/${ships.skiff}`);
-    await findHeadline("Approve a larger offline store for the prototype");
+    await findHeadline("Approve a larger offline store for the field trial");
 
     expect(main().queryByText("Send queued comments oldest first?")).toBeNull();
     await user.click(main().getByRole("button", { name: "View all (4)" }));

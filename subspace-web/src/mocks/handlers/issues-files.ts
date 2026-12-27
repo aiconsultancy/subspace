@@ -11,7 +11,8 @@ import {
   attachmentType,
 } from "@/lib/files/attachment-rules.ts";
 import {
-  designImages,
+  documentImages,
+  looseImages,
   sampleAttachment,
   sampleAttachments,
   sampleFileUrl,
@@ -192,15 +193,8 @@ export const handlers = [
 
       if (!issue) return problem(404, missingIssue);
 
-      const files =
-        keyOf(issue) === "PLAT-12"
-          ? designImages
-          : sampleFiles.filter(
-              (item) =>
-                item.area === "media" &&
-                carriers[keyOf(issue)] === item.projectKey &&
-                !designImages.includes(item),
-            );
+      const key = keyOf(issue);
+      const files = documentImages[key] ?? looseImages(carriers[key]);
 
       return pageResponse(
         files.map((file) => ({

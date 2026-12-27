@@ -20,8 +20,11 @@ describe("the project directory", () => {
       "LEG",
       "MOB",
       "PLAT",
+      "WEB",
     ]);
-    expect(liveProjectKeys(projects)).toStrictEqual(new Set(["PLAT", "MOB"]));
+    expect(liveProjectKeys(projects)).toStrictEqual(
+      new Set(["PLAT", "MOB", "WEB"]),
+    );
     expect(projectByKey(projects, "plat")?.name).toBe("Platform API");
   });
 
@@ -35,6 +38,7 @@ describe("the project directory", () => {
     expect(projects.map((project) => project.key).toSorted()).toStrictEqual([
       "LEG",
       "PLAT",
+      "WEB",
     ]);
   });
 });

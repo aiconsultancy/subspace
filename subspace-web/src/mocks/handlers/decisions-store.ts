@@ -24,7 +24,7 @@ import type { Project } from "@/integrations/projects/types.ts";
 import type {
   FixtureDecision,
   FixtureLink,
-} from "@/mocks/fixtures/decisions.ts";
+} from "@/mocks/fixtures/decision-seeds.ts";
 
 let records: FixtureDecision[] = [...seed];
 
