@@ -11,7 +11,12 @@ import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import type { decisionStatuses, issueTypes, stateTypes } from "../../schema";
 import { searchQueries } from "./queries";
 
-export const searchKinds: ReadonlySet<string> = new Set(["issues", "decisions", "projects"]);
+export const searchKinds: ReadonlySet<string> = new Set([
+  "issues",
+  "decisions",
+  "projects",
+  "documents",
+]);
 
 interface SearchQuery {
   readonly q: string;
@@ -44,6 +49,8 @@ interface ProjectHit {
   readonly name: string;
 }
 
+type DocumentHit = Pick<RecordHit, "id" | "title">;
+
 type Read = <Row extends object>(
   statement: SQL,
 ) => Effect.Effect<readonly Row[], EffectDrizzleQueryError>;
@@ -67,12 +74,15 @@ function searchSnapshot<E>(
             .map((kind) => kind.trim()),
         )
       : searchKinds;
-    const statements = searchQueries(backend, member.organisationId, policy, { ...query, limit });
+    const statements = searchQueries(backend, member, policy, { ...query, limit });
     const issueRows = kinds.has("issues") ? yield* read<IssueHit>(statements.issues) : [];
     const decisionRows = kinds.has("decisions")
       ? yield* read<DecisionHit>(statements.decisions)
       : [];
     const projectRows = kinds.has("projects") ? yield* read<ProjectHit>(statements.projects) : [];
+    const documentRows = kinds.has("documents")
+      ? yield* read<DocumentHit>(statements.documents)
+      : [];
     const group = <Row>(rows: readonly Row[]) => ({
       items: rows.slice(0, limit),
       hasMore: rows.length > limit,
@@ -81,6 +91,7 @@ function searchSnapshot<E>(
       issues: group(issueRows),
       decisions: group(decisionRows),
       projects: group(projectRows.map((row) => ({ ...row, archived: false }))),
+      documents: group(documentRows),
     };
   });
 }

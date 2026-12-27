@@ -28,16 +28,16 @@ const Home = Schema.Struct({
   id: Uuid,
   name: Schema.String,
 });
-const ProjectTarget = Schema.Struct({ kind: Schema.Literal("project"), id: Uuid });
+export const ReferenceKind = Schema.Literals(["project", "issue"]);
+const ReferenceTarget = Schema.Struct({ kind: ReferenceKind, id: Uuid });
+const Use = Schema.Struct({
+  target: ReferenceTarget,
+  label: Schema.String,
+  archived: Schema.Boolean,
+  project: Schema.NullOr(Schema.Struct({ id: Uuid, name: Schema.String })),
+});
 export const Uses = Schema.Struct({
-  ...pageOf(
-    Schema.Struct({
-      target: ProjectTarget,
-      label: Schema.String,
-      archived: Schema.Boolean,
-      project: Schema.Null,
-    }),
-  ).fields,
+  ...pageOf(Use).fields,
   totalCount: Count,
 }).annotate({ identifier: "DocumentUses" });
 const Summary = {
@@ -121,8 +121,10 @@ export const NewCoreDocument = Schema.Struct({
   content: Schema.optionalKey(Schema.NullOr(Content)),
   documentTypeId,
   home: Schema.optionalKey(NewHome),
-  /** The project to link to, which is also the home when none is given. The version is the project's. */
-  referenceContext: Schema.optionalKey(Schema.Struct({ target: ProjectTarget, version: Version })),
+  /** The host to link to and its version. Only a project can also supply the home. */
+  referenceContext: Schema.optionalKey(
+    Schema.Struct({ target: ReferenceTarget, version: Version }),
+  ),
 });
 /**
  * A full replacement of the title and text. A missing type keeps the current one; null clears it.
@@ -146,7 +148,7 @@ export const CandidateQuery = Schema.Struct({
   ...ReferenceQuery.fields,
   group: Schema.optional(Schema.Literals(["available", "attached"])),
 });
-const Host = { orgId: Uuid, target: ProjectTarget, version: Version };
+const Host = { orgId: Uuid, target: ReferenceTarget, version: Version };
 const referencePage = <T extends Schema.Constraint>(item: T) =>
   Schema.Struct({
     ...Host,
