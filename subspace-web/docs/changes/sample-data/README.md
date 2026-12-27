@@ -3,8 +3,7 @@
 The sample data had thin records that did not agree with each other: issues
 without text, few approvals, and hardly any evidence. It now tells one story
 about a fictional team, with a good example of everything a tracker page can
-show. The public demo, mock mode and the tests all use it, and so do the
-website's and the desktop app's pictures.
+show. The public demo, mock mode and the tests all use it.
 
 - **A new project, Customer portal (`WEB`),** has a full board,
   cycles, milestones, documents, evidence, and the failures that Stargate filed
@@ -14,12 +13,13 @@ website's and the desktop app's pictures.
   answered in Slack and in IRC.
 - **Evidence with pictures.** The product screenshots are drawn from HTML
   pages in `scripts/mock-pictures/`, so they can be changed and drawn again.
-- **Mock mode answers as the API does** in three more places: the parent
-  filter of issues, an initiative's fleet, and a fleet's recent activity.
+- **Mock mode answers as the API does** in four more places: the parent
+  filter of issues, an initiative's fleet, a fleet's recent activity, and the
+  issues released when a project's cycles change.
 - **Tests keep the story true.** They fail when a text names a record that
-  does not exist, when a decision is dated on another day than its answer,
-  when a tracker is in a state its sub-issues don't give it, and when a kind
-  of example is lost.
+  does not exist, when a decision is not dated on the day it was logged, when
+  the API would refuse an answer, when a tracker is in a state its sub-issues
+  don't give it, and when a kind of example is lost.
 - **Production is unchanged.** `check:dist` also looks for the pictures'
   bytes, so none of them can reach the production build.
 

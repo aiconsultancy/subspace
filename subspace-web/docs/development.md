@@ -393,9 +393,9 @@ in the runtime-config module.
 
 ## Sample data
 
-Mock mode, the tests, the public demo and captures share one set of data that
-tells one story. Read [Sample data](sample-data.md) before you add to it or
-choose a record to show.
+Mock mode, the tests and the public demo share one set of data that tells one
+story. Read [Sample data](sample-data.md) before you add to it or choose a
+record to show.
 
 ## Hooks
 

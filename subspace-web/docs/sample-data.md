@@ -2,9 +2,8 @@
 
 Subspace has one set of sample data, so a reader meets the same people,
 projects and decisions wherever they look. It lives in
-[`src/mocks/fixtures/`](../src/mocks/fixtures/). The web app's mock mode and
-tests use it. The public demo at `/subspace/demo`, the website's pictures and
-the desktop app's captures with `CAPTURE_SAMPLE_DATA=1` show it too.
+[`src/mocks/fixtures/`](../src/mocks/fixtures/), and the web app's mock mode,
+its tests and [the public demo](../README.md#the-public-demo) use it.
 
 The iOS app cannot use it yet. Its captures show fixtures of the app's own, so
 take the names, keys and text of a new one from here, and bring an older one
@@ -70,6 +69,7 @@ for one picture.
 
 `dataset-decisions.test.ts`, `dataset-issues.test.ts` and
 `dataset-projects.test.ts` in `src/mocks/fixtures/` fail when a state in the
-table above is lost, when a decision is dated on another day than its answer,
-or when a text names an issue, decision, document, revision or pull request
-that does not exist.
+table above is lost, when a decision is not dated on the day it was logged,
+when the API would refuse an answer from the person who gave it, or when a text
+names an issue, decision, document, revision or pull request that does not
+exist.
