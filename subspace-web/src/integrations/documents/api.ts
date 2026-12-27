@@ -4,6 +4,7 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   CataloguePageQuery,
+  DocumentPlace,
   DraftTarget,
   DraftWrite,
   ProjectDocumentSummary,
@@ -109,6 +110,41 @@ export async function fetchDocument(api: ApiClient, reference: string) {
   if ("lastSavedAt" in document) throw otherKind();
 
   return document;
+}
+
+/**
+ * Where a document named by its ID is read. An issue's has its own page. A
+ * project's or an initiative's is read in a project: its home, else one that
+ * links to it, else null.
+ */
+export async function fetchDocumentPlace(
+  api: ApiClient,
+  id: string,
+): Promise<DocumentPlace> {
+  const document = await readDocument(api, id);
+
+  if (!("lastSavedAt" in document)) return { kind: "issue" };
+
+  if (document.home?.kind === "project")
+    return { kind: "shared", document, projectId: document.home.id };
+
+  const { items } = await collectPages(async (query) =>
+    api.unwrap(
+      api.client.GET("/api/v1/documents/{reference}/references", {
+        params: { path: { reference: id }, query },
+      }),
+    ),
+  );
+
+  const project = items.find(
+    ({ target, archived }) => target.kind === "project" && !archived,
+  );
+
+  return {
+    kind: "shared",
+    document,
+    projectId: project?.target.id ?? null,
+  };
 }
 
 export async function fetchRevisions(api: ApiClient, reference: string) {

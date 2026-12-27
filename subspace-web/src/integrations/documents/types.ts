@@ -28,6 +28,18 @@ export type ProjectDocumentSummary = Pick<
 /** `GET /documents/{id}` for a project document, with its Markdown. */
 export type ProjectDocument = components["schemas"]["CoreDocument"];
 
+/**
+ * Where a document is read: an issue's at its own address, any other in the
+ * project named, or on its own when that is null.
+ */
+export type DocumentPlace =
+  | { readonly kind: "issue" }
+  | {
+      readonly kind: "shared";
+      readonly document: ProjectDocument;
+      readonly projectId: string | null;
+    };
+
 /** One issue document in a project catalogue page. */
 export type ProjectIssueDocumentSummary =
   Json<"documents.projectIssues">["items"][number];
