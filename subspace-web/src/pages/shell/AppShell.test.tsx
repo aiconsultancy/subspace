@@ -47,6 +47,10 @@ describe("the shell", () => {
       name: /^Inbox\s*6\s*unread$/u,
     });
 
+    const channels = await work.findByRole("link", {
+      name: /^Channels\s*6\s*requests$/u,
+    });
+
     const current = await work.findByRole("link", {
       name: "Project evidence",
       current: "page",
@@ -55,7 +59,7 @@ describe("the shell", () => {
     expect(
       work
         .getAllByRole("link")
-        .filter((link) => link !== inbox)
+        .slice(2)
         .map((link) => link.textContent),
     ).toStrictEqual([
       "My issues",
@@ -66,7 +70,10 @@ describe("the shell", () => {
       "Documents",
       "Project evidence",
     ]);
-    expect(work.getAllByRole("link")[0]).toBe(inbox);
+    expect(work.getAllByRole("link").slice(0, 2)).toStrictEqual([
+      inbox,
+      channels,
+    ]);
     expect(work.getAllByRole("link", { current: "page" })).toStrictEqual([
       current,
     ]);

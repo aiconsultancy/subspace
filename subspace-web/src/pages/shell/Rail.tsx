@@ -19,6 +19,12 @@ const InboxRailItem = lazy(async () => {
   return { default: Item };
 });
 
+const ChannelsRailItem = lazy(async () => {
+  const { ChannelsRailItem: Item } = await import("./ChannelsRailItem.tsx");
+
+  return { default: Item };
+});
+
 export interface RailProps {
   /** Desktop: icons only. Ignored on phones. */
   readonly collapsed: boolean;
@@ -102,6 +108,11 @@ export function Rail({
           <InboxRailItem
             collapsed={collapsed}
             active={active === "inbox"}
+            onNavigate={onNavigate}
+          />
+          <ChannelsRailItem
+            collapsed={collapsed}
+            active={active === "channels"}
             onNavigate={onNavigate}
           />
         </Suspense>

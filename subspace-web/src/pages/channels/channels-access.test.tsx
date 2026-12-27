@@ -1,0 +1,124 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { axe } from "jest-axe";
+import { delay, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
+import { people } from "@/mocks/fixtures/people.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { send } from "@/test/mock-requests.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+const closed = "You can’t see this page";
+
+/** The rail's Work links, once the shell is up. */
+async function work() {
+  return within(await screen.findByRole("list", { name: "Work" }));
+}
+
+/** The stream reconnects once, for the projects the page watches. */
+async function settled(live: { readonly watched: () => readonly string[] }) {
+  await waitFor(() => {
+    expect(live.watched()).not.toHaveLength(0);
+  });
+}
+
+describe("who sees Channels", () => {
+  it("shows a fleet's administrator that fleet and its requests only", async () => {
+    await renderApp("/channels/comms", { persona: "contributor" });
+
+    const rail = await work();
+    await expect(
+      rail.findByRole("link", { name: /^Channels\s*2\s*requests$/u }),
+    ).resolves.toHaveAttribute("aria-current", "page");
+
+    await expect(
+      screen.findByRole("region", { name: "Example fleet" }),
+    ).resolves.toBeVisible();
+    expect(screen.queryByRole("region", { name: "Training fleet" })).toBeNull();
+  });
+
+  it("offers no way into a fleet the person only observes", async () => {
+    await renderApp(`/channels/${trainingFleet.id}/starbase`, {
+      persona: "contributor",
+    });
+
+    await expect(
+      screen.findByRole("heading", { name: "Channel unavailable" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("closes the page to someone who operates no fleet", async () => {
+    const { container } = await renderApp(
+      `/channels/${exampleFleet.id}/starbase`,
+      {
+        persona: "viewer",
+      },
+    );
+
+    await screen.findByRole("heading", { name: closed });
+    const rail = await work();
+    await rail.findByRole("link", { name: /^Inbox/u });
+    expect(rail.queryByRole("link", { name: /^Channels/u })).toBeNull();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("shows neither the page nor the rail item before the roles are known", async () => {
+    server.use(
+      http.get("*/api/v1/me/fleets", async () => {
+        await delay("infinite");
+      }),
+    );
+    await renderApp("/channels/comms");
+
+    await screen.findByText("Loading channels");
+    const rail = await work();
+    await rail.findByRole("link", { name: /^Inbox/u });
+    expect(rail.queryByRole("link", { name: /^Channels/u })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Channels" })).toBeNull();
+  });
+
+  it("closes the open page when the person loses the role", async () => {
+    const { live } = await renderLive("/channels/comms", {
+      persona: "contributor",
+    });
+
+    const rail = await work();
+    await rail.findByRole("link", { name: /^Channels/u });
+    await settled(live);
+
+    await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
+      version: 1,
+      role: null,
+      pairing: false,
+      providers: false,
+    });
+    live.accessChanged();
+
+    await expect(
+      screen.findByRole("heading", { name: closed }),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(rail.queryByRole("link", { name: /^Channels/u })).toBeNull();
+    });
+  });
+
+  it("reads a fleet's statuses once for the page and the rail when a decision changes", async () => {
+    const reads = countRequests(
+      server.events,
+      `/api/v1/fleets/${exampleFleet.id}/channel-statuses`,
+    );
+
+    const { live } = await renderLive("/channels/comms");
+    const rail = await work();
+    await rail.findByRole("link", { name: /^Channels\s*6/u });
+    await settled(live);
+    const before = reads();
+
+    live.decisionChanged();
+    await waitFor(() => {
+      expect(reads()).toBe(before + 1);
+    });
+  });
+});

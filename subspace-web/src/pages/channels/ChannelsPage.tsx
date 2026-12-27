@@ -4,12 +4,9 @@ import { cn } from "cn";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { channelKeys } from "@/integrations/channels/keys.ts";
-import {
-  useActivityRefresh,
-  useWatchAllProjects,
-} from "@/integrations/live/activity.ts";
+import { useWatchAllProjects } from "@/integrations/live/activity.ts";
 import { toApiError } from "@/lib/api/errors.ts";
+import { NoAccessPage } from "@/pages/shell/NoAccessPage.tsx";
 
 import { ChannelList } from "./ChannelList.tsx";
 import { useChannels } from "./use-channels.ts";
@@ -19,14 +16,21 @@ import { useChannels } from "./use-channels.ts";
  * narrow window they are separate screens, and `/channels` is the list.
  */
 export function ChannelsPage() {
-  const { directory, fleets } = useChannels();
+  const { closed, failure, fleets, retry } = useChannels();
   const { fleet: fleetId } = useParams({ strict: false });
 
   const atList =
     useMatch({ from: "/_shell/channels/", shouldThrow: false }) !== undefined;
 
-  useActivityRefresh(channelKeys.allStatuses);
   useWatchAllProjects();
+
+  if (closed)
+    return (
+      <NoAccessPage title="Channels">
+        Only a fleet’s admirals and administrators see its channels. A fleet
+        administrator gives this access.
+      </NoAccessPage>
+    );
 
   return (
     <>
@@ -39,16 +43,16 @@ export function ChannelsPage() {
       />
       {fleets === undefined ? (
         <div className="p-4 sm:p-6">
-          {directory.isError ? (
+          {failure === null ? (
+            <Skeleton variant="rows" count={6} label="Loading channels" />
+          ) : (
             <ProblemState
-              error={toApiError(directory.error)}
+              error={toApiError(failure)}
               what="channels"
               onRetry={() => {
-                void directory.refetch();
+                void retry();
               }}
             />
-          ) : (
-            <Skeleton variant="rows" count={6} label="Loading channels" />
           )}
         </div>
       ) : (

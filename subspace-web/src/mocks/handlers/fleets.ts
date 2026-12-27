@@ -130,6 +130,20 @@ const entry = {
 
 export const handlers = [
   http.get(
+    "*/api/v1/me/fleets",
+    mockRoute(() =>
+      HttpResponse.json({
+        items: fleets.flatMap(({ id, name }) => {
+          const role = fleetRole(id);
+
+          return role === null
+            ? []
+            : [{ id, name, role, canMessage: role !== "observer" }];
+        }),
+      }),
+    ),
+  ),
+  http.get(
     "*/api/v1/fleets",
     mockRoute(({ request }) =>
       pageResponse(

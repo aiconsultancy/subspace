@@ -3,7 +3,10 @@ import { getRouteApi } from "@tanstack/react-router";
 
 import { useServices } from "@/app/services-context.ts";
 import { useChannelStatuses } from "@/integrations/channels/queries.ts";
-import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
+import {
+  fleetDirectoryQuery,
+  operatedFleetsQuery,
+} from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { fleetChannels } from "./channels.ts";
@@ -13,18 +16,21 @@ const route = getRouteApi("/_shell/channels");
 /** While Channels is open, its statuses are read this often. */
 const refreshMs = 15_000;
 
-/** The person's fleets with their channels and statuses, for every Channels page. */
+/** The fleets the person operates, with their channels and statuses, for every Channels page. */
 export function useChannels() {
   const { api } = useServices();
   const { initiatives } = useIdentity();
   const { initiative: selected } = route.useSearch();
   const directory = useQuery(fleetDirectoryQuery(api));
-  const fleets = directory.data?.map((fleet) => fleetChannels(fleet));
+  const operated = useQuery(operatedFleetsQuery(api));
+  const statuses = useChannelStatuses(operated.data ?? [], refreshMs);
 
-  const statuses = useChannelStatuses(
-    fleets?.map((fleet) => fleet.id) ?? [],
-    refreshMs,
-  );
+  // Undefined until both the roles and the directory are known.
+  const fleets =
+    operated.data &&
+    directory.data
+      ?.filter(({ id }) => operated.data.includes(id))
+      .map((fleet) => fleetChannels(fleet));
 
   // An initiative names fleets, not ships, so it can narrow the list only by fleet.
   const filters =
@@ -39,7 +45,10 @@ export function useChannels() {
   const filter = filters.find((initiative) => initiative.id === selected);
 
   return {
-    directory,
+    /** Known to operate no fleet, so Channels is closed to the person. */
+    closed: operated.data?.length === 0,
+    failure: operated.error ?? directory.error,
+    retry: async () => Promise.all([operated.refetch(), directory.refetch()]),
     fleets,
     /** The fleets the initiative filter leaves in the list. */
     listed:
