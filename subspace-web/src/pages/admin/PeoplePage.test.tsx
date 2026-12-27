@@ -496,6 +496,17 @@ describe("the People page", () => {
     expect(within(drawer).getAllByRole("alert")[0]).toBeVisible();
   });
 
+  it("opens Give access when the address asks, and clears only that", async () => {
+    const { router } = await renderApp("/admin/people?project=PLAT&grant=true");
+
+    await expect(
+      screen.findByRole("dialog", { name: "Give access" }),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/admin/people?project=PLAT");
+    });
+  });
+
   it("is closed to people who are not administrators", async () => {
     await renderApp("/admin/people", { persona: "viewer" });
 
