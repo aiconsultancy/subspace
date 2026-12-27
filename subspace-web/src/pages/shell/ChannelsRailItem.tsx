@@ -10,7 +10,7 @@ import { openRequests, requestCount } from "@/pages/channels/requests.ts";
 import { RailBadge } from "./RailBadge.tsx";
 import { RailItem } from "./RailItem.tsx";
 
-/** How often the count is read; an open Channels page reads more often. */
+/** How often the roles and the count are read; an open Channels page reads the count more often. */
 const refreshMs = 60_000;
 
 /** Channels, for those who command or administer a fleet, with what needs them. */
@@ -24,7 +24,13 @@ export function ChannelsRailItem({
   readonly onNavigate: () => void;
 }) {
   const { api } = useServices();
-  const { data: fleetIds = [] } = useQuery(operatedFleetsQuery(api));
+
+  // A page that watches no projects gets no event when a role changes.
+  const { data: fleetIds = [] } = useQuery({
+    ...operatedFleetsQuery(api),
+    refetchInterval: refreshMs,
+  });
+
   const statuses = useChannelStatuses(fleetIds, refreshMs);
 
   useActivityRefresh(channelKeys.allStatuses);

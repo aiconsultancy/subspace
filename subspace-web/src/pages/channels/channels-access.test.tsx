@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { axe } from "jest-axe";
 import { delay, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { people } from "@/mocks/fixtures/people.ts";
@@ -15,6 +15,16 @@ const closed = "You can’t see this page";
 /** The rail's Work links, once the shell is up. */
 async function work() {
   return within(await screen.findByRole("list", { name: "Work" }));
+}
+
+/** Takes the contributor's only fleet role away, without an event to the page. */
+async function removeRole() {
+  await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
+    version: 1,
+    role: null,
+    pairing: false,
+    providers: false,
+  });
 }
 
 /** The stream reconnects once, for the projects the page watches. */
@@ -88,12 +98,7 @@ describe("who sees Channels", () => {
     await rail.findByRole("link", { name: /^Channels/u });
     await settled(live);
 
-    await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
-      version: 1,
-      role: null,
-      pairing: false,
-      providers: false,
-    });
+    await removeRole();
     live.accessChanged();
 
     await expect(
@@ -102,6 +107,26 @@ describe("who sees Channels", () => {
     await waitFor(() => {
       expect(rail.queryByRole("link", { name: /^Channels/u })).toBeNull();
     });
+  });
+
+  it("takes the rail item away within a minute when no event says the role is lost", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+    try {
+      await renderLive("/issues/mine", { persona: "contributor" });
+
+      const rail = await work();
+      await rail.findByRole("link", { name: /^Channels/u });
+      await removeRole();
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      await waitFor(() => {
+        expect(rail.queryByRole("link", { name: /^Channels/u })).toBeNull();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads a fleet's statuses once for the page and the rail when a decision changes", async () => {
