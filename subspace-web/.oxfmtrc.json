@@ -18,6 +18,7 @@
     "tools/oxlint/**",
     "dist/**",
     "dist-mock/**",
+    "dist-demo/**",
     "playwright-report/**",
     "test-results/**"
   ]

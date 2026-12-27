@@ -58,14 +58,29 @@ export type DocumentOrder = { readonly direction: "asc" | "desc" } & (
 export type RevisionKey = { readonly id: string } | { readonly number: number };
 export type RevisionRow = Pick<
   typeof documentRevisions.$inferSelect,
-  "id" | "number" | "title" | "authorId" | "restoredFromNumber" | "createdAt"
+  "id" | "number" | "title" | "note" | "authorId" | "restoredFromNumber" | "createdAt"
 >;
 
 /** The visible uses of one document, ordered by kind and ID. */
 export type DocumentUses = Omit<typeof Uses.Type, "nextCursor"> & { readonly more: boolean };
 
+/** The reads of the revisions of a document, whatever its home, that the caller can read. */
+export type DocumentRevisionReads = {
+  /** Revisions up to and including the number, newest first. */
+  readonly revisions: (documentId: string, through: number, limit: number) => Query<RevisionRow[]>;
+  readonly revision: (
+    documentId: string,
+    key: RevisionKey,
+  ) => Query<(RevisionRow & { readonly content: string }) | undefined>;
+  readonly revisionIds: (
+    documentId: string,
+    numbers: readonly number[],
+  ) => Query<ReadonlyMap<number, string>>;
+  readonly people: (ids: readonly string[]) => Query<readonly Member[]>;
+};
+
 /** The reads of one request, as one caller and over one snapshot. */
-export type ProjectDocumentReads = {
+export type ProjectDocumentReads = DocumentRevisionReads & {
   readonly actor: Member;
   /** What the actor may see. `documents`, `countDocuments` and `uses` leave out everything else. */
   readonly policy: InitiativePolicy | null;
@@ -86,17 +101,6 @@ export type ProjectDocumentReads = {
     limit: number,
     after?: ReferenceTarget,
   ) => Query<ReadonlyMap<string, DocumentUses>>;
-  /** Revisions up to and including the number, newest first. */
-  readonly revisions: (documentId: string, through: number, limit: number) => Query<RevisionRow[]>;
-  readonly revision: (
-    documentId: string,
-    key: RevisionKey,
-  ) => Query<(RevisionRow & { readonly content: string }) | undefined>;
-  readonly revisionIds: (
-    documentId: string,
-    numbers: readonly number[],
-  ) => Query<ReadonlyMap<number, string>>;
-  readonly people: (ids: readonly string[]) => Query<readonly Member[]>;
 };
 
 /** Every column that places a document. A new home column fails to compile until each home sets it. */

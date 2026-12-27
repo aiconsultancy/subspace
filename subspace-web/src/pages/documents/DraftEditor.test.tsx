@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { http } from "msw";
+import { HttpResponse, http } from "msw";
 import { assert, describe, expect, it, onTestFinished } from "vitest";
 
 import {
@@ -288,6 +288,31 @@ describe("private document editing", () => {
     await click("Publish revision");
     await click("Edit document");
     expect(markdown()).toHaveValue("The draft");
+  });
+
+  it("advises checking the edits only when they could be at fault", async () => {
+    await renderApp(issue);
+    await click("Edit document");
+    edit("Kept text");
+    server.use(
+      http.put(
+        `*/api/v1${path}`,
+        () =>
+          HttpResponse.json(
+            { title: "Conflict", status: 409, detail: "Drafts are closed." },
+            { status: 409 },
+          ),
+        { once: true },
+      ),
+    );
+    await click("Save draft");
+    await screen.findByText("Drafts are closed.");
+    expect(screen.queryByText(/Check your edits/u)).toBeNull();
+
+    failNext({ method: "PUT", path: "document-drafts", status: 500 });
+    await click("Save draft");
+    await screen.findByText(/Check your edits and try again/u);
+    expect(markdown()).toHaveValue("Kept text");
   });
 
   it("leaves a refused draft hidden after editing access is revoked", async () => {

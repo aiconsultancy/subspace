@@ -52,7 +52,7 @@ function editableIssueDocument(
     const refusal = issueDocumentEditRefusal(member);
     if (refusal) return yield* Effect.fail(refusal);
     const { doc, rev } = yield* requireDocument(store.documents, id);
-    const issue = yield* store.issue(doc.issueId);
+    const issue = yield* store.documents.issue(doc.issueId);
     if (doc.archivedAt || !issue || issue.archivedAt || issue.projectId !== hostId)
       return yield* Effect.fail(unavailable());
     return {

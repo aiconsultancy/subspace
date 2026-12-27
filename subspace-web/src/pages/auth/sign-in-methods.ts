@@ -1,6 +1,6 @@
 import type { ProviderKind } from "@/lib/runtime-config.ts";
 
-const mockBuild = import.meta.env.MODE === "mock";
+const mockBuild = import.meta.env.MOCK_API;
 
 /** The sign-in page's button for each provider. */
 export const providerLabels: Readonly<Record<ProviderKind, string>> = {

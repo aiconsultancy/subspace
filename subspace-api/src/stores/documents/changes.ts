@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { problem } from "../../problems";
+import { documentConflict, problem } from "../../problems";
 import { newDocumentHome } from "./access";
 import type {
   DocumentHome,
@@ -13,6 +13,14 @@ import { referenceHost, requireHostVersion, requireReferenceWrite } from "./righ
 
 const maxVersion = 2147483647;
 const revisionLimit = () => problem(409, "The document revision limit has been reached.");
+
+export const requireVersion = (document: Pick<DocumentRow, "version">, version: number) =>
+  document.version === version
+    ? Effect.void
+    : Effect.fail(problem(409, "The document version is stale.", document.version));
+
+export const requireActive = (document: Pick<DocumentRow, "archivedAt">) =>
+  document.archivedAt ? Effect.fail(documentConflict()) : Effect.void;
 
 type NewText = {
   readonly title: string;

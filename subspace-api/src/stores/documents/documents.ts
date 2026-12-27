@@ -8,7 +8,6 @@ import {
 import type { Member } from "../../identity";
 import { cursorAfter, cursorAnchor, encodeInboxCursor, readInboxCursor } from "../../paging";
 import { problem } from "../../problems";
-import { person } from "../../projects";
 import { dateTime, isUuid } from "../../validation";
 import { waitingForInitiative } from "../initiative-access/policy";
 import { documentHome } from "./access";
@@ -26,7 +25,13 @@ import type {
   RevisionRow,
 } from "./contract";
 import { canChangeReferences, referenceHost, requireReferenceWrite } from "./rights";
-import { documentSummary, requireRevision, revisionPage } from "./summaries";
+import {
+  documentSummary,
+  type People,
+  peopleNamed,
+  requireRevision,
+  revisionPage,
+} from "./summaries";
 
 type Sorted = Pick<DocumentOrder, "sort" | "direction">;
 type PageOptions = { readonly limit?: number; readonly cursor?: string };
@@ -43,16 +48,6 @@ export function requireDocument(reads: ProjectDocumentReads, id: string) {
 
 export const currentRevision = (reads: ProjectDocumentReads, document: DocumentRow) =>
   requireRevision(reads.revision(document.id, { number: document.revisionNumber }));
-
-/** The people the IDs name, former members included. */
-function peopleNamed(reads: ProjectDocumentReads, ids: readonly (string | null)[]) {
-  const named = [...new Set(ids.flatMap((id) => (id ? [id] : [])))];
-  return Effect.map(reads.people(named), (rows) => {
-    const people = new Map(rows.map((row) => [row.id, person(row)]));
-    return (id: string | null) => (id && people.get(id)) || null;
-  });
-}
-type People = Effect.Success<ReturnType<typeof peopleNamed>>;
 
 function savedSummary(row: DocumentSummary, people: People) {
   const home = documentHome(row.document);

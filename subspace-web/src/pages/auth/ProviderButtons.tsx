@@ -11,7 +11,7 @@ import type { SubmitEvent } from "react";
 import type { DevSignInDetails } from "@/lib/auth/adapter.ts";
 import type { ProviderKind, SignInProvider } from "@/lib/runtime-config.ts";
 
-const mockBuild = import.meta.env.MODE === "mock";
+const mockBuild = import.meta.env.MOCK_API;
 
 export interface ProviderButtonsProps {
   /** The configured providers, in the configuration's order. */
