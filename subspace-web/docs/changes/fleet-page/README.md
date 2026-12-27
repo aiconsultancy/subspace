@@ -17,3 +17,5 @@ two tabs of one page. The fleet you choose is in the same place on both.
   in sight.
 
 Only administrators can open Fleet activity, as before.
+
+The captures are from mock mode in Chromium.
