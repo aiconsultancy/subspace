@@ -73,11 +73,7 @@ describe("the conversation", () => {
   it("says when nobody of the chosen kind has commented", async () => {
     await renderApp("/issues/PLAT-4");
 
-    const panel = await screen.findByRole(
-      "region",
-      { name: "Activity" },
-      { timeout: 4000 },
-    );
+    const panel = await screen.findByRole("region", { name: "Activity" });
 
     await userEvent.click(
       await within(panel).findByRole("button", { name: /^People/u }),
@@ -331,11 +327,7 @@ describe("the conversation", () => {
   it("says when there are no comments, with every choice at none", async () => {
     await renderApp("/issues/PLAT-1");
 
-    const panel = await screen.findByRole(
-      "region",
-      { name: "Activity" },
-      { timeout: 4000 },
-    );
+    const panel = await screen.findByRole("region", { name: "Activity" });
 
     await expect(
       within(panel).findByText("No comments yet."),

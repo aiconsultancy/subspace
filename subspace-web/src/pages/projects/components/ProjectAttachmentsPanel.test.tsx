@@ -10,17 +10,11 @@ import { renderApp } from "@/test/render.tsx";
 import type { ProjectAttachment } from "@/integrations/projects/types.ts";
 import type { Persona } from "@/mocks/state.ts";
 
-const firstLoadMs = 4000;
-
 async function filesOf(key: string, persona: Persona = "admin") {
   const user = userEvent.setup();
   const rendered = await renderApp(`/projects/${key}`, { persona });
 
-  const panel = await screen.findByRole(
-    "region",
-    { name: /^Files/u },
-    { timeout: firstLoadMs },
-  );
+  const panel = await screen.findByRole("region", { name: /^Files/u });
 
   return { user, panel, ...rendered };
 }

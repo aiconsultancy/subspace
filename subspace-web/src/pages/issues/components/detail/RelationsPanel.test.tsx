@@ -15,7 +15,7 @@ const more = { name: "Load more relations" };
 const retry = { name: "Retry loading relations" };
 
 async function panel() {
-  return screen.findByRole("region", { name: "Relations" }, { timeout: 5000 });
+  return screen.findByRole("region", { name: "Relations" });
 }
 
 function pageRelations(cursors: (string | null)[], failInitially = true) {
@@ -54,7 +54,7 @@ function pageRelations(cursors: (string | null)[], failInitially = true) {
   };
 }
 
-describe("paging issue relations", { timeout: 15_000 }, () => {
+describe("paging issue relations", () => {
   it("keeps loaded rows through a failure, retries the same cursor and refreshes the last page live", async () => {
     const user = userEvent.setup();
     relateToWholeProject("PLAT-31");

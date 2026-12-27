@@ -69,7 +69,7 @@ async function openDraft(edit = false) {
   return { services, form, user, leave, back, unmount };
 }
 
-describe("Evidence on issue navigation", { timeout: 15_000 }, () => {
+describe("Evidence on issue navigation", () => {
   it("resumes unsent notes and screenshots, then discards them on Cancel", async () => {
     const { user, form, leave, back, services } = await openDraft();
     fireEvent.drop(form, {
