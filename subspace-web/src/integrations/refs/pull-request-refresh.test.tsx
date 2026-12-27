@@ -9,6 +9,8 @@ import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
+import { refKeys } from "./keys.ts";
+
 const references = ["marsh/tracker#43", "marsh/tracker#47"];
 
 /** The marks of the title's tiles; a mark's colour is its state. */
@@ -53,15 +55,17 @@ describe("usePullRequestRefresh", () => {
 
     try {
       const calls = countRequests(server.events, "/api/v1/resolve");
-      await renderApp("/decisions/D-00042-PLAT");
+      const { services } = await renderApp("/decisions/D-00042-PLAT");
       const [first, second] = await marks();
       expect(first).toHaveClass("text-tone-green");
       mergeAll();
 
       focusManager.setFocused(false);
       passMinute();
+      expect(
+        services.queryClient.isFetching({ queryKey: refKeys.pullRequests }),
+      ).toBe(0);
       focusManager.setFocused(true);
-      expect(calls()).toBe(1);
 
       passMinute();
       await waitFor(() => {
