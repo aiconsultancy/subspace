@@ -19,8 +19,11 @@ test("a superseded content field cannot claim the document allowance", () => {
 
 test("fully escaped document content can fill the character limit", () => {
   const escaped = "\\u754c".repeat(200_000);
-  expect(accepts("subspace_update_document", `"content":"${escaped}"`)).toBe(true);
-  expect(accepts("subspace_update_document", `"content":"${escaped}x"`)).toBe(false);
+  for (const kind of ["document", "project_document"])
+    for (const name of [`subspace_create_${kind}`, `subspace_update_${kind}`]) {
+      expect([name, accepts(name, `"content":"${escaped}"`)]).toEqual([name, true]);
+      expect([name, accepts(name, `"content":"${escaped}x"`)]).toEqual([name, false]);
+    }
 });
 
 test("uploads in the document size range still use their base64 allowance", () => {

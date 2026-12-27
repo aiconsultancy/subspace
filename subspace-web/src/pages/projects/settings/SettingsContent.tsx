@@ -81,7 +81,7 @@ export function SettingsContent({ project }: { readonly project: Project }) {
         <div
           key={id}
           id={id}
-          className="flex flex-col gap-4 scroll-mt-20 max-lg:scroll-mt-32"
+          className="flex flex-col gap-4 scroll-mt-20 max-lg:scroll-mt-36"
         >
           {panel}
         </div>

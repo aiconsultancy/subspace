@@ -40,6 +40,7 @@ export function FleetActivityPage() {
         width="wide"
         actions={
           <Button
+            size="sm"
             variant="outline"
             disabled={fleets.isFetching || activity.isFetching}
             onClick={refresh}

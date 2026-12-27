@@ -1,6 +1,10 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { documentFieldProblem } from "../../core-documents/fields";
-import type { CandidateQuery, CoreDocumentQuery } from "../../core-documents/schemas";
+import {
+  ReferenceKind as ReferenceKindSchema,
+  type CandidateQuery,
+  type CoreDocumentQuery,
+} from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import { cursorAfter, cursorAnchor, encodeInboxCursor, readInboxCursor } from "../../paging";
 import { problem } from "../../problems";
@@ -16,10 +20,12 @@ import type {
   DocumentUses,
   ProjectDocumentReads,
   ProjectDocumentStore,
+  ReferenceKind,
+  ReferenceTarget,
   RevisionKey,
   RevisionRow,
 } from "./contract";
-import { managesProject, requireProjectManager } from "./rights";
+import { canChangeReferences, referenceHost, requireReferenceWrite } from "./rights";
 import { documentSummary, requireRevision, revisionPage } from "./summaries";
 
 type Sorted = Pick<DocumentOrder, "sort" | "direction">;
@@ -90,14 +96,11 @@ const usesScope = (reads: ProjectDocumentReads, documentId: string) => ({
 function usesPage(reads: ProjectDocumentReads, documentId: string, uses?: DocumentUses) {
   const last = uses?.items.at(-1);
   return {
-    items: (uses?.items ?? []).map(({ projectId, name, archived }) => ({
-      target: { kind: "project" as const, id: projectId },
-      label: name,
-      archived,
-      project: null,
-    })),
+    items: uses?.items ?? [],
     nextCursor:
-      uses?.more && last ? cursorAfter(usesScope(reads, documentId), last.projectId) : null,
+      uses?.more && last
+        ? cursorAfter(usesScope(reads, documentId), `${last.target.kind}:${last.target.id}`)
+        : null,
     totalCount: uses?.totalCount ?? 0,
   };
 }
@@ -274,6 +277,13 @@ export function documentRevisionWith(
   );
 }
 
+const isReferenceKind = Schema.is(ReferenceKindSchema);
+
+function useAnchor(anchor: string): ReferenceTarget | undefined {
+  const [kind, id] = anchor.split(":");
+  return isReferenceKind(kind) && id && isUuid(id) ? { kind, id } : undefined;
+}
+
 export function documentUsesWith(
   store: ProjectDocumentStore,
   member: Member,
@@ -283,33 +293,35 @@ export function documentUsesWith(
   return store.reads(member, (reads) =>
     Effect.gen(function* () {
       const { document } = yield* requireDocument(reads, id);
-      const after = yield* cursorAnchor(usesScope(reads, document.id), cursor);
-      if (after !== undefined && !isUuid(after)) return yield* Effect.fail(invalidCursor());
+      const anchor = yield* cursorAnchor(usesScope(reads, document.id), cursor);
+      const after = anchor === undefined ? undefined : useAnchor(anchor);
+      if (anchor !== undefined && !after) return yield* Effect.fail(invalidCursor());
       const uses = yield* reads.uses([document.id], limit, after);
       return usesPage(reads, document.id, uses.get(document.id));
     }),
   );
 }
 
-/** A page of the documents linked to the project, or of the active ones that it could link to. */
-export function projectReferencesWith(
+/** A page of the host's linked documents, or the active documents it could link to. */
+export function documentReferencesWith(
   store: ProjectDocumentStore,
   member: Member,
+  kind: ReferenceKind,
   reference: string,
   { query, group, sort, direction, limit = 20, cursor }: typeof CandidateQuery.Type,
   candidates: boolean,
 ) {
   return store.reads(member, (reads) =>
     Effect.gen(function* () {
-      const project = candidates
-        ? yield* requireProjectManager(reads, reference)
-        : (yield* reads.project(reference)).project;
+      const host = yield* referenceHost(reads, kind, reference);
+      if (candidates) yield* requireReferenceWrite(reads, host);
+      const target = { kind, id: host.row.id };
       const linked = candidates ? group && group === "attached" : true;
       const page = yield* documentPage(
         reads,
         {
           activeOnly: candidates,
-          host: { projectId: project.id, linked },
+          host: { ...target, linked },
           search: query ? { text: query, in: "title" } : undefined,
         },
         sortedBy({ sort, direction }),
@@ -318,10 +330,10 @@ export function projectReferencesWith(
       );
       return {
         ...page,
-        orgId: project.organisationId,
-        target: { kind: "project" as const, id: project.id },
-        version: project.version,
-        canChangeReferences: candidates || (yield* managesProject(reads, project)),
+        orgId: host.row.organisationId,
+        target,
+        version: host.row.version,
+        canChangeReferences: candidates || (yield* canChangeReferences(reads, host)),
       };
     }),
   );
