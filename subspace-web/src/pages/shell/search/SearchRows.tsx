@@ -2,8 +2,11 @@ import { cn } from "cn";
 
 import type { ResultGroup, SearchRow } from "./groups.ts";
 
-function rowTitle(row: SearchRow) {
-  return row.type === "page" ? row.title : row.record.title;
+/** The key beside a found record. A document is found by an ID nobody types. */
+function recordKey(row: SearchRow) {
+  return row.type === "record" && row.record.kind !== "document"
+    ? row.record.key
+    : undefined;
 }
 
 function highlightedText(text: string, term: string) {
@@ -60,14 +63,16 @@ export function SearchRows({
           {groupRows.map((row) => {
             const position = rows.indexOf(row);
 
-            const key =
-              row.type === "page"
-                ? row.to
-                : `${row.record.kind}:${row.record.key}`;
+            const { title } = "record" in row ? row.record : row;
+            const shownKey = recordKey(row);
 
             return (
               <button
-                key={key}
+                key={
+                  "record" in row
+                    ? `${row.record.kind}:${row.record.key}`
+                    : row.title
+                }
                 id={`${id}-${String(position)}`}
                 type="button"
                 // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The button activates a custom listbox option.
@@ -87,17 +92,17 @@ export function SearchRows({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">
-                    {highlightedText(rowTitle(row), text)}
+                    {highlightedText(title, text)}
                   </span>
-                  {row.type === "record" && row.context ? (
+                  {row.context ? (
                     <span className="block text-xs text-foreground">
                       {row.context}
                     </span>
                   ) : null}
                 </span>
-                {row.type === "record" ? (
+                {shownKey ? (
                   <span className="shrink-0 font-mono text-xs text-foreground">
-                    {row.record.key}
+                    {shownKey}
                   </span>
                 ) : null}
               </button>

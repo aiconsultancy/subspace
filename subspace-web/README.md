@@ -362,16 +362,18 @@ separate from Safari's.
 ## Global search
 
 Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
-focus is outside an editor. The palette searches issues, decisions and
-projects you can read. Filter by type or project, or type the full key to
-open an issue or decision. Use the arrow keys to select a result, Enter to
-open it, and Escape to return to the page.
+focus is outside an editor. The palette searches issues, decisions, documents
+and projects you can read. Filter by type or project, or type the full key to
+open an issue, decision or document. Use the arrow keys to select a result,
+Enter to open it, and Escape to return to the page.
 
 Issue results show the issue type and workflow state. Decisions show their
-status and date. Older servers return just the title and key. Type **Inbox**
-in the **All** tab to jump to your notifications.
+status and date. Older servers return just the title and key, and no documents.
+**Go to** lists the pages in your menu: type **Inbox** in the **All** tab to
+jump to your notifications. **Actions** has **New issue**, which opens over the
+page you are on, and **Give access** for administrators.
 
-With no search text, the palette offers page shortcuts and up to five recent
+With no search text, the palette offers pages, actions and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
 reloading the app clear recent records. The palette appears when the signed-in
 API supports global search.

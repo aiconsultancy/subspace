@@ -1,23 +1,26 @@
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { useGlobalSearch } from "@/integrations/search/queries.ts";
-import { recentSearches, rememberSearch } from "@/lib/search-recents.ts";
+import { rememberSearch } from "@/lib/search-recents.ts";
 
 import { SearchField } from "./SearchField.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { SearchRows } from "./SearchRows.tsx";
 import { resultGroups } from "./groups.ts";
+import { usePaletteStart } from "./use-palette-start.ts";
 
 import type { KeyboardEvent } from "react";
 import type { SearchFilter, SearchRow } from "./groups.ts";
 
 interface SearchPaletteProps {
   readonly user: string;
-  readonly projectEvidence: boolean;
+  /** The API can be asked for documents alone. */
+  readonly documents: boolean;
   readonly onClose: () => void;
+  /** Called once focus is back on the page, for the drawer to return it to. */
+  readonly onNewIssue: () => void;
   readonly restoreFocus: (event: Event) => void;
 }
 
@@ -25,6 +28,7 @@ const types = {
   all: undefined,
   issue: "issues",
   decision: "decisions",
+  document: "documents",
   project: "projects",
 };
 
@@ -45,8 +49,9 @@ function searchStatus(
 
 export function SearchPalette({
   user,
-  projectEvidence,
+  documents,
   onClose,
+  onNewIssue,
   restoreFocus,
 }: SearchPaletteProps) {
   const navigate = useNavigate();
@@ -56,15 +61,9 @@ export function SearchPalette({
   const [filter, setFilter] = useState<SearchFilter>("all");
   const [project, setProject] = useState("");
   const [selected, setSelected] = useState(0);
+  const newIssueNext = useRef(false);
 
-  const projects = (useProjectDirectory().data ?? []).filter(
-    ({ archived }) => !archived,
-  );
-
-  const recent = recentSearches(user).filter((row) =>
-    projects.some((entry) => entry.key === row.projectKey),
-  );
-
+  const { projects, recent, offers } = usePaletteStart(user);
   const input = text.trim();
   const waiting = input !== term;
 
@@ -88,7 +87,7 @@ export function SearchPalette({
     project === ""
       ? recent
       : recent.filter((record) => record.projectKey === project),
-    projectEvidence,
+    offers,
     project !== "",
   );
 
@@ -98,6 +97,7 @@ export function SearchPalette({
   const resultCount = results
     ? results.issues.items.length +
       results.decisions.items.length +
+      (results.documents?.items.length ?? 0) +
       results.projects.items.length
     : 0;
 
@@ -124,6 +124,13 @@ export function SearchPalette({
       return;
     }
 
+    if (row.type === "action") {
+      if (row.id === "newIssue") newIssueNext.current = true;
+      else void navigate({ to: "/admin/people", search: { grant: true } });
+
+      return;
+    }
+
     const { record } = row;
 
     if (row.type === "record") rememberSearch(user, record);
@@ -138,6 +145,12 @@ export function SearchPalette({
       void navigate({
         to: "/decisions/$decisionId",
         params: { decisionId: record.key },
+      });
+
+    if (record.kind === "document")
+      void navigate({
+        to: "/documents/$reference",
+        params: { reference: record.key },
       });
 
     if (record.kind === "project")
@@ -176,7 +189,11 @@ export function SearchPalette({
       <Dialog.Overlay className="fixed inset-0 z-50 bg-overlay" />
       <Dialog.Content
         aria-describedby={undefined}
-        onCloseAutoFocus={restoreFocus}
+        onCloseAutoFocus={(event) => {
+          restoreFocus(event);
+
+          if (newIssueNext.current) onNewIssue();
+        }}
         className="fixed inset-x-3 top-[8dvh] z-50 mx-auto flex max-h-[84dvh] max-w-xl flex-col rounded-lg border border-line bg-card text-foreground shadow-2xl outline-none sm:inset-x-6"
       >
         <Dialog.Title className="sr-only">Global search</Dialog.Title>
@@ -191,6 +208,7 @@ export function SearchPalette({
           onKeyDown={onKeyDown}
         />
         <SearchFilters
+          documents={documents}
           filter={filter}
           project={project}
           projects={projects}

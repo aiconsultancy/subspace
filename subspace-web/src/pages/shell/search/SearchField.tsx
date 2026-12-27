@@ -27,7 +27,7 @@ export function SearchField({
         maxLength={200}
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The input controls a grouped listbox.
         role="combobox"
-        aria-label="Search issues, decisions and projects"
+        aria-label="Search issues, decisions, documents and projects"
         aria-autocomplete="list"
         aria-controls={listId}
         aria-expanded

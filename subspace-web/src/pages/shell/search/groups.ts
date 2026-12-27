@@ -8,6 +8,7 @@ import {
 
 import type { SearchResults } from "@/integrations/search/types.ts";
 import type { SearchKind, SearchPick } from "@/lib/search-recents.ts";
+import type { ActionOffer, Offers, PageOffer } from "./use-palette-start.ts";
 
 export type SearchFilter = "all" | SearchKind;
 
@@ -15,20 +16,9 @@ export const filters = [
   { id: "all", label: "All" },
   { id: "issue", label: "Issues" },
   { id: "decision", label: "Decisions" },
+  { id: "document", label: "Documents" },
   { id: "project", label: "Projects" },
 ] as const;
-
-const searchPages = [
-  { to: "/issues/mine", title: "My issues" },
-  { to: "/inbox", title: "Inbox" },
-  { to: "/issues", title: "Issues" },
-  { to: "/trackers", title: "Trackers" },
-  { to: "/decisions", title: "Decisions" },
-  { to: "/projects", title: "Projects" },
-  { to: "/project-evidence", title: "Project evidence" },
-] as const;
-
-type PageTarget = (typeof searchPages)[number]["to"];
 
 export type SearchRow =
   | {
@@ -36,7 +26,8 @@ export type SearchRow =
       readonly record: SearchPick;
       readonly context?: string;
     }
-  | { readonly type: "page"; readonly to: PageTarget; readonly title: string };
+  | ({ readonly type: "page" } & PageOffer)
+  | ({ readonly type: "action" } & ActionOffer);
 
 export interface ResultGroup {
   readonly name: string;
@@ -44,6 +35,10 @@ export interface ResultGroup {
   readonly hasMore?: boolean;
 }
 
+/**
+ * A whole key typed in, as a row that opens it. Nothing has confirmed the
+ * record, so the row promises only to open the key and is not remembered.
+ */
 function directReference(
   text: string,
   filter: SearchFilter,
@@ -58,8 +53,7 @@ function directReference(
 
   const [ref] = findRefs(key, compileRefPattern([projectKey]));
 
-  if (ref?.key !== key || ref.kind === "document" || ref.kind === "pullRequest")
-    return;
+  if (ref?.key !== key || ref.kind === "pullRequest") return;
 
   if (filter !== "all" && filter !== ref.kind) return;
 
@@ -83,12 +77,24 @@ function recordRow(
   };
 }
 
+/** The offers whose name or area holds the text. */
+function matching<Item extends PageOffer | ActionOffer>(
+  offers: readonly Item[],
+  text: string,
+) {
+  const wanted = text.toLowerCase();
+
+  return offers.filter(({ title, context }) =>
+    [title, context].some((value) => value.toLowerCase().includes(wanted)),
+  );
+}
+
 export function resultGroups(
   text: string,
   filter: SearchFilter,
   data: SearchResults | undefined,
   recent: readonly SearchPick[],
-  evidence: boolean,
+  offers: Offers,
   scopedProject: boolean,
 ) {
   const groups: ResultGroup[] = [];
@@ -102,6 +108,24 @@ export function resultGroups(
   ) => {
     if (rows.length > 0) groups.push({ name, rows, hasMore });
   };
+
+  const actions = filter === "all" ? matching(offers.actions, text) : [];
+
+  const appendActions = () => {
+    append(
+      "Actions",
+      actions.map((action) => ({ type: "action", ...action })),
+    );
+  };
+
+  // Typing an action's name puts it first, so that Enter runs it.
+  const named =
+    text !== "" &&
+    actions.some(({ title }) =>
+      title.toLowerCase().startsWith(text.toLowerCase()),
+    );
+
+  if (named) appendActions();
 
   if (text === "") {
     append(
@@ -162,6 +186,16 @@ export function resultGroups(
       data?.decisions.hasMore,
     );
 
+  if (wants("document"))
+    append(
+      "Documents",
+      data?.documents?.items.map(({ id, title }) => ({
+        type: "record",
+        record: { kind: "document", key: id, title, projectKey: null },
+      })) ?? [],
+      data?.documents?.hasMore,
+    );
+
   if (wants("project")) {
     append(
       "Projects",
@@ -173,18 +207,13 @@ export function resultGroups(
     );
   }
 
-  if (filter === "all") {
+  if (!named) appendActions();
+
+  if (filter === "all")
     append(
       "Go to",
-      searchPages.flatMap((page) => {
-        if (!evidence && page.to === "/project-evidence") return [];
-
-        if (!page.title.toLowerCase().includes(text.toLowerCase())) return [];
-
-        return [{ type: "page", ...page }];
-      }),
+      matching(offers.pages, text).map((page) => ({ type: "page", ...page })),
     );
-  }
 
   return groups;
 }

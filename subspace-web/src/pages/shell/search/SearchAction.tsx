@@ -1,5 +1,5 @@
 import { Dialog } from "radix-ui";
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useState } from "react";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -13,11 +13,22 @@ const SearchPalette = lazy(async () => {
   return { default: Palette };
 });
 
-/** Opens workspace search only when the signed-in API advertises the endpoint. */
+const NewIssue = lazy(async () => {
+  const { NewIssue: Drawer } = await import("./NewIssue.tsx");
+
+  return { default: Drawer };
+});
+
+/**
+ * Opens workspace search only when the signed-in API advertises the endpoint,
+ * and the New issue drawer when search is asked for it.
+ */
 export function SearchAction() {
   const { me } = useIdentity();
   const supported = me.features.includes("globalSearch");
   const { open, onOpenChange, restoreFocus } = useSearchModal(supported);
+  // Undefined until New issue is first asked for.
+  const [creating, setCreating] = useState<boolean>();
 
   if (!supported) return null;
 
@@ -39,14 +50,23 @@ export function SearchAction() {
         <Suspense fallback={null}>
           <SearchPalette
             user={me.userId}
-            projectEvidence={me.features.includes("projectEvidence")}
+            // The API learned to search documents in the same release.
+            documents={me.features.includes("documentIssueLinks")}
             onClose={() => {
               onOpenChange(false);
+            }}
+            onNewIssue={() => {
+              setCreating(true);
             }}
             restoreFocus={restoreFocus}
           />
         </Suspense>
       ) : null}
+      {creating === undefined ? null : (
+        <Suspense fallback={null}>
+          <NewIssue open={creating} onOpenChange={setCreating} />
+        </Suspense>
+      )}
     </Dialog.Root>
   );
 }

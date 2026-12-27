@@ -1,10 +1,11 @@
-export type SearchKind = "issue" | "decision" | "project";
+export type SearchKind = "issue" | "decision" | "document" | "project";
 
 export interface SearchPick {
   readonly kind: SearchKind;
   readonly key: string;
   readonly title: string;
-  readonly projectKey: string;
+  /** Null for a document found by search, which names no project. */
+  readonly projectKey: string | null;
 }
 
 let current: {
