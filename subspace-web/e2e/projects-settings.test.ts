@@ -24,9 +24,10 @@ test("a shared settings link survives reload and Back returns to the previous pa
   ).toBeVisible();
   await expect(panel).toBeInViewport({ ratio: 1 });
 
+  // The status is in the closed account menu.
   await expect(
     page.getByText("Live updates on", { exact: true }),
-  ).toBeVisible();
+  ).toBeAttached();
 
   await page.goBack();
   await expect(page).toHaveURL(previous);

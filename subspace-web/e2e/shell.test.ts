@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectNoViolations, signOut } from "./helpers.ts";
 
 const asAdmin = "?as=admin&latency=0";
 
@@ -139,6 +139,7 @@ test.describe("keyboard paths", () => {
 
   test("the theme switch toggles with the keyboard", async ({ page }) => {
     await page.goto(`/issues/mine${asAdmin}`);
+    await page.getByRole("button", { name: /^Account:/u }).press("Enter");
 
     const toggle = page.getByRole("switch", { name: "Dark mode" });
 
@@ -183,6 +184,21 @@ test.describe("on a phone", () => {
         .getByRole("navigation", { name: "Main menu" })
         .getByRole("button", { name: "Close menu" }),
     ).toBeHidden();
+  });
+
+  test("turned sideways, the account menu scrolls down to Sign out", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.goto(`/issues/mine${asAdmin}`);
+    await page.getByRole("button", { name: /^Account:/u }).click();
+
+    const panel = page.getByRole("group", { name: "Account" });
+
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await signOut(page);
+    await expect(page).toHaveURL(/\/sign-in\b/u);
   });
 });
 

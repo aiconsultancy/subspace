@@ -17,6 +17,18 @@ async function shellAt(path: string, persona = "admin" as const) {
   return rendered;
 }
 
+/** The account button and its panel, opened; the name is what is wrong, if anything. */
+async function openAccount(name = "Account: Ada Kim") {
+  const user = userEvent.setup();
+  const button = await screen.findByRole("button", { name });
+
+  await user.click(button);
+
+  const panel = screen.getByRole("group", { name: "Account" });
+
+  return { user, button, panel };
+}
+
 describe("the shell", () => {
   it("lists work, the person's initiatives and, for administrators, admin", async () => {
     await shellAt("/projects");
@@ -119,22 +131,26 @@ describe("the shell", () => {
       services: createTestServices({ transport: live }),
     });
 
+    const working = await openAccount();
+
     await expect(
-      within(
-        await screen.findByRole("navigation", { name: "Main menu" }),
-      ).findByText("Live updates on"),
+      within(working.panel).findByText("Live updates on"),
     ).resolves.toBeVisible();
+    expect(working.button).toHaveAccessibleName("Account: Ada Kim");
     first.unmount();
 
-    await renderApp("/issues/mine", {
+    const { container } = await renderApp("/issues/mine", {
       services: createTestServices({ transport: paused }),
     });
 
-    await expect(
-      within(
-        await screen.findByRole("navigation", { name: "Main menu" }),
-      ).findByText("Live updates paused"),
-    ).resolves.toBeVisible();
+    // The button says so before anyone opens the menu.
+    const failing = await openAccount("Account: Ada Kim. Live updates paused");
+
+    expect(failing.button).toHaveAttribute("title", "Live updates paused");
+    expect(
+      within(failing.panel).getByText("Live updates paused"),
+    ).toBeVisible();
+    await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
   it("sends someone waiting for access to the waiting page", async () => {
@@ -146,15 +162,9 @@ describe("the shell", () => {
   });
 
   it("opens the account menu, and Escape closes it back to its button", async () => {
-    const user = userEvent.setup();
-
     await shellAt("/issues/mine");
 
-    const button = screen.getByRole("button", { name: "Account: Ada Kim" });
-
-    await user.click(button);
-
-    const panel = screen.getByRole("group", { name: "Account" });
+    const { user, button, panel } = await openAccount();
 
     expect(panel).toHaveTextContent("Ada Kimada.kim@example.testAdministrator");
     expect(button).toHaveAttribute("aria-expanded", "true");
@@ -166,11 +176,10 @@ describe("the shell", () => {
   });
 
   it("switches the theme and remembers it", async () => {
-    const user = userEvent.setup();
-
     await shellAt("/issues/mine");
 
-    const toggle = screen.getByRole("switch", { name: "Dark mode" });
+    const { user, panel } = await openAccount();
+    const toggle = within(panel).getByRole("switch", { name: "Dark mode" });
 
     expect(toggle).toBeChecked();
     await user.click(toggle);
@@ -190,18 +199,14 @@ describe("the shell", () => {
   });
 
   it("signs out, forgets access-scoped data and goes to sign in", async () => {
-    const user = userEvent.setup();
     const { router, services } = await shellAt("/decisions");
     const reset = vi.fn<() => void>();
 
     services.accessResets.register(reset);
-    await user.click(screen.getByRole("button", { name: "Account: Ada Kim" }));
-    await user.click(
-      within(screen.getByRole("group", { name: "Account" })).getByRole(
-        "button",
-        { name: "Sign out" },
-      ),
-    );
+
+    const { user, panel } = await openAccount();
+
+    await user.click(within(panel).getByRole("button", { name: "Sign out" }));
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/sign-in");

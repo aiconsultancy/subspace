@@ -16,35 +16,26 @@ const dots: Readonly<Record<LiveStatus, string>> = {
   unavailable: "bg-danger",
 };
 
-export interface LiveStatusRowProps {
-  readonly collapsed: boolean;
-}
-
-/** The live connection's state in the rail foot. Not interactive. */
-export function LiveStatusRow({ collapsed }: LiveStatusRowProps) {
+/** The live connection's state in the account menu. Not interactive. */
+export function LiveStatusRow() {
   const status = useLiveStatus();
-  const label = liveLabels[status];
 
   return (
     <p
-      title={collapsed ? label : undefined}
       data-live-status={status}
-      className={cn(
-        "flex h-8 items-center gap-2.5 px-2 text-xs text-muted-foreground",
-        collapsed && "justify-center",
-      )}
+      className="flex h-8 items-center gap-2.5 px-2 text-xs text-muted-foreground"
     >
       <span className="relative inline-flex shrink-0">
         <Icon name="live" />
         <span
           aria-hidden="true"
           className={cn(
-            "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-sidebar",
+            "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-popover",
             dots[status],
           )}
         />
       </span>
-      <span className={cn("truncate", collapsed && "sr-only")}>{label}</span>
+      <span className="truncate">{liveLabels[status]}</span>
     </p>
   );
 }

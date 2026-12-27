@@ -71,7 +71,6 @@ export function AppShell() {
           open={open}
           onClose={close}
           onNavigate={onNavigate}
-          onSignOut={onSignOut}
           closeRef={closeRef}
         />
         {open ? (
