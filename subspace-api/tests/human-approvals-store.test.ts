@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { getDecision, changeDecision, type StatusChange } from "../src/decisions";
 import { editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
@@ -996,7 +997,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           ...workflowStateNameValues({ name: "Runbook" }),
         });
         for (const document of documents) {
-          yield* db.insert(sqlite.issueDocuments).values({
+          yield* insertIssueDocumentsSqlite(db, {
             id: document.id,
             organisationId: ids.org,
             issueId: ids.issue,
@@ -1037,13 +1038,10 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           authorId: ids.owner,
         });
         yield* db
-          .update(sqlite.issueDocuments)
-          .set({ currentRevision: number })
+          .update(sqlite.documents)
+          .set({ revisionNumber: number, version: number })
           .where(
-            and(
-              eq(sqlite.issueDocuments.organisationId, ids.org),
-              eq(sqlite.issueDocuments.id, documentId),
-            ),
+            and(eq(sqlite.documents.organisationId, ids.org), eq(sqlite.documents.id, documentId)),
           );
       }),
     setContent: (documentId, number, content) =>
@@ -1328,7 +1326,7 @@ function postgresBackend(db: PgDb): Backend {
           name: "Runbook",
         });
         for (const document of documents) {
-          yield* db.insert(postgres.issueDocuments).values({
+          yield* insertIssueDocumentsPostgres(db, {
             id: document.id,
             organisationId: ids.org,
             issueId: ids.issue,
@@ -1369,12 +1367,12 @@ function postgresBackend(db: PgDb): Backend {
           authorId: ids.owner,
         });
         yield* db
-          .update(postgres.issueDocuments)
-          .set({ currentRevision: number })
+          .update(postgres.documents)
+          .set({ revisionNumber: number, version: number })
           .where(
             and(
-              eq(postgres.issueDocuments.organisationId, ids.org),
-              eq(postgres.issueDocuments.id, documentId),
+              eq(postgres.documents.organisationId, ids.org),
+              eq(postgres.documents.id, documentId),
             ),
           );
       }),

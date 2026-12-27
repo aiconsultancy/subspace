@@ -15,6 +15,7 @@ import {
 } from "../src/stores/chat-actions/contract";
 import { chatActionsPostgres } from "../src/stores/chat-actions/postgres";
 import { chatActionsSqlite } from "../src/stores/chat-actions/sqlite";
+import { issueDocumentJoin } from "../src/stores/documents/issue-home";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
@@ -183,7 +184,11 @@ test("SQLite executes and delivers chat actions in the caller's transaction", ()
         { status: "proposed", recordedById: officer.id },
       ]);
       expect(
-        yield* db.select().from(sqlite.issueDocuments).orderBy(sqlite.issueDocuments.reference),
+        yield* db
+          .select({ type: sqlite.issueDocuments.type, authorId: sqlite.documents.authorId })
+          .from(sqlite.issueDocuments)
+          .innerJoin(sqlite.documents, issueDocumentJoin(sqlite))
+          .orderBy(sqlite.issueDocuments.reference),
       ).toMatchObject([
         { type: "spec", authorId: owner.id },
         { type: "general", authorId: owner.id },
@@ -221,7 +226,11 @@ test.skipIf(!testDatabase)(
               { status: "proposed", recordedById: officer.id },
             ]);
             expect(
-              yield* db.select().from(pg.issueDocuments).orderBy(pg.issueDocuments.reference),
+              yield* db
+                .select({ type: pg.issueDocuments.type, authorId: pg.documents.authorId })
+                .from(pg.issueDocuments)
+                .innerJoin(pg.documents, issueDocumentJoin(pg))
+                .orderBy(pg.issueDocuments.reference),
             ).toMatchObject([
               { type: "spec", authorId: owner.id },
               { type: "general", authorId: owner.id },

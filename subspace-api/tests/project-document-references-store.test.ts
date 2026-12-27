@@ -8,7 +8,7 @@ import type { SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import * as postgres from "../src/schema";
-import type { ProjectDocumentStore } from "../src/stores/project-document-references/contract";
+import type { ProjectDocumentStore } from "../src/stores/documents/contract";
 import {
   changeReferencesWith,
   createProjectDocumentWith,
@@ -16,9 +16,9 @@ import {
   projectRevisionsWith,
   readProjectDocumentWith,
   recentProjectDocumentsWith,
-} from "../src/stores/project-document-references/policy";
-import { projectDocumentStorePostgres } from "../src/stores/project-document-references/postgres";
-import { projectDocumentStoreSqlite } from "../src/stores/project-document-references/sqlite";
+} from "../src/stores/documents/policy";
+import { projectDocumentStorePostgres } from "../src/stores/documents/postgres";
+import { projectDocumentStoreSqlite } from "../src/stores/documents/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
@@ -192,17 +192,17 @@ function sqliteBackend(db: SqliteDatabase) {
     const counts = (name: ProjectName) =>
       Effect.gen(function* () {
         const documents = yield* db
-          .select({ id: sqlite.projectDocuments.id })
-          .from(sqlite.projectDocuments)
-          .where(eq(sqlite.projectDocuments.organisationId, data.ids.org));
+          .select({ id: sqlite.documents.id })
+          .from(sqlite.documents)
+          .where(eq(sqlite.documents.organisationId, data.ids.org));
         const revisions = yield* db
-          .select({ documentId: sqlite.projectDocumentRevisions.documentId })
-          .from(sqlite.projectDocumentRevisions)
-          .where(eq(sqlite.projectDocumentRevisions.organisationId, data.ids.org));
+          .select({ documentId: sqlite.documentRevisions.documentId })
+          .from(sqlite.documentRevisions)
+          .where(eq(sqlite.documentRevisions.organisationId, data.ids.org));
         const links = yield* db
-          .select({ documentId: sqlite.projectDocumentReferences.documentId })
-          .from(sqlite.projectDocumentReferences)
-          .where(eq(sqlite.projectDocumentReferences.projectId, project(name)));
+          .select({ documentId: sqlite.documentLinks.documentId })
+          .from(sqlite.documentLinks)
+          .where(eq(sqlite.documentLinks.projectId, project(name)));
         return { documents: documents.length, revisions: revisions.length, links: links.length };
       });
     return {
@@ -218,13 +218,13 @@ function sqliteBackend(db: SqliteDatabase) {
       counts,
       archive: (documentId: string) =>
         db
-          .update(sqlite.projectDocuments)
+          .update(sqlite.documents)
           .set({ archivedAt: new Date() })
-          .where(eq(sqlite.projectDocuments.id, documentId))
+          .where(eq(sqlite.documents.id, documentId))
           .pipe(Effect.asVoid),
       revise: (documentId) =>
         Effect.gen(function* () {
-          yield* db.insert(sqlite.projectDocumentRevisions).values({
+          yield* db.insert(sqlite.documentRevisions).values({
             organisationId: data.ids.org,
             documentId,
             number: 2,
@@ -232,15 +232,15 @@ function sqliteBackend(db: SqliteDatabase) {
             content: "Later content",
           });
           yield* db
-            .update(sqlite.projectDocuments)
+            .update(sqlite.documents)
             .set({ revisionNumber: 2, version: 3 })
-            .where(eq(sqlite.projectDocuments.id, documentId));
+            .where(eq(sqlite.documents.id, documentId));
         }),
       setCreatedAt: (documentId: string, at: Date) =>
         db
-          .update(sqlite.projectDocumentRevisions)
+          .update(sqlite.documentRevisions)
           .set({ createdAt: at })
-          .where(eq(sqlite.projectDocumentRevisions.documentId, documentId))
+          .where(eq(sqlite.documentRevisions.documentId, documentId))
           .pipe(Effect.asVoid),
       scope: () =>
         db
@@ -251,17 +251,17 @@ function sqliteBackend(db: SqliteDatabase) {
       location: (documentId) =>
         db
           .select({
-            sources: sqlite.projectDocuments.sourceProjectIds,
-            homeProjectId: sqlite.projectDocuments.homeProjectId,
+            sources: sqlite.documents.sourceProjectIds,
+            homeProjectId: sqlite.documents.homeProjectId,
           })
-          .from(sqlite.projectDocuments)
-          .where(eq(sqlite.projectDocuments.id, documentId))
+          .from(sqlite.documents)
+          .where(eq(sqlite.documents.id, documentId))
           .pipe(Effect.map(([row]) => row!)),
       setLegacySources: (documentId, sources) =>
         db
-          .update(sqlite.projectDocuments)
+          .update(sqlite.documents)
           .set({ homeProjectId: null, sourceProjectIds: sources })
-          .where(eq(sqlite.projectDocuments.id, documentId))
+          .where(eq(sqlite.documents.id, documentId))
           .pipe(Effect.asVoid),
     } satisfies Backend;
   });
@@ -280,17 +280,17 @@ function postgresBackend(db: PgDb) {
     const counts = (name: ProjectName) =>
       Effect.gen(function* () {
         const documents = yield* db
-          .select({ id: postgres.projectDocuments.id })
-          .from(postgres.projectDocuments)
-          .where(eq(postgres.projectDocuments.organisationId, data.ids.org));
+          .select({ id: postgres.documents.id })
+          .from(postgres.documents)
+          .where(eq(postgres.documents.organisationId, data.ids.org));
         const revisions = yield* db
-          .select({ documentId: postgres.projectDocumentRevisions.documentId })
-          .from(postgres.projectDocumentRevisions)
-          .where(eq(postgres.projectDocumentRevisions.organisationId, data.ids.org));
+          .select({ documentId: postgres.documentRevisions.documentId })
+          .from(postgres.documentRevisions)
+          .where(eq(postgres.documentRevisions.organisationId, data.ids.org));
         const links = yield* db
-          .select({ documentId: postgres.projectDocumentReferences.documentId })
-          .from(postgres.projectDocumentReferences)
-          .where(eq(postgres.projectDocumentReferences.projectId, project(name)));
+          .select({ documentId: postgres.documentLinks.documentId })
+          .from(postgres.documentLinks)
+          .where(eq(postgres.documentLinks.projectId, project(name)));
         return { documents: documents.length, revisions: revisions.length, links: links.length };
       });
     return {
@@ -306,13 +306,13 @@ function postgresBackend(db: PgDb) {
       counts,
       archive: (documentId: string) =>
         db
-          .update(postgres.projectDocuments)
+          .update(postgres.documents)
           .set({ archivedAt: new Date() })
-          .where(eq(postgres.projectDocuments.id, documentId))
+          .where(eq(postgres.documents.id, documentId))
           .pipe(Effect.asVoid),
       revise: (documentId) =>
         Effect.gen(function* () {
-          yield* db.insert(postgres.projectDocumentRevisions).values({
+          yield* db.insert(postgres.documentRevisions).values({
             organisationId: data.ids.org,
             documentId,
             number: 2,
@@ -320,15 +320,15 @@ function postgresBackend(db: PgDb) {
             content: "Later content",
           });
           yield* db
-            .update(postgres.projectDocuments)
+            .update(postgres.documents)
             .set({ revisionNumber: 2, version: 3 })
-            .where(eq(postgres.projectDocuments.id, documentId));
+            .where(eq(postgres.documents.id, documentId));
         }),
       setCreatedAt: (documentId: string, at: Date) =>
         db
-          .update(postgres.projectDocumentRevisions)
+          .update(postgres.documentRevisions)
           .set({ createdAt: at })
-          .where(eq(postgres.projectDocumentRevisions.documentId, documentId))
+          .where(eq(postgres.documentRevisions.documentId, documentId))
           .pipe(Effect.asVoid),
       scope: () =>
         db
@@ -339,17 +339,17 @@ function postgresBackend(db: PgDb) {
       location: (documentId) =>
         db
           .select({
-            sources: postgres.projectDocuments.sourceProjectIds,
-            homeProjectId: postgres.projectDocuments.homeProjectId,
+            sources: postgres.documents.sourceProjectIds,
+            homeProjectId: postgres.documents.homeProjectId,
           })
-          .from(postgres.projectDocuments)
-          .where(eq(postgres.projectDocuments.id, documentId))
+          .from(postgres.documents)
+          .where(eq(postgres.documents.id, documentId))
           .pipe(Effect.map(([row]) => row!)),
       setLegacySources: (documentId, sources) =>
         db
-          .update(postgres.projectDocuments)
+          .update(postgres.documents)
           .set({ homeProjectId: null, sourceProjectIds: sources })
-          .where(eq(postgres.projectDocuments.id, documentId))
+          .where(eq(postgres.documents.id, documentId))
           .pipe(Effect.asVoid),
     } satisfies Backend;
   });

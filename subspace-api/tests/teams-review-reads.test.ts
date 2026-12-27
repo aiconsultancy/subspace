@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -221,7 +222,7 @@ test("SQLite lists current decisions and serves only the exact design's ready im
         yield* tx
           .insert(sqlite.issues)
           .values(issues.map((row) => ({ ...row, ...issueTextValues(row) })));
-        yield* tx.insert(sqlite.issueDocuments).values(documents);
+        yield* insertIssueDocumentsSqlite(tx, documents);
         yield* tx.insert(sqlite.documentRevisions).values(revisions);
         yield* tx
           .insert(sqlite.decisions)
@@ -246,7 +247,7 @@ test.skipIf(!testDatabase)(
               yield* tx.insert(pg.projects).values(project);
               yield* tx.insert(pg.states).values(state);
               yield* tx.insert(pg.issues).values(issues);
-              yield* tx.insert(pg.issueDocuments).values(documents);
+              yield* insertIssueDocumentsPostgres(tx, documents);
               yield* tx.insert(pg.documentRevisions).values(revisions);
               yield* tx.insert(pg.decisions).values(decisions);
               yield* tx.insert(pg.decisionIssues).values(links);

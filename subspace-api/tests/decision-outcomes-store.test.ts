@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { describe, expect, test } from "bun:test";
@@ -724,7 +725,7 @@ function scopeFixtureSqlite(db: SqliteDatabase, mode: AccessMode, dispatcherAcce
     yield* db
       .insert(sqlite.issues)
       .values(scopeIssueRows.map((row) => ({ ...row, ...issueTextValues(row) })));
-    yield* db.insert(sqlite.issueDocuments).values(scopeDocumentRows);
+    yield* insertIssueDocumentsSqlite(db, scopeDocumentRows);
     yield* db.insert(sqlite.decisions).values(scopeOtherDecision);
     yield* db.insert(sqlite.decisionOutcomes).values(scopeOtherOutcome);
   });
@@ -745,7 +746,7 @@ function scopeFixturePostgres(db: PgDb, mode: AccessMode, dispatcherAccess: bool
     yield* db.insert(postgres.projects).values(scopeProjectRow);
     yield* db.insert(postgres.states).values(scopeStateRow);
     yield* db.insert(postgres.issues).values(scopeIssueRows);
-    yield* db.insert(postgres.issueDocuments).values(scopeDocumentRows);
+    yield* insertIssueDocumentsPostgres(db, scopeDocumentRows);
     yield* db.insert(postgres.decisions).values(scopeOtherDecision);
     yield* db.insert(postgres.decisionOutcomes).values(scopeOtherOutcome);
   });

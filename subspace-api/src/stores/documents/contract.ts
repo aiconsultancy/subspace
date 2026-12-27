@@ -4,15 +4,16 @@ import type { SqlError } from "effect/sql/SqlError";
 import type { ReferenceKind as ReferenceKindSchema, Uses } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
-import type { projectDocumentRevisions, projectDocuments, projects } from "../../schema";
+import type { documentRevisions, documents, projects } from "../../schema";
 import type { DocumentType, DocumentTypeLookup } from "../document-types/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueEditStore } from "../issue-edits/contract";
 import type { ScopedIssue } from "../issue-scope/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
+import type { homeKinds } from "./access";
 
 export type ProjectRow = typeof projects.$inferSelect;
-export type DocumentRow = typeof projectDocuments.$inferSelect;
+export type DocumentRow = typeof documents.$inferSelect;
 export type ProjectProblem = ReturnType<typeof problem>;
 type ReadError = EffectDrizzleQueryError | ProjectProblem;
 export type Query<A> = Effect.Effect<A, ReadError>;
@@ -23,7 +24,7 @@ export type ReferenceHost =
   | { readonly kind: "project"; readonly row: ProjectRow }
   | { readonly kind: "issue"; readonly row: ScopedIssue; readonly project: ProjectRow };
 
-export type DocumentHome = { readonly kind: "project" | "initiative"; readonly id: string };
+export type DocumentHome = { readonly kind: (typeof homeKinds)[number]; readonly id: string };
 
 /** A document as its current revision shows it, without the text. */
 export type DocumentSummary = {
@@ -56,7 +57,7 @@ export type DocumentOrder = { readonly direction: "asc" | "desc" } & (
 
 export type RevisionKey = { readonly id: string } | { readonly number: number };
 export type RevisionRow = Pick<
-  typeof projectDocumentRevisions.$inferSelect,
+  typeof documentRevisions.$inferSelect,
   "id" | "number" | "title" | "authorId" | "restoredFromNumber" | "createdAt"
 >;
 
@@ -98,20 +99,22 @@ export type ProjectDocumentReads = {
   readonly people: (ids: readonly string[]) => Query<readonly Member[]>;
 };
 
-type DocumentPlace = Pick<DocumentRow, "homeProjectId" | "homeInitiativeId" | "sourceProjectIds">;
+/** Every column that places a document. A new home column fails to compile until each home sets it. */
+export type DocumentPlace = Pick<
+  DocumentRow,
+  Extract<keyof DocumentRow, `home${string}Id`> | "sourceProjectIds"
+>;
 
-/** The reads and writes of one change, inside the transaction that holds the write lock. */
-export type ProjectDocumentEdits = ProjectDocumentReads & {
-  readonly ownsInitiative: (id: string) => Query<boolean>;
-  readonly documentType: DocumentTypeLookup;
+/** The statements that store a document, whatever its home. */
+export type DocumentStorage = {
+  /** Returns the creation time. */
   readonly insertDocument: (
-    values: DocumentPlace & { readonly id: string; readonly typeId?: string | null },
-  ) => Query<void>;
-  /** Adds a revision by the caller. */
+    values: DocumentPlace & Pick<DocumentRow, "id" | "typeId">,
+  ) => Query<Date>;
   readonly insertRevision: (
     values: Pick<
-      typeof projectDocumentRevisions.$inferInsert,
-      "documentId" | "number" | "title" | "content" | "restoredFromNumber"
+      typeof documentRevisions.$inferInsert,
+      "documentId" | "number" | "title" | "content" | "note" | "restoredFromNumber"
     >,
   ) => Query<void>;
   readonly updateDocument: (
@@ -121,15 +124,22 @@ export type ProjectDocumentEdits = ProjectDocumentReads & {
         Pick<DocumentRow, "version" | "revisionNumber" | "typeId" | "archivedAt" | "archivedById">
     >,
   ) => Query<void>;
-  /** Changes the links, returning how many were added or removed. */
-  readonly changeLinks: (
-    target: ReferenceTarget,
-    ids: readonly string[],
-    attach: boolean,
-  ) => Query<number>;
-  readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
-  readonly bumpProject: (projectId: string, version: number) => Query<void>;
 };
+
+/** The reads and writes of one change, inside the transaction that holds the write lock. */
+export type ProjectDocumentEdits = ProjectDocumentReads &
+  DocumentStorage & {
+    readonly ownsInitiative: (id: string) => Query<boolean>;
+    readonly documentType: DocumentTypeLookup;
+    /** Changes the links, returning how many were added or removed. */
+    readonly changeLinks: (
+      target: ReferenceTarget,
+      ids: readonly string[],
+      attach: boolean,
+    ) => Query<number>;
+    readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
+    readonly bumpProject: (projectId: string, version: number) => Query<void>;
+  };
 
 export type ProjectDocumentStore = {
   readonly reads: <A, E>(

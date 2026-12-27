@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
@@ -375,7 +376,7 @@ async function sqliteBackend(): Promise<Backend> {
         .insert(sqlite.issues)
         .values(rows.issues.map((issue) => ({ ...issue, ...issueTextValues(issue) })));
       yield* db.insert(sqlite.projectRepositories).values(rows.repositories);
-      yield* db.insert(sqlite.issueDocuments).values(rows.documents);
+      yield* insertIssueDocumentsSqlite(db, rows.documents);
       yield* db.insert(sqlite.pullRequests).values(rows.pulls);
       yield* db.insert(sqlite.pullRequestLinks).values(rows.links);
       yield* db.insert(sqlite.issueNotifications).values(rows.notifications);
@@ -442,7 +443,7 @@ async function postgresBackend(): Promise<Backend> {
         yield* db.insert(postgres.states).values(rows.states);
         yield* db.insert(postgres.issues).values(rows.issues);
         yield* db.insert(postgres.projectRepositories).values(rows.repositories);
-        yield* db.insert(postgres.issueDocuments).values(rows.documents);
+        yield* insertIssueDocumentsPostgres(db, rows.documents);
         yield* db.insert(postgres.pullRequests).values(rows.pulls);
         yield* db.insert(postgres.pullRequestLinks).values(rows.links);
         yield* db.insert(postgres.issueNotifications).values(rows.notifications);

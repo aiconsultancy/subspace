@@ -5,15 +5,15 @@ import type { ReferenceKind, ReferenceTarget } from "./contract";
 
 export type LinkTables = Pick<
   typeof postgres | typeof sqlite,
-  "projectDocumentReferences" | "issueDocumentReferences"
+  "documentLinks" | "issueDocumentReferences"
 >;
 
 export function referenceLinks(tables: LinkTables, kind: ReferenceKind) {
   switch (kind) {
     case "project":
       return {
-        table: tables.projectDocumentReferences,
-        hostId: tables.projectDocumentReferences.projectId,
+        table: tables.documentLinks,
+        hostId: tables.documentLinks.projectId,
       };
     case "issue":
       return {
