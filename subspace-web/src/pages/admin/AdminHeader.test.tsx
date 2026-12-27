@@ -71,10 +71,15 @@ describe("the administration tabs", () => {
     expect(router.state.location.search).toMatchObject({
       fleet: trainingFleet.id,
     });
-    await expect(row("Admin")).resolves.toStrictEqual({
-      links: adminTabs,
-      current: ["Fleets"],
-    });
+
+    // The Fleets tab goes back to the same fleet, not the first one.
+    const admin = await row("Admin");
+
+    expect(admin.current).toStrictEqual(["Fleets"]);
+    expect(admin.links).toContainEqual([
+      "Fleets",
+      `/admin/fleet-access?fleet=${trainingFleet.id}`,
+    ]);
     expect((await row("Fleets")).current).toStrictEqual(["Fleet activity"]);
   });
 
@@ -103,5 +108,23 @@ describe("the administration tabs", () => {
     const { links } = await row("Admin");
 
     expect(links).toContainEqual(["Fleets", "/admin/fleet-activity"]);
+  });
+
+  it("has no Admin link for someone with no page to open", async () => {
+    const { body: me } = await call<Me>("/me");
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({ ...me, isAdmin: false, features: [] }),
+      ),
+    );
+    await renderApp("/issues/mine");
+
+    const menu = within(
+      await screen.findByRole("navigation", { name: "Main menu" }),
+    );
+
+    expect(menu.getByRole("link", { name: "Projects" })).toBeInTheDocument();
+    expect(menu.queryByRole("link", { name: /^Admin/u })).toBeNull();
   });
 });
