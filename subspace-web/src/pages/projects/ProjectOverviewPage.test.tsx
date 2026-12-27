@@ -182,7 +182,16 @@ describe("a project's overview", () => {
     ).resolves.toBeVisible();
   });
 
-  it("retries one section at a time without discarding a repository draft", async () => {
+  it("leaves the repositories to the project's settings", async () => {
+    await renderApp("/projects/PLAT", { persona: "admin" });
+
+    await screen.findByRole("region", { name: "Trackers" });
+    expect(
+      screen.queryByRole("region", { name: "GitHub repositories" }),
+    ).toBeNull();
+  });
+
+  it("retries one section at a time", async () => {
     const user = userEvent.setup();
 
     server.use(
@@ -191,11 +200,6 @@ describe("a project's overview", () => {
     );
     await renderApp("/projects/PLAT", { persona: "admin" });
 
-    const repository = await screen.findByRole("checkbox", {
-      name: "example/platform-api",
-    });
-
-    await user.click(repository);
     await screen.findByText("The trackers did not load.");
     await user.click(
       await screen.findByRole("button", { name: "Retry milestones" }),
@@ -210,12 +214,6 @@ describe("a project's overview", () => {
       expect(within(trackers).getAllByRole("link")).toHaveLength(3);
     });
     expect(within(timeline).getByText("Hardening")).toBeVisible();
-    expect(
-      screen.getByRole("checkbox", { name: "example/platform-api" }),
-    ).not.toBeChecked();
-    expect(
-      screen.getByRole("button", { name: "Save repositories" }),
-    ).toBeEnabled();
   });
 
   it.each([

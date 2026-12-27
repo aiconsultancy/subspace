@@ -50,8 +50,6 @@ export function useProjectOverview(projectKey: string) {
     trackers,
     progress,
     initiativeName: initiative?.name,
-    hasInitiativeRepositories: initiative?.fleetIds !== undefined,
-    canManageRepositories: identity.me.isAdmin && record?.archived === false,
     readOnly:
       record !== undefined &&
       accessForProject(identity, record)?.canEditWork === false,

@@ -1,6 +1,5 @@
 import { DocumentsPanel } from "./components/DocumentsPanel.tsx";
 import { ProjectAttachmentsPanel } from "./components/ProjectAttachmentsPanel.tsx";
-import { ProjectRepositories } from "./components/ProjectRepositories.tsx";
 import { TrackersPanel } from "./components/TrackersPanel.tsx";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -16,15 +15,6 @@ export function ProjectWorkPanels({
 }) {
   return (
     <>
-      {project.initiativeId && overview.hasInitiativeRepositories ? (
-        <div className="mb-4">
-          <ProjectRepositories
-            initiativeId={project.initiativeId}
-            projectKey={project.key}
-            editable={overview.canManageRepositories}
-          />
-        </div>
-      ) : null}
       <TrackersPanel projectName={project.name} query={overview.trackers} />
       <DocumentsPanel
         projectKey={project.key}

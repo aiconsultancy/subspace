@@ -35,9 +35,9 @@ function choices(version: number, names: string[]) {
   });
 }
 
-async function editor(url = "/projects/PLAT") {
+async function editor() {
   const user = userEvent.setup();
-  const { services } = await renderApp(url);
+  const { services } = await renderApp("/projects/PLAT/settings");
 
   const panel = await screen.findByRole("region", {
     name: "GitHub repositories",
@@ -56,9 +56,7 @@ describe("project repository choices", () => {
   it("retries an initial catalogue failure and blocks a reverted edit", async () => {
     failRead(catalogue);
 
-    const { user, panel, controls, save } = await editor(
-      "/projects/PLAT/settings",
-    );
+    const { user, panel, controls, save } = await editor();
 
     const retry = await controls.findByRole("button", { name: "Retry" });
     const option = controls.getByRole("checkbox", { name: linked });
