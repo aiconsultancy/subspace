@@ -1,11 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectNoViolations, signOut } from "./helpers.ts";
 
 const asAdmin = "?as=admin&latency=0";
 
 /* The account fails three times: the first load and both retries. */
 const accountFails = "&fail=500:/api/v1/me".repeat(3);
+
+/* The live connection fails for a few seconds, then works. */
+const updatesFail = "&fail=503:/api/v1/updates".repeat(4);
 
 for (const theme of ["dark", "light"] as const) {
   test.describe(`the shell in the ${theme} theme`, () => {
@@ -139,6 +142,7 @@ test.describe("keyboard paths", () => {
 
   test("the theme switch toggles with the keyboard", async ({ page }) => {
     await page.goto(`/issues/mine${asAdmin}`);
+    await page.getByRole("button", { name: /^Account:/u }).press("Enter");
 
     const toggle = page.getByRole("switch", { name: "Dark mode" });
 
@@ -148,6 +152,27 @@ test.describe("keyboard paths", () => {
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     await expect(page.locator("html")).toHaveClass(/\blight\b/u);
   });
+});
+
+test("the account button is marked until live updates are back", async ({
+  page,
+}) => {
+  await page.goto(`/issues/mine${asAdmin}${updatesFail}`);
+
+  const paused = page.getByRole("button", {
+    name: "Account: Ada Kim. Live updates paused",
+  });
+
+  await expect(paused).toBeVisible({ timeout: 15_000 });
+  await expect(paused.locator("svg")).toBeVisible();
+
+  const working = page.getByRole("button", {
+    name: "Account: Ada Kim",
+    exact: true,
+  });
+
+  await expect(working).toBeVisible({ timeout: 30_000 });
+  await expect(working.locator("svg")).toHaveCount(0);
 });
 
 test.describe("on a phone", () => {
@@ -183,6 +208,21 @@ test.describe("on a phone", () => {
         .getByRole("navigation", { name: "Main menu" })
         .getByRole("button", { name: "Close menu" }),
     ).toBeHidden();
+  });
+
+  test("turned sideways, the account menu scrolls down to Sign out", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.goto(`/issues/mine${asAdmin}`);
+    await page.getByRole("button", { name: /^Account:/u }).click();
+
+    const panel = page.getByRole("group", { name: "Account" });
+
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await signOut(page);
+    await expect(page).toHaveURL(/\/sign-in\b/u);
   });
 });
 
