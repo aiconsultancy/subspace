@@ -23,10 +23,6 @@ export type IssueDetail = Pick<
 export type DecisionDetail =
   operations["decisions.decision"]["responses"][200]["content"]["application/json"];
 
-/** `GET /api/v1/documents/{reference}`. */
-export type IssueDocument =
-  operations["documents.document"]["responses"][200]["content"]["application/json"];
-
 export type PullRequestCard = components["schemas"]["PullRequestCard"];
 
 /** Someone named on a card. */

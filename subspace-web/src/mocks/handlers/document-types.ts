@@ -11,7 +11,7 @@ import { nextId } from "./issues-store.ts";
 
 import type { DocumentType } from "@/integrations/projects/types.ts";
 
-const path = "*/api/v1/project-document-types";
+const path = "*/api/v1/document-types";
 let types = [...documentTypes];
 
 onMockReset(() => {

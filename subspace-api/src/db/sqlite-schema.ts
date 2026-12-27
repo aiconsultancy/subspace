@@ -2416,6 +2416,7 @@ export const projectDocuments = sqliteTable(
     version: integer().notNull().default(1),
     revisionNumber: integer("revision_number").notNull().default(1),
     archivedAt: timestamp("archived_at"),
+    archivedById: uuid("archived_by_id"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2428,6 +2429,7 @@ export const projectDocuments = sqliteTable(
       t.authorId,
       t.homeProjectId,
       t.homeInitiativeId,
+      t.archivedById,
     ),
     unique().on(t.organisationId, t.id),
     jsonCheck("project_documents", t.sourceProjectIds, "array"),
@@ -2453,6 +2455,10 @@ export const projectDocuments = sqliteTable(
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
     }),
+    foreignKey({
+      columns: [t.organisationId, t.archivedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
   ],
 );
 
@@ -2466,6 +2472,7 @@ export const projectDocumentRevisions = sqliteTable(
     title: text().notNull(),
     content: text().notNull(),
     authorId: uuid("author_id"),
+    restoredFromNumber: integer("restored_from_number"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2499,6 +2506,7 @@ export const projectDocumentReferences = sqliteTable(
   (t) => [
     ...canonicalUuids("project_document_references", t.organisationId, t.projectId, t.documentId),
     primaryKey({ columns: [t.organisationId, t.projectId, t.documentId] }),
+    index("project_document_references_document_idx").on(t.organisationId, t.documentId),
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],

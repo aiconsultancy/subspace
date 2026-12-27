@@ -4,25 +4,26 @@ import { isProblem, problem } from "../../problems";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
-import { requireDocumentHomeWrite } from "../project-document-references/access";
-import type { ProjectDocumentReads } from "../project-document-references/contract";
+import { changeStoredDocument, revisionLimit } from "../project-document-references/changes";
+import type { DocumentRow, ProjectDocumentEdits } from "../project-document-references/contract";
+import { requireDocumentEditor } from "../project-document-references/rights";
+import { requireRevision } from "../project-document-references/summaries";
 import type { Draft, DraftAction, DraftStore, DraftTarget } from "./contract";
 
 type Store = {
   drafts: DraftStore;
   issues: DocumentWriteStore;
-  projects: ProjectDocumentReads;
+  projects: ProjectDocumentEdits;
 };
 
 type Current = { latestRevision: number; title: string; content: string } & (
   | { kind: "issue" }
-  | { kind: "project"; version: number }
+  | { kind: "project"; stored: DocumentRow }
 );
 
 const unavailable = () => problem(404, "Document unavailable for editing.");
 const stale = (latest: number) =>
   problem(409, "The draft no longer matches the current revision.", latest);
-const limit = () => problem(409, "The document revision limit has been reached.");
 const draftChanged = (latest: number) =>
   problem(409, "The draft changed. Reload it before editing again.", latest);
 
@@ -63,23 +64,26 @@ function editableIssueDocument(
   });
 }
 
-function editableProjectDocument(store: Store, id: string, hostId: string) {
+function editableProjectDocument({ projects }: Store, id: string, hostId: string) {
   return Effect.gen(function* () {
-    const policy = yield* store.projects.scope();
-    const row = yield* store.projects.read(hostId, id, policy);
-    if (!row || row.document.archivedAt) return yield* Effect.fail(unavailable());
-    yield* hideRefusal(
-      requireDocumentHomeWrite(row.document, {
-        project: (id) => (id === hostId ? Effect.void : editableProject(store.issues, id)),
-        initiative: store.projects.requireInitiativeWrite,
-      }),
+    const [row] = yield* projects.documents({
+      ids: [id],
+      activeOnly: true,
+      host: { projectId: hostId, linked: true },
+    });
+    if (!row) return yield* Effect.fail(unavailable());
+    const stored = row.document;
+    yield* hideRefusal(requireDocumentEditor(projects, stored));
+    const { title, content } = yield* requireRevision(
+      projects.revision(stored.id, { number: stored.revisionNumber }),
+      unavailable,
     );
     return {
       kind: "project",
-      latestRevision: row.document.revisionNumber,
-      title: row.title,
-      content: row.content,
-      version: row.document.version,
+      latestRevision: stored.revisionNumber,
+      title,
+      content,
+      stored,
     } satisfies Current;
   });
 }
@@ -89,19 +93,14 @@ function publishDraft(store: Store, member: Member, id: string, document: Curren
     const { latestRevision } = document;
     if (draft.baseRevision !== latestRevision) return yield* Effect.fail(stale(latestRevision));
     if (document.title === draft.title && document.content === draft.content) return latestRevision;
-    if (
-      latestRevision === 2147483647 ||
-      (document.kind === "project" && document.version === 2147483647)
-    )
-      return yield* Effect.fail(limit());
     if (document.kind === "issue") {
+      if (latestRevision === 2147483647) return yield* Effect.fail(revisionLimit());
       const published = yield* changeDocumentWith(store.issues, member, id, draft);
       return published.revision;
     }
-    const next = yield* store.drafts.advanceProjectDocument(latestRevision, document.version);
-    if (next === undefined) return yield* Effect.fail(stale(latestRevision));
-    yield* store.drafts.appendProjectRevision(next, draft);
-    return next;
+    const { title, content } = draft;
+    yield* changeStoredDocument(store.projects, document.stored, { text: { title, content } });
+    return latestRevision + 1;
   });
 }
 

@@ -2062,6 +2062,8 @@ export const projectDocuments = pgTable(
     version: integer().default(1).notNull(),
     revisionNumber: integer("revision_number").default(1).notNull(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** Null on a document archived before the API recorded who did it. */
+    archivedById: uuid("archived_by_id"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2088,6 +2090,10 @@ export const projectDocuments = pgTable(
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
     }),
+    foreignKey({
+      columns: [t.organisationId, t.archivedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
   ],
 );
 
@@ -2101,6 +2107,8 @@ export const projectDocumentRevisions = pgTable(
     title: text().notNull(),
     content: text().notNull(),
     authorId: uuid("author_id"),
+    /** The revision whose title and text a restore copied into this one. */
+    restoredFromNumber: integer("restored_from_number"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2126,6 +2134,7 @@ export const projectDocumentReferences = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.organisationId, t.projectId, t.documentId] }),
+    index("project_document_references_document_idx").on(t.organisationId, t.documentId),
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],

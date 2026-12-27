@@ -3,6 +3,7 @@ import { Effect, SchemaIssue } from "effect";
 import { isSqlError } from "effect/sql/SqlError";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiMiddleware, HttpApiSecurity } from "effect/http-api";
+import { malformedDocumentRequest } from "./core-documents/fields";
 import { CurrentMember } from "./identity";
 import { SqliteError } from "./db/sqlite";
 import {
@@ -40,7 +41,10 @@ export const validationErrors = HttpApiMiddleware.layerSchemaErrorTransform(
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const url = new URL(request.url, "http://localhost");
-      const invalid = formatIssues(error.cause.issue).issues[0]?.path?.[0];
+      const { issues } = formatIssues(error.cause.issue);
+      const invalid = issues[0]?.path?.[0];
+      const document = malformedDocumentRequest(group.identifier, endpoint.identifier, issues);
+      if (document) return yield* Effect.fail(document);
       if (error.kind === "Query" && pagedResources.has(group.identifier)) {
         const value = typeof invalid === "string" ? url.searchParams.get(invalid) : null;
         if (invalid === "limit" && value !== null) {

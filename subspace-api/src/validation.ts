@@ -67,6 +67,8 @@ export const Paragraph = (max: number) =>
   );
 export const maxDocumentLength = 200_000;
 export const DocumentContent = Paragraph(maxDocumentLength);
+/** One kind of line ending, so that text pasted from Windows does not count as a change. */
+export const unixLines = (text: string) => text.replaceAll(/\r\n?/g, "\n");
 export const Line = (max: number) =>
   Paragraph(max).check(
     Schema.isMinLength(1),

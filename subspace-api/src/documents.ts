@@ -2,12 +2,20 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { onBackend } from "./db/selected";
+import {
+  CoreDocument,
+  CoreRevision,
+  CoreRevisionList,
+  SaveDocument,
+  SavedDocument,
+} from "./core-documents/schemas";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { readableProjectIds } from "./initiative-policy";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { endpointErrors } from "./problems";
+import { endpointErrors, problem } from "./problems";
+import { withStore } from "./project-documents/records";
 import { Person } from "./projects";
 import { reviewKinds } from "./schema";
 import {
@@ -31,6 +39,7 @@ import {
   sqliteInitiativeAuthorisation,
 } from "./stores/initiative-access/sqlite";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
+import type { ProjectDocumentStore } from "./stores/project-document-references/contract";
 import {
   docDto,
   listDocumentsWith,
@@ -49,7 +58,15 @@ import {
 import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
 import { changeDocumentSqlite, createDocumentSqlite } from "./stores/issue-document-writes/sqlite";
 import {
+  documentRevisionsWith,
+  documentRevisionWith,
+  documentWith,
+  isCoreDocumentWith,
+} from "./stores/project-document-references/documents";
+import { archiveDocumentWith, saveDocumentWith } from "./stores/project-document-references/edits";
+import {
   DocumentContent,
+  isUuid,
   Line,
   NullableString,
   PageQuery,
@@ -268,7 +285,37 @@ export function changeDocument(
   });
 }
 
+/**
+ * Issue documents and core documents, which belong to a project or an initiative, share these
+ * paths. The reference names one of them: a key is always an issue document's.
+ */
+function eitherDocument<A, E, R, B, E2, R2>(
+  reference: string,
+  issue: (member: Member) => Effect.Effect<A, E, R>,
+  core: (store: ProjectDocumentStore, member: Member) => Effect.Effect<B, E2, R2>,
+) {
+  return handleDb(
+    Effect.gen(function* () {
+      const member = yield* CurrentMember;
+      const isCore =
+        isUuid(reference) &&
+        (yield* withStore((store) => isCoreDocumentWith(store, member, reference)));
+      return isCore ? yield* withStore((store) => core(store, member)) : yield* issue(member);
+    }),
+  );
+}
+/** The request suits the other kind of document. */
+const wrongKind = () => Effect.fail(problem(400, "The request contains invalid fields."));
+
+const archiveEither = (reference: string, archive: boolean) =>
+  eitherDocument(
+    reference,
+    (member) => changeDocument(member, reference, archive),
+    (store, member) => archiveDocumentWith(store, member, reference, archive),
+  );
+
 const params = { reference: Ref };
+const EitherDocument = Schema.Union([Document, CoreDocument]);
 export const documentGroup = HttpApiGroup.make("documents")
   .add(
     HttpApiEndpoint.get("projectIssues", "/projects/:reference/issue-documents", {
@@ -291,34 +338,34 @@ export const documentGroup = HttpApiGroup.make("documents")
     }),
     HttpApiEndpoint.get("document", "/documents/:reference", {
       params,
-      success: Document,
+      success: EitherDocument,
       error: endpointErrors,
     }),
     HttpApiEndpoint.put("edit", "/documents/:reference", {
       params,
-      payload: EditDocument,
-      success: Document,
+      payload: Schema.Union([EditDocument, SaveDocument]),
+      success: Schema.Union([Document, SavedDocument]),
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("archive", "/documents/:reference/archive", {
       params,
-      success: Document,
+      success: EitherDocument,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("restore", "/documents/:reference/unarchive", {
       params,
-      success: Document,
+      success: EitherDocument,
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("revisions", "/documents/:reference/revisions", {
       params,
       query: PageQuery,
-      success: pageOf(RevisionMetadata),
+      success: Schema.Union([pageOf(RevisionMetadata), CoreRevisionList]),
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("revision", "/documents/:reference/revisions/:number", {
-      params: { ...params, number: Version },
-      success: Revision,
+      params: { ...params, number: Schema.Union([Version, Uuid]) },
+      success: Schema.Union([Revision, CoreRevision]),
       error: endpointErrors,
     }),
     HttpApiEndpoint.get(
@@ -370,31 +417,52 @@ export const documentHandlers = (
         ),
       ),
     )
-    .handle("document", ({ params }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => getDocument(member, params.reference))),
-    )
-    .handle("edit", ({ params, payload }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          changeDocument(member, params.reference, payload),
-        ),
+    .handle("document", ({ params: { reference } }) =>
+      eitherDocument(
+        reference,
+        (member) => getDocument(member, reference),
+        (store, member) => documentWith(store, member, reference),
       ),
     )
-    .handle("archive", ({ params }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) => changeDocument(member, params.reference, true)),
+    .handle("edit", ({ params: { reference }, payload }) =>
+      eitherDocument(
+        reference,
+        (member) =>
+          "baseRevision" in payload
+            ? changeDocument(member, reference, payload)
+            : Effect.andThen(readDocument(member, reference), wrongKind()),
+        (store, member) =>
+          "baseRevision" in payload
+            ? wrongKind()
+            : saveDocumentWith(store, member, reference, payload),
       ),
     )
-    .handle("restore", ({ params }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) => changeDocument(member, params.reference, false)),
+    .handle("archive", ({ params }) => archiveEither(params.reference, true))
+    .handle("restore", ({ params }) => archiveEither(params.reference, false))
+    .handle("revisions", ({ params: { reference }, query }) =>
+      eitherDocument(
+        reference,
+        (member) => listDocumentRevisions(member, reference, query),
+        (store, member) => documentRevisionsWith(store, member, reference, query),
       ),
     )
-    .handle("revisions", ({ params, query }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          listDocumentRevisions(member, params.reference, query),
-        ),
+    .handle("revision", ({ params: { reference, number } }) =>
+      eitherDocument(
+        reference,
+        (member) =>
+          Effect.gen(function* () {
+            const { doc } = yield* readDocument(member, reference);
+            return yield* typeof number === "number"
+              ? documentRevision(member, doc.id, number)
+              : wrongKind();
+          }),
+        (store, member) =>
+          documentRevisionWith(
+            store,
+            member,
+            reference,
+            typeof number === "number" ? { number } : { id: number },
+          ),
       ),
     )
     .handle("revisionApprovalStatus", ({ params }) =>
@@ -409,14 +477,5 @@ export const documentHandlers = (
         Effect.flatMap(CurrentMember, (member) =>
           listRevisionApprovalEvidence(member, params.reference, params.number, query),
         ),
-      ),
-    )
-    .handle("revision", ({ params }) =>
-      handleDb(
-        Effect.gen(function* () {
-          const member = yield* CurrentMember;
-          const { doc } = yield* readDocument(member, params.reference);
-          return yield* documentRevision(member, doc.id, params.number);
-        }),
       ),
     );

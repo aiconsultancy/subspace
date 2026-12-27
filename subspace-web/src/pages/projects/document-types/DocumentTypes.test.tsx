@@ -7,7 +7,7 @@ import { call, send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-const base = "/project-document-types";
+const base = "/document-types";
 const architecture = "00000000-0000-4000-8000-000000000951";
 const button = (name: string) => screen.findByRole("button", { name });
 
@@ -20,7 +20,7 @@ async function openTypes() {
 }
 
 function readOnlyCatalogue() {
-  return http.get("*/api/v1/project-document-types", ({ request }) => {
+  return http.get("*/api/v1/document-types", ({ request }) => {
     const query = new URL(request.url).searchParams;
     const next = query.has("cursor");
 
@@ -53,7 +53,9 @@ describe("the organisation document type catalogue", () => {
     await user.click(await button("Retire System design"));
     await user.click(await button("Confirm retire"));
     await expect(button("Restore System design")).resolves.toBeVisible();
-    expect((await call("/projects/PLAT/documents")).body).toMatchObject({
+    expect(
+      (await call("/document-references/project/PLAT")).body,
+    ).toMatchObject({
       items: expect.arrayContaining([
         expect.objectContaining({
           documentType: {

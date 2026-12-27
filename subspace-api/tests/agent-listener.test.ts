@@ -380,6 +380,8 @@ describe("requests on the agent listener", () => {
           "projectEvidence",
           "projectEvidenceMediaPrecondition",
           "globalSearch",
+          "documents",
+          "documentHomes",
         ],
         initiativeAccessMode: "organisation",
         accessStatus: "available",

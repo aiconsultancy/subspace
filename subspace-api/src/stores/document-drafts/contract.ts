@@ -14,6 +14,4 @@ export type DraftStore = {
   read: () => Query<Draft | undefined>;
   save: (draft: Draft) => Query<unknown>;
   discard: () => Query<unknown>;
-  advanceProjectDocument: (base: number, version: number) => Query<number | undefined>;
-  appendProjectRevision: (number: number, draft: Draft) => Query<unknown>;
 };

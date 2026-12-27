@@ -8,7 +8,6 @@ import { readPullRequest } from "./pull-requests.ts";
 import type {
   DecisionDetail,
   IssueDetail,
-  IssueDocument,
   RefPerson,
   RefResolver,
   RefTarget,
@@ -18,6 +17,7 @@ import type {
   ResolvedRef,
 } from "./types.ts";
 import type { QueryClient } from "@tanstack/react-query";
+import type { IssueDocument } from "@/integrations/documents/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 
 /**

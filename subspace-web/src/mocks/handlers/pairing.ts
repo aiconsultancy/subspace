@@ -12,6 +12,7 @@ import {
 } from "@/lib/pairing/certificate.ts";
 import { readInvite } from "@/lib/pairing/invite.ts";
 import { isRecord } from "@/lib/is-record.ts";
+import { organisationId } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import {
   deviceByFingerprint,
@@ -163,7 +164,7 @@ async function redeem(request: Request) {
   return HttpResponse.json(
     {
       memberId: person.id,
-      organisationId: "00000000-0000-4000-8000-0000000000aa",
+      organisationId,
       credentialId: device.id,
       fingerprint,
       scopes: ["api", "irc"],

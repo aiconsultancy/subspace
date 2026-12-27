@@ -35,7 +35,7 @@ export function projectDocumentQuery(
 ) {
   return queryOptions({
     queryKey: documentKeys.projectDocument(projectKey, documentId),
-    queryFn: async () => fetchProjectDocument(api, projectKey, documentId),
+    queryFn: async () => fetchProjectDocument(api, documentId),
   });
 }
 
@@ -129,7 +129,7 @@ export function useProjectRevisions(
       "revisions",
     ],
     queryFn: async ({ signal }) =>
-      fetchProjectRevisions(api, project, documentId, signal),
+      fetchProjectRevisions(api, documentId, signal),
     enabled,
   });
 }
@@ -148,7 +148,7 @@ export function useProjectRevision(
       number,
     ],
     queryFn: async ({ signal }) =>
-      fetchProjectRevision(api, project, documentId, number ?? 0, signal),
+      fetchProjectRevision(api, documentId, number ?? 0, signal),
     enabled: number !== null,
   });
 }

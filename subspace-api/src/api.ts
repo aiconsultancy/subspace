@@ -61,6 +61,7 @@ import { TeamsAttachmentRelay } from "./teams-attachment";
 import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
 import { documentDraftGroup, documentDraftHandlers } from "./document-drafts";
 import { documentGroup, documentHandlers } from "./documents";
+import { coreDocumentGroup, coreDocumentHandlers } from "./core-documents";
 import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
 import { cycleGroup, cycleHandlers } from "./cycles";
@@ -511,6 +512,7 @@ const groups = [
   decisionGroup,
   decisionCommentGroup,
   documentGroup,
+  coreDocumentGroup,
   documentDraftGroup,
   projectDocumentGroup,
   reviewGroup,
@@ -539,6 +541,7 @@ const api = HttpApi.make("subspace")
     decisionGroup,
     decisionCommentGroup,
     documentGroup,
+    coreDocumentGroup,
     documentDraftGroup,
     projectDocumentGroup,
     reviewGroup,
@@ -946,6 +949,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "decisions", decisionHandlers),
     HttpApiBuilder.group(api, "decisionComments", decisionCommentHandlers),
     HttpApiBuilder.group(api, "documents", documentHandlers),
+    HttpApiBuilder.group(api, "coreDocuments", coreDocumentHandlers),
     HttpApiBuilder.group(api, "documentDrafts", documentDraftHandlers),
     HttpApiBuilder.group(api, "projectDocuments", projectDocumentHandlers),
     HttpApiBuilder.group(api, "reviews", reviewHandlers),
