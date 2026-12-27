@@ -9,6 +9,14 @@ const beacon = "00000000-0000-4000-8000-000000070001";
 const harbour = "00000000-0000-4000-8000-000000070002";
 const mock = "as=admin&latency=0";
 
+/** Each persona's fleets, as Channels shows them; none closes it. */
+const roles = [
+  ["admin", ["Example fleet", "Training fleet"]],
+  ["contributor", ["Example fleet"]],
+  ["owner", []],
+  ["viewer", []],
+] as const;
+
 const screens = [
   "/channels",
   "/channels/comms",
@@ -67,6 +75,54 @@ test("reads a status, its request and the ship's history", async ({ page }) => {
     .click();
   await page.getByRole("link", { name: "View decision" }).click();
   await expect(page).toHaveURL(/\/decisions\/D-00042-PLAT/u);
+});
+
+for (const [persona, fleets] of roles)
+  test(`shows ${persona} the fleets they operate`, async ({ page }) => {
+    await page.goto(`/channels/comms?as=${persona}&latency=0`);
+
+    const rail = page.getByRole("list", { name: "Work" });
+    await expect(rail.getByRole("link", { name: /^Inbox/u })).toBeVisible();
+
+    if (fleets.length === 0)
+      await expect(
+        page.getByRole("heading", { name: "You can’t see this page" }),
+      ).toBeVisible();
+
+    await expect(rail.getByRole("link", { name: /^Channels/u })).toHaveCount(
+      fleets.length === 0 ? 0 : 1,
+    );
+    await expect(
+      page
+        .getByRole("navigation", { name: "Channels" })
+        .getByRole("region")
+        .getByRole("button", { name: /fleet$/u }),
+    ).toHaveText([...fleets]);
+    await expectNoViolations(page);
+  });
+
+test("reads the pull requests of a status in one call and shows their card", async ({
+  page,
+}) => {
+  const calls: unknown[] = [];
+
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/v1/resolve"))
+      calls.push(request.postDataJSON());
+  });
+  await page.goto(`/channels/${fleet}/starbase?${mock}`);
+
+  const tile = page.getByRole("link", { name: "marsh/tracker#43" });
+  await expect(tile).toHaveAttribute(
+    "href",
+    "https://github.com/marsh/tracker/pull/43",
+  );
+  await expectNoViolations(page);
+  await tile.hover();
+  await expect(page.getByRole("tooltip")).toContainText(
+    "stream-reconnect-backoff into main",
+  );
+  expect(calls).toStrictEqual([{ references: ["marsh/tracker#43"] }]);
 });
 
 test("loads the older revisions of a long history", async ({ page }) => {
