@@ -124,6 +124,14 @@ async function expectNoZoomingFields(page: Page) {
   );
 }
 
+/** The account menu opens on the screen, with Sign out and the theme in reach. */
+async function expectAccountMenuInReach(page: Page) {
+  await page.getByRole("button", { name: /^Account:/u }).click();
+  await expect(page.getByRole("group", { name: "Account" })).toBeInViewport({
+    ratio: 1,
+  });
+}
+
 /** Opens a page and waits for its title; the first load can be slow. */
 async function open(page: Page, path: string, title: string) {
   await page.goto(path);
@@ -158,6 +166,58 @@ test.describe("on the narrowest phone", () => {
       await expectPageWidth(page, width);
       await expectNoSidewaysTables(page);
       await expectNoZoomingFields(page);
+      await expectAccountMenuInReach(page);
+    });
+  }
+
+  test("a long action leaves the account menu and the title in place", async ({
+    page,
+  }) => {
+    // Twice the notifications, for a count of two digits.
+    await page.addInitScript(
+      `import("/src/mocks/fixtures/notifications.ts").then(({ notificationSeeds: seeds }) => {
+        seeds.push(...seeds.map((seed) => ({ ...seed, id: seed.id.replace(/^./u, "f") })));
+      })`,
+    );
+
+    const heading = await open(
+      page,
+      "/inbox?important=true&as=contributor&latency=0",
+      "Inbox",
+    );
+
+    await expect(
+      page.getByRole("button", { name: /^Mark matching as read \(\d\d\)$/u }),
+    ).toBeVisible();
+    await expectAccountMenuInReach(page);
+    await expectPageWidth(page, width);
+    await expectWholeText(heading);
+  });
+
+  for (const [path, title, section] of [
+    [`/issues/PLAT-31?${asAdmin}`, "PLAT-31", "#issue-evidence"],
+    [
+      `/projects?initiative=${initiative}&${asAdmin}`,
+      "Platform launch",
+      "#initiative-settings",
+    ],
+  ] as const) {
+    test(`a link to ${section} stops clear of the top bar`, async ({
+      page,
+    }) => {
+      await open(page, `${path}${section}`, title);
+
+      const target = page.locator(section);
+
+      await expect(target).toBeVisible();
+      await target.evaluate((element) => {
+        element.scrollIntoView();
+      });
+
+      const bar = await page.getByRole("banner").boundingBox();
+      const box = await target.boundingBox();
+
+      expect(box?.y).toBeGreaterThanOrEqual((bar?.y ?? 0) + (bar?.height ?? 0));
     });
   }
 
@@ -166,8 +226,9 @@ test.describe("on the narrowest phone", () => {
     [`/projects/PLAT?${asAdmin}`, "Platform API"],
     [`/projects/PLAT/settings?${asAdmin}`, "Project settings"],
     [`/admin/people?${asAdmin}`, "People"],
+    [`/projects?initiative=${initiative}&${asAdmin}`, "Platform launch"],
   ] as const) {
-    test(`several actions leave room for the title “${title}”, either way up`, async ({
+    test(`the actions leave room for the title “${title}”, either way up`, async ({
       page,
     }) => {
       const heading = await open(page, path, title);

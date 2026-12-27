@@ -26,9 +26,10 @@ function menuButtonLabel(phone: boolean, expanded: boolean) {
 
 /**
  * The bar above every shell page: menu button, title, page actions, account.
- * Where the bar is narrow, one action stays beside the title; two or more
- * take a row of their own below it, where they can wrap, so they never
- * squeeze the title out or push the page wider than the screen.
+ * Where the bar is narrow, the actions take a row of their own below the
+ * title, where they can wrap, so they never squeeze the title out, move the
+ * account button or push the page wider than the screen. One action takes
+ * its own row only in the narrowest bars (`own-row` in `app.css`).
  */
 export function TopBar({
   title,
@@ -67,7 +68,7 @@ export function TopBar({
       </div>
       <div
         ref={actionsRef}
-        className="flex shrink-0 items-center gap-2 whitespace-nowrap @max-[640px]:has-[>:nth-child(2)]:order-last @max-[640px]:has-[>:nth-child(2)]:w-full @max-[640px]:has-[>:nth-child(2)]:flex-wrap"
+        className="flex shrink-0 items-center gap-2 whitespace-nowrap own-row:order-last own-row:w-full own-row:flex-wrap"
       />
       <SearchAction />
       <UserMenu onSignOut={onSignOut} />
