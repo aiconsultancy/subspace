@@ -19,7 +19,7 @@ use subspace_framework::dashboard::{Dashboard, icon_button::IconButtonSize};
 
 use super::{Availability, Filters, PageResponse, Pending, Read, ReadResult};
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     view::tests::{Page, narrow, reachable, settle},
 };
 
@@ -71,7 +71,7 @@ fn grouping_renders_the_directory_and_summary_counts(cx: &mut TestAppContext) {
         ("milestone", "none", Value::Null),
     ] {
         board.update(view, |board, cx| {
-            board.tab = Tab::Evidence;
+            board.section = ProjectSection::Evidence;
             board.evidence.filters = Filters::parse(mode, "all").unwrap();
             board
                 .evidence
@@ -115,7 +115,7 @@ fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
         (2..12).map(|number| row(number, "all", 0)).collect(),
     );
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(report.clone());
         cx.notify();
     });
@@ -168,7 +168,7 @@ fn assert_rows_and_scroll(view: &mut VisualTestContext, board: &gpui_kit::Entity
 fn narrow_evidence_keeps_filters_reachable_and_wraps_thumbnails(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::ExtraLarge, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board
             .evidence
             .seed_for_test(page(group("all", Value::Null), vec![row(2, "all", 5)]));

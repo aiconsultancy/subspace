@@ -5,7 +5,7 @@ use subspace_framework::dashboard::{full_text::Hit, icon_button::IconButtonSize}
 
 use super::{Read, finish_read, hold_read};
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     view::{
         scroll_state,
         tests::{Page, narrow, settle},
@@ -16,10 +16,10 @@ use crate::{
 fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         hold_read(board, Read::Refresh(1), cx);
         open_search_milestone(board, cx);
-        assert!(board.tab == Tab::Evidence);
+        assert!(board.section == ProjectSection::Evidence);
         assert!(board.milestone_pages.detail.is_some());
     });
     settle(view);
@@ -32,7 +32,7 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
     settle(view);
     view.update(|window, cx| {
         let board = board.read(cx);
-        assert!(board.tab == Tab::Overview);
+        assert!(board.section == ProjectSection::Overview);
         assert!(board.milestone_pages.detail.is_none());
         assert!(window.try_find("project-evidence-loading").is_none());
     });
@@ -42,7 +42,7 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
 fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Documents;
+        board.section = ProjectSection::Documents;
         board.read_fixture_documents(cx);
         assert!(board.documents.busy());
         open_search_milestone(board, cx);
@@ -55,7 +55,7 @@ fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppC
     view.update(|window, cx| window.click("milestone-back", cx));
     settle(view);
     view.update(|window, cx| {
-        assert!(board.read(cx).tab == Tab::Documents);
+        assert!(board.read(cx).section == ProjectSection::Documents);
         assert!(window.try_find("project-document:fixture-notes").is_some());
         assert!(window.try_find("project-documents-loading").is_none());
     });
@@ -64,9 +64,9 @@ fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppC
 #[gpui_kit::test]
 fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
-    for tab in [Tab::Overview, Tab::Documents] {
+    for section in [ProjectSection::Overview, ProjectSection::Documents] {
         board.update(view, |board, cx| {
-            board.tab = tab;
+            board.section = section;
             board.documents.reader = Some(DocumentContent {
                 issue_id: None,
                 title: "Fixture notes".into(),
@@ -87,7 +87,7 @@ fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppCo
         view.update(|window, cx| {
             let board = board.read(cx);
             let (id, scroll) = scroll_state(board);
-            assert!(board.tab == tab);
+            assert!(board.section == section);
             assert!(board.milestone_pages.detail.is_none());
             assert_eq!(
                 board.documents.reader.as_ref().unwrap().title,

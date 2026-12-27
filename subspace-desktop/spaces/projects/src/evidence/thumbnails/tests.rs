@@ -15,7 +15,7 @@ use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::{CACHE_ITEMS, Key, start_evidence_thumbnail};
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     evidence::{
         Filters,
         tests::{group, page, row},
@@ -32,7 +32,7 @@ fn a_blocked_fetch_keeps_its_slot_across_a_filter_change(cx: &mut TestAppContext
     let fetches = Arc::new(BlockedFetches::default());
 
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         // Keep the viewport from starting its own fetches during the test.
         board.record = None;
         board.evidence.seed_for_test(report);
@@ -76,7 +76,7 @@ fn a_filter_change_skips_queued_fetches(cx: &mut TestAppContext) {
     let (report, keys) = thumbnails(2);
     let fetches = Arc::new(BlockedFetches::default());
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.record = None;
         board.evidence.seed_for_test(report);
         start_fetch(board, &keys[0], &fetches, cx);
@@ -117,7 +117,7 @@ fn a_fixed_viewport_over_capacity_stops_requesting_thumbnails(cx: &mut TestAppCo
         .collect();
     let excess_key = &keys[CACHE_ITEMS];
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(report);
         // The last selected tile must evict the excess tile, even though it
         // is the most recently cached entry.

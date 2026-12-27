@@ -42,17 +42,10 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
+use navigation::ProjectSection;
+
 const INSPECTOR_KEY: &str = "projects.inspector";
 const ACCOUNT_WATCH: Duration = Duration::from_millis(250);
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Overview,
-    Milestones,
-    Documents,
-    Evidence,
-}
 
 enum Write {
     Project(ProjectFields),
@@ -82,7 +75,7 @@ pub struct Projects {
     retained: Option<Restored<Record>>,
     milestones_stale: bool,
     search_destination: Option<search::Destination>,
-    tab: Tab,
+    section: ProjectSection,
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
     evidence: evidence::Evidence,
@@ -179,7 +172,7 @@ impl Dashboard for Projects {
             retained: None,
             milestones_stale: false,
             search_destination: None,
-            tab: Tab::Overview,
+            section: ProjectSection::Overview,
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
             evidence: evidence::Evidence::default(),
@@ -311,7 +304,7 @@ impl Dashboard for Projects {
     }
 
     fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == Tab::Documents && !self.documents.stays_open() {
+        if self.section == ProjectSection::Documents && !self.documents.stays_open() {
             self.show_documents(cx);
         }
         if self.write_task.is_none() {

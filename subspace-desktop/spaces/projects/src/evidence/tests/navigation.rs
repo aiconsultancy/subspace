@@ -18,7 +18,7 @@ use subspace_framework::{
 
 use super::{Filters, Read, complete, finish_pages, group, hold_read, page, row};
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     view::{
         scroll_state,
         tests::{Page, choose, narrow, reachable, settle},
@@ -31,7 +31,7 @@ fn issue_row_and_screenshot_open_the_issue_and_return_to_the_same_filters(cx: &m
     let calls = Rc::new(RefCell::new(Vec::new()));
     let scope = attach_issues(view);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.projects = Some(Ok(vec![board.visible_record().unwrap().project.clone()]));
         board.evidence.filters = Filters::parse("none", "completed").unwrap();
         board
@@ -66,9 +66,9 @@ fn issue_row_and_screenshot_open_the_issue_and_return_to_the_same_filters(cx: &m
         );
         view.update(|window, cx| {
             board.update(cx, |board, cx| {
-                board.tab = Tab::Overview;
+                board.section = ProjectSection::Overview;
                 assert!(board.return_to(key, window, cx));
-                assert!(board.tab == Tab::Evidence);
+                assert!(board.section == ProjectSection::Evidence);
                 assert!(board.evidence.filters == Filters::parse("none", "completed").unwrap());
                 assert!(key.ends_with(":issue-2"));
                 board.evidence.pending = None;
@@ -82,7 +82,7 @@ fn back_waits_for_refresh_and_reveals_the_row_where_it_moved(cx: &mut TestAppCon
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
-        board.tab = Tab::Overview;
+        board.section = ProjectSection::Overview;
         board.documents.reader = Some(document());
         assert!(board.return_to_evidence(&key, cx));
         assert!(board.documents.reader.is_none());
@@ -107,7 +107,7 @@ fn back_drops_the_target_and_stays_at_the_top_when_the_issue_is_gone(cx: &mut Te
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
-        board.tab = Tab::Overview;
+        board.section = ProjectSection::Overview;
         assert!(board.return_to_evidence(&key, cx));
         hold_read(board, Read::Refresh(2), cx);
     });
@@ -225,7 +225,7 @@ fn open_second_page_issue(board: &Entity<Projects>, view: &mut VisualTestContext
     let _scope = attach_issues(view);
     let key = Rc::new(RefCell::new(None));
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.projects = Some(Ok(vec![board.visible_record().unwrap().project.clone()]));
         board.evidence.filters = Filters::parse("none", "completed").unwrap();
         board.evidence.seed_for_test(first_page());

@@ -7,7 +7,7 @@ use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::{Filters, Read, complete, finish_read, group, page, row};
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     evidence::PageResponse,
     requests::ProjectScope,
     view::tests::{Page, narrow, settle},
@@ -159,7 +159,7 @@ fn refresh<F: Future<Output = PageResponse> + 'static>(
 
 fn seed_two_pages(board: &mut Projects, cx: &mut Context<Projects>) {
     let (first, second) = two_pages(2, 2);
-    board.tab = Tab::Evidence;
+    board.section = ProjectSection::Evidence;
     board.evidence.seed_for_test(first);
     complete(
         board,

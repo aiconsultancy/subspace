@@ -35,7 +35,7 @@ pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects
     }
     if let Some(document) = &docs.reader {
         return page
-            .child(reader(document, projects.tab, tokens, cx))
+            .child(reader(document, projects.section, tokens, cx))
             .into_any_element();
     }
     if docs.task.is_some() && docs.list.is_none() && docs.matches.is_none() {

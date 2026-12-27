@@ -12,7 +12,9 @@ use subspace_framework::dashboard::action::{Intent, action_button, row_button};
 use subspace_framework::lucide::IconName;
 
 use super::{date_label, failure, prose, timeline};
-use crate::{Projects, Record, Tab, navigation::Destination::Page, project_editor::STAGES};
+use crate::{
+    ProjectSection, Projects, Record, navigation::Destination::Page, project_editor::STAGES,
+};
 
 const FACT_MIN_WIDTH: Pixels = px(96.);
 const STAGE_HEIGHT: Pixels = px(3.);
@@ -187,7 +189,7 @@ fn recent_documents(this: &Projects, tokens: &Tokens, cx: &Context<Projects>) ->
         Some(IconName::ArrowRight),
         "See all documents",
     )
-    .on_click(cx.listener(|this, _, _, cx| this.show_page(Page(Tab::Documents), cx)));
+    .on_click(cx.listener(|this, _, _, cx| this.show_page(Page(ProjectSection::Documents), cx)));
     let mut pane = v_flex()
         .gap_2()
         .border_t_1()

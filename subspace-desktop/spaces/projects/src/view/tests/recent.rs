@@ -1,4 +1,4 @@
-use super::{Page, Tab, narrow, settle};
+use super::{Page, ProjectSection, narrow, settle};
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
@@ -28,7 +28,7 @@ fn overview_shows_recent_documents_and_links_to_the_projects_documents_tab(
     view.update(|window, cx| {
         let projects = board.read(cx);
         assert_eq!(projects.selected.as_deref(), Some("project-sub"));
-        assert!(projects.tab == Tab::Documents);
+        assert!(projects.section == ProjectSection::Documents);
         assert!(window.try_find("project-documents").is_some());
     });
 }

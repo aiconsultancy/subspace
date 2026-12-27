@@ -17,7 +17,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Tab};
+use crate::{ProjectSection, Projects};
 
 const NEW_MILESTONE: &str = "New milestone";
 const EDIT_PROJECT: &str = "Edit project";
@@ -59,16 +59,21 @@ impl PageAction {
         if this.milestone_pages.detail.is_some() {
             return None;
         }
-        match this.tab {
-            Tab::Milestones if record.project.can_edit_work() && record.milestones.is_ok() => {
+        match this.section {
+            ProjectSection::Milestones
+                if record.project.can_edit_work() && record.milestones.is_ok() =>
+            {
                 Some(Self::NewMilestone)
             }
-            Tab::Overview
+            ProjectSection::Overview
                 if record.project.can_manage_settings() && record.project.version.is_some() =>
             {
                 Some(Self::EditProject)
             }
-            Tab::Evidence | Tab::Documents | Tab::Overview | Tab::Milestones => None,
+            ProjectSection::Evidence
+            | ProjectSection::Documents
+            | ProjectSection::Overview
+            | ProjectSection::Milestones => None,
         }
     }
 

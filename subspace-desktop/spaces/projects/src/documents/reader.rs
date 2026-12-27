@@ -1,4 +1,4 @@
-use crate::{Projects, Tab};
+use crate::{ProjectSection, Projects};
 use gpui_kit::component::v_flex;
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, div};
 use subspace_api_client::documents::DocumentContent;
@@ -11,7 +11,7 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 pub(super) fn reader(
     document: &DocumentContent,
-    tab: Tab,
+    section: ProjectSection,
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> impl IntoElement {
@@ -22,7 +22,7 @@ pub(super) fn reader(
                 "project-document-back",
                 Intent::Quiet,
                 Some(IconName::ArrowLeft),
-                if tab == Tab::Overview {
+                if section == ProjectSection::Overview {
                     "Back to overview"
                 } else {
                     "Back to documents"

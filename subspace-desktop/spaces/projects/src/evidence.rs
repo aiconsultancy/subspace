@@ -20,7 +20,7 @@ pub(crate) use navigation::EvidenceReturn;
 use navigation::RowAnchor;
 use pagination::{PageResponse, Pages, Read, ReadResult};
 
-use crate::{Projects, Tab, requests::ProjectScope};
+use crate::{ProjectSection, Projects, requests::ProjectScope};
 
 // 10 issues × 6 entries × 60 KB of JSON-escaped notes, plus about 1.2 MB
 // of screenshot descriptors, is under 5 MB.
@@ -146,7 +146,7 @@ impl Evidence {
 // qual:allow(coupling, oi) reason: "The Projects lifecycle coordinates retained evidence with the selected project, filtering and navigation."
 impl Projects {
     pub(crate) fn evidence_summary(&self) -> Option<&ProjectEvidenceSummary> {
-        if self.tab != Tab::Evidence || self.milestone_pages.detail.is_some() {
+        if self.section != ProjectSection::Evidence || self.milestone_pages.detail.is_some() {
             return None;
         }
         self.visible_record()?;
@@ -249,8 +249,8 @@ impl Projects {
             Ok(ReadResult::Unsupported) => {
                 self.evidence.reset(cx);
                 self.evidence.availability = Availability::Unsupported;
-                if self.tab == Tab::Evidence {
-                    self.tab = Tab::Overview;
+                if self.section == ProjectSection::Evidence {
+                    self.section = ProjectSection::Overview;
                 }
             }
             Err(error) if read == Read::Reprobe && error.is_unreachable() => {}

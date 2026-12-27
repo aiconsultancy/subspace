@@ -26,7 +26,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Record, Tab, editor};
+use crate::{ProjectSection, Projects, Record, editor};
 
 impl Render for Projects {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -141,17 +141,22 @@ pub(crate) fn scroll_state(this: &Projects) -> (&'static str, &gpui_kit::ScrollH
     if milestones.detail.is_some() {
         return ("project-milestone-detail-scroll", &milestones.detail_scroll);
     }
-    if this.documents.reader.is_some() && matches!(this.tab, Tab::Overview | Tab::Documents) {
+    if this.documents.reader.is_some()
+        && matches!(
+            this.section,
+            ProjectSection::Overview | ProjectSection::Documents
+        )
+    {
         return (
             "project-document-reader-scroll",
             &this.documents.reader_scroll,
         );
     }
-    match this.tab {
-        Tab::Overview => ("project-overview-scroll", &milestones.overview_scroll),
-        Tab::Milestones => ("project-milestones-scroll", &milestones.list_scroll),
-        Tab::Documents => ("project-documents-scroll", &milestones.documents_scroll),
-        Tab::Evidence => ("project-evidence-scroll", &this.evidence.scroll),
+    match this.section {
+        ProjectSection::Overview => ("project-overview-scroll", &milestones.overview_scroll),
+        ProjectSection::Milestones => ("project-milestones-scroll", &milestones.list_scroll),
+        ProjectSection::Documents => ("project-documents-scroll", &milestones.documents_scroll),
+        ProjectSection::Evidence => ("project-evidence-scroll", &this.evidence.scroll),
     }
 }
 
@@ -183,7 +188,7 @@ fn record_body(
     if let Some(detail) = &this.milestone_pages.detail {
         return milestones::detail(this, &detail.milestone, &project.name, tokens, cx);
     }
-    if this.tab == Tab::Overview && this.documents.reader.is_some() {
+    if this.section == ProjectSection::Overview && this.documents.reader.is_some() {
         return crate::documents::render(this, tokens, cx);
     }
     let initiative_name = project
@@ -208,19 +213,21 @@ fn record_body(
                         .child(project.name.clone()),
                 )
                 .children(
-                    (this.tab != Tab::Evidence)
+                    (this.section != ProjectSection::Evidence)
                         .then_some(initiative_name)
                         .flatten()
                         .map(|name| div().text_color(tokens.muted).child(name)),
                 ),
         )
         .children((!this.inspector_open).then(|| overview::facts(project, tokens)))
-        .children((this.tab != Tab::Evidence).then(|| overview::stages(project, tokens)))
-        .child(match this.tab {
-            Tab::Overview => overview::render(this, record, tokens, cx),
-            Tab::Milestones => milestones::render(this, record, tokens, cx),
-            Tab::Documents => crate::documents::render(this, tokens, cx),
-            Tab::Evidence => crate::evidence::view::render(this, tokens, cx),
+        .children(
+            (this.section != ProjectSection::Evidence).then(|| overview::stages(project, tokens)),
+        )
+        .child(match this.section {
+            ProjectSection::Overview => overview::render(this, record, tokens, cx),
+            ProjectSection::Milestones => milestones::render(this, record, tokens, cx),
+            ProjectSection::Documents => crate::documents::render(this, tokens, cx),
+            ProjectSection::Evidence => crate::evidence::view::render(this, tokens, cx),
         })
         .into_any_element()
 }

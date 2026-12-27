@@ -26,7 +26,7 @@ use super::{
     thumbnails::{self, VisibleRequests},
 };
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     view::{date_label, linked_issues::issue_heading},
 };
 
@@ -34,7 +34,7 @@ pub(crate) fn filter_units(
     board: &Projects,
     owner: &WeakEntity<Projects>,
 ) -> Option<[subspace_framework::dashboard::overflow_toolbar::OverflowUnit; 2]> {
-    (board.tab == Tab::Evidence && board.milestone_pages.detail.is_none())
+    (board.section == ProjectSection::Evidence && board.milestone_pages.detail.is_none())
         .then(|| board.evidence.filters.units(owner))
 }
 

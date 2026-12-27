@@ -14,7 +14,7 @@ use subspace_framework::dashboard::{
 };
 
 use crate::milestone_page::Detail;
-use crate::{Projects, Record, Tab};
+use crate::{ProjectSection, Projects, Record};
 
 #[gpui_kit::test]
 fn overview_and_milestones_center_the_issues_reading_width(cx: &mut TestAppContext) {
@@ -34,9 +34,9 @@ fn overview_and_milestones_center_the_issues_reading_width(cx: &mut TestAppConte
         });
         let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
         let view = VisualTestContext::from_window(window, cx).into_mut();
-        for tab in [Tab::Overview, Tab::Milestones] {
+        for section in [ProjectSection::Overview, ProjectSection::Milestones] {
             board.update(view, |board, cx| {
-                board.tab = tab;
+                board.section = section;
                 cx.notify();
             });
             view.update(|window, cx| {
@@ -123,17 +123,17 @@ pub(crate) fn narrow(
         );
         match page {
             Page::Milestone => {
-                board.tab = Tab::Milestones;
+                board.section = ProjectSection::Milestones;
                 board.milestone_pages.detail = Some(Detail {
                     milestone: "milestone-first".into(),
                 });
             }
             Page::Overview => {
-                board.tab = Tab::Overview;
+                board.section = ProjectSection::Overview;
                 board.record = Some(Ok(writable_record()));
             }
             Page::Milestones => {
-                board.tab = Tab::Milestones;
+                board.section = ProjectSection::Milestones;
                 board.record = Some(Ok(writable_record()));
             }
         }

@@ -1,9 +1,53 @@
+//! The open project's sections, and moves between them.
+
 use gpui_kit::Context;
 
-use crate::{Projects, Tab, evidence::EvidenceReturn};
+use crate::{Projects, evidence::EvidenceReturn};
+
+/// A view of the open project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ProjectSection {
+    #[default]
+    Overview,
+    Milestones,
+    Documents,
+    Evidence,
+}
+
+impl ProjectSection {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Overview,
+        Self::Milestones,
+        Self::Documents,
+        Self::Evidence,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Milestones => "Milestones",
+            Self::Documents => "Documents",
+            Self::Evidence => "Project evidence",
+        }
+    }
+
+    /// Its name in return links.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Overview => "overview",
+            Self::Milestones => "milestones",
+            Self::Documents => "documents",
+            Self::Evidence => "evidence",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.key() == key)
+    }
+}
 
 pub(crate) enum Destination {
-    Page(Tab),
+    Page(ProjectSection),
     EvidenceReturn(EvidenceReturn),
 }
 
@@ -15,11 +59,11 @@ impl Projects {
         }
     }
 
-    pub(crate) fn available_page(&self, tab: Tab) -> Tab {
-        if tab == Tab::Evidence && !self.evidence.visible() {
-            Tab::Overview
+    pub(crate) fn available_page(&self, section: ProjectSection) -> ProjectSection {
+        if section == ProjectSection::Evidence && !self.evidence.visible() {
+            ProjectSection::Overview
         } else {
-            tab
+            section
         }
     }
 
@@ -27,25 +71,25 @@ impl Projects {
         if self.editing_held() {
             return;
         }
-        let (tab, place) = match destination {
-            Destination::Page(tab) => (self.available_page(tab), None),
-            Destination::EvidenceReturn(place) => (Tab::Evidence, Some(place)),
+        let (section, place) = match destination {
+            Destination::Page(section) => (self.available_page(section), None),
+            Destination::EvidenceReturn(place) => (ProjectSection::Evidence, Some(place)),
         };
-        if place.is_none() && tab == self.tab {
+        if place.is_none() && section == self.section {
             self.close_milestone(cx);
             return;
         }
         self.milestone_pages.detail = None;
         self.milestone_pages.preview = None;
-        if tab != self.tab {
+        if section != self.section {
             self.documents.close_page();
         }
-        self.tab = tab;
+        self.section = section;
         self.evidence.set_return(place);
-        match tab {
-            Tab::Documents => self.show_documents(cx),
-            Tab::Evidence => self.refresh_evidence(cx),
-            Tab::Overview | Tab::Milestones => self.read_recent_documents(cx),
+        match section {
+            ProjectSection::Documents => self.show_documents(cx),
+            ProjectSection::Evidence => self.refresh_evidence(cx),
+            ProjectSection::Overview | ProjectSection::Milestones => self.read_recent_documents(cx),
         }
         cx.notify();
     }

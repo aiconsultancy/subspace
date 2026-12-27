@@ -18,7 +18,7 @@ use subspace_api_client::{
 use subspace_framework::dashboard::{DashboardEvent, ReturnLocation, Toast};
 
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     requests::{ProjectScope, transient_read},
 };
 
@@ -114,7 +114,7 @@ impl Projects {
     }
 
     pub(crate) fn catalogue_place(&self) -> Option<ReturnLocation> {
-        if self.tab != crate::Tab::Documents
+        if self.section != crate::ProjectSection::Documents
             || !self.documents.issues
             || self.account != signed_in_generation()
         {
@@ -165,11 +165,14 @@ impl Projects {
         self.documents.title = query.to_owned();
         self.documents.search = (!query.is_empty())
             .then(|| crate::editor::input(query, "Search documents", window, cx));
-        if self.tab == Tab::Documents {
+        if self.section == ProjectSection::Documents {
             self.close_milestone(cx);
             self.show_documents(cx);
         } else {
-            self.show_page(crate::navigation::Destination::Page(Tab::Documents), cx);
+            self.show_page(
+                crate::navigation::Destination::Page(ProjectSection::Documents),
+                cx,
+            );
         }
         true
     }
@@ -287,7 +290,7 @@ impl Projects {
             _ = this.update_in(cx, |this, window, cx| {
                 if this.selected != selected
                     || signed_in_generation() != account
-                    || this.tab != Tab::Documents
+                    || this.section != ProjectSection::Documents
                 {
                     return;
                 }
@@ -418,12 +421,12 @@ impl Projects {
         let Some(scope) = ProjectScope::selected(self) else {
             return;
         };
-        let tab = self.tab;
+        let section = self.section;
         self.documents.error = None;
         self.documents.task = Some(scope.spawn(
             work,
             move |this, result, cx| {
-                if this.tab == tab {
+                if this.section == section {
                     this.documents.task = None;
                     this.documents.writing = false;
                     done(this, result, cx);

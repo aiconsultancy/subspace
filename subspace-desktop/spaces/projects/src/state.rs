@@ -1,5 +1,5 @@
 //! Account, initiative and selection changes for the Projects Space.
-use crate::{Projects, Record, Tab, initiative, milestone_page};
+use crate::{ProjectSection, Projects, Record, initiative, milestone_page};
 use gpui_kit::{Context, Window};
 use subspace_api_client::{
     projects::PlanningProject, search_cache::Restored, signed_in_generation,
@@ -53,7 +53,7 @@ impl Projects {
         self.member_editor = None;
         self.error = None;
         self.blocked_write = false;
-        self.tab = Tab::Overview;
+        self.section = ProjectSection::Overview;
         self.milestone_pages = milestone_page::Pages::default();
         self.documents = Default::default();
         self.evidence.reset(cx);
@@ -96,7 +96,7 @@ impl Projects {
         self.milestones_stale = false;
         self.error = None;
         self.blocked_write = false;
-        self.tab = Tab::Overview;
+        self.section = ProjectSection::Overview;
         self.milestone_pages = milestone_page::Pages::default();
         self.read_record(cx);
     }
@@ -149,7 +149,7 @@ impl Projects {
         self.milestones_stale = false;
         self.error = None;
         self.blocked_write = false;
-        self.tab = Tab::Overview;
+        self.section = ProjectSection::Overview;
         self.milestone_pages = milestone_page::Pages::default();
         self.read_record(cx);
         cx.notify();
