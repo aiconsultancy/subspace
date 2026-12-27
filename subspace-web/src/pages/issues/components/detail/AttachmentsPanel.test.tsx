@@ -393,9 +393,7 @@ describe("adding files to an issue", () => {
   it("does not take a paste while a confirmation is open", async () => {
     const { user, panel } = await attachmentsOf("PLAT-31");
 
-    await user.click(
-      await screen.findByRole("button", { name: "Remove" }, { timeout: 4000 }),
-    );
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
 
     const paste = {
       clipboardData: { files: [file("late.md")], types: ["Files"] },
