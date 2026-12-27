@@ -1,0 +1,37 @@
+# One place for a project
+
+A project's pages now share one row of tabs under the top bar: **Overview**,
+**Issues**, **Decisions**, **Documents**, **Evidence** and **Settings**.
+
+- **The tabs are links.** They open the pages that were already there with
+  the project chosen, so each address can be shared. The row shows on
+  Issues, Decisions, Documents and Project evidence while the page shows one
+  project. Choose another project and the tabs follow it. Choose
+  **All projects** and they go.
+- **What each person sees.** Everyone who can read a project can open its
+  settings, so everyone has that tab. **Evidence** shows where the API offers
+  it. An archived project has **Overview**, **Decisions** and **Settings**,
+  because the other pages cannot open one.
+- **Open decisions.** The overview lists the project's five newest open
+  decisions, with a link to all of them. The list follows live changes and
+  keeps the last one read if a refresh fails. With none open, the panel is
+  left out.
+- **Repositories** are only in **Settings**. The overview had a second copy of
+  the same controls. People who cannot change them see a read-only list
+  there.
+- **Header buttons.** The tabs replace the buttons in the top bar on the
+  overview and in settings. **Initiative access** and **Project access** are
+  now beside **Your access** in settings.
+
+On a phone the row wraps, so no tab is out of sight.
+`e2e/project-hub.test.ts` checks the tabs by keyboard in both themes, at
+320 px wide and on a phone turned sideways.
+
+The captures are from mock mode in Chromium at 1280 px and 393 px wide. The
+cards compare the project overview
+([dark](evidence/card-overview-dark.png),
+[light](evidence/card-overview-light.png)), project settings
+([dark](evidence/card-settings-dark.png),
+[light](evidence/card-settings-light.png)) and the overview on a phone
+([dark](evidence/card-phone-dark.png),
+[light](evidence/card-phone-light.png)).
