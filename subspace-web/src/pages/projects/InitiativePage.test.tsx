@@ -16,6 +16,15 @@ function failWith(status: number) {
   return () => HttpResponse.json({ detail: "Failed." }, { status });
 }
 
+/** The repository's row, around its Remove button. */
+function rowOf(remove: HTMLElement) {
+  const row = remove.closest("li");
+
+  if (!row) throw new Error("The button is not in a row.");
+
+  return within(row);
+}
+
 describe("an initiative's page", () => {
   it("shows links to archived projects and protects their repositories", async () => {
     server.use(
@@ -41,9 +50,9 @@ describe("an initiative's page", () => {
       name: "Remove marsh/tracker",
     });
 
-    expect(remove.closest("li")).toHaveTextContent(
-      "Legacy importer (archived)",
-    );
+    expect(
+      rowOf(remove).getByRole("list", { name: "Linked projects" }),
+    ).toHaveTextContent("Legacy importer (archived)");
     expect(remove).toBeDisabled();
   });
 
@@ -68,9 +77,9 @@ describe("an initiative's page", () => {
     ).resolves.toBeVisible();
     expect(retry).not.toBeInTheDocument();
     expect(remove).toBeDisabled();
-    expect(remove.closest("li")).toHaveTextContent(
-      "Unlink from projects to remove",
-    );
+    expect(
+      rowOf(remove).getByText("Unlink from projects to remove"),
+    ).toBeVisible();
   });
 
   it("explains why a confirmation expired when the catalogue changed", async () => {
