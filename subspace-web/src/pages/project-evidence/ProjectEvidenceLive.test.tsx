@@ -236,11 +236,11 @@ describe("live project evidence", () => {
     const cursors = serveTwoPages(full, [second, first], "new-cursor");
 
     await user.click(content().getByRole("button", { name: "Done" }));
-    await content().findByRole("link", { name: /^PLAT-2 /u });
+    await content().findByRole("link", { name: /^PLAT-3 /u });
     expect(signal.aborted).toBe(true);
 
     await user.click(content().getByRole("button", { name: "All" }));
-    await content().findByRole("link", { name: /^PLAT-2 /u });
+    await content().findByRole("link", { name: /^PLAT-3 /u });
     expect(content().getByRole("button", { name: "Show more" })).toBeEnabled();
     expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
     expect(cursors).toStrictEqual([null, null]);

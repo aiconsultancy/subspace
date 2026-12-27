@@ -8,7 +8,7 @@ import { issueEditsSqlite } from "../issue-edits/sqlite";
 import { readableIssue } from "../issue-scope/policy";
 import { issueScopeReadsSqlite } from "../issue-scope/sqlite";
 import { changeLinkRows } from "./links";
-import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, getColumns, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
@@ -16,18 +16,27 @@ import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { readProjectSqlite } from "../../projects";
 import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
+import { recordAuditSqlite } from "../audit/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { documentVisibility } from "./access";
+import { favouriteEdits } from "./favourites";
+import { templateQueries } from "./template-queries";
 import type {
+  DocumentDiscussionReads,
+  DocumentDiscussionWrites,
   DocumentRevisionReads,
   DocumentStorage,
   ProjectDocumentEdits,
   ProjectDocumentReads,
   ProjectDocumentStore,
 } from "./contract";
+import { documentCommentQueries } from "./comment-query";
+import { documentFollowers } from "./followers";
 import { documentRevisionQueries, projectDocumentQueries } from "./query";
+import { documentReadStoreSqlite } from "../document-reads/sqlite";
+import { documentPath, treeEdits } from "./tree-queries";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 const {
@@ -35,8 +44,12 @@ const {
   documentRevisions: revisions,
   projectDocumentTypes: types,
   documents,
+  documentComments: comments,
+  documentSubscriptions: subscriptions,
+  documentTemplates: templates,
   projects,
 } = sqlite;
+const { content: _content, ...templateSummary } = getColumns(templates);
 
 export const documentDialect = {
   visibility: documentVisibility.sqlite,
@@ -75,12 +88,38 @@ export function documentRevisionReadsSqlite(
   };
 }
 
+function commentReadsSqlite(tx: SqliteIssueTransaction, member: Member): DocumentDiscussionReads {
+  const query = documentCommentQueries(sqlite, member, documentDialect.milliseconds);
+  return {
+    comment: (documentId, id) =>
+      tx
+        .select(query.fields)
+        .from(comments)
+        .where(query.row(documentId, id))
+        .pipe(Effect.map(([row]) => row)),
+    comments: (documentId, { root, after }, limit) =>
+      tx
+        .select(query.fields)
+        .from(comments)
+        .where(query.page(documentId, root, after))
+        .orderBy(...query.ordering)
+        .limit(limit),
+    subscription: (documentId) =>
+      tx
+        .select(query.subscription.fields)
+        .from(subscriptions)
+        .where(query.subscription.own(documentId))
+        .pipe(Effect.map(([row]) => row)),
+  };
+}
+
 function projectDocumentReadsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
   const query = projectDocumentQueries(sqlite, documentDialect, member, policy);
+  const templateQuery = templateQueries(sqlite, member, policy);
   const authorisation = sqliteInitiativeAuthorisation(tx);
   return {
     actor: member,
@@ -102,6 +141,7 @@ function projectDocumentReadsSqlite(
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
+    path: (id) => tx.all(documentPath(member.organisationId, id)),
     countDocuments: (filter) =>
       tx
         .select(query.count)
@@ -117,7 +157,21 @@ function projectDocumentReadsSqlite(
             )
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
+    template: (id) =>
+      tx
+        .select({ template: templates, project: templateQuery.project })
+        .from(templates)
+        .leftJoin(projects, templateQuery.projectJoin)
+        .where(templateQuery.byId(id))
+        .pipe(Effect.map(([row]) => row)),
+    templates: (projectId) =>
+      tx
+        .select({ template: templateSummary, project: templateQuery.project })
+        .from(templates)
+        .leftJoin(projects, templateQuery.projectJoin)
+        .where(templateQuery.inHome(projectId)),
     ...documentRevisionReadsSqlite(tx, member),
+    ...commentReadsSqlite(tx, member),
   };
 }
 
@@ -147,6 +201,29 @@ export function documentStorageSqlite(
   };
 }
 
+function commentWritesSqlite(
+  tx: SqliteIssueTransaction,
+  member: Member,
+  publishAfterCommit: IssueActivityPublisher,
+): DocumentDiscussionWrites {
+  const { organisationId, id: authorId } = member;
+  return {
+    insertComment: (values) =>
+      tx
+        .insert(comments)
+        .values({ organisationId, authorId, ...values })
+        .pipe(Effect.asVoid),
+    updateComment: (id, changes) =>
+      tx
+        .update(comments)
+        .set(changes)
+        .where(and(eq(comments.organisationId, organisationId), eq(comments.id, id)))
+        .pipe(Effect.asVoid),
+    ...documentFollowers(sqlite, member, (statement) => tx.all(statement), publishAfterCommit),
+    audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
+  };
+}
+
 function editsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
@@ -158,6 +235,9 @@ function editsSqlite(
   const query = projectDocumentQueries(sqlite, documentDialect, member, policy);
   return {
     ...projectDocumentReadsSqlite(tx, member, policy),
+    ...treeEdits(organisationId, (statement) => tx.all(statement)),
+    issueDocument: documentReadStoreSqlite(tx, member).document,
+    ...favouriteEdits(member, (statement) => tx.all(statement)),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -166,10 +246,22 @@ function editsSqlite(
         .pipe(Effect.map((rows) => rows.length > 0)),
     documentType: lookupDocumentTypeSqlite(tx),
     ...documentStorageSqlite(tx, member),
+    ...commentWritesSqlite(tx, member, publishAfterCommit),
     changeLinks: (target, ids, attach) =>
       tx
         .all(changeLinkRows(sqlite, organisationId, target, ids, attach))
         .pipe(Effect.map((rows) => rows.length)),
+    insertTemplate: (values) =>
+      tx
+        .insert(templates)
+        .values({ organisationId, ...values })
+        .pipe(Effect.asVoid),
+    updateTemplate: (id, changes) =>
+      tx
+        .update(templates)
+        .set(changes)
+        .where(and(eq(templates.organisationId, organisationId), eq(templates.id, id)))
+        .pipe(Effect.asVoid),
     issueEdits: issueEditsSqlite(tx, member, append, publishAfterCommit),
     bumpProject: (projectId, version) =>
       tx

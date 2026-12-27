@@ -35,6 +35,7 @@ describe("the mock API", () => {
     expect(body.items.map((project) => project.key).toSorted()).toStrictEqual([
       "LEG",
       "PLAT",
+      "WEB",
     ]);
   });
 

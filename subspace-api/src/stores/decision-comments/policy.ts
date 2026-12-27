@@ -192,6 +192,7 @@ export function changeDecisionCommentWith(
       store.mentionPeople,
       {
         authorId: row.authorUserId,
+        parentCommentId: row.parentCommentId,
         needsAttention: row.needsAttention,
         body: row.body,
         version: row.version,

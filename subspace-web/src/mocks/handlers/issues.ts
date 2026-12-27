@@ -91,8 +91,14 @@ function matching(url: URL): IssueRecord[] | Response {
     [...entries.values()].map(({ issueId }) => issueId),
   );
 
-  const parent = params.get("parent")?.toUpperCase() ?? null;
-  const parentIssue = parent === null ? undefined : findIssue(parent);
+  // Like the API: "none" asks for the issues without a parent, and a parent
+  // that is missing or out of reach is an error, not an empty list.
+  const parent = params.get("parent") ?? "";
+  const named = parent !== "" && parent !== "none";
+  const parentIssue = named ? findIssue(parent) : undefined;
+
+  if (named && !parentIssue) return problem(404, "Issue not found.");
+
   const search = (params.get("q") ?? "").trim().toLocaleLowerCase("en-GB");
   const archived = params.get("includeArchived") === "true";
 
@@ -111,7 +117,7 @@ function matching(url: URL): IssueRecord[] | Response {
       (type === null || issue.type === type) &&
       (hasEvidence === null ||
         issuesWithEvidence.has(issue.id) === (hasEvidence === "true")) &&
-      (parent === null || issue.parentId === (parentIssue?.id ?? "")) &&
+      (parent === "" || issue.parentId === (parentIssue?.id ?? null)) &&
       (search === "" ||
         `${keyOf(issue)} ${issue.title} ${issue.summary ?? ""}`
           .toLocaleLowerCase("en-GB")
@@ -211,6 +217,7 @@ function createIssue(body: Record<string, unknown>) {
     dueDate: null,
     estimate: null,
     milestoneId: null,
+    cycleNumber: null,
     readyForAgents: false,
     createdAt: now,
     updatedAt: now,

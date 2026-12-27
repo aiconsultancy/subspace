@@ -59,7 +59,7 @@ describe("inline checklist editing", () => {
 
     const item = await screen.findByRole("checkbox", { name: text });
 
-    expect(item).not.toBeChecked();
+    expect(item).toBeChecked();
     expect(trigger).toHaveFocus();
   });
 

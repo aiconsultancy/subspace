@@ -137,7 +137,7 @@ describe("who sees Channels", () => {
 
     const { live } = await renderLive("/channels/comms");
     const rail = await work();
-    await rail.findByRole("link", { name: /^Channels\s*6/u });
+    await rail.findByRole("link", { name: /^Channels\s*7/u });
     await settled(live);
     const before = reads();
 

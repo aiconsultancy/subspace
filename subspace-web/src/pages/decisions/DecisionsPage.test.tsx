@@ -25,9 +25,9 @@ describe("the decisions log", () => {
     it("opens on Proposed with counts and rows", async () => {
       const { container } = await renderApp("/decisions");
 
-      await expect(rows()).resolves.toHaveLength(6);
+      await expect(rows()).resolves.toHaveLength(10);
       await expect(
-        screen.findByRole("button", { name: "Proposed 6", pressed: true }),
+        screen.findByRole("button", { name: "Proposed 10", pressed: true }),
       ).resolves.toBeVisible();
       expect(screen.getByRole("button", { name: /^All \d+$/u })).toBeVisible();
       expect(
@@ -159,7 +159,7 @@ describe("the decisions log", () => {
         screen.findByRole("heading", { name: "No decisions match" }),
       ).resolves.toBeVisible();
       await user.click(screen.getByRole("button", { name: "Clear filters" }));
-      await expect(rows()).resolves.toHaveLength(6);
+      await expect(rows()).resolves.toHaveLength(10);
     });
 
     it("cancels a queued search when clearing filters", async () => {
@@ -185,7 +185,7 @@ describe("the decisions log", () => {
         vi.useRealTimers();
       }
 
-      await expect(rows()).resolves.toHaveLength(6);
+      await expect(rows()).resolves.toHaveLength(10);
       expect(search).toHaveValue("");
       expect(router.state.location.searchStr).toBe("");
     });
@@ -210,7 +210,7 @@ describe("the decisions log", () => {
       await user.click(
         await screen.findByRole("button", { name: "Try again" }),
       );
-      await expect(rows()).resolves.toHaveLength(6);
+      await expect(rows()).resolves.toHaveLength(10);
     });
 
     it("is read-only for a viewer", async () => {
@@ -218,7 +218,7 @@ describe("the decisions log", () => {
         persona: "viewer",
       });
 
-      await expect(rows()).resolves.toHaveLength(4);
+      await expect(rows()).resolves.toHaveLength(8);
       expect(
         screen.queryByRole("button", { name: "Log a decision" }),
       ).not.toBeInTheDocument();
@@ -341,7 +341,7 @@ describe("assignee filter", () => {
 
   it.each([
     ["ALL", /^All \d+$/u],
-    ["unknown", /^Proposed 6$/u],
+    ["unknown", /^Proposed 10$/u],
   ] as const)("uses the right status for assignee=%s", async (alias, name) => {
     await renderApp("/decisions?assignee=" + alias);
     await expect(
@@ -365,7 +365,7 @@ describe("assignee filter", () => {
     async (param) => {
       await renderApp("/decisions?assignee=me&" + param);
       await expect(
-        screen.findByRole("button", { name: "Proposed 6", pressed: true }),
+        screen.findByRole("button", { name: "Proposed 10", pressed: true }),
       ).resolves.toBeVisible();
       expect(
         screen.getByRole("button", { name: "Assigned to me", pressed: false }),

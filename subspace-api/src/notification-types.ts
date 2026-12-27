@@ -5,6 +5,8 @@ export const notificationTypes = [
   "issueAssigned",
   "decisionAnswerChanged",
   "decisionCommentAdded",
+  "documentCommentAdded",
+  "documentRevisionAdded",
 ] as const;
 
 export const notificationFromValues = ["people", "agents"] as const;

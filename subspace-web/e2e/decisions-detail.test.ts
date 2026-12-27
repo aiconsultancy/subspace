@@ -24,7 +24,7 @@ for (const theme of ["dark", "light"] as const) {
     }) => {
       await open(page, "D-00042-PLAT");
       await expect(page).toHaveTitle(/^D-00042-PLAT/u);
-      await expect(page.getByText("History")).toBeVisible();
+      await expect(page.getByText("History", { exact: true })).toBeVisible();
       await expectNoViolations(page);
 
       await page

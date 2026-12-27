@@ -160,6 +160,11 @@ export async function decisionStream(
     response = await fixture.call(`/api/v1/updates?project=${project}`, who.token);
   }
   expect(response.status).toBe(200);
+  return updateEvents(response);
+}
+
+/** Reads the events of an update stream one at a time. */
+export function updateEvents(response: Response) {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

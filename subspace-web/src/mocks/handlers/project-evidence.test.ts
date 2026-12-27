@@ -49,9 +49,23 @@ describe("the project evidence mock", () => {
       summary: first.summary,
     });
     expect(next.items.map(({ identifier }) => identifier)).toStrictEqual([
+      "PLAT-3",
+    ]);
+  });
+
+  it("ends with a page that has no cursor", async () => {
+    const path = `${list}?groupBy=milestone&limit=2`;
+    const { body: first } = await call<ProjectEvidence>(path);
+
+    const { body: last } = await call<ProjectEvidence>(
+      `${path}&cursor=${String(first.nextCursor)}`,
+    );
+
+    expect(last.items.map(({ identifier }) => identifier)).toStrictEqual([
+      "PLAT-23",
       "PLAT-2",
     ]);
-    expect(next.nextCursor).toBeNull();
+    expect(last.nextCursor).toBeNull();
   });
 
   it.each([
@@ -105,7 +119,7 @@ describe("the project evidence mock", () => {
       `${list}?state=open&addedBy=agents`,
     );
 
-    expect(all.summary).toMatchObject({ issuesWithEvidence: 2, entries: 2 });
+    expect(all.summary).toMatchObject({ issuesWithEvidence: 4, entries: 4 });
     expect(people.items.map(({ identifier }) => identifier)).toStrictEqual([
       "PLAT-2",
     ]);
@@ -114,6 +128,7 @@ describe("the project evidence mock", () => {
     );
     expect(agents.items.map(({ identifier }) => identifier)).toStrictEqual([
       "PLAT-31",
+      "PLAT-3",
     ]);
     expect(agents.summary.completedWithoutEvidence).toBe(0);
   });
@@ -132,7 +147,7 @@ describe("the project evidence mock", () => {
 
     expect(
       withEvidence.items.map(({ identifier }) => identifier),
-    ).toStrictEqual(["PLAT-2"]);
+    ).toStrictEqual(["PLAT-23", "PLAT-2"]);
     expect(withoutEvidence.items).toHaveLength(
       evidence.summary.completedWithoutEvidence,
     );
