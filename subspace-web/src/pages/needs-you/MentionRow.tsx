@@ -29,7 +29,8 @@ export function MentionRow({ item }: { readonly item: NotificationItem }) {
     <NeedRow
       need={mentionNeed(item, (inDecision ? decision : issue).data?.identifier)}
       onOpen={() => {
-        void markRead();
+        // The read-only demo would refuse it, and the person did not ask.
+        if (!import.meta.env.DEMO) void markRead();
       }}
     />
   );

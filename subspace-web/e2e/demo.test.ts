@@ -86,10 +86,10 @@ test.describe("the demo", () => {
   test("starts at the folder with or without its slash", async ({ page }) => {
     for (const address of ["/subspace/demo", "/subspace/demo/"]) {
       await page.goto(address);
-      await expect(page).toHaveURL(/\/subspace\/demo\/issues\/mine$/u);
       await expect(
-        page.getByRole("heading", { level: 1, name: "My issues" }),
+        page.getByRole("heading", { level: 1, name: "Needs you" }),
       ).toBeVisible();
+      await expect(page).toHaveURL(/\/subspace\/demo\/?$/u);
     }
   });
 
@@ -224,6 +224,23 @@ test.describe("the demo", () => {
       }),
     ).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("opens a mention from Needs you without trying to mark it read", async ({
+    page,
+  }) => {
+    const mention = page.getByRole("link", { name: /^Mention · PLAT-31/u });
+
+    await page.goto("/subspace/demo/");
+    await mention.click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "PLAT-31" }),
+    ).toBeVisible();
+    await page.goBack();
+    await expect(mention).toBeVisible();
+    await expect(
+      page.getByText("Could not mark the notification as read."),
+    ).toHaveCount(0);
   });
 
   test("signs out and in again, as another of its people", async ({ page }) => {
