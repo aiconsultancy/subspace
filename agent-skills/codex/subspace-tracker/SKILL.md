@@ -269,6 +269,13 @@ token), `subspace_archive_issue`, `subspace_unarchive_issue`,
   Scoped access requires a human organisation administrator. In organisation
   mode, the initiative owner can edit the initiative and the human project
   lead can place the project, subject to the API's access checks.
+- **Create a project.** On a person's instruction, search
+  `subspace_list_projects` first, then call `subspace_create_project` with a
+  `key`, a `name` and the `initiativeId` to place it in, or null for none.
+  Use the returned `id` or `key` in later calls. A 409 means that the key is
+  taken: read that project before choosing another key. Scoped access
+  requires a human organisation administrator. In organisation mode any
+  person can create one. A fleet agent cannot, so ask a person.
 - **Link repositories.** A project lead or organisation administrator can
   use `subspace_add_project_repository` or `subspace_remove_project_repository`
   to change one mapping. If the GitHub integration is bound to an organisation,
@@ -639,16 +646,31 @@ a person, and its rules for decisions that need a person are unchanged.
 
 ## Documents, reviews and media
 
-- **Documents** are versioned and attached to an issue: `subspace_list_documents`,
-  `subspace_get_document`, `subspace_create_document`, `subspace_update_document`
-  (with `baseRevision`), `subspace_archive_document`,
-  `subspace_unarchive_document` and `subspace_list_document_revisions`.
+- **Documents** are versioned Markdown. An issue document belongs to an issue
+  and has a reference: `subspace_list_documents`, `subspace_create_document`
+  and `subspace_update_document` (with `baseRevision`). A project document
+  needs no issue: see the next item. For either kind, use
+  `subspace_get_document` (with `revision` for an earlier one),
+  `subspace_list_document_revisions`, `subspace_archive_document` and
+  `subspace_unarchive_document`.
   If a document change returns 403 asking for your rear admiral, ask them
   in Fleet command. Include the original request reference, document reference
   and proposed change. The rear admiral checks the original instruction and
   its scope, reads the current revision and uses their signed Subspace
   connection. Include the original request reference in the revision note.
   Ask a person to archive a document that requires human approval.
+- **Project documents** hold what outlives one issue, such as a guide or a
+  plan. They have a UUID and no reference. Call
+  `subspace_list_project_documents` first: it finds a document that already
+  covers the subject and returns the project's `version`. Pass that `version`
+  to `subspace_create_project_document` with a `title` and `content`. Each new
+  document raises it, so list again before the next one. After a 409, or a
+  lost answer, list again before you retry. To revise a document, read it and
+  call `subspace_update_project_document` with the document's own `version`
+  and the whole `title` and `content`, which replace the current ones.
+  Creating and archiving need the human project lead or an organisation
+  administrator, so a fleet agent asks one of them. Saving a revision needs
+  Contributor access.
 - **Reviews**: `subspace_get_review_requirements`, `subspace_record_review`,
   `subspace_list_reviews` and `subspace_get_review_status`.
   Use the `subspace-irc` skill to request or repeat a review with an officer.
@@ -663,7 +685,7 @@ a person, and its rules for decisions that need a person are unchanged.
   next byte offset. Use `subspace_view_image` with `kind: "chatUpload"` and
   the `UPL-…` as `reference` to inspect an image. For the whole file, use its
   authenticated content URL.
-- **Text pages**: use `subspace_read_text_page` when advertised to read an issue
+- **Text pages**: use `subspace_read_text_page` when advertised to read a
   document, attachment or chat upload. Choose Markdown, plain text, Word
   (DOCX), Excel (XLSX) or PDF with a text layer. Append `text` and pass
   `nextOffset` and the returned document revision until `nextOffset` is null.
