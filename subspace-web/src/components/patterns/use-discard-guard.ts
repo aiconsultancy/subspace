@@ -1,5 +1,5 @@
 import { useBlocker } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface DiscardGuardOptions {
   /** True while there is a filled-in draft that closing would lose. */
@@ -36,8 +36,12 @@ export function useDiscardGuard({
   onClose,
 }: DiscardGuardOptions): DiscardGuard {
   const [confirming, setConfirming] = useState(false);
-  // Set once the draft is discarded: nothing is left to lose.
+  // Set once the draft is discarded: nothing is left to lose until the next one.
   const settled = useRef(false);
+
+  useEffect(() => {
+    if (!dirty) settled.current = false;
+  }, [dirty]);
 
   const blocker = useBlocker({
     shouldBlockFn: () => dirty && !settled.current,
