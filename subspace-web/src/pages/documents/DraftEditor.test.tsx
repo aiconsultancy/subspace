@@ -95,9 +95,7 @@ describe("private document editing", () => {
       screen.getByRole("button", { name: "Publish revision" }),
     ).toBeDisabled();
     edit("The revised architecture.");
-    await expect(
-      screen.findByText("Saved privately", {}, { timeout: 5000 }),
-    ).resolves.toBeVisible();
+    await expect(screen.findByText("Saved privately")).resolves.toBeVisible();
     await click("Close editor");
     expect(screen.getByRole("article")).not.toHaveTextContent(
       "The revised architecture.",
@@ -233,7 +231,7 @@ describe("private document editing", () => {
       await expect(axe(container)).resolves.toHaveNoViolations();
       const changed = source.replace("Notes", "Plan");
       edit(changed);
-      await screen.findByText("Saved privately", {}, { timeout: 5000 });
+      await screen.findByText("Saved privately");
       await click("Close editor");
       await click("Resume draft");
       expect(markdown()).toHaveValue(changed);
