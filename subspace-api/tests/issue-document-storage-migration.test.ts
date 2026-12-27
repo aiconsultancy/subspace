@@ -398,9 +398,61 @@ async function verifyNesting(query: Query, upgrade: () => Promise<void>, sqlite 
   ).rejects.toThrow(/foreign key/i);
 }
 
+async function verifyLibrary(query: Query, upgrade: () => Promise<void>) {
+  const snapshot = () =>
+    Promise.all([
+      query("SELECT * FROM project_documents ORDER BY id"),
+      query("SELECT * FROM project_document_revisions ORDER BY id"),
+      query("SELECT * FROM project_document_types ORDER BY id"),
+      query("SELECT * FROM issue_documents ORDER BY id"),
+    ]);
+  const before = await snapshot();
+  await upgrade();
+  expect(await snapshot()).toEqual(before);
+  expect(await query("SELECT * FROM document_templates")).toEqual([]);
+  expect(await query("SELECT * FROM document_favourites")).toEqual([]);
+  const [doc] = await query(
+    "SELECT id, organisation_id, author_id FROM project_documents WHERE home_issue_id IS NULL ORDER BY id",
+  );
+  expect(doc).toBeDefined();
+  const documentId = String(doc!.id);
+  const org = String(doc!.organisation_id);
+  const user = String(doc!.author_id);
+  const template = id();
+  await query(
+    "INSERT INTO document_templates (id, organisation_id, title, content) VALUES ($1, $2, 'Guide', 'One')",
+    template,
+    org,
+  );
+  await query(
+    "INSERT INTO document_favourites (organisation_id, user_id, document_id, rank) VALUES ($1, $2, $3, 10)",
+    org,
+    user,
+    documentId,
+  );
+  expect(
+    await query("SELECT title, version FROM document_templates WHERE id = $1", template),
+  ).toEqual([{ title: "Guide", version: 1 }]);
+  expect(
+    await query(
+      "SELECT document_id AS id FROM document_favourites WHERE organisation_id = $1 AND user_id = $2",
+      org,
+      user,
+    ),
+  ).toEqual([{ id: documentId }]);
+  await expect(
+    query(
+      "INSERT INTO document_favourites (organisation_id, user_id, document_id, rank) VALUES ($1, $2, $3, 10)",
+      org,
+      user,
+      id(),
+    ),
+  ).rejects.toThrow(/foreign key/i);
+}
+
 for (const engine of ["sqlite", "postgres"] as const) {
   test.skipIf(engine === "postgres" && !testDatabase)(
-    `preserves documents and their dependants through storage and nesting upgrades on ${engine}`,
+    `preserves documents and their dependants through storage, nesting and library upgrades on ${engine}`,
     async () => {
       const root = await mkdtemp(join(tmpdir(), "subspace-issue-document-storage-"));
       const folder = join(root, "migrations");
@@ -409,7 +461,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const entries = await readdir(source);
         const migration = entries.find((name) => name.endsWith("_issue_document_storage"));
         const nesting = entries.find((name) => name.endsWith("_document_nesting"));
-        if (!migration || !nesting) throw new Error("Missing document migration.");
+        const library = entries.find((name) => name.endsWith("_document_library"));
+        if (!migration || !nesting || !library) throw new Error("Missing document migration.");
         await mkdir(folder);
         const add = (name: string) => symlink(join(source, name), join(folder, name), "dir");
         await Promise.all(entries.filter((name) => name < migration || name === "legacy").map(add));
@@ -426,6 +479,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
             });
             await verifyNesting(query, async () => {
               await add(nesting);
+              await applyMigrations(fixture.url, folder);
+            });
+            await verifyLibrary(query, async () => {
+              await add(library);
               await applyMigrations(fixture.url, folder);
             });
           } finally {
@@ -460,6 +517,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
           },
           true,
         );
+
+        await verifyLibrary(sqliteQuery(db), async () => {
+          await add(library);
+          await Effect.runPromise(migrateSqlite(path, folder));
+          expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+        });
 
         using enforced = new Sqlite(copy);
         enforced.run("PRAGMA foreign_keys = ON");

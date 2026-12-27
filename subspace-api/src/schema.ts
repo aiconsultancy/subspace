@@ -2256,6 +2256,53 @@ export const issueDocumentReferences = pgTable(
   ],
 );
 
+export const documentTemplates = pgTable(
+  "document_templates",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    projectId: uuid("project_id"),
+    typeId: uuid("type_id"),
+    title: text().notNull(),
+    content: text().notNull(),
+    version: integer().notNull().default(1),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("document_templates_home_idx").on(t.organisationId, t.projectId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.typeId],
+      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
+    }),
+  ],
+);
+
+export const documentFavourites = pgTable(
+  "document_favourites",
+  {
+    documentId: uuid("document_id").notNull(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    rank: bigint("rank", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.userId, t.documentId] }),
+    index("document_favourites_rank_idx").on(t.organisationId, t.userId, t.rank, t.documentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const reviewReasoning = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export const reviewVerdicts = ["approved", "changesRequested", "commented"] as const;
 

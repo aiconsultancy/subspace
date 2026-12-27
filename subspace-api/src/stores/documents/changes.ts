@@ -1,5 +1,7 @@
 import { Effect } from "effect";
+import { documentFieldProblem } from "../../core-documents/fields";
 import { documentConflict, problem } from "../../problems";
+import { readTypeWith } from "../../project-documents/types";
 import { newDocumentHome } from "./access";
 import type {
   DocumentHome,
@@ -14,6 +16,21 @@ import { referenceHost, requireHostVersion, requireReferenceWrite } from "./righ
 
 const maxVersion = 2147483647;
 const revisionLimit = () => problem(409, "The document revision limit has been reached.");
+
+/** The type a write asks for. A missing one keeps the current type, retired or not. */
+export function requestedType(
+  tx: ProjectDocumentEdits,
+  requested: string | null | undefined,
+  current: string | null = null,
+) {
+  const id = requested === undefined ? current : (requested?.toLowerCase() ?? null);
+  return id === null || id === current
+    ? Effect.succeed(id)
+    : Effect.map(
+        readTypeWith(tx.documentType, tx.actor, id, () => documentFieldProblem("documentTypeId")),
+        (type) => type.id,
+      );
+}
 
 export const requireVersion = (document: Pick<DocumentRow, "version">, version: number) =>
   document.version === version

@@ -27,6 +27,7 @@ export function allocateRankWith(
       run,
       {
         table: sql`issues`,
+        id: sql`id`,
         column,
         where: sql`organisation_id = ${org} and ${group}`,
         missingAnchor: problem(400, "Choose another issue in this list."),

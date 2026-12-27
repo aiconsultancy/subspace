@@ -697,6 +697,42 @@ makes the moved page top-level. Archiving a page with active children needs
 children in its place in order. Without a choice it returns 409. Unarchiving
 restores just that page, under its parent if active or at the top otherwise.
 
+With `documentTemplates` in `/me.features`, `GET /document-templates` lists
+the templates you can read. Send `homeKind` and `homeId` to see the templates
+for a new document in that project or initiative. Organisation templates
+apply to both homes. Project templates apply only to their own project.
+The list is paged by title, and `includeArchived=true` includes archived
+templates you can manage. A row leaves out the text and says whether you can
+manage the template.
+
+Read one with `GET /document-templates/{id}`. To create one, send `title`,
+`content`, an optional `documentTypeId` and `home` to `POST /document-templates`.
+Use `{"kind":"organisation"}` or `{"kind":"project","projectId":"…"}` for the
+home. `PUT /document-templates/{id}` replaces the title and content and needs
+the current `version`. Leave out the type to keep it or send null to clear
+it. `POST /document-templates/{id}/archive` and `/unarchive` take no body
+and can be repeated. Organisation admins manage organisation templates.
+Project leads and organisation admins manage project templates while the
+project is active.
+
+Send `templateId` to `POST /documents` to copy a template's content and type
+when those fields are omitted. Send the new document's title as usual.
+Explicit content and type, including null, override the defaults. The
+template must be active and apply to the resolved home, including when
+the home comes from a parent page. A retired type cannot be newly
+assigned. The copy has its own revisions and template changes never
+affect it. MCP has `subspace_list_document_templates` and accepts
+`templateId` in `subspace_create_project_document`.
+
+With `documentFavourites` in `/me.features`, `GET /me/document-favourites`
+returns a paged list in your order, using the same rows as `GET /documents`.
+`PUT /me/document-favourites/{documentId}` adds a document at the end or
+keeps it in place if already present. To place it explicitly, send
+`position` with `before` or `after` a favourite's UUID, or `at` set to
+`first` or `last`. `DELETE` on the same path removes it. Both writes return
+204 and can be repeated. Archived documents stay in the list. A document
+you lose access to is hidden and returns to its place if you regain access.
+
 Reference targets are `project` and `issue`. The path accepts either the
 target's key or its UUID and returns its UUID. Changing issue links requires
 issue edit access and read access to each document. Linking does not grant
@@ -2321,7 +2357,8 @@ belongs to a project, or to an initiative.
 | Tool                                                          | What to pass                                                                                                                                       |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `subspace_list_project_documents`                             | `project` (key or UUID), with optional `query` for titles, `sort`, `direction`, `cursor` and `limit`. Also returns the project's `version`.        |
-| `subspace_create_project_document`                            | `title` and `content`, with `project` and its current `version` or a `parentId` to inherit that page's home. Also accepts `documentTypeId`.        |
+| `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
+| `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
 | `subspace_list_documents`                                     | `issue` to list issue documents, or omit it to list project and initiative documents. Use `parentId` and `sort=position` for sibling pages.        |
 | `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
