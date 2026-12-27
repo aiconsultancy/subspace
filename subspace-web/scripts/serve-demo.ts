@@ -49,9 +49,10 @@ function fileFor(pathname: string) {
 
 const server = createServer((request, response) => {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
-  const file = fileFor(decodeURIComponent(pathname));
 
   try {
+    const file = fileFor(decodeURIComponent(pathname));
+
     if (file === null) throw new Error("outside the demo");
 
     const body = readFileSync(join(folder, file));

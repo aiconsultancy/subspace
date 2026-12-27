@@ -1,5 +1,5 @@
 import { readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { routePrefixes, routePrefixesFile } from "./route-prefixes.ts";
@@ -30,7 +30,7 @@ export function demoSite(): Plugin {
     name: "subspace:demo-site",
     apply: (_config, { mode }) => mode === "demo",
     configResolved({ root, build }) {
-      outDir = join(root, build.outDir);
+      outDir = resolve(root, build.outDir);
     },
     transformIndexHtml(html) {
       return {

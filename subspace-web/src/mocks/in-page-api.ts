@@ -1,7 +1,7 @@
 /**
  * The demo's API: the app's own `fetch` calls are answered in the page. No
- * service worker is involved, so nothing stays behind on the site that
- * hosts the demo, and nothing for the API reaches its server.
+ * service worker is involved, so none stays behind to answer for the site
+ * that hosts the demo, and nothing for the API reaches its server.
  */
 import { respond } from "./respond.ts";
 

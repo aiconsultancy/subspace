@@ -10,8 +10,9 @@ site that builds it again each time it publishes shows the latest version.
   [the public demo](../../../README.md#the-public-demo) for what its host
   must do.
 - **The API is in the page.** The mock handlers answer the app's own `fetch`
-  calls. There is no service worker, so nothing stays behind in a visitor's
-  browser on a site that also has other pages.
+  calls. There is no service worker, so none stays behind in a visitor's
+  browser on a site that also has other pages. Only the app's own
+  preferences, such as the theme, are kept there.
 - **Read-only in one place.** Every request that is not a read is refused
   before any handler runs, so an endpoint added later is refused too. The
   page says why where it shows any refusal, and keeps what the visitor typed.

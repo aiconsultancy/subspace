@@ -11,8 +11,7 @@ export interface RespondOptions {
 
 /**
  * The mock API's answer to one request, without a network or a service
- * worker. The demo calls it in the page, and `scripts/serve-mock-api.ts`
- * serves it over HTTP.
+ * worker. The demo calls it in the page.
  */
 export async function respond(request: Request, { readOnly }: RespondOptions) {
   return (
