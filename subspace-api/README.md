@@ -755,7 +755,7 @@ A `PUT` sends exactly one of these beside `version`:
 The answer has the `document` and an `outcome`, as for project documents. A stale
 `version` returns 409 with `currentVersion`, even when the document, its issue or
 its project is archived. A change to a document leaves the issue's own `version`
-as it is.
+as it is, unless it clears the issue's `readyForAgents`.
 
 Every document has one of four built-in types, which have the same `systemTypeId`
 in every organisation. Compare `systemTypeKey`: `system:specification`,
