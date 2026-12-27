@@ -7,6 +7,9 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+import { readDemoBase } from "./scripts/demo/base.ts";
+import { demoSite } from "./scripts/demo/vite-plugin.ts";
+
 import type { Plugin, PluginOption } from "vite";
 
 const apiOrigin = "http://127.0.0.1:3000";
@@ -98,10 +101,13 @@ const plugins: PluginOption[] = [
   tailwindcss(),
   mockServiceWorker(),
   mermaidRenderer(),
+  demoSite(),
 ];
 
 // Build the tab separately so its SDK and chunks stay out of the web entry.
 export default defineConfig(({ mode }) => ({
+  // Only the demo sits in a folder of another site; the API serves the app at `/`.
+  base: mode === "demo" ? readDemoBase() : "/",
   // Declared in `src/env.d.ts`. Vitest would hand them on as text, and "false"
   // counts as true, so unit tests leave them unset.
   define:

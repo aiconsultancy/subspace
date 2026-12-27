@@ -279,6 +279,38 @@ The sample data is written around 3 December 2026, 17:45 UTC, so in mock
 mode the app's clock starts there on every load and runs on. Dates, overdue
 marks and "today" then look the same on any day (`src/mocks/clock.ts`).
 
+### The public demo
+
+The demo is mock mode for visitors, as a static site. It needs no server of
+its own, can sit in a folder of another site, and saves nothing:
+
+```sh
+SUBSPACE_DEMO_BASE=/subspace/demo/ pnpm build:demo   # writes dist-demo/
+SUBSPACE_DEMO_BASE=/subspace/demo/ pnpm check:demo   # builds and checks it
+SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
+```
+
+- **Folder.** `SUBSPACE_DEMO_BASE` is where the site serves it, `/` when it is
+  not set. Copy `dist-demo/` there. The host must answer the pages' addresses
+  with the demo's `index.html`: `route-prefixes.json` lists their first
+  segments, such as `issues`, from the app's own route tree. A page's address
+  then opens that page.
+- **API.** The app's requests for `/api/`, `/config.json` and `/health` are
+  answered in the page by the mock handlers, without a service worker. They
+  never reach the host.
+- **Read-only.** Every request that is not a read is refused with one
+  sentence, which the page shows where it shows any refusal.
+  `src/mocks/read-only.ts` decides, before any handler, and lists the few
+  reads that use `POST`. A new endpoint is refused without a change there.
+- **Visitors.** Any address signs in as Ada Kim, an administrator. The account
+  menu can switch to a contributor or a viewer. The mock parameters above do
+  nothing, except `?now=real`.
+- **Search engines and installing.** The page asks not to be indexed, and has
+  no web manifest.
+- **Host headers.** The demo works under the policy the API serves the app
+  with (`subspace-api/src/web.ts`). Diagrams render in a frame of the same
+  site, so `X-Frame-Options` must be `SAMEORIGIN` or absent, not `DENY`.
+
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
 
