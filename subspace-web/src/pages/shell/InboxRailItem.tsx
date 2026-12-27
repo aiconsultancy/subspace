@@ -1,4 +1,5 @@
-import { useLiveInbox } from "@/integrations/notifications/live.ts";
+import { useActivityRefresh } from "@/integrations/live/activity.ts";
+import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import {
   inboxReadDenied,
   useUnreadCounts,
@@ -18,7 +19,7 @@ export function InboxRailItem({
   const counts = useUnreadCounts();
   const total = counts.data?.total ?? 0;
 
-  useLiveInbox();
+  useActivityRefresh(notificationKeys.all);
 
   if (inboxReadDenied(counts.error)) return null;
 
