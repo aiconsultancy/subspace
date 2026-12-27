@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { exampleFleet, ships } from "@/mocks/fixtures/fleets.ts";
-import { requestOf } from "@/test/channels.ts";
+import { requestOf, statusOf } from "@/test/channels.ts";
 
 import { fleetChannels, requestChannel } from "./channels.ts";
 
@@ -48,14 +48,44 @@ describe("fleetChannels", () => {
 });
 
 describe("requestChannel", () => {
-  it("is the asking ship, or Starbase", () => {
-    const fleet = fleetChannels(exampleFleet);
+  const request = requestOf({ shipId: ships.beacon });
+  const starbase = statusOf({ actions: [request] });
+  const ship = { shipId: ships.beacon, actions: [request] };
 
-    const channelOf = (shipId: string | null) =>
-      requestChannel(fleet, requestOf({ shipId })).label;
+  it.each([
+    ["the asking ship", ship, "Beacon"],
+    [
+      "Starbase while the ship's status is off",
+      { ...ship, enabled: false },
+      "starbase",
+    ],
+    [
+      "Starbase when the ship's status leaves it out",
+      { ...ship, actions: [] },
+      "starbase",
+    ],
+  ])("is %s", (_case, fields, label) => {
+    expect(
+      requestChannel(
+        fleetChannels(exampleFleet),
+        [starbase, statusOf(fields)],
+        request,
+      ).label,
+    ).toBe(label);
+  });
 
-    expect(channelOf(ships.beacon)).toBe("Beacon");
-    expect(channelOf(null)).toBe("starbase");
-    expect(channelOf("ship-gone")).toBe("starbase");
+  it("is Starbase for a request of its own, or of a ship that is gone", () => {
+    const requests = [requestOf(), requestOf({ shipId: "ship-gone" })];
+
+    expect(
+      requests.map(
+        (own) =>
+          requestChannel(
+            fleetChannels(exampleFleet),
+            [statusOf({ actions: requests })],
+            own,
+          ).label,
+      ),
+    ).toStrictEqual(["starbase", "starbase"]);
   });
 });

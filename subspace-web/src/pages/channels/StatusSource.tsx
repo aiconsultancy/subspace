@@ -8,6 +8,7 @@ import { requestChannel } from "./channels.ts";
 import type {
   ChannelBriefing,
   ChannelRequest,
+  ChannelStatus,
 } from "@/integrations/channels/types.ts";
 import type { Channel, FleetChannels } from "./channels.ts";
 
@@ -17,17 +18,18 @@ const linkClass =
 export interface StatusSourceProps {
   readonly fleet: FleetChannels;
   readonly channel: Channel;
+  readonly statuses: readonly ChannelStatus[];
   readonly briefing: ChannelBriefing | null;
   /** The request the status leads with. */
   readonly lead: ChannelRequest | undefined;
 }
 
 /** The other channel with the same news: Starbase for a ship, the asking ship for Starbase. */
-function counterpartOf({ fleet, channel, lead }: StatusSourceProps) {
+function counterpartOf({ fleet, channel, statuses, lead }: StatusSourceProps) {
   if (channel.kind === "ship")
     return { id: fleet.starbase.id, label: "View Starbase" };
 
-  const source = lead && requestChannel(fleet, lead);
+  const source = lead && requestChannel(fleet, statuses, lead);
 
   return source?.kind === "ship"
     ? { id: source.id, label: source.name }

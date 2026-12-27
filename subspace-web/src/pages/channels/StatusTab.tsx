@@ -48,6 +48,7 @@ export function StatusTab({ fleet, channel, tab, statuses }: StatusTabProps) {
       fleet={fleet}
       channel={channel}
       status={status}
+      statuses={statuses.items}
       read={statuses.error === null}
     />
   );

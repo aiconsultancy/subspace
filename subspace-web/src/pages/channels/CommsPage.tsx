@@ -47,10 +47,11 @@ export function CommsPage() {
           ) : null}
         </div>
         <ul aria-label="Requests">
-          {rows.map(({ fleet, request }) => (
+          {rows.map(({ fleet, channel, request }) => (
             <RequestRow
               key={`${fleet.id}:${request.id}`}
-              fleet={fleet}
+              fleetId={fleet.id}
+              channel={channel}
               request={request}
             />
           ))}

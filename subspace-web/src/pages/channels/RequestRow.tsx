@@ -3,26 +3,25 @@ import { Link } from "@tanstack/react-router";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Icon } from "@/components/patterns/Icon.tsx";
 
-import { requestChannel } from "./channels.ts";
 import { RequestHeading } from "./RequestHeading.tsx";
 
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
-import type { FleetChannels } from "./channels.ts";
+import type { Channel } from "./channels.ts";
 
 export interface RequestRowProps {
-  readonly fleet: FleetChannels;
+  readonly fleetId: string;
+  /** The channel that shows the request. */
+  readonly channel: Channel;
   readonly request: ChannelRequest;
 }
 
 /** One request in Comms; it opens the channel that asks. */
-export function RequestRow({ fleet, request }: RequestRowProps) {
-  const channel = requestChannel(fleet, request);
-
+export function RequestRow({ fleetId, channel, request }: RequestRowProps) {
   return (
     <li className="border-b border-line">
       <Link
         to="/channels/$fleet/$channel"
-        params={{ fleet: fleet.id, channel: channel.id }}
+        params={{ fleet: fleetId, channel: channel.id }}
         className="flex gap-3 px-4 py-3.5 text-foreground hover:bg-foreground/4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring md:px-5"
       >
         <Icon name="inbox" className="mt-0.5 shrink-0 text-primary" />

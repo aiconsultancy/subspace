@@ -84,10 +84,23 @@ export function hasStatus(channel: Channel, status: ChannelStatus) {
   return channel.kind !== "command" && channel.shipId === status.shipId;
 }
 
-/** Where a request comes from: its ship's channel, or Starbase. */
-export function requestChannel(fleet: FleetChannels, request: ChannelRequest) {
-  return (
-    fleet.ships.find(({ shipId }) => shipId === request.shipId) ??
-    fleet.starbase
+/**
+ * The channel that shows a request: its ship's, or Starbase when the ship's
+ * status is off or leaves the request out.
+ */
+export function requestChannel(
+  fleet: FleetChannels,
+  statuses: readonly ChannelStatus[],
+  request: ChannelRequest,
+) {
+  const shown = statuses.some(
+    ({ shipId, enabled, actions }) =>
+      enabled &&
+      shipId === request.shipId &&
+      actions.some(({ id }) => id === request.id),
   );
+
+  const ship = fleet.ships.find(({ shipId }) => shipId === request.shipId);
+
+  return shown && ship !== undefined ? ship : fleet.starbase;
 }

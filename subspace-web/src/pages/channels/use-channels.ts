@@ -9,7 +9,7 @@ import {
 } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fleetChannels } from "./channels.ts";
+import { fleetChannels, requestChannel } from "./channels.ts";
 import { openRequests } from "./requests.ts";
 
 const route = getRouteApi("/_shell/channels");
@@ -59,12 +59,15 @@ export function useChannels() {
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
-    requests: (listed ?? []).flatMap((fleet) =>
-      openRequests(statuses.get(fleet.id)?.items ?? []).map((request) => ({
+    requests: (listed ?? []).flatMap((fleet) => {
+      const items = statuses.get(fleet.id)?.items ?? [];
+
+      return openRequests(items).map((request) => ({
         fleet,
+        channel: requestChannel(fleet, items, request),
         request,
-      })),
-    ),
+      }));
+    }),
     filters,
     filter,
     statuses,
