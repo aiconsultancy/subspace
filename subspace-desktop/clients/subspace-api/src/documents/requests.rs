@@ -1,4 +1,4 @@
-//! How a core document request is sent, and what its refusal says.
+//! How a document request is sent, and what its refusal says.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -9,8 +9,8 @@ use ureq::http::StatusCode;
 use super::older;
 use crate::{Backend, Client, Error, projects::PlanningWriteError, transport};
 
-/// A core document request, as NETT and a Subspace API with the `documents`
-/// feature take it.
+/// A document request, as NETT and a Subspace API with its [`Request::feature`]
+/// take it.
 #[derive(Default)]
 pub(super) struct Request<'a> {
     pub path: Vec<&'a str>,
@@ -18,6 +18,16 @@ pub(super) struct Request<'a> {
     pub body: Value,
     /// The project the document is used in, for `older` alone.
     pub project: Option<&'a str>,
+}
+
+impl Request<'_> {
+    /// The feature of `/me` that a Subspace API lists when it takes this request.
+    fn feature(&self) -> &'static str {
+        match self.path.first() {
+            Some(&"issues") => "issueDocuments",
+            _ => "documents",
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -98,7 +108,11 @@ impl Client {
     fn document_request<'a>(&self, request: Request<'a>) -> Result<Request<'a>, Error> {
         self.current()?;
         let shared = self.service() == Backend::Nett
-            || self.me()?.features.iter().any(|name| name == "documents");
+            || self
+                .me()?
+                .features
+                .iter()
+                .any(|name| name == request.feature());
         self.current()?;
         if shared {
             Ok(request)
