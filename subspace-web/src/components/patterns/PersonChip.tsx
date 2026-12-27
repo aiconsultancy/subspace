@@ -17,7 +17,7 @@ export interface PersonChipProps {
   readonly emptyLabel?: string;
   /** Small lines under the name, such as a role or a date. */
   readonly details?: ReactNode;
-  /** Shows a long name whole, on several lines, instead of cutting it short. */
+  /** A long name wraps in full instead of being cut short. */
   readonly wrap?: boolean;
 }
 

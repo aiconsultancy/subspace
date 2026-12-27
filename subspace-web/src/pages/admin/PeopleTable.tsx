@@ -37,11 +37,13 @@ const stackedCellClass = `${cellClass} @max-people-table:border-t-0 @max-people-
 /** One that takes a line of its own there. */
 const lineCellClass = `${stackedCellClass} @max-people-table:col-span-full`;
 
-/** A long value wraps, in a column wide enough to keep most words whole. */
-const valueClass = "wrap-anywhere @people-table:min-w-48";
-
-/** The same for a username, which has no spaces to wrap at. */
+/*
+ * Long values wrap, in columns wide enough to keep most words whole. The name
+ * wraps in its chip: set on the cell, that would also break wide initials.
+ */
+const nameClass = "@people-table:min-w-48";
 const usernameClass = "wrap-anywhere @people-table:min-w-60";
+const accessClass = "wrap-anywhere @people-table:min-w-48";
 
 /**
  * Everyone who has signed in, with what each reaches. In a narrow region each
@@ -96,7 +98,7 @@ export function PeopleTable({
                 key={person.id}
                 className="@max-people-table:grid @max-people-table:grid-cols-[minmax(0,1fr)_auto] @max-people-table:items-center @max-people-table:gap-x-3 @max-people-table:gap-y-1.5 @max-people-table:border-t @max-people-table:border-line @max-people-table:px-4 @max-people-table:py-3"
               >
-                <td className={`${stackedCellClass} ${valueClass}`}>
+                <td className={`${stackedCellClass} ${nameClass}`}>
                   <PersonChip person={{ name: person.displayName }} wrap />
                 </td>
                 <td
@@ -104,7 +106,7 @@ export function PeopleTable({
                 >
                   {person.username ?? "—"}
                 </td>
-                <td className={`${lineCellClass} ${valueClass}`}>
+                <td className={`${lineCellClass} ${accessClass}`}>
                   {grant ? (
                     <>
                       <strong>{grant.role}</strong>

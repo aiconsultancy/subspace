@@ -188,6 +188,21 @@ test.describe("on the narrowest phone", () => {
   }
 });
 
+/** The text does not wrap. */
+async function expectOneLine(text: Locator) {
+  await expect
+    .poll(async () =>
+      text.evaluate((element) => {
+        const range = element.ownerDocument.createRange();
+
+        range.selectNodeContents(element);
+
+        return range.getClientRects().length;
+      }),
+    )
+    .toBe(1);
+}
+
 /** Gives a table's region this much room inside its border. */
 async function setRoom(region: Locator, room: number) {
   await region.evaluate((element, wanted) => {
@@ -242,21 +257,14 @@ test.describe("where a table starts to stack", () => {
     const region = page.getByRole("region", { name: "People table" });
 
     await setRoom(region, 780);
-    await expect
-      .poll(async () =>
-        region
-          .getByText("jane.adeyemi@example.test", { exact: true })
-          .evaluate((element) => {
-            const text = element.ownerDocument.createRange();
-
-            text.selectNodeContents(element);
-
-            return text.getClientRects().length;
-          }),
-      )
-      .toBe(1);
+    await expectOneLine(
+      region.getByText("jane.adeyemi@example.test", { exact: true }),
+    );
   });
 });
+
+/** Its initials, WM, are also the widest an avatar has to fit. */
+const longName = "Winifred Montgomery-Richardson";
 
 /**
  * Gives the administration pages long but ordinary names, usernames and
@@ -271,8 +279,8 @@ async function lengthenNames(page: Page) {
     import("/src/mocks/state.ts"),
   ]).then(([{ people, initiativeIds }, { applyMockInitiativeEdit }, { emitLive }]) => {
     Object.assign(people.noor, {
-      displayName: "Samantha Richardson-Montgomery",
-      username: "samantha.richardson-montgomery@example.test",
+      displayName: "${longName}",
+      username: "winifred.montgomery-richardson@example.test",
     });
     Object.assign(people.jonas, {
       displayName: "Bartholomew Featherstone",
@@ -314,8 +322,6 @@ async function expectFitsAnyRoom(region: Locator) {
 test.describe("with long names", () => {
   test.use({ viewport: { width: 1600, height: 900 } });
 
-  const longName = "Samantha Richardson-Montgomery";
-
   for (const [path, title, table] of [
     [`/admin/people?${asAdmin}`, "People", "People table"],
     [
@@ -335,6 +341,7 @@ test.describe("with long names", () => {
       await expect(
         region.getByText(/Internationalisation programme/u).first(),
       ).toBeVisible();
+      await expectOneLine(region.getByText("WM", { exact: true }));
       await expectFitsAnyRoom(region);
       await expectNoViolations(page);
     });
@@ -357,6 +364,7 @@ test.describe("with long names", () => {
     const name = region.getByText(longName, { exact: true });
 
     await expect(name).toBeVisible();
+    await expectOneLine(region.getByText("WM", { exact: true }));
     await expectFitsAnyRoom(region);
 
     await region.getByRole("button", { name: `Remove ${longName}` }).click();
