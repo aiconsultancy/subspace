@@ -128,7 +128,7 @@ export const DocumentQuery = Schema.Struct({
   includeArchived: Schema.optional(Schema.Boolean),
 });
 
-function withDocumentReads<A, E, R>(
+export function withDocumentReads<A, E, R>(
   member: Member,
   use: (store: DocumentReadStore) => Effect.Effect<A, E, R>,
 ) {

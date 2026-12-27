@@ -180,7 +180,7 @@ export function setRequirementsWith(
   });
 }
 
-const reviewKey = ({ row }: ReviewWithAuthor) =>
+export const reviewKey = ({ row }: ReviewWithAuthor) =>
   `${String(Number.MAX_SAFE_INTEGER - row.createdAt.valueOf()).padStart(16, "0")}:${row.id}`;
 
 export function listReviewsWith(

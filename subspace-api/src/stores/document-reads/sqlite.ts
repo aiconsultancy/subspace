@@ -1,6 +1,6 @@
 import { readProjectSqlite } from "../../projects";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
-import { and, asc, inArray } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -99,7 +99,9 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
             query.issueDocuments(issueId, filter, visible(policy), page?.after),
           ),
         );
-        return page ? rows.orderBy(asc(stored.id)).limit(page.take) : rows;
+        // The plus sign keeps SQLite on the issue's index. To avoid a sort, it would otherwise walk
+        // every document in the organisation.
+        return page ? rows.orderBy(sql`+${stored.id}`).limit(page.take) : rows;
       }),
     revisions: (documentId, number) => scoped((policy) => revisions(policy, documentId, number)),
     revisionMetadata: (documentId) =>

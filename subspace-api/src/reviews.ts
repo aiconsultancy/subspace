@@ -16,6 +16,10 @@ import { endpointErrors } from "./problems";
 import { Person } from "./projects";
 import { reviewVerdicts } from "./schema";
 import {
+  type DocumentReviewsRequest,
+  listDocumentReviewsWith,
+} from "./stores/model-reviews/document-reviews";
+import {
   issueReviewStorePostgres,
   modelReviewReadsPostgres,
   projectReviewStorePostgres,
@@ -32,6 +36,7 @@ import {
   documentReviewStatusSqlite,
   getRequirementsSqlite,
   issueReviewStatusSqlite,
+  listDocumentReviewsSqlite,
   listReviewsSqlite,
   recordReviewSqlite,
   setRequirementsSqlite,
@@ -129,6 +134,14 @@ export function listReviews(member: Member, reference: string, query: typeof Lis
     postgres: (db) =>
       listReviewsWith(modelReviewReadsPostgres(db, member), member, reference, query),
     sqlite: ({ db }) => listReviewsSqlite(db, member, reference, query),
+  });
+}
+
+export function listDocumentReviews(member: Member, ...request: DocumentReviewsRequest) {
+  return onBackend({
+    postgres: (db) =>
+      listDocumentReviewsWith(modelReviewReadsPostgres(db, member), member, ...request),
+    sqlite: ({ db }) => listDocumentReviewsSqlite(db, member, ...request),
   });
 }
 

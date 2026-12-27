@@ -18,6 +18,7 @@ import {
   writeReviewRequirementsSqlite,
 } from "../review-settings/sqlite";
 import type { IssueReviewStore, ModelReviewReads, ProjectReviewStore } from "./contract";
+import { type DocumentReviewsRequest, listDocumentReviewsWith } from "./document-reviews";
 import { reviewQueries } from "./queries";
 import {
   documentReviewStatusWith,
@@ -141,6 +142,18 @@ export function listReviewsSqlite(
   return sqliteReadSnapshot(
     db.transaction((tx) =>
       listReviewsWith(modelReviewReadsSqlite(tx, member), member, reference, query),
+    ),
+  );
+}
+
+export function listDocumentReviewsSqlite(
+  db: SqliteDatabase,
+  member: Member,
+  ...request: DocumentReviewsRequest
+) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) =>
+      listDocumentReviewsWith(modelReviewReadsSqlite(tx, member), member, ...request),
     ),
   );
 }
