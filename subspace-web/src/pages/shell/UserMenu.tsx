@@ -15,14 +15,13 @@ import { AccountButton } from "./AccountButton.tsx";
 import { AccountStatus } from "./AccountStatus.tsx";
 
 /* The mock tools exist only in the mock build; production drops them. */
-const MockTools =
-  import.meta.env.MODE === "mock"
-    ? lazy(async () => {
-        const module = await import("@/mocks/MockTools.tsx");
+const MockTools = import.meta.env.MOCK_API
+  ? lazy(async () => {
+      const module = await import("@/mocks/MockTools.tsx");
 
-        return { default: module.MockTools };
-      })
-    : null;
+      return { default: module.MockTools };
+    })
+  : null;
 
 /* The pairing drawer loads when someone first opens it. */
 const PairDeviceDrawer = lazy(async () => {

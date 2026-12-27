@@ -464,6 +464,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         ["PUT", path, { title: "Neither version", content: "" }],
         ["GET", `${path}/revisions/first`],
         ["GET", "/documents?limit=201"],
+        ["GET", `/document-references/project/${nav.id}?query=${"x".repeat(201)}`],
       ];
       for (const [method, target, body] of unnamed)
         expect(await refused(400, target, body, method)).toMatchObject({
