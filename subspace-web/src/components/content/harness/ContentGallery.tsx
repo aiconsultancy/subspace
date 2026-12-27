@@ -26,6 +26,8 @@ const source = [
   "",
   "PLAT-1 is in progress under PLAT-2, following D-00001-PLAT and PLAT-DOC-1. PLAT-3 is done; PLAT-999 does not exist.",
   "",
+  "The change is in https://github.com/marsh/tracker/pull/43 and https://github.com/marsh/tracker/pull/999.",
+  "",
   ...sampleImages(),
   "",
   "| Service | Owner | Region | Tier | Status | Next step |",
@@ -90,7 +92,7 @@ export function ContentGallery() {
             Reference text
           </h2>
           <p>
-            <RefText text="Blocked by PLAT-1; recorded in D-00001-PLAT." />
+            <RefText text="Blocked by PLAT-1; recorded in D-00001-PLAT. Fixed in marsh/tracker#43." />
           </p>
         </section>
         <section

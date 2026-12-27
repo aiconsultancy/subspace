@@ -44,6 +44,21 @@ describe("RefText", () => {
     expect(container).toHaveTextContent("and PLAT-999, see");
   });
 
+  it("opens a pull request on GitHub and leaves an unknown one as text", async () => {
+    const { container } = await renderText(
+      "In https://github.com/marsh/tracker/pull/43, not marsh/tracker#999.",
+    );
+
+    await expect(
+      screen.findByRole("link", { name: "marsh/tracker#43" }),
+    ).resolves.toHaveAttribute(
+      "href",
+      "https://github.com/marsh/tracker/pull/43",
+    );
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(container).toHaveTextContent("not marsh/tracker#999.");
+  });
+
   it("opens the card on hover and closes it with Escape", async () => {
     const user = userEvent.setup();
 

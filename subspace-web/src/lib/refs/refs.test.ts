@@ -192,6 +192,46 @@ function tokenParts(token: RefToken): string | string[] {
   return [token.before, token.ref.label, token.after];
 }
 
+describe("pull requests in text", () => {
+  it("reads the short form and the address on GitHub as one key", () => {
+    const text =
+      "See marsh/tracker.web#42 (https://github.com/marsh/tracker.web/pull/42).";
+
+    expect(findRefs(text, PATTERN)).toMatchObject([
+      { kind: "pullRequest", key: "marsh/tracker.web#42", index: 4 },
+      {
+        kind: "pullRequest",
+        key: "marsh/tracker.web#42",
+        label: "https://github.com/marsh/tracker.web/pull/42",
+      },
+    ]);
+  });
+
+  it.each([
+    "marsh#42",
+    "marsh/tracker",
+    "marsh/tracker#0",
+    "marsh/tracker#42a",
+    "marsh/tracker/more#42",
+    "example.com/tracker#42",
+    "`marsh/tracker#42`",
+    "https://example.com/marsh/tracker/pull/42",
+    "https://example.com/?to=https://github.com/marsh/tracker/pull/42",
+    "https://github.com/marsh/tracker/pull/42/files",
+    "https://github.com/marsh/tracker/pull/42#discussion_r1",
+    "https://github.com/marsh/tracker/issues/42",
+  ])("leaves %s as text", (text) => {
+    expect(labels(text)).toStrictEqual([]);
+  });
+
+  it("keeps record keys out of a repository's name", () => {
+    expect(labels("PLAT-12/web#3 and acme/PLAT-12#3")).toStrictEqual([
+      "PLAT-12/web#3",
+      "acme/PLAT-12#3",
+    ]);
+  });
+});
+
 describe("tokeniseRefs", () => {
   it("cuts text into runs and keys with the punctuation that touches them", () => {
     const tokens = tokeniseRefs("See (PLAT-12), and “MOB-3”.", PATTERN);
@@ -257,6 +297,11 @@ describe("refPath and refOpenLabel", () => {
       { kind: "document", key: "PLAT-DOC-4", revision: 2 },
       "/documents/PLAT-DOC-4?revision=2",
       "Open PLAT-DOC-4 revision 2",
+    ],
+    [
+      { kind: "pullRequest", key: "marsh/tracker#42", revision: null },
+      "https://github.com/marsh/tracker/pull/42",
+      "Open marsh/tracker#42",
     ],
   ] as const)("routes %j", (ref, path, label) => {
     expect([refPath(ref), refOpenLabel(ref)]).toStrictEqual([path, label]);

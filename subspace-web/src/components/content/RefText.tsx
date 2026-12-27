@@ -7,12 +7,12 @@ import { tokeniseRefs } from "@/lib/refs/ref-tokens.ts";
 import { RefMark } from "./RefMark.tsx";
 
 export interface RefTextProps {
-  /** Plain text that may contain issue, decision or document keys. */
+  /** Plain text that may contain keys. */
   readonly text: string;
 }
 
 /**
- * Plain text with issue, decision and document keys shown as reference
+ * Plain text with its keys and pull requests shown as reference
  * tiles, for titles, choices and activity lines. Only keys of projects the
  * reader can see are recognised, and only keys that resolve become tiles;
  * the rest stays text. A key and the punctuation touching it never wrap

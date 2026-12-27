@@ -1,4 +1,4 @@
-import { pullRequestUrl } from "@/lib/refs/pull-request.ts";
+import { isPullRequestKey } from "@/lib/refs/ref-pattern.ts";
 
 import type {
   ChannelRequest,
@@ -60,9 +60,10 @@ export function answeredInChannel({ kind, reference }: ChannelRequest) {
 const issueKey = /^[A-Z][A-Z0-9]{1,9}-[1-9]\d{0,9}$/u;
 const decisionKey = /^D-\d{5,10}-[A-Z][A-Z0-9]{1,9}$/u;
 
-export type RequestTarget =
-  | { readonly kind: "decision" | "issue"; readonly key: string }
-  | { readonly kind: "pullRequest"; readonly url: string };
+export interface RequestTarget {
+  readonly kind: "decision" | "issue" | "pullRequest";
+  readonly key: string;
+}
 
 /**
  * Where a request opens, or null when its reference is not one its kind
@@ -79,9 +80,9 @@ export function requestTarget({
 
     case "merge":
     case "review": {
-      const url = pullRequestUrl(reference);
-
-      return url === null ? null : { kind: "pullRequest", url };
+      return isPullRequestKey(reference)
+        ? { kind: "pullRequest", key: reference }
+        : null;
     }
 
     case "approval":

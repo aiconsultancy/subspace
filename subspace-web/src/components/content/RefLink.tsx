@@ -19,8 +19,9 @@ export interface RefLinkProps {
 
 /**
  * The link a key opens: `/issues/<key>`, `/decisions/<key>` or
- * `/documents/<key>` (with `?revision=` when the text names one). Outside a
- * router, as in some component tests, it is a plain link.
+ * `/documents/<key>` (with `?revision=` when the text names one). A pull
+ * request opens on GitHub in a new tab. Outside a router, as in some
+ * component tests, it is a plain link.
  */
 export function RefLink({
   kind,
@@ -37,11 +38,13 @@ export function RefLink({
     typeof useRouter
   > | null;
 
-  if (router === null) {
+  if (router === null || kind === "pullRequest") {
     return (
       <a
         ref={linkRef}
         href={refPath({ kind, key: refKey, revision })}
+        target={kind === "pullRequest" ? "_blank" : undefined}
+        rel="noreferrer"
         className={className}
         aria-describedby={describedBy}
         onClick={onClick}

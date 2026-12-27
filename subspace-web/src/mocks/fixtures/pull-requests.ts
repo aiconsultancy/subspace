@@ -1,0 +1,50 @@
+/** The pull requests Subspace knows, as `POST /resolve` describes them. */
+import { issuePullRequests } from "./issues-pull-requests.ts";
+
+import type { PullRequestCard } from "@/integrations/refs/types.ts";
+
+const approved = new Set([39, 40, 42, 43]);
+
+const linked = Object.values(issuePullRequests)
+  .flatMap((pulls) => pulls ?? [])
+  .map(({ repository, ...pull }): PullRequestCard => ({
+    repository: repository.fullName,
+    number: pull.number,
+    url: pull.url,
+    title: pull.title,
+    authorLogin: pull.authorLogin,
+    state: pull.state,
+    isDraft: pull.isDraft,
+    headBranch: pull.headBranch,
+    baseBranch: pull.baseBranch,
+    review: approved.has(pull.number) ? "approved" : null,
+    githubUpdatedAt: pull.githubUpdatedAt,
+    lastObservedAt: pull.lastObservedAt,
+  }));
+
+const tokenRotation: PullRequestCard = {
+  repository: "marsh/tracker",
+  number: 47,
+  url: "https://example.com/marsh/tracker/pull/47",
+  title: "Rotate agent tokens before they expire",
+  authorLogin: "lynx",
+  state: "open",
+  isDraft: false,
+  headBranch: "rotate-agent-tokens",
+  baseBranch: "main",
+  review: "changesRequested",
+  githubUpdatedAt: "2026-12-02T09:35:00Z",
+  lastObservedAt: "2026-12-02T09:36:00Z",
+};
+
+const tokenGuide: PullRequestCard = {
+  ...tokenRotation,
+  number: 48,
+  url: "https://example.com/marsh/tracker/pull/48",
+  title: "Explain how agent tokens rotate",
+  isDraft: true,
+  headBranch: "token-rotation-guide",
+  review: null,
+};
+
+export const pullRequestCards = [...linked, tokenRotation, tokenGuide];

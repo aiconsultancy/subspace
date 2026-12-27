@@ -45,6 +45,19 @@ describe("Markdown", () => {
     expect(screen.queryByRole("link", { name: "PLAT-404" })).toBeNull();
   });
 
+  it("tiles a pull request's address and keeps the link to an unknown one", async () => {
+    const address = "https://github.com/marsh/tracker/pull";
+
+    await renderContent(<Markdown source={`${address}/43 ${address}/999`} />);
+
+    await expect(
+      screen.findByRole("link", { name: "marsh/tracker#43" }),
+    ).resolves.toHaveAttribute("href", `${address}/43`);
+    expect(
+      screen.getByRole("link", { name: `${address}/999` }),
+    ).toHaveAttribute("href", `${address}/999`);
+  });
+
   it("renders tables without stray text between rows and cells", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 

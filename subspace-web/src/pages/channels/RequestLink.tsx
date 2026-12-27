@@ -1,10 +1,15 @@
-import { Link } from "@tanstack/react-router";
-
+import { RefLink } from "@/components/content/RefLink.tsx";
 import { Button, buttonVariants } from "@/components/ui/button.tsx";
 
 import { answeredInChannel, requestTarget } from "./requests.ts";
 
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
+
+const labels = {
+  decision: "View decision",
+  issue: "View issue",
+  pullRequest: "View pull request",
+};
 
 /**
  * Opens what a request is about. Opening never answers or clears it. A
@@ -29,47 +34,17 @@ export function RequestLink({
       </Button>
     );
 
-  const className = buttonVariants({
-    variant,
-    className: "self-start max-md:h-11",
-  });
-
-  switch (target.kind) {
-    case "decision": {
-      return (
-        <Link
-          to="/decisions/$decisionId"
-          params={{ decisionId: target.key }}
-          className={className}
-        >
-          View decision
-        </Link>
-      );
-    }
-
-    case "issue": {
-      return (
-        <Link
-          to="/issues/$issueKey"
-          params={{ issueKey: target.key }}
-          className={className}
-        >
-          View issue
-        </Link>
-      );
-    }
-
-    case "pullRequest": {
-      return (
-        <a
-          href={target.url}
-          target="_blank"
-          rel="noreferrer"
-          className={className}
-        >
-          View pull request
-        </a>
-      );
-    }
-  }
+  return (
+    <RefLink
+      kind={target.kind}
+      refKey={target.key}
+      revision={null}
+      className={buttonVariants({
+        variant,
+        className: "self-start max-md:h-11",
+      })}
+    >
+      {labels[target.kind]}
+    </RefLink>
+  );
 }

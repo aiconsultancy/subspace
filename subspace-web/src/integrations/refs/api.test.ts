@@ -7,6 +7,8 @@ import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { apiRefResolver } from "./api.ts";
 
+import type { PathParams } from "msw";
+
 const issue = {
   identifier: "PLAT-7",
   title: "Rotate the signing keys",
@@ -113,5 +115,60 @@ describe("apiRefResolver", () => {
       type: "spec",
       revision: 2,
     });
+  });
+
+  it("reads the pull requests asked for together in calls of at most 50", async () => {
+    const calls: number[] = [];
+
+    server.use(
+      http.post<PathParams, { references: string[] }>(
+        "*/api/v1/resolve",
+        async ({ request }) => {
+          const { references } = await request.json();
+
+          calls.push(references.length);
+
+          return HttpResponse.json({
+            items: references.map((reference) => ({
+              reference,
+              kind: "pullRequest",
+              status: "missing",
+              pullRequest: null,
+            })),
+          });
+        },
+      ),
+    );
+
+    const resolve = await resolver();
+
+    await Promise.all(
+      Array.from({ length: 60 }, async (_, index) =>
+        resolve({ kind: "pullRequest", key: `marsh/tracker#${index + 1}` }),
+      ),
+    );
+
+    // Two tiles of one pull request ask for it once.
+    await Promise.all([
+      resolve({ kind: "pullRequest", key: "marsh/tracker#43" }),
+      resolve({ kind: "pullRequest", key: "marsh/tracker#43" }),
+    ]);
+
+    expect(calls).toStrictEqual([50, 10, 1]);
+  });
+
+  it("reads a pull request, and null for one Subspace does not know", async () => {
+    const resolve = await resolver();
+
+    await expect(
+      resolve({ kind: "pullRequest", key: "marsh/tracker#43" }),
+    ).resolves.toMatchObject({
+      kind: "pullRequest",
+      key: "marsh/tracker#43",
+      title: "Back off before reconnecting the update stream",
+    });
+    await expect(
+      resolve({ kind: "pullRequest", key: "marsh/tracker#999" }),
+    ).resolves.toBeNull();
   });
 });

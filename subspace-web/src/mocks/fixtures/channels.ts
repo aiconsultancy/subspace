@@ -113,9 +113,9 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         author: people.perseus.displayName,
         updatedAt: "2026-12-02T09:41:00Z",
         headline: "The token work is in review and needs one choice from you.",
-        body: "Lynx has PLAT-31 up in marsh/tracker#42. Two of three load runs are back, level with the PLAT-2 baseline.",
+        body: "Lynx has PLAT-12 up in marsh/tracker#47. Two of three load runs are back, level with the PLAT-2 baseline.",
         nextStep:
-          "Next: when marsh/tracker#42 merges, Lynx starts PLAT-17. Your answer decides how long a token lasts.",
+          "Next: when marsh/tracker#47 merges, Lynx starts PLAT-17. Your answer decides how long a token lasts.",
       }),
       briefing({
         revision: 3,

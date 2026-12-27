@@ -1,6 +1,6 @@
 /**
  * Recognises issue, decision and document keys in text, for the project
- * keys the reader can open. Pure: no DOM and no requests.
+ * keys the reader can open, and pull requests. Pure: no DOM and no requests.
  *
  * The key shapes are the API's own:
  *
@@ -8,7 +8,9 @@
  *   `PLAT-DOC-4 revision 2` (any case of the R; spaces, tabs or no-break
  *   spaces) or `PLAT-DOC-4/2`;
  * - a decision, `D-00042-PLAT` (five to ten digits);
- * - an issue, `PLAT-12` (no leading zero).
+ * - an issue, `PLAT-12` (no leading zero);
+ * - a pull request, `owner/name#12`, or its address on GitHub. An address
+ *   that goes further, such as to a comment, is not one.
  *
  * A key counts only on its own. Not inside a longer word or a hyphenated
  * run (`XPLAT-12`, `PLAT-12-3`, `PLAT-2026-12`), not after a slash
@@ -17,22 +19,36 @@
  * Keys are case-sensitive.
  */
 
-export type RefKind = "decision" | "document" | "issue";
-
-/** A key found in text. */
-export interface RefMatch {
-  readonly kind: RefKind;
+interface RecordRef {
+  readonly kind: "decision" | "document" | "issue";
   /** The key to look up: `PLAT-12`, `D-00042-PLAT` or `PLAT-DOC-4`. */
   readonly key: string;
   /** The project the key belongs to: `PLAT`. */
   readonly projectKey: string;
   /** The revision a document key names, else `null`. */
   readonly revision: number | null;
+}
+
+interface PullRequestRef {
+  readonly kind: "pullRequest";
+  /** `owner/name#12`, however the text names it. */
+  readonly key: string;
+  readonly projectKey: null;
+  readonly revision: null;
+}
+
+/** What a key names. */
+export type Ref = PullRequestRef | RecordRef;
+
+export type RefKind = Ref["kind"];
+
+/** A key found in text. */
+export type RefMatch = Ref & {
   /** The text as written, revision included; the tile shows this. */
   readonly label: string;
   /** Where the label starts in the text. */
   readonly index: number;
-}
+};
 
 /** A recogniser for one set of project keys; make one with `compileRefPattern`. */
 export interface RefPattern {
@@ -51,7 +67,14 @@ const NOT_KEYS = /^(?:ISO-8601|UTF-8)$/u;
 const ADDRESS = /:\/\/|www\.|mailto:/iu;
 
 const NUMBER = String.raw`[1-9]\d{0,9}`;
+const REPOSITORY = String.raw`[A-Za-z0-9\-]{1,39}\/[A-Za-z0-9_.\-]{1,100}`;
+const PULL_REQUEST = new RegExp(`^${REPOSITORY}#${NUMBER}$`, "u");
 const GAP = String.raw`[ \t ]+`;
+
+/** Whether the whole text is one `owner/name#12`. */
+export function isPullRequestKey(text: string) {
+  return PULL_REQUEST.test(text);
+}
 
 /**
  * A recogniser for these project keys. Keys that break the API's rule are
@@ -82,10 +105,12 @@ export function compileRefPattern(
   const decisionKey = String.raw`(?<decision>D-\d{5,10}-(?:${keys}))`;
   const issueKey = String.raw`(?<issue>(?:${keys})-${NUMBER})`;
 
+  const pullRequest = String.raw`(?<![.@=])(?:(?<pullRequest>${REPOSITORY}#${NUMBER})|https:\/\/github\.com\/(?<repository>${REPOSITORY})\/pull\/(?<number>${NUMBER})(?![/?#]))`;
+
   return {
     projectKeys: valid,
     expression: new RegExp(
-      String.raw`(?<![\p{L}\p{N}_\-/])(?:${documentKey}|${decisionKey}|${issueKey})(?![\p{L}\p{N}_])(?!-\d)`,
+      String.raw`(?<![\p{L}\p{N}_\-/])(?:${pullRequest}|${documentKey}|${decisionKey}|${issueKey})(?![\p{L}\p{N}_])(?!-\d)`,
       "gu",
     ),
   };
@@ -145,6 +170,18 @@ function toMatch(
   index: number,
 ): RefMatch | null {
   const { document, revision, slashRevision, decision, issue } = groups;
+  const { pullRequest, repository, number } = groups;
+
+  if (pullRequest !== undefined || repository !== undefined) {
+    return {
+      kind: "pullRequest",
+      key: pullRequest ?? `${repository}#${number}`,
+      projectKey: null,
+      revision: null,
+      label,
+      index,
+    };
+  }
 
   if (document !== undefined) {
     return {
@@ -182,15 +219,20 @@ function toMatch(
 
 /** Every key in the text, in order; none when there is no pattern. */
 export function findRefs(text: string, pattern: RefPattern | null): RefMatch[] {
-  if (pattern === null || !text.includes("-")) return [];
+  // Every key holds one of these.
+  if (pattern === null || !/[-/]/u.test(text)) return [];
 
-  const excluded = [...codeSpanRanges(text), ...addressRanges(text)];
+  const code = codeSpanRanges(text);
+  const addresses = addressRanges(text);
   const found: RefMatch[] = [];
 
   for (const match of text.matchAll(pattern.expression)) {
     const label = match[0];
     const start = match.index;
     const end = start + label.length;
+
+    // A pull request's own address is a key; no other key counts in one.
+    const excluded = ADDRESS.test(label) ? code : [...code, ...addresses];
 
     if (excluded.some(([from, to]) => start < to && from < end)) continue;
 

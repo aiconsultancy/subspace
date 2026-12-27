@@ -81,7 +81,7 @@ describe("requestTarget", () => {
       "marsh/tracker#4",
       {
         kind: "pullRequest",
-        url: "https://github.com/marsh/tracker/pull/4",
+        key: "marsh/tracker#4",
       },
     ],
   ] as const)("opens a %s about %s", (kind, reference, target) => {
