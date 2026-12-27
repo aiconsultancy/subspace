@@ -7,10 +7,9 @@
  * Usage: node scripts/serve-mock-api.ts [--port 3000] [--read-only]
  *        [--fleet-irc-port <port>] [--fleet-api-url <address>]
  *
- * `--port 0` takes any free port. The log line gives the address in use,
- * which `subspace-desktop/scripts/capture.sh` reads. `--fleet-irc-port` says
- * the Example fleet's channels are on an IRC server on this machine, and
- * `--fleet-api-url` where its Stargate Fleet API is.
+ * `--port 0` takes any free port. The log line gives the address in use.
+ * `--fleet-irc-port` says the Example fleet's channels are on an IRC server
+ * on this machine, and `--fleet-api-url` where its Stargate Fleet API is.
  */
 import { createServer } from "node:http";
 import { join } from "node:path";
