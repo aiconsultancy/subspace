@@ -1,14 +1,15 @@
 mod catalogue;
 mod form;
-mod linked;
 mod open;
 pub(crate) mod page;
 mod recent;
+mod row;
 pub(crate) mod settings;
 mod view;
 
 pub(crate) use open::{OpenDocument, OpenDocuments};
 pub(crate) use recent::Recent;
+pub(crate) use row::open_row;
 pub(crate) use view::render;
 
 use gpui_kit::{AppContext as _, Context, Task, Window};

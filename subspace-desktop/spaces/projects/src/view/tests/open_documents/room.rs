@@ -1,4 +1,4 @@
-//! What the tab strip and the docks do with their room.
+//! What the tab strip, the docks and the documents list do with their room.
 
 use gpui_kit::{TestAppContext, VisualTestContext, px, size, test::TestWindowExt as _};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
@@ -103,4 +103,45 @@ fn a_panel_beside_the_space_takes_its_width_from_the_tabs_and_the_docks(cx: &mut
     settle(view);
     assert!(!strip_overflows(view), "each document has a tab again");
     assert_eq!(docks(view), (true, true));
+}
+
+/// Every control in `ids` ends inside the documents list.
+fn inside_the_list(ids: &[&'static str], view: &mut VisualTestContext) {
+    view.update(|window, _| {
+        let pane = window.find("project-documents").bounds();
+        for &id in ids {
+            let control = window.find(id).bounds();
+            assert!(control.right() <= pane.right(), "{id}: {control:?}");
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn the_documents_list_stays_inside_the_narrowest_pane(cx: &mut TestAppContext) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    list(&board, view);
+    inside_the_list(
+        &[
+            "project-documents-refresh",
+            "project-document-add",
+            "project-document-attach",
+            "project-document:notes",
+            "project-document:plan",
+        ],
+        view,
+    );
+    board.update(view, |board, cx| {
+        let title = "Fixture guide with a long title that a narrow row has to cut";
+        board.documents.seed_issue_document("SUB-DOC-1", title);
+        cx.notify();
+    });
+    settle(view);
+    inside_the_list(
+        &[
+            "reload-issue-documents",
+            "catalogue-SUB-DOC-1",
+            "catalogue-source-SUB-DOC-1",
+        ],
+        view,
+    );
 }

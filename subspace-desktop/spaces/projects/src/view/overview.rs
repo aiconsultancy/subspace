@@ -1,19 +1,19 @@
 //! Project facts, Markdown, and progress.
 
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, IntoElement, ParentElement as _, Pixels, Styled as _,
     div, px,
 };
-use subspace_api_client::projects::PlanningProject;
-use subspace_api_client::{Error, documents::ProjectDocument};
+use subspace_api_client::{Error, documents::ProjectDocument, projects::PlanningProject};
 use subspace_framework::dashboard::Tokens;
-use subspace_framework::dashboard::action::{Intent, action_button, row_button};
+use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::lucide::IconName;
 
 use super::{FACT_MIN_WIDTH, date_label, failure, prose, timeline};
 use crate::{
-    ProjectSection, Projects, Record, navigation::Destination::Page, project_editor::STAGES,
+    ProjectSection, Projects, Record, documents::open_row, navigation::Destination::Page,
+    project_editor::STAGES,
 };
 
 const STAGE_HEIGHT: Pixels = px(3.);
@@ -186,86 +186,36 @@ fn recent_documents(this: &Projects, tokens: &Tokens, cx: &Context<Projects>) ->
                         .child("Recent documents"),
                 )
                 .child(open),
-        );
-    if rows.is_empty() {
-        pane = pane.child(
-            div()
-                .text_color(tokens.muted)
-                .child("No documents linked yet."),
-        );
-    } else {
-        pane = pane
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(tokens.muted)
-                    .text_right()
-                    .child("Last edited"),
-            )
-            .children(
-                rows.iter()
-                    .map(|row| recent_row(row, this.documents.busy(), tokens, cx)),
-            );
-    }
+        )
+        .child(recent_rows(this, rows, tokens, cx));
     if let Some(error) = this.documents.error.as_deref() {
         pane = pane.child(div().text_color(tokens.muted).child(error.to_owned()));
     }
     Some(pane)
 }
 
-fn recent_row(
-    row: &ProjectDocument,
-    busy: bool,
+fn recent_rows(
+    this: &Projects,
+    rows: &[ProjectDocument],
     tokens: &Tokens,
     cx: &Context<Projects>,
-) -> impl IntoElement {
-    let document = row.clone();
-    let edited = row.last_edited_at.map(|date| {
-        date.with_timezone(&chrono::Local)
-            .format("%-d %b · %H:%M")
-            .to_string()
-    });
-    let revision = format!("Revision {}", row.revision_number);
-    let metadata = row.document_type.as_ref().map_or_else(
-        || revision.clone(),
-        |kind| format!("{} · {revision}", kind.name),
-    );
-    let body = h_flex()
-        .flex_1()
-        .min_w_0()
+) -> Div {
+    let note = div().text_color(tokens.muted);
+    if rows.is_empty() {
+        return note.child("No documents linked yet.");
+    }
+    v_flex()
         .gap_2()
-        .child(Icon::from(IconName::FileText).small())
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().truncate().child(row.title.clone()))
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .text_color(tokens.muted)
-                        .child(metadata),
-                ),
-        )
-        .children(edited.map(|edited| {
-            div()
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(tokens.muted)
-                .child(edited)
-        }));
-    row_button(
-        format!("project-recent-document:{}", row.id),
-        row.title.clone(),
-        body,
-    )
-    .h_auto()
-    .py_1()
-    .disabled(busy)
-    .on_click(cx.listener(move |this, _, _, cx| {
-        this.open_project_document(document.clone(), cx);
-    }))
+        .child(note.text_sm().text_right().child("Last edited"))
+        .children(rows.iter().map(|row| {
+            open_row(
+                "project-recent-document",
+                row,
+                this.documents.busy(),
+                tokens,
+                cx,
+            )
+        }))
 }
 
 fn section(title: &'static str, body: AnyElement, tokens: &Tokens) -> Div {

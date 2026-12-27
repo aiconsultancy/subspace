@@ -35,6 +35,19 @@ impl Documents {
             next_cursor: None,
         });
     }
+
+    /// Shows one of the project's issue documents, as a read of them would.
+    pub(crate) fn seed_issue_document(&mut self, reference: &str, title: &str) {
+        self.issues = true;
+        let page = serde_json::json!({
+            "items": [{
+                "reference": reference, "issueReference": "SUB-1", "title": title,
+                "type": "spec", "revision": 1, "archivedAt": null
+            }],
+            "nextCursor": null
+        });
+        self.matches = Some(serde_json::from_value(page).unwrap());
+    }
 }
 
 fn open_notes() -> Documents {

@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::{Tokens, feedback, rich, row_menu::MenuChat};
 
-use super::{Documents, OpenDocument, linked::type_label};
+use super::{Documents, OpenDocument, row::type_label};
 use crate::{
     Projects,
     view::{failure, heading, page_facts},
