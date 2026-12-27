@@ -1,5 +1,5 @@
 /** Types for resolving keys to tiles, picked from the generated API schema. */
-import type { operations } from "@/lib/api/generated/schema.d.ts";
+import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
 
@@ -26,6 +26,8 @@ export type DecisionDetail =
 /** `GET /api/v1/documents/{reference}`. */
 export type IssueDocument =
   operations["documents.document"]["responses"][200]["content"]["application/json"];
+
+export type PullRequestCard = components["schemas"]["PullRequestCard"];
 
 /** Someone named on a card. */
 export interface RefPerson {
@@ -72,7 +74,27 @@ export interface ResolvedDocument {
   readonly revision: number;
 }
 
-export type ResolvedRef = ResolvedDecision | ResolvedDocument | ResolvedIssue;
+/** A pull request Subspace knows. */
+export interface ResolvedPullRequest extends Pick<
+  PullRequestCard,
+  | "authorLogin"
+  | "baseBranch"
+  | "githubUpdatedAt"
+  | "headBranch"
+  | "isDraft"
+  | "review"
+  | "state"
+  | "title"
+> {
+  readonly kind: "pullRequest";
+  readonly key: string;
+}
+
+export type ResolvedRef =
+  | ResolvedDecision
+  | ResolvedDocument
+  | ResolvedIssue
+  | ResolvedPullRequest;
 
 /** A key to resolve. */
 export interface RefTarget {

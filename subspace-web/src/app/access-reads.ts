@@ -5,6 +5,7 @@
  * record the person can no longer read never renders from the cache. An
  * ordinary refresh still keeps the last good data.
  */
+import { channelKeys } from "@/integrations/channels/keys.ts";
 import { decisionReads } from "@/integrations/decisions/read-keys.ts";
 import { documentReads } from "@/integrations/documents/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
@@ -20,6 +21,7 @@ const recordReads = [
   // Resolved key tiles, with the records they name.
   refKeys.all,
   issueReads,
+  channelKeys.all,
   decisionReads,
   documentReads,
   // A project's own reads, its documents among them.

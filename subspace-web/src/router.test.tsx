@@ -10,6 +10,13 @@ const pages = [
   ["/awaiting-access", "/awaiting-access", "Waiting for access"],
   ["/problem", "/problem", "Problem"],
   ["/inbox", "/_shell/inbox", "Inbox"],
+  ["/channels", "/_shell/channels/", "Channels"],
+  ["/channels/comms", "/_shell/channels/comms", "Comms"],
+  [
+    "/channels/fleet-1/starbase",
+    "/_shell/channels/$fleet/$channel",
+    "Channels",
+  ],
   ["/issues/mine", "/_shell/issues/mine", "My issues"],
   ["/issues?project=SUB&view=board", "/_shell/issues/", "Issues"],
   ["/issues/WEB-1", "/_shell/issues/$issueKey", "WEB-1"],
@@ -69,7 +76,12 @@ const redirects = [
   "/_shell/documents/project/$projectKey/$documentId",
 ];
 
-const layouts: readonly string[] = ["__root__", "/_shell", "/_shell/admin"];
+const layouts: readonly string[] = [
+  "__root__",
+  "/_shell",
+  "/_shell/admin",
+  "/_shell/channels",
+];
 
 describe("routes", () => {
   it.each(pages)("%s sets the tab title", async (path, routeId, title) => {

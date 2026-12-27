@@ -3,6 +3,15 @@ import type { ReactNode } from "react";
 /* Outline glyphs on a 24px grid, drawn with a 2px round stroke. */
 const glyphs = {
   inbox: <path d="M3 13l3-7h12l3 7v5H3v-5h6l1 2h4l1-2h6" />,
+  channels: (
+    <path d="M4 5h16v11H9l-5 4zM9.5 8l-1 5M14.5 8l-1 5M7.5 9.5h9M7 11.5h9" />
+  ),
+  captain: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7l4 9-4-2-4 2z" />
+    </>
+  ),
   myIssues: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -90,6 +99,13 @@ const glyphs = {
   chevronDown: <path d="M6 9l6 6 6-6" />,
   chevronLeft: <path d="M15 6l-6 6 6 6" />,
   chevronRight: <path d="M9 6l6 6-6 6" />,
+  arrowRight: <path d="M5 12h14M13 6l6 6-6 6" />,
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
   refresh: (
     <path d="M20 11a8 8 0 00-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.5 4.5L20 16M20 20v-4h-4" />
   ),

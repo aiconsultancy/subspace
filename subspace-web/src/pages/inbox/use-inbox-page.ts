@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-import { useWatchInboxProjects } from "@/integrations/notifications/live.ts";
+import { useWatchAllProjects } from "@/integrations/live/activity.ts";
 import { useChangeReadState } from "@/integrations/notifications/mutations.ts";
 import {
   inboxReadDenied,
@@ -20,7 +20,7 @@ export function useInboxPage() {
   const { search, people, navigate, changeFilters, scope, session } =
     useInboxContext();
 
-  useWatchInboxProjects();
+  useWatchAllProjects();
 
   const { view, ...filters } = search;
   const unread = view !== "all";
