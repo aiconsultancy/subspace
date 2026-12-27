@@ -74,6 +74,10 @@
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-surface: 8px;
+
+  /* The room a page needs to show its filters. With less, they fold behind a
+     button (`@max-filters:`). */
+  --container-filters: 720px;
 }
 
 /* Twilight Two density and the page widths. */
