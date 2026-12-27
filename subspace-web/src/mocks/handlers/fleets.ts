@@ -1,7 +1,7 @@
 import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
-import { exampleFleet, fleets } from "@/mocks/fixtures/fleets.ts";
+import { exampleFleet, fleets, listedFleets } from "@/mocks/fixtures/fleets.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
@@ -146,12 +146,7 @@ export const handlers = [
   http.get(
     "*/api/v1/fleets",
     mockRoute(({ request }) =>
-      pageResponse(
-        fleets.map(
-          ({ services: _services, grants: _grants, ...fleet }) => fleet,
-        ),
-        new URL(request.url),
-      ),
+      pageResponse(listedFleets, new URL(request.url)),
     ),
   ),
   http.get(
