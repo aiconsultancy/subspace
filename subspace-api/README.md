@@ -684,8 +684,9 @@ with the filters and sort it came from.
 | Change a project's links         | The project's lead or an organisation admin, for documents they can read.                                           |
 
 A move needs the right in both homes. While a home is archived, changes answer
-409 and reading still works. An archived document can only be unarchived, moved
-or unlinked.
+409 and reading still works. With scoped initiative access, an archived
+initiative also stops changes to the documents of its projects. An archived
+document can only be unarchived, moved or unlinked.
 [Private drafts](#private-document-drafts) need a project that links to the
 document, so save a document that only an initiative holds directly.
 
