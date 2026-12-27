@@ -1,0 +1,5 @@
+{
+  "title": "Projects table with long names · light theme",
+  "layout": "stacked",
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}
