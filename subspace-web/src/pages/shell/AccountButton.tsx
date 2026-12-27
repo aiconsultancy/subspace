@@ -3,7 +3,6 @@ import { Icon } from "@/components/patterns/Icon.tsx";
 import { useLiveStatus } from "@/integrations/live/hooks.ts";
 
 import { liveLabels } from "./live-labels.ts";
-import { useLiveFailure } from "./use-live-failure.ts";
 
 import type { Ref } from "react";
 
@@ -28,7 +27,7 @@ export function AccountButton({
   onClick,
 }: AccountButtonProps) {
   const status = useLiveStatus();
-  const problem = useLiveFailure(status) ? liveLabels[status] : undefined;
+  const problem = status === "unavailable" ? liveLabels[status] : undefined;
 
   return (
     <button

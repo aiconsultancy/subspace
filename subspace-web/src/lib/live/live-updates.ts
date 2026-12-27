@@ -11,7 +11,8 @@ import type { UpdateTransport } from "./transport.ts";
  * - `connecting`: opening the first connection.
  * - `live`: connected.
  * - `reconnecting`: the stream ended; opening a new one.
- * - `unavailable`: the last attempt failed; retrying with back-off.
+ * - `unavailable`: an attempt failed, or ended before the server was ready.
+ *   It stays through each retry until the server is ready.
  */
 export type LiveStatus =
   | "connecting"
@@ -312,7 +313,10 @@ export class LiveUpdates {
     const connection: Connection = { sawReady: false, keys };
 
     this.controller = controller;
-    this.setStatus(this.connectedBefore ? "reconnecting" : "connecting");
+
+    if (this.status !== "unavailable")
+      this.setStatus(this.connectedBefore ? "reconnecting" : "connecting");
+
     this.watchStall(controller);
 
     try {
@@ -330,8 +334,9 @@ export class LiveUpdates {
       if (controller.signal.aborted && this.controller !== controller) return;
 
       // The server ends every stream within three minutes; open the next one.
+      // One that hung or closed before it was ready has failed.
       this.controller = null;
-      this.setStatus("reconnecting");
+      this.setStatus(connection.sawReady ? "reconnecting" : "unavailable");
       this.schedule(connection.sawReady ? 0 : this.nextBackoff());
     } catch (error) {
       if (controller.signal.aborted && this.controller !== controller) return;

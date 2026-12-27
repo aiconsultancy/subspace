@@ -7,6 +7,9 @@ const asAdmin = "?as=admin&latency=0";
 /* The account fails three times: the first load and both retries. */
 const accountFails = "&fail=500:/api/v1/me".repeat(3);
 
+/* The live connection fails for a few seconds, then works. */
+const updatesFail = "&fail=503:/api/v1/updates".repeat(4);
+
 for (const theme of ["dark", "light"] as const) {
   test.describe(`the shell in the ${theme} theme`, () => {
     test.beforeEach(async ({ page }) => {
@@ -149,6 +152,27 @@ test.describe("keyboard paths", () => {
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     await expect(page.locator("html")).toHaveClass(/\blight\b/u);
   });
+});
+
+test("the account button is marked until live updates are back", async ({
+  page,
+}) => {
+  await page.goto(`/issues/mine${asAdmin}${updatesFail}`);
+
+  const paused = page.getByRole("button", {
+    name: "Account: Ada Kim. Live updates paused",
+  });
+
+  await expect(paused).toBeVisible({ timeout: 15_000 });
+  await expect(paused.locator("svg")).toBeVisible();
+
+  const working = page.getByRole("button", {
+    name: "Account: Ada Kim",
+    exact: true,
+  });
+
+  await expect(working).toBeVisible({ timeout: 30_000 });
+  await expect(working.locator("svg")).toHaveCount(0);
 });
 
 test.describe("on a phone", () => {
