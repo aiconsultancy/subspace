@@ -131,3 +131,41 @@ test.describe("a decision by keyboard", () => {
     ).toBeFocused();
   });
 });
+
+for (const width of [390, 320])
+  test(`wraps long pull requests in a title at ${width} px`, async ({
+    page,
+  }) => {
+    const repository =
+      "example-organisation/customer-notification-delivery-service";
+
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/decisions?${asAdmin}`);
+
+    const row = page.getByRole("link", { name: /^D-00042-PLAT/u });
+
+    await expect(row).toBeVisible();
+    // The mock knows #123 only.
+    await page.evaluate(
+      `import("/src/mocks/handlers/decisions-store.ts").then(({ allRecords, saveRecord }) => {
+        const record = allRecords().find(({ identifier }) => identifier === "D-00042-PLAT");
+
+        saveRecord({ ...record, title: "Ship ${repository}#123 before https://github.com/${repository}/pull/124." });
+      })`,
+    );
+    await row.click();
+
+    const title = page.getByRole("heading", { level: 2, name: /^Ship/u });
+
+    await expect(
+      title.getByRole("link", { name: `${repository}#123` }),
+    ).toBeVisible();
+    await expect(title).toContainText(`${repository}/pull/124.`);
+    await expect
+      .poll(async () =>
+        page
+          .locator("html")
+          .evaluate((root) => root.scrollWidth - root.clientWidth),
+      )
+      .toBe(0);
+  });

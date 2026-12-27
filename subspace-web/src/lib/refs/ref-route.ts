@@ -30,8 +30,10 @@ export function refPath(ref: RefTarget): string {
     : path;
 }
 
-/** The label of the sheet's open action: `Open PLAT-12`, `Open PLAT-DOC-4 revision 2`. */
+/** The label of the sheet's open action: `Open PLAT-12`, `Open PLAT-DOC-4 revision 2`, `Open pull request`. */
 export function refOpenLabel(ref: RefTarget): string {
+  if (ref.kind === "pullRequest") return "Open pull request";
+
   return ref.kind === "document" && ref.revision !== null
     ? `Open ${ref.key} revision ${ref.revision}`
     : `Open ${ref.key}`;

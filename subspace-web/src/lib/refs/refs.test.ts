@@ -301,7 +301,7 @@ describe("refPath and refOpenLabel", () => {
     [
       { kind: "pullRequest", key: "marsh/tracker#42", revision: null },
       "https://github.com/marsh/tracker/pull/42",
-      "Open marsh/tracker#42",
+      "Open pull request",
     ],
   ] as const)("routes %j", (ref, path, label) => {
     expect([refPath(ref), refOpenLabel(ref)]).toStrictEqual([path, label]);
@@ -342,6 +342,12 @@ describe("linkRefs", () => {
   it("groups touching punctuation with the tile", () => {
     expect(linked("<p>Done (PLAT-12).</p>").html).toBe(
       `<p>Done <span class="${REF_GROUP_CLASS}">(<a data-ref-kind="issue" href="/issues/PLAT-12">PLAT-12</a>).</span></p>`,
+    );
+  });
+
+  it("leaves a pull request and its punctuation free to wrap", () => {
+    expect(linked("<p>Done (marsh/tracker#42).</p>").html).toBe(
+      '<p>Done (<a data-ref-kind="pullRequest" href="https://github.com/marsh/tracker/pull/42">marsh/tracker#42</a>).</p>',
     );
   });
 

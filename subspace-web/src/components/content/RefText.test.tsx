@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { REF_GROUP_CLASS } from "@/lib/refs/ref-dom.ts";
+
 import { renderContent } from "./content-test-render.tsx";
 import { RefText } from "./RefText.tsx";
 
@@ -57,6 +59,17 @@ describe("RefText", () => {
     );
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(container).toHaveTextContent("not marsh/tracker#99.");
+  });
+
+  it("lets an unknown pull request wrap, but not another key", async () => {
+    const { container } = await renderText("PLAT-999, marsh/tracker#99.");
+
+    await screen.findByText("PLAT-999,");
+    expect(
+      [...container.querySelectorAll(`.${REF_GROUP_CLASS}`)].map(
+        ({ textContent }) => textContent,
+      ),
+    ).toStrictEqual(["PLAT-999,"]);
   });
 
   it("opens the card on hover and closes it with Escape", async () => {

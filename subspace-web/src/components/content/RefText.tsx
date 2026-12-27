@@ -16,7 +16,7 @@ export interface RefTextProps {
  * tiles, for titles, choices and activity lines. Only keys of projects the
  * reader can see are recognised, and only keys that resolve become tiles;
  * the rest stays text. A key and the punctuation touching it never wrap
- * apart.
+ * apart, except for a pull request, which can be wider than a phone.
  */
 export function RefText({ text }: RefTextProps) {
   const pattern = useRefPattern();
@@ -42,7 +42,10 @@ export function RefText({ text }: RefTextProps) {
         const { ref } = token;
 
         return (
-          <span key={ref.index} className={REF_GROUP_CLASS}>
+          <span
+            key={ref.index}
+            className={ref.kind === "pullRequest" ? undefined : REF_GROUP_CLASS}
+          >
             {token.before}
             <RefMark
               kind={ref.kind}

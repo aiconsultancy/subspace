@@ -47,4 +47,19 @@ const tokenGuide: PullRequestCard = {
   review: null,
 };
 
-export const pullRequestCards = [...linked, tokenRotation, tokenGuide];
+/** Its name is wider than a phone. */
+const longName: PullRequestCard = {
+  ...tokenRotation,
+  repository: "example-organisation/customer-notification-delivery-service",
+  number: 123,
+  url: "https://example.com/example-organisation/customer-notification-delivery-service/pull/123",
+  title: "Send each notification once",
+  headBranch: "send-once",
+};
+
+export const pullRequestCards = [
+  ...linked,
+  tokenRotation,
+  tokenGuide,
+  longName,
+];
