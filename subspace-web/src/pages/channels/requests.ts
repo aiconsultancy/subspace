@@ -1,4 +1,4 @@
-import { isPullRequestKey } from "@/lib/refs/ref-pattern.ts";
+import { isRefKey } from "@/lib/refs/ref-pattern.ts";
 
 import type {
   ChannelRequest,
@@ -57,13 +57,20 @@ export function answeredInChannel({ kind, reference }: ChannelRequest) {
   );
 }
 
-const issueKey = /^[A-Z][A-Z0-9]{1,9}-[1-9]\d{0,9}$/u;
-const decisionKey = /^D-\d{5,10}-[A-Z][A-Z0-9]{1,9}$/u;
-
 export interface RequestTarget {
   readonly kind: "decision" | "issue" | "pullRequest";
   readonly key: string;
 }
+
+/** The kind of record each kind of request is about. */
+const targetKinds: Partial<Record<string, RequestTarget["kind"]>> = {
+  decision: "decision",
+  merge: "pullRequest",
+  review: "pullRequest",
+  approval: "issue",
+  issue: "issue",
+  question: "issue",
+};
 
 /**
  * Where a request opens, or null when its reference is not one its kind
@@ -73,28 +80,9 @@ export function requestTarget({
   kind,
   reference,
 }: ChannelRequest): RequestTarget | null {
-  switch (kind) {
-    case "decision": {
-      return decisionKey.test(reference) ? { kind, key: reference } : null;
-    }
+  const target = targetKinds[kind];
 
-    case "merge":
-    case "review": {
-      return isPullRequestKey(reference)
-        ? { kind: "pullRequest", key: reference }
-        : null;
-    }
-
-    case "approval":
-    case "issue":
-    case "question": {
-      return issueKey.test(reference)
-        ? { kind: "issue", key: reference }
-        : null;
-    }
-
-    default: {
-      return null;
-    }
-  }
+  return target !== undefined && isRefKey(target, reference)
+    ? { kind: target, key: reference }
+    : null;
 }

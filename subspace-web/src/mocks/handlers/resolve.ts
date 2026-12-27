@@ -2,7 +2,7 @@
 import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
-import { isPullRequestKey } from "@/lib/refs/ref-pattern.ts";
+import { isRefKey } from "@/lib/refs/ref-pattern.ts";
 import { pullRequestCards } from "@/mocks/fixtures/pull-requests.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 
@@ -15,7 +15,7 @@ function isReference(value: unknown): value is string {
 }
 
 function resolve(reference: string): ReferenceCards["items"][number] {
-  if (!isPullRequestKey(reference))
+  if (!isRefKey("pullRequest", reference))
     return { reference, kind: "chatUpload", status: "missing", upload: null };
 
   const pullRequest =

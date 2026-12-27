@@ -57,28 +57,35 @@ export interface RefPattern {
   readonly expression: RegExp;
 }
 
-/** The API's rule for project keys. */
-export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/u;
-
 /** Names that look like issue keys but never are: a character encoding and a date standard. */
 const NOT_KEYS = /^(?:ISO-8601|UTF-8)$/u;
 
 /** A word holding one of these is an address. */
 const ADDRESS = /:\/\/|www\.|mailto:/iu;
 
+const PROJECT = "[A-Z][A-Z0-9]{1,9}";
 const NUMBER = String.raw`[1-9]\d{0,9}`;
 const REPOSITORY = String.raw`[A-Za-z0-9\-]{1,39}\/[A-Za-z0-9_.\-]{1,100}`;
-const PULL_REQUEST = new RegExp(`^${REPOSITORY}#${NUMBER}$`, "u");
 const GAP = String.raw`[ \t ]+`;
 
-/** Whether the whole text is one `owner/name#12`. */
-export function isPullRequestKey(text: string) {
-  return PULL_REQUEST.test(text);
+/** The API's rule for project keys. */
+export const PROJECT_KEY_PATTERN = new RegExp(`^${PROJECT}$`, "u");
+
+const WHOLE_KEYS = {
+  decision: new RegExp(String.raw`^D-\d{5,10}-${PROJECT}$`, "u"),
+  issue: new RegExp(`^${PROJECT}-${NUMBER}$`, "u"),
+  pullRequest: new RegExp(`^${REPOSITORY}#${NUMBER}$`, "u"),
+};
+
+/** Whether the whole text is one key of this kind, in any project. */
+export function isRefKey(kind: keyof typeof WHOLE_KEYS, text: string) {
+  return WHOLE_KEYS[kind].test(text);
 }
 
 /**
- * A recogniser for these project keys. Keys that break the API's rule are
- * left out; with none left there is nothing to find, and this is `null`.
+ * A recogniser for these project keys, and for pull requests. Keys that
+ * break the API's rule are left out. With none left this is `null`, and
+ * pull requests stay text too.
  */
 export function compileRefPattern(
   projectKeys: Iterable<string>,
