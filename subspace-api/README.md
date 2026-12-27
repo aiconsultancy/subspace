@@ -665,9 +665,9 @@ when documents have a `home`.
 `{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
 `{"target": {"kind": "project", "id": "…"}, "version": 7}` with the project's
 version: it links the new document to that project, which also becomes the home
-when no `home` is given. A document whose home is a project is always linked to
-it, after a move too. A move keeps the existing links and gives the document the
-new home's readers.
+when no `home` is given. Creating a document in a project, or moving it there,
+also links it. That link can be removed later without changing the home. A move
+keeps the existing links and gives the document the new home's readers.
 
 `GET /documents` takes `q` (literal text in the current title or content),
 `updatedBy`, `includeArchived`, `sort` (`updatedAt` or `title`), `direction`,
