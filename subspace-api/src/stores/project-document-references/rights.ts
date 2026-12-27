@@ -48,7 +48,7 @@ function projectManager(reads: ProjectDocumentReads, reference: string, defer: D
   return Effect.gen(function* () {
     const { project } = yield* reads.project(reference);
     yield* defer(reads.requireProjectWrite(project));
-    if (reads.actor.role !== "admin" && reads.actor.id !== project.leadId)
+    if (!isAdministrator(reads.actor) && reads.actor.id !== project.leadId)
       return yield* Effect.fail(
         problem(403, "Project documents require the project lead or an organisation admin."),
       );

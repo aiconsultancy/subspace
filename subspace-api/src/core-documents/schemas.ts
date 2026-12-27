@@ -1,0 +1,160 @@
+import { Schema, SchemaGetter } from "effect";
+import { Version } from "../initiative-contract";
+import { TypeSummary } from "../project-documents/types";
+import { Person } from "../projects";
+import {
+  DocumentContent,
+  Line,
+  PageQuery,
+  pageOf,
+  Paragraph,
+  Timestamp,
+  unixLines,
+  Uuid,
+} from "../validation";
+
+const Title = Schema.Trim.pipe(Schema.decodeTo(Line(200)));
+const Content = Schema.String.pipe(
+  Schema.decodeTo(DocumentContent, {
+    decode: SchemaGetter.transform(unixLines),
+    encode: SchemaGetter.passthrough(),
+  }),
+);
+const Count = Schema.Int;
+const NoItems = Schema.Array(Schema.Never);
+
+const Home = Schema.Struct({
+  kind: Schema.Literals(["project", "initiative"]),
+  id: Uuid,
+  name: Schema.String,
+});
+const ProjectTarget = Schema.Struct({ kind: Schema.Literal("project"), id: Uuid });
+export const Uses = Schema.Struct({
+  ...pageOf(
+    Schema.Struct({
+      target: ProjectTarget,
+      label: Schema.String,
+      archived: Schema.Boolean,
+      project: Schema.Null,
+    }),
+  ).fields,
+  totalCount: Count,
+}).annotate({ identifier: "DocumentUses" });
+const Summary = {
+  id: Uuid,
+  title: Line(200),
+  version: Version,
+  revisionNumber: Version,
+  lastSavedAt: Timestamp,
+  /** Null for a revision from before revisions recorded their author. */
+  lastSavedBy: Schema.NullOr(Person),
+  archivedAt: Schema.NullOr(Timestamp),
+  documentType: Schema.NullOr(TypeSummary),
+  /** Null for a document from before documents had homes, until someone moves it. */
+  home: Schema.NullOr(Home),
+};
+export const CoreDocument = Schema.Struct({
+  ...Summary,
+  orgId: Uuid,
+  content: Schema.String,
+  createdAt: Timestamp,
+  createdBy: Person,
+  archivedBy: Schema.NullOr(Person),
+  mentions: NoItems,
+  media: NoItems,
+}).annotate({ identifier: "CoreDocument" });
+export const SavedDocument = Schema.Struct({
+  document: CoreDocument,
+  outcome: Schema.Literals(["created", "updated", "unchanged"]),
+  mentionOutcome: Schema.Struct({ notified: NoItems, notNotified: NoItems }),
+}).annotate({ identifier: "SavedDocument" });
+const ListItem = Schema.Struct({ ...Summary, usedIn: Uses }).annotate({
+  identifier: "DocumentListItem",
+});
+export const CoreDocumentList = Schema.Struct({ ...pageOf(ListItem).fields, totalCount: Count });
+
+const RevisionSummary = Schema.Struct({
+  id: Uuid,
+  number: Version,
+  savedAt: Timestamp,
+  savedBy: Schema.NullOr(Person),
+  isCurrent: Schema.Boolean,
+  restoredFromRevisionId: Schema.NullOr(Uuid),
+  restoredFromRevisionNumber: Schema.NullOr(Version),
+}).annotate({ identifier: "DocumentRevisionSummary" });
+export const CoreRevisionList = pageOf(RevisionSummary);
+export const CoreRevision = Schema.Struct({
+  ...RevisionSummary.fields,
+  title: Line(200),
+  content: Schema.String,
+  mentions: NoItems,
+  media: NoItems,
+  documentId: Uuid,
+  documentVersion: Version,
+  currentRevisionNumber: Version,
+  isArchived: Schema.Boolean,
+  olderRevisionId: Schema.NullOr(Uuid),
+  newerRevisionId: Schema.NullOr(Uuid),
+}).annotate({ identifier: "CoreDocumentRevision" });
+
+export const CoreDocumentQuery = Schema.Struct({
+  ...PageQuery,
+  q: Schema.optional(Schema.Trim.pipe(Schema.decodeTo(Line(200)))),
+  updatedBy: Schema.optional(Uuid),
+  includeArchived: Schema.optional(Schema.Boolean),
+  sort: Schema.optional(Schema.Literals(["updatedAt", "title"])),
+  direction: Schema.optional(Schema.Literals(["asc", "desc"])),
+  homeKind: Schema.optional(Home.fields.kind),
+  homeId: Schema.optional(Uuid),
+});
+
+const NewHome = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("project"), projectId: Uuid }),
+  Schema.Struct({ kind: Schema.Literal("initiative"), initiativeId: Uuid }),
+]);
+const documentTypeId = Schema.optionalKey(Schema.NullOr(Uuid));
+export const NewCoreDocument = Schema.Struct({
+  title: Title,
+  content: Schema.optionalKey(Schema.NullOr(Content)),
+  documentTypeId,
+  home: Schema.optionalKey(NewHome),
+  /** The project to link to, which is also the home when none is given. The version is the project's. */
+  referenceContext: Schema.optionalKey(Schema.Struct({ target: ProjectTarget, version: Version })),
+});
+/**
+ * A full replacement of the title and text. A missing type keeps the current one; null clears it.
+ * The version comes first, so that a body without one is refused for that (see middleware.ts).
+ */
+export const SaveDocument = Schema.Struct({
+  version: Version,
+  title: Title,
+  content: Content,
+  documentTypeId,
+});
+export const RestoreRevision = Schema.Struct({ version: Version });
+export const MoveDocument = Schema.Struct({ home: NewHome, version: Version });
+
+export const ReferenceQuery = Schema.Struct({
+  ...PageQuery,
+  query: Schema.optional(Schema.Trim.pipe(Schema.decodeTo(Paragraph(200)))),
+});
+export const CandidateQuery = Schema.Struct({
+  ...ReferenceQuery.fields,
+  group: Schema.optional(Schema.Literals(["available", "attached"])),
+});
+const Host = { orgId: Uuid, target: ProjectTarget, version: Version };
+const referencePage = <T extends Schema.Constraint>(item: T) =>
+  Schema.Struct({
+    ...Host,
+    canChangeReferences: Schema.Boolean,
+    ...pageOf(item).fields,
+    totalCount: Count,
+  });
+export const ReferencePage = referencePage(ListItem);
+export const CandidatePage = referencePage(
+  Schema.Struct({ ...ListItem.fields, alreadyAttached: Schema.Boolean }),
+);
+export const ReferenceChange = Schema.Struct({
+  ...Host,
+  outcome: Schema.Literals(["updated", "unchanged"]),
+});

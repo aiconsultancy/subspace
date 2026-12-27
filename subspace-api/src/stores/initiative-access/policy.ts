@@ -325,6 +325,8 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "projectEvidenceMediaPrecondition",
         ...(member.agentRank ? [] : ["fleetAccess"]),
         "globalSearch",
+        "documents",
+        "documentHomes",
       ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),
