@@ -37,7 +37,7 @@ export function SettingsNavigation({ editable, project, sections }: Props) {
       {access ? (
         <p
           id="access"
-          className="scroll-mt-20 text-muted-foreground max-lg:scroll-mt-32"
+          className="scroll-mt-20 text-muted-foreground max-lg:scroll-mt-36"
         >
           <span className="font-medium text-strong">Your access</span>
           {" · "}

@@ -69,7 +69,7 @@ function editableProjectDocument({ projects }: Store, id: string, hostId: string
     const [row] = yield* projects.documents({
       ids: [id],
       activeOnly: true,
-      host: { projectId: hostId, linked: true },
+      host: { kind: "project", id: hostId, linked: true },
     });
     if (!row) return yield* Effect.fail(unavailable());
     const stored = row.document;

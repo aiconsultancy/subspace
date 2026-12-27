@@ -32,13 +32,14 @@ const headings = [
 ] as const;
 
 const cell =
-  "px-3 py-2.5 align-middle @min-[880px]:border-t @min-[880px]:border-line @max-[880px]:p-0";
+  "px-3 py-2.5 align-middle @min-projects-table:border-t @min-projects-table:border-line @max-projects-table:p-0";
 
 /**
  * The projects table of the projects list and the initiative page: one row
  * per project, with its status, health, priority, lead, dates and issue
  * progress. Where its region is too narrow for the columns, each row stacks
- * into a block instead, without the start date.
+ * into a block instead. The start date then shows to screen readers only, so
+ * that every cell keeps its column.
  */
 export function ProjectsTable({
   projects,
@@ -48,10 +49,10 @@ export function ProjectsTable({
   return (
     <ScrollRegion
       label="Projects"
-      className={`${panelFrameClass} @container overflow-x-auto`}
+      className={`${panelFrameClass} @container relative overflow-x-auto`}
     >
-      <table className="w-full border-collapse text-left @max-[880px]:block">
-        <thead className="@max-[880px]:sr-only">
+      <table className="w-full border-collapse text-left @max-projects-table:block">
+        <thead className="@max-projects-table:sr-only">
           <tr>
             {headings.map((heading) => (
               <th
@@ -64,13 +65,13 @@ export function ProjectsTable({
             ))}
           </tr>
         </thead>
-        <tbody className="@max-[880px]:block">
+        <tbody className="@max-projects-table:block">
           {projects.map((project) => (
             <tr
               key={project.id}
-              className="@max-[880px]:flex @max-[880px]:flex-wrap @max-[880px]:items-center @max-[880px]:gap-x-3 @max-[880px]:gap-y-2 @max-[880px]:border-t @max-[880px]:border-line @max-[880px]:px-4 @max-[880px]:py-3 @max-[880px]:first:border-t-0"
+              className="@max-projects-table:flex @max-projects-table:flex-wrap @max-projects-table:items-center @max-projects-table:gap-x-3 @max-projects-table:gap-y-2 @max-projects-table:border-t @max-projects-table:border-line @max-projects-table:px-4 @max-projects-table:py-3 @max-projects-table:first:border-t-0"
             >
-              <td className={`${cell} @max-[880px]:w-full`}>
+              <td className={`${cell} @max-projects-table:w-full`}>
                 <Link
                   to="/projects/$projectKey"
                   params={{ projectKey: project.key }}
@@ -83,9 +84,11 @@ export function ProjectsTable({
                 </span>
               </td>
               <td
-                className={`${cell} @max-[880px]:w-full @max-[880px]:text-[13px] @max-[880px]:text-muted-foreground`}
+                className={`${cell} @max-projects-table:w-full @max-projects-table:text-[13px] @max-projects-table:text-muted-foreground`}
               >
-                {initiativeName(project.initiativeId) ?? "—"}
+                {project.initiativeId === null
+                  ? "No initiative"
+                  : (initiativeName(project.initiativeId) ?? "—")}
               </td>
               <td className={cell}>
                 <StatusLozenge kind="project" value={project.status} />
@@ -97,12 +100,14 @@ export function ProjectsTable({
                   <StatusLozenge kind="health" value={project.health} />
                 )}
               </td>
-              <td className={`${cell} whitespace-nowrap @max-[880px]:flex`}>
+              <td
+                className={`${cell} whitespace-nowrap @max-projects-table:flex`}
+              >
                 <Priority priority={project.priority} />
               </td>
               <td className={cell}>
                 {project.leadName === null ? (
-                  "—"
+                  <span className="text-muted-foreground">No lead</span>
                 ) : (
                   <PersonChip
                     person={{
@@ -112,15 +117,17 @@ export function ProjectsTable({
                   />
                 )}
               </td>
-              <td className={`${cell} whitespace-nowrap @max-[880px]:hidden`}>
+              <td
+                className={`${cell} whitespace-nowrap @max-projects-table:sr-only`}
+              >
                 <DateText value={project.startDate} />
               </td>
               <td
-                className={`${cell} whitespace-nowrap @max-[880px]:text-[13px] @max-[880px]:text-muted-foreground @max-[880px]:before:content-['Target:_']`}
+                className={`${cell} whitespace-nowrap @max-projects-table:text-[13px] @max-projects-table:text-muted-foreground @max-projects-table:before:content-['Target:_']`}
               >
                 <DateText value={project.targetDate} />
               </td>
-              <td className={`${cell} @min-[880px]:w-[190px]`}>
+              <td className={`${cell} @min-projects-table:w-[190px]`}>
                 <IssuesCell name={project.name} row={progress(project.key)} />
               </td>
             </tr>

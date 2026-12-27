@@ -1,5 +1,5 @@
 import { NoRelay } from "./crew";
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 import { Repo, RepositoryQuery, SetRepos, setProjectFleetCheckout, setRepos } from "./github";
 import { repositoryProjects } from "./github-projects";
 import {
@@ -27,7 +27,7 @@ import {
   updateInitiative,
 } from "./initiatives";
 import { tool } from "./mcp-tool";
-import { assignProject, ProjectAssignment } from "./projects";
+import { assignProject, createProject, ProjectAssignment, ProjectInput } from "./projects";
 import { Ref, Uuid } from "./validation";
 import { deleteState, DeleteState } from "./workflow";
 
@@ -39,6 +39,11 @@ const projectRepository = Schema.Struct({
   repository: Repo,
   version: Version,
   relayedCrew: NoRelay,
+});
+/** Only a person may place a project, so asking for the initiative, or null, refuses every agent. */
+const NewProject = Schema.Struct({
+  ...Struct.omit(ProjectInput.fields, ["reviewRequirements"]),
+  initiativeId: ProjectAssignment.fields.initiativeId,
 });
 const initiativeSettings =
   "Requires a human organisation administrator in scoped mode. In organisation mode the initiative owner can also make this change.";
@@ -105,6 +110,12 @@ export const managementTools = {
     false,
     Schema.Struct({ ...initiativeField, ...InitiativeFleetAssignments.fields }),
     (member, { initiativeId, ...input }) => assignFleet(member, initiativeId, input),
+  ),
+  subspace_create_project: tool(
+    "Create a project in an active or planned initiative, or pass a null initiativeId for none. The key must be unused. leadId defaults to you. Returns the project's UUID, key and version for later calls. Set review requirements afterwards with subspace_set_review_requirements. Requires a human organisation administrator in scoped mode, or any person in organisation mode.",
+    false,
+    NewProject,
+    createProject,
   ),
   subspace_set_project_initiative: tool(
     "Place a project in an initiative at its current version. A null initiativeId clears the placement where permitted. Requires a human organisation administrator in scoped mode, or the project lead or an administrator in organisation mode.",

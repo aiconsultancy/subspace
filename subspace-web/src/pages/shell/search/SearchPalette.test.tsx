@@ -92,4 +92,43 @@ describe("Global search", () => {
       }),
     ).toBeVisible();
   });
+
+  it("keeps the existing results when the response adds a documents group", async () => {
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({
+          issues: { items: [], hasMore: false },
+          decisions: { items: [], hasMore: false },
+          projects: {
+            items: [
+              { id: "1", key: "NAV", name: "Navigation", archived: false },
+            ],
+            hasMore: false,
+          },
+          documents: {
+            items: [{ id: "2", title: "Navigation checklist" }],
+            hasMore: false,
+          },
+        }),
+      ),
+    );
+
+    const user = userEvent.setup();
+
+    await renderApp("/issues/mine");
+    await user.click(
+      await screen.findByRole("button", { name: "Search workspace" }),
+    );
+    await user.type(
+      await screen.findByRole("combobox", { name: /Search issues/u }),
+      "Navigation",
+    );
+
+    await expect(
+      screen.findByRole("option", { name: /Navigation.*NAV/u }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("option", { name: /Navigation checklist/u }),
+    ).not.toBeInTheDocument();
+  });
 });

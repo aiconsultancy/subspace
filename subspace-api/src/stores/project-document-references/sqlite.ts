@@ -1,26 +1,31 @@
+import type {
+  AppendSqliteIssueActivity,
+  IssueActivityPublisher,
+  SqliteIssueActivity,
+  SqliteIssueTransaction,
+} from "../issue-activity/sqlite";
+import { issueEditsSqlite } from "../issue-edits/sqlite";
+import { readableIssue } from "../issue-scope/policy";
+import { issueScopeReadsSqlite } from "../issue-scope/sqlite";
+import { changeLinkRows } from "./links";
 import { desc, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
-import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
+import { sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { readProjectSqlite } from "../../projects";
 import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import {
-  readableProjectIdsSqlite,
-  sqliteInitiativeAuthorisation,
-} from "../initiative-access/sqlite";
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
-import { projectDocumentVisibility } from "./access";
+import { documentVisibility } from "./access";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
-import { documentUses, projectDocumentQueries, type UseRow } from "./query";
-
-type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+import { projectDocumentQueries } from "./query";
+import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 const {
   initiatives,
-  projectDocumentReferences: links,
   projectDocumentRevisions: revisions,
   projectDocumentTypes: types,
   projectDocuments: documents,
@@ -28,18 +33,14 @@ const {
 } = sqlite;
 
 const dialect = {
-  visibility: projectDocumentVisibility(
-    documents,
-    sql`select value as project_id from json_each(${documents.sourceProjectIds})`,
-    readableProjectIdsSqlite,
-  ),
+  visibility: documentVisibility.sqlite,
   search: sqliteRawLiteralSearch,
   milliseconds: (time: SQLWrapper) => time,
   folded: (title: SQLWrapper) => sql`lower(${title})`,
 };
 
 function projectDocumentReadsSqlite(
-  tx: SqliteTransaction,
+  tx: SqliteIssueTransaction,
   member: Member,
   policy: InitiativePolicy | null,
 ): ProjectDocumentReads {
@@ -49,6 +50,7 @@ function projectDocumentReadsSqlite(
     actor: member,
     policy,
     project: (reference) => readProjectSqlite(tx, member, reference),
+    issue: (reference) => readableIssue(issueScopeReadsSqlite(tx), member, reference),
     requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
     requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
     documents: (filter, order, limit) => {
@@ -73,7 +75,9 @@ function projectDocumentReadsSqlite(
     uses: (ids, limit, after) =>
       ids.length
         ? tx
-            .all<UseRow>(query.uses(ids, limit, after))
+            .all<UseRow>(
+              documentUsesQuery(sqlite, member.organisationId, policy, ids, { limit, after }),
+            )
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
     revisions: (documentId, through, limit) =>
@@ -100,9 +104,11 @@ function projectDocumentReadsSqlite(
 }
 
 function editsSqlite(
-  tx: SqliteTransaction,
+  tx: SqliteIssueTransaction,
   member: Member,
   policy: InitiativePolicy | null,
+  append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): ProjectDocumentEdits {
   const { organisationId } = member;
   const query = projectDocumentQueries(sqlite, dialect, member, policy);
@@ -127,19 +133,11 @@ function editsSqlite(
         .pipe(Effect.asVoid),
     updateDocument: (id, changes) =>
       tx.update(documents).set(changes).where(query.document(id)).pipe(Effect.asVoid),
-    attachDocuments: (projectId, ids) =>
+    changeLinks: (target, ids, attach) =>
       tx
-        .insert(links)
-        .values(ids.map((documentId) => ({ organisationId, projectId, documentId })))
-        .onConflictDoNothing()
-        .returning({ id: links.documentId })
+        .all(changeLinkRows(sqlite, organisationId, target, ids, attach))
         .pipe(Effect.map((rows) => rows.length)),
-    detachDocuments: (projectId, ids) =>
-      tx
-        .delete(links)
-        .where(query.links(projectId, ids))
-        .returning({ id: links.documentId })
-        .pipe(Effect.map((rows) => rows.length)),
+    issueEdits: issueEditsSqlite(tx, member, append, publishAfterCommit),
     bumpProject: (projectId, version) =>
       tx
         .update(projects)
@@ -149,12 +147,21 @@ function editsSqlite(
   };
 }
 
-export const projectDocumentEditsSqlite = (tx: SqliteTransaction, actor: Member) =>
+export const projectDocumentEditsSqlite = (
+  tx: SqliteIssueTransaction,
+  actor: Member,
+  append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
+) =>
   Effect.map(sqliteInitiativeAuthorisation(tx).scoped(actor), (policy) =>
-    editsSqlite(tx, actor, policy),
+    editsSqlite(tx, actor, policy, append, publishAfterCommit),
   );
 
-export function projectDocumentStoreSqlite(db: SqliteDatabase): ProjectDocumentStore {
+export function projectDocumentStoreSqlite({
+  db,
+  withIssueActivity,
+  publishAfterCommit,
+}: SqliteIssueActivity): ProjectDocumentStore {
   return {
     reads: (member, work) =>
       sqliteReadSnapshot(
@@ -165,10 +172,12 @@ export function projectDocumentStoreSqlite(db: SqliteDatabase): ProjectDocumentS
         ),
       ),
     transaction: (member, work) =>
-      db.transaction((tx) =>
+      withIssueActivity((tx, append) =>
         Effect.gen(function* () {
           const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-          return yield* work(yield* projectDocumentEditsSqlite(tx, actor));
+          return yield* work(
+            yield* projectDocumentEditsSqlite(tx, actor, append, publishAfterCommit),
+          );
         }),
       ),
   };

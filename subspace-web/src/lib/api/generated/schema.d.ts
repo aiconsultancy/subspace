@@ -1272,7 +1272,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Search visible issues, decisions and projects. The project filter narrows issues and decisions. Each group returns up to six matches by default, with exact references first. */
+        /** @description Search visible issues, decisions, projects and documents. The project filter narrows issues, decisions and documents. Each group returns up to six matches by default. */
         get: operations["search.globalSearch"];
         put?: never;
         post?: never;
@@ -4306,13 +4306,17 @@ export interface components {
             items: {
                 target: {
                     /** @enum {string} */
-                    kind: "project";
+                    kind: "project" | "issue";
                     /** Format: uuid */
                     id: string;
                 };
                 label: string;
                 archived: boolean;
-                project: null;
+                project: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                } | null;
             }[];
             nextCursor: string | null;
             totalCount: number;
@@ -17562,6 +17566,14 @@ export interface operations {
                             }[];
                             hasMore: boolean;
                         };
+                        documents: {
+                            items: {
+                                /** Format: uuid */
+                                id: string;
+                                title: string;
+                            }[];
+                            hasMore: boolean;
+                        };
                         projects: {
                             items: {
                                 /** Format: uuid */
@@ -23953,7 +23965,7 @@ export interface operations {
                     referenceContext?: {
                         target: {
                             /** @enum {string} */
-                            kind: "project";
+                            kind: "project" | "issue";
                             /** Format: uuid */
                             id: string;
                         };
@@ -24366,7 +24378,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                targetKind: "project";
+                targetKind: "project" | "issue";
                 targetId: string;
             };
             cookie?: never;
@@ -24384,7 +24396,7 @@ export interface operations {
                         orgId: string;
                         target: {
                             /** @enum {string} */
-                            kind: "project";
+                            kind: "project" | "issue";
                             /** Format: uuid */
                             id: string;
                         };
@@ -24482,7 +24494,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                targetKind: "project";
+                targetKind: "project" | "issue";
                 targetId: string;
             };
             cookie?: never;
@@ -24500,7 +24512,7 @@ export interface operations {
                         orgId: string;
                         target: {
                             /** @enum {string} */
-                            kind: "project";
+                            kind: "project" | "issue";
                             /** Format: uuid */
                             id: string;
                         };
@@ -24615,7 +24627,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                targetKind: "project";
+                targetKind: "project" | "issue";
                 targetId: string;
             };
             cookie?: never;
@@ -24640,7 +24652,7 @@ export interface operations {
                         orgId: string;
                         target: {
                             /** @enum {string} */
-                            kind: "project";
+                            kind: "project" | "issue";
                             /** Format: uuid */
                             id: string;
                         };
@@ -24729,7 +24741,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                targetKind: "project";
+                targetKind: "project" | "issue";
                 targetId: string;
             };
             cookie?: never;
@@ -24754,7 +24766,7 @@ export interface operations {
                         orgId: string;
                         target: {
                             /** @enum {string} */
-                            kind: "project";
+                            kind: "project" | "issue";
                             /** Format: uuid */
                             id: string;
                         };

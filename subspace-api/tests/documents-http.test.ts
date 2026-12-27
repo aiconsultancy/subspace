@@ -58,6 +58,87 @@ for (const engine of ["sqlite", "postgres"] as const) {
     });
     afterAll(() => stack?.close());
 
+    test("searches visible published project and initiative documents", async () => {
+      const by = stack.viewer;
+      const hidden = {
+        kind: "project" as const,
+        ...(await stack.project("HID", null, stack.admin.id)),
+      };
+      const projectKey = `P${keys}`;
+      const projectRef = `/document-references/project/${nav.id}`;
+      const title = await stack.create(nav, "Über voyage %_", "Old landmark");
+      // Saved before the match in the text, so only the ranking puts it first.
+      const saved = await stack.put(`/documents/${title.id}`, {
+        title: title.title,
+        version: title.version,
+        content: "Published notes",
+      });
+      const content = await stack.create(atlas, "Guide", "Sets out the ÜBER VOYAGE %_ ahead.");
+      const secret = await stack.create(hidden, "Über voyage %_ hidden");
+      await stack.post(`${projectRef}/add`, {
+        version: await projectVersion(nav.id),
+        documentIds: [content.id, secret.id],
+      });
+      await stack.post(`${projectRef}/remove`, {
+        version: await projectVersion(nav.id),
+        documentIds: [title.id],
+      });
+      const draftProject = await newProject();
+      const draftDoc = await stack.create(draftProject, "Draftable");
+      await stack.put(`/projects/${draftProject.id}/document-drafts/project/${draftDoc.id}`, {
+        baseRevision: draftDoc.revisionNumber,
+        title: "Private landmark",
+        content: "Private landmark",
+      });
+      const archived = await stack.create(atlas, "Über voyage %_ archived");
+      await stack.post(`/documents/${archived.id}/archive`);
+      const issue = await stack.post<Versioned>(
+        "/issues",
+        { title: "Supporting issue", summary: "Supporting issue", projectId: nav.id },
+        stack.admin,
+        201,
+      );
+      await stack.post(
+        `/issues/${issue.id}/documents`,
+        {
+          title: "Über voyage %_ issue document",
+          type: "general",
+          content: "Example text",
+        },
+        stack.admin,
+        201,
+      );
+
+      type Results = { documents: { items: { id: string; title: string }[]; hasMore: boolean } };
+      const search = async (q: string, filters: Record<string, string> = {}, caller = by) =>
+        (await get<Results>(`/search?${new URLSearchParams({ q, ...filters })}`, caller)).documents;
+      const hits = [
+        { id: title.id, title: saved.document.title },
+        { id: content.id, title: content.title },
+      ];
+      expect(await search("  über voyage %_  ")).toEqual({ items: hits, hasMore: false });
+      expect(
+        await search("über voyage %_", { project: projectKey, limit: "1", types: "Documents" }),
+      ).toEqual({ items: hits.slice(0, 1), hasMore: true });
+      expect(await search("über voyage %_", { project: nav.id })).toEqual({
+        items: hits,
+        hasMore: false,
+      });
+      expect(await search("über voyage %_", { project: hidden.id })).toEqual({
+        items: [],
+        hasMore: false,
+      });
+      expect(await search("über voyage %_", { types: "issues" })).toEqual({
+        items: [],
+        hasMore: false,
+      });
+      expect(await search("Old landmark")).toEqual({ items: [], hasMore: false });
+      expect(await search("Private landmark", {}, stack.admin)).toEqual({
+        items: [],
+        hasMore: false,
+      });
+    });
+
     test("answers each document route with exactly the documented fields", async () => {
       const { lead, contributor } = stack;
       const type = await stack.post<Named & Versioned>(
@@ -381,16 +462,26 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
       const unnamed: [string, string, unknown?][] = [
         ["PUT", path, { title: "Neither version", content: "" }],
-        ["PUT", path, { baseRevision: 1, title: "An issue document's edit" }],
         ["GET", `${path}/revisions/first`],
         ["GET", "/documents?limit=201"],
-        ["GET", `/document-references/issue/${nav.id}`],
       ];
       for (const [method, target, body] of unnamed)
         expect(await refused(400, target, body, method)).toMatchObject({
           detail: "The request contains invalid fields.",
           errors: {},
         });
+      expect(
+        await refused(400, path, { baseRevision: 1, title: "An issue document's edit" }, "PUT"),
+      ).toMatchObject({
+        detail: "This is a project or initiative document. Save it with its version.",
+        errors: {},
+      });
+      expect(
+        await refused(400, `/document-references/task/${nav.id}`, undefined, "GET"),
+      ).toMatchObject({
+        detail: "Target kind must be project or issue.",
+        errors: {},
+      });
       expect(await get(path)).toEqual(doc);
     });
 
@@ -795,7 +886,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const path = `/documents/${name}`;
         expect(await get<unknown>(path)).toEqual(made);
         const save = { title: "Spec", content: "Two", version: 1 };
-        expect(await refused(400, path, save)).toMatchObject(generic);
+        expect(await refused(400, path, save)).toMatchObject({
+          detail: "This is an issue document. Save it with baseRevision.",
+          errors: {},
+        });
         const revision = `${path}/revisions/${crypto.randomUUID()}`;
         expect(await refused(400, revision, undefined, "GET")).toMatchObject(generic);
         const home = { home: { kind: "project", projectId: nav.id }, version: 1 };
