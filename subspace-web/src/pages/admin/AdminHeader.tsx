@@ -57,8 +57,8 @@ export function AdminHeader({
           tabs={tabs.map((page) => ({ ...page, label: page.tab }))}
           current={siblings[0]?.to ?? current}
         />
-        {siblings.length > 1 ? (
-          <AdminTabRow label="Fleets" tabs={siblings} current={current} />
+        {currentTab && siblings.length > 1 ? (
+          <AdminTabRow label={currentTab} tabs={siblings} current={current} />
         ) : null}
       </div>
     </>
