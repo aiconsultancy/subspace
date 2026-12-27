@@ -66,10 +66,15 @@ const revisionDto = (row: RevisionRow) => ({
   content: row.rev.content,
 });
 
-const documentKey = ({ doc }: DocumentMetadataRow) =>
+export const documentKey = ({ doc }: DocumentMetadataRow) =>
   `${String(Number.MAX_SAFE_INTEGER - doc.createdAt.valueOf()).padStart(16, "0")}:${doc.id}`;
 const revisionKey = ({ rev }: RevisionMetadataRow) =>
   String(2147483647 - rev.number).padStart(10, "0");
+
+export const requireIssue = (store: Pick<DocumentReadStore, "issue">, reference: string) =>
+  Effect.flatMap(store.issue(reference), (issue) =>
+    issue ? Effect.succeed(issue) : Effect.fail(problem(404, "Issue not found.")),
+  );
 
 export function requireDocument(store: Pick<DocumentReadStore, "document">, reference: string) {
   return Effect.flatMap(store.document(reference), (row) =>
@@ -102,13 +107,13 @@ export function listDocumentsWith(
 ) {
   return Effect.gen(function* () {
     const includeArchived = Boolean(query.includeArchived);
-    const scoped = yield* store.issueDocuments(reference, { type: query.type, includeArchived });
-    if (!scoped) return yield* Effect.fail(problem(404, "Issue not found."));
+    const issue = yield* requireIssue(store, reference);
+    const rows = yield* store.issueDocuments(issue.id, { type: query.type, includeArchived });
     const result = yield* page(
-      [...scoped.rows].sort(byKey(documentKey)),
+      rows.sort(byKey(documentKey)),
       {
         org: organisationId,
-        documents: scoped.issueId,
+        documents: issue.id,
         type: query.type,
         includeArchived,
       },

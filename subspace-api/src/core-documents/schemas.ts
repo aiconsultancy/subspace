@@ -13,8 +13,9 @@ import {
   Uuid,
 } from "../validation";
 
-const Title = Schema.Trim.pipe(Schema.decodeTo(Line(200)));
-const Content = Schema.String.pipe(
+export const DocumentTitle = Schema.Trim.pipe(Schema.decodeTo(Line(200)));
+/** Text with one kind of line ending, whatever the client sent. */
+export const DocumentText = Schema.String.pipe(
   Schema.decodeTo(DocumentContent, {
     decode: SchemaGetter.transform(unixLines),
     encode: SchemaGetter.passthrough(),
@@ -117,8 +118,8 @@ const NewHome = Schema.Union([
 ]);
 const documentTypeId = Schema.optionalKey(Schema.NullOr(Uuid));
 export const NewCoreDocument = Schema.Struct({
-  title: Title,
-  content: Schema.optionalKey(Schema.NullOr(Content)),
+  title: DocumentTitle,
+  content: Schema.optionalKey(Schema.NullOr(DocumentText)),
   documentTypeId,
   home: Schema.optionalKey(NewHome),
   /** The host to link to and its version. Only a project can also supply the home. */
@@ -132,8 +133,8 @@ export const NewCoreDocument = Schema.Struct({
  */
 export const SaveDocument = Schema.Struct({
   version: Version,
-  title: Title,
-  content: Content,
+  title: DocumentTitle,
+  content: DocumentText,
   documentTypeId,
 });
 export const RestoreRevision = Schema.Struct({ version: Version });

@@ -11,10 +11,6 @@ import {
 } from "../decision-writes/sqlite";
 import { documentReadStoreSqlite } from "../document-reads/sqlite";
 import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
-import {
-  lookupReadableIssueSqlite,
-  sqliteInitiativeAuthorisation,
-} from "../initiative-access/sqlite";
 import { humanApprovalStoreSqlite } from "../human-approvals/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
@@ -22,12 +18,10 @@ import {
   touchIssueSqlite,
   type AppendSqliteIssueActivity,
   type IssueActivityPublisher,
-  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { localMediaSqlite } from "../issue-media/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
-import { type DocumentEditInput, type DocumentWriteStore, type NewDocumentInput } from "./contract";
-import { changeDocumentWith, createDocumentWith } from "./policy";
+import type { DocumentWriteStore } from "./contract";
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -47,10 +41,6 @@ export function documentWritesSqlite(
   const org = canonical(member.organisationId);
   return {
     documents: documentReadStoreSqlite(tx, member),
-    issue: (reference) =>
-      Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
-        lookupReadableIssueSqlite(tx, { organisationId: org }, policy, reference),
-      ),
     writableProject: (projectId) =>
       readProjectForWriteSqlite(tx, member, projectId).pipe(Effect.map(({ project }) => project)),
     project: (reference) =>
@@ -98,38 +88,4 @@ export function documentWritesSqlite(
         older,
       ),
   };
-}
-
-/** Creates a document in one BEGIN IMMEDIATE transaction. Published events go out only after the commit. */
-export function createDocumentSqlite(
-  activity: SqliteIssueActivity,
-  member: Member,
-  reference: string,
-  input: NewDocumentInput,
-) {
-  return activity.withIssueActivity((tx, append) =>
-    createDocumentWith(
-      documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
-      member,
-      reference,
-      input,
-    ),
-  );
-}
-
-/** Archives, restores or revises a document in one BEGIN IMMEDIATE transaction. */
-export function changeDocumentSqlite(
-  activity: SqliteIssueActivity,
-  member: Member,
-  reference: string,
-  change: DocumentEditInput | boolean,
-) {
-  return activity.withIssueActivity((tx, append) =>
-    changeDocumentWith(
-      documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
-      member,
-      reference,
-      change,
-    ),
-  );
 }

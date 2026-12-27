@@ -113,7 +113,8 @@ export function useInboxPage() {
         onSuccess: (target) => {
           if (!session.current) return;
 
-          if (!item.isRead) void markOpened(item.id);
+          // The read-only demo would refuse it, and the person did not ask.
+          if (!item.isRead && !import.meta.env.DEMO) void markOpened(item.id);
 
           if (!newTab) void navigate(target);
         },
