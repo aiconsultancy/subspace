@@ -1,5 +1,6 @@
 /** The mock's issue records in the API's response shapes. */
 import { findReadable } from "./decisions-store.ts";
+import { cyclesByProject } from "@/mocks/fixtures/cycles.ts";
 import { sampleAttachment, sampleFiles } from "@/mocks/fixtures/files.ts";
 import { activitySeeds } from "@/mocks/fixtures/issues-conversation.ts";
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
@@ -15,6 +16,7 @@ import {
   keyOf,
   labelsOf,
   personById,
+  projectOf,
   stateOf,
 } from "./issues-store.ts";
 
@@ -121,14 +123,23 @@ function pullRequestSummaryOf(issue: IssueRecord) {
   };
 }
 
+function cycleOf(issue: IssueRecord) {
+  const cycle = cyclesByProject[issue.projectKey]?.find(
+    ({ number }) => number === issue.cycleNumber,
+  );
+
+  return cycle ? { ...cycle } : null;
+}
+
 /** One row of `GET /issues`. */
 export function summaryOf(issue: IssueRecord) {
   const todos = todosOf(issue);
+  const cycle = cycleOf(issue);
 
   return {
     id: issue.id,
     identifier: keyOf(issue),
-    projectId: projectIdOf(issue),
+    projectId: projectOf(issue)?.id ?? "",
     projectKey: issue.projectKey,
     type: issue.type,
     title: issue.title,
@@ -161,20 +172,10 @@ export function summaryOf(issue: IssueRecord) {
     relayedCrew: null,
     workedBy: [],
     provenance: null,
-    cycle: null,
-    cycleId: null,
+    cycle,
+    cycleId: cycle?.id ?? null,
     pullRequestSummary: pullRequestSummaryOf(issue),
   };
-}
-
-function projectIdOf(issue: Pick<IssueRecord, "projectKey">) {
-  const ids: Readonly<Record<string, string>> = {
-    PLAT: "00000000-0000-4000-8000-000000000201",
-    MOB: "00000000-0000-4000-8000-000000000202",
-    LEG: "00000000-0000-4000-8000-000000000203",
-  };
-
-  return ids[issue.projectKey] ?? "";
 }
 
 function referenceOf(issue: IssueRecord | undefined) {

@@ -68,7 +68,7 @@ describe("Status history", () => {
     expect(main().getByRole("alert")).toHaveTextContent("History unavailable.");
     server.resetHandlers();
     await user.click(reload);
-    await main().findByRole("heading", { name: "PLAT-12 has started" });
+    await main().findByRole("heading", { name: "A first version for PLAT-12" });
   });
 
   it("says when there is nothing earlier", async () => {

@@ -3,7 +3,7 @@
  * nothing to ask and a long history, one overdue, one with no status, and a
  * training ship that asks for many things at once.
  */
-import { decisionId } from "./decisions.ts";
+import { decisionId } from "./decision-seeds.ts";
 import { exampleFleet, ships, trainingFleet } from "./fleets.ts";
 import { people } from "./people.ts";
 
@@ -50,7 +50,7 @@ const soakRuns = Array.from({ length: 23 }, (_, index) => {
       Date.UTC(2026, 10, 9 + Math.floor(revision / 2), 9 + (revision % 2) * 6),
     ).toISOString(),
     headline: `Soak run ${revision} passed`,
-    body: "The comment endpoint held its limit for an hour under PLAT-14.",
+    body: "The comment endpoint held its trial limit for an hour.",
     generated: revision % 5 === 0,
   });
 });
@@ -64,12 +64,21 @@ export const fixtureChannels: readonly FixtureChannel[] = [
     freshness: "current",
     briefings: [
       briefing({
+        revision: 13,
+        author: "Rowan",
+        updatedAt: "2026-12-03T17:24:00Z",
+        headline: "The customer portal comes first until 18 December.",
+        body: "Rui and Jane have signed off the release plan, D-00023-WEB; yours is the last approval. WEB-4 and WEB-11 are in review. marsh/tracker#43 is approved and can merge.",
+        nextStep:
+          "Next: Beacon finishes WEB-3, and Harbour writes the rate-limit guide in PLAT-24.",
+      }),
+      briefing({
         revision: 12,
         author: "Rowan",
         updatedAt: "2026-12-02T09:36:00Z",
         headline: "One merge is ready and one decision is open.",
-        body: "marsh/tracker#43 is approved. Beacon follows with PLAT-31 once its review finishes.",
-        nextStep: "Next: Beacon starts PLAT-17 and Harbour takes PLAT-24.",
+        body: "marsh/tracker#43 is approved. Beacon goes on with PLAT-31 and with WEB-3 in the customer portal.",
+        nextStep: "Next: Harbour takes PLAT-24.",
       }),
       briefing({
         revision: 11,
@@ -109,32 +118,68 @@ export const fixtureChannels: readonly FixtureChannel[] = [
     freshness: "current",
     briefings: [
       briefing({
+        revision: 5,
+        author: people.perseus.displayName,
+        updatedAt: "2026-12-03T17:20:00Z",
+        headline: "Changing plan works, and waits for three answers.",
+        body: "WEB-3 runs against the test API with revision 3 of the design. The design waits for Jane or Joe (D-00021-WEB), and teams that are too big wait for Joe (D-00024-WEB). The release plan waits for you (D-00023-WEB).",
+        nextStep:
+          "Next: Lynx refuses a second change while the first is running (WEB-7). Then I try the whole page with a card that is refused.",
+      }),
+      briefing({
         revision: 4,
         author: people.perseus.displayName,
-        updatedAt: "2026-12-02T09:41:00Z",
-        headline: "The token work is in review and needs one choice from you.",
-        body: "Lynx has PLAT-12 up in marsh/tracker#47. Two of three load runs are back, level with the PLAT-2 baseline.",
+        updatedAt: "2026-12-02T10:12:00Z",
+        headline: "The token work needs one choice from you.",
+        body: "Lynx has a first version for PLAT-12 in marsh/tracker#47. Two of three load runs are back, level with the PLAT-2 baseline.",
         nextStep:
-          "Next: when marsh/tracker#47 merges, Lynx starts PLAT-17. Your answer decides how long a token lasts.",
+          "Next: your answer to D-00042-PLAT decides how long a token lasts. Then PLAT-12 starts for real, and PLAT-17 after it.",
       }),
       briefing({
         revision: 3,
         author: people.perseus.displayName,
         updatedAt: "2026-12-01T15:10:00Z",
         headline: "Tokens now carry their expiry",
-        body: "PLAT-12 is ready for review. The account menu in PLAT-17 comes next.",
+        body: "The first version for PLAT-12 works on the test fleet. The account menu in PLAT-17 comes next.",
         nextStep: "Next: run the load test against the update stream.",
       }),
       briefing({
         revision: 2,
         author: people.perseus.displayName,
         updatedAt: "2026-11-30T11:05:00Z",
-        headline: "PLAT-12 has started",
-        body: "The first token is issued from the new endpoint.",
+        headline: "A first version for PLAT-12",
+        body: "The test fleet got its first token from the new endpoint.",
         generated: true,
       }),
     ],
     requests: [
+      {
+        id: decisionId(323),
+        assigneeId: people.ada.id,
+        kind: "decision",
+        reference: "D-00023-WEB",
+        title: "Sign off the release plan for self-service billing",
+        urgent: true,
+        createdAt: "2026-12-03T09:02:00Z",
+      },
+      {
+        id: decisionId(321),
+        assigneeId: people.jane.id,
+        kind: "decision",
+        reference: "D-00021-WEB",
+        title: "Sign off the Change plan design",
+        urgent: false,
+        createdAt: "2026-12-02T09:31:00Z",
+      },
+      {
+        id: decisionId(324),
+        assigneeId: people.joe.id,
+        kind: "decision",
+        reference: "D-00024-WEB",
+        title: "What happens when a team is too big for the plan it picks?",
+        urgent: false,
+        createdAt: "2026-12-03T15:20:00Z",
+      },
       {
         id: decisionId(42),
         assigneeId: people.ada.id,
@@ -142,7 +187,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         reference: "D-00042-PLAT",
         title: "Rotate agent API tokens every 30 days",
         urgent: false,
-        createdAt: "2026-12-02T09:30:00Z",
+        createdAt: "2026-12-02T10:00:00Z",
       },
       {
         id: `request:${ships.beacon}:tokens`,
@@ -167,7 +212,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         author: "Sable",
         updatedAt: "2026-12-02T09:22:00Z",
         headline: "The comment limit is holding under load",
-        body: "PLAT-14 has run for a day without a refusal. PLAT-DOC-4 has the numbers.",
+        body: "The trial limit has run for a day without refusing a person. PLAT-14 asks to keep it for good.",
         nextStep: "Next: write the guide in PLAT-24.",
       }),
       ...soakRuns,
@@ -213,7 +258,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         author: "Hazel",
         updatedAt: "2026-12-02T08:15:00Z",
         headline: "Skiff has questions on the offline work",
-        body: "MOB-3 and MOB-4 are both in progress.",
+        body: "MOB-3 is in progress, and MOB-4 comes next.",
         generated: true,
       }),
     ],
@@ -232,7 +277,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         updatedAt: "2026-12-02T08:10:00Z",
         headline: "Offline comments queue, but the order needs settling.",
         body: "MOB-3 stores a comment and sends it later. MOB-4 is next.",
-        nextStep: "Next: finish the sync in MOB-4.",
+        nextStep: "Next: start the sync in MOB-4.",
       }),
     ],
     requests: [
@@ -240,8 +285,8 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         id: `request:${ships.skiff}:storage`,
         assigneeId: people.ada.id,
         kind: "approval",
-        reference: "MOB-13",
-        title: "Approve a larger offline store for the prototype",
+        reference: "MOB-3",
+        title: "Approve a larger offline store for the field trial",
         urgent: true,
         createdAt: "2026-12-02T08:05:00Z",
       },

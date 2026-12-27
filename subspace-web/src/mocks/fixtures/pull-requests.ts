@@ -3,7 +3,19 @@ import { issuePullRequests } from "./issues-pull-requests.ts";
 
 import type { PullRequestCard } from "@/integrations/refs/types.ts";
 
-const approved = new Set([39, 40, 42, 43]);
+const approved = new Set([
+  "marsh/tracker#36",
+  "marsh/tracker#39",
+  "marsh/tracker#40",
+  "marsh/tracker#41",
+  "marsh/tracker#42",
+  "marsh/tracker#43",
+  "marsh/portal#14",
+  "marsh/portal#16",
+  "marsh/portal#17",
+  "marsh/portal#21",
+  "marsh/portal#24",
+]);
 
 const linked = Object.values(issuePullRequests)
   .flatMap((pulls) => pulls ?? [])
@@ -17,7 +29,9 @@ const linked = Object.values(issuePullRequests)
     isDraft: pull.isDraft,
     headBranch: pull.headBranch,
     baseBranch: pull.baseBranch,
-    review: approved.has(pull.number) ? "approved" : null,
+    review: approved.has(`${repository.fullName}#${String(pull.number)}`)
+      ? "approved"
+      : null,
     githubUpdatedAt: pull.githubUpdatedAt,
     lastObservedAt: pull.lastObservedAt,
   }));

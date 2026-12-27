@@ -228,7 +228,7 @@ async function uploadImage(
   const published =
     typeof idempotencyKey === "string" ? { ...image, idempotencyKey } : image;
 
-  screenshots.set(id, bytes);
+  screenshots.set(id, () => bytes);
 
   const updated = {
     ...entry,
@@ -337,11 +337,11 @@ export const handlers = [
   ),
   http.get(
     imagePath,
-    mockRoute(({ params }) => {
+    mockRoute(async ({ params }) => {
       const issue = findIssue(String(params["reference"]));
       const entry = issue && entryOn(issue, String(params["evidenceId"]));
       const image = entry?.media.find(({ id }) => id === params["mediaId"]);
-      const bytes = image && screenshots.get(image.id);
+      const bytes = image && (await screenshots.get(image.id)?.());
 
       if (!issue) return issueMissing();
 

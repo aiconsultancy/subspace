@@ -22,8 +22,10 @@ site that builds it again each time it publishes shows the latest version.
 - **A strip says what it is**, with links to the Subspace site and GitHub.
   The account menu switches between an administrator, a contributor and a
   viewer.
-- **Production is unchanged.** The demo and mock mode are build modes, and
-  `check:dist` proves that no mock code reaches the production build.
+- **Production stays free of it.** The demo and mock mode are build modes, and
+  `check:dist` proves that no mock code reaches the production build. One
+  message changes there: when the API refuses to save a draft, the page no
+  longer adds "Check your edits and try again", which would not help.
 
 `e2e/demo.test.ts` drives the finished build from a folder, as another site
 would serve it. It opens each page from its address, tries the writes a

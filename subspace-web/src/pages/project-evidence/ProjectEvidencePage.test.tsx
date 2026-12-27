@@ -11,7 +11,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import { labels } from "@/mocks/fixtures/labels.ts";
-import { server } from "@/test/msw-server.ts";
+import { changeAnswer, server } from "@/test/msw-server.ts";
 import { rowKeys } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -132,11 +132,13 @@ describe("Project evidence", () => {
         .map(({ textContent }) => textContent),
     ).toStrictEqual([
       "Stream issue changes to the web app over server-sent events",
+      "Reconnect the stream with back-off after a drop",
+      "Store audit events in their own table",
       "Publish issue changes on the update stream",
     ]);
     expect(
       content().getByRole("status", { name: "Evidence totals" }),
-    ).toHaveTextContent("2 issues with evidence · 2 items");
+    ).toHaveTextContent("4 issues with evidence · 4 items");
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
@@ -318,7 +320,7 @@ describe("Project evidence", () => {
     await content().findByRole("link", { name: streamIssue });
 
     const gap = content().getByRole("link", {
-      name: /completed issues have no evidence/u,
+      name: "1 completed issue has no evidence",
     });
 
     await user.click(gap);
@@ -365,13 +367,13 @@ describe("Project evidence", () => {
 
     await user.click(
       await content().findByRole("link", {
-        name: "2 completed issues have no evidence",
+        name: "1 completed issue has no evidence",
       }),
     );
     await expect(
       content().findByRole("link", { name: /MOB-7/u }),
     ).resolves.toBeVisible();
-    expect(rowKeys().toSorted()).toStrictEqual(["MOB-12", "MOB-7"]);
+    expect(rowKeys().toSorted()).toStrictEqual(["MOB-7"]);
     await user.click(content().getByRole("button", { name: /^Filters\s*2$/u }));
 
     const type = content().getByRole("combobox", { name: "Type" });
@@ -395,11 +397,11 @@ describe("Project evidence", () => {
     await user.click(
       await content().findByRole("button", { name: "Show more" }),
     );
-    await content().findByRole("link", { name: /^PLAT-2 /u });
+    await content().findByRole("link", { name: /^PLAT-3 /u });
     expect(cursors).toStrictEqual([null, expect.any(String)]);
     await user.click(
       content().getByRole("link", {
-        name: "2 completed issues have no evidence",
+        name: "1 completed issue has no evidence",
       }),
     );
 
@@ -422,7 +424,7 @@ describe("Project evidence", () => {
     await act(async () => {
       router.history.back();
     });
-    await content().findByRole("link", { name: /Store audit events/u });
+    await content().findByRole("heading", { name: "No issues match" });
     await waitFor(() => {
       expect(
         content().queryByRole("link", completedIssue),
@@ -435,12 +437,12 @@ describe("Project evidence", () => {
     await content().findByRole("link", completedIssue);
     expect(
       content().getByRole("status", { name: "Evidence totals" }),
-    ).toHaveTextContent("3 issues with evidence · 3 items");
+    ).toHaveTextContent("5 issues with evidence · 5 items");
     expect(
-      content().getByRole("link", {
-        name: "1 completed issue has no evidence",
+      content().queryByRole("link", {
+        name: /completed issues? (has|have) no evidence/u,
       }),
-    ).toBeVisible();
+    ).not.toBeInTheDocument();
     expect(content().getByRole("button", { name: "Show more" })).toBeEnabled();
     expect(cursors).toStrictEqual([null, expect.any(String), null]);
   });
@@ -467,7 +469,8 @@ describe("Project evidence", () => {
     await act(async () => {
       router.history.back();
     });
-    await content().findByRole("heading", { name: "No evidence matches" });
+    await content().findByRole("link", { name: /^PLAT-3 /u });
+    expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
     expect(cursors).toStrictEqual([null, null]);
   });
 
@@ -487,7 +490,7 @@ describe("Project evidence", () => {
 
     await user.click(
       await content().findByRole("link", {
-        name: "2 completed issues have no evidence",
+        name: "1 completed issue has no evidence",
       }),
     );
     await user.click(
@@ -555,6 +558,22 @@ describe("Project evidence", () => {
     await waitFor(() => {
       expect(router.state.location.search).not.toHaveProperty("hasEvidence");
     });
+  });
+
+  it("counts several completed issues without evidence", async () => {
+    await changeAnswer<ProjectEvidence>(
+      "/projects/PLAT/evidence",
+      ({ summary }) => ({
+        summary: { ...summary, completedWithoutEvidence: 2 },
+      }),
+    );
+    await openPage(page);
+
+    await expect(
+      content().findByRole("link", {
+        name: "2 completed issues have no evidence",
+      }),
+    ).resolves.toBeVisible();
   });
 
   it("has an accessible empty project state", async () => {

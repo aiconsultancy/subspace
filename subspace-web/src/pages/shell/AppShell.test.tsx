@@ -56,11 +56,11 @@ describe("the shell", () => {
     const work = within(screen.getByRole("list", { name: "Work" }));
 
     const inbox = await work.findByRole("link", {
-      name: /^Inbox\s*6\s*unread$/u,
+      name: /^Inbox\s*10\s*unread$/u,
     });
 
     const channels = await work.findByRole("link", {
-      name: /^Channels\s*6\s*requests$/u,
+      name: /^Channels\s*7\s*requests$/u,
     });
 
     const current = await work.findByRole("link", {
