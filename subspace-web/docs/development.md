@@ -354,6 +354,13 @@ in the runtime-config module.
 - Unit and component tests: Vitest with two projects. `app` runs
   `src/**/*.test.{ts,tsx}` in jsdom with `src/test/setup.ts`; `scripts` runs
   `scripts/**/*.test.ts` in Node. `TZ` is UTC.
+- Time limits: `findBy*` and `waitFor` wait up to 5 seconds
+  (`src/test/setup.ts`) and an `app` test may take 15 (`testTimeout` in
+  `vite.config.ts`). A page's first render can take 2 seconds when other work
+  loads the machine, so Testing Library's own 1 second is too short. The test
+  limit stays well above the wait, so a missing element fails with Testing
+  Library's message, which names it, and not with a bare test timeout. Do not
+  give one test a longer wait because its page is slow to open.
 - Network: MSW, with the same handlers as `pnpm dev:mock`
   (`src/mocks/handlers/`), as the admin persona with no latency. Tests switch
   persona or API mode with `setPersona` and `setApiMode`, inject a failure
