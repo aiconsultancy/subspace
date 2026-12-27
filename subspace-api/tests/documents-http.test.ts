@@ -462,7 +462,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
       const unnamed: [string, string, unknown?][] = [
         ["PUT", path, { title: "Neither version", content: "" }],
-        ["PUT", path, { baseRevision: 1, title: "An issue document's edit" }],
         ["GET", `${path}/revisions/first`],
         ["GET", "/documents?limit=201"],
       ];
@@ -471,6 +470,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
           detail: "The request contains invalid fields.",
           errors: {},
         });
+      expect(
+        await refused(400, path, { baseRevision: 1, title: "An issue document's edit" }, "PUT"),
+      ).toMatchObject({
+        detail: "This is a project or initiative document. Save it with its version.",
+        errors: {},
+      });
       expect(
         await refused(400, `/document-references/task/${nav.id}`, undefined, "GET"),
       ).toMatchObject({
@@ -881,7 +886,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const path = `/documents/${name}`;
         expect(await get<unknown>(path)).toEqual(made);
         const save = { title: "Spec", content: "Two", version: 1 };
-        expect(await refused(400, path, save)).toMatchObject(generic);
+        expect(await refused(400, path, save)).toMatchObject({
+          detail: "This is an issue document. Save it with baseRevision.",
+          errors: {},
+        });
         const revision = `${path}/revisions/${crypto.randomUUID()}`;
         expect(await refused(400, revision, undefined, "GET")).toMatchObject(generic);
         const home = { home: { kind: "project", projectId: nav.id }, version: 1 };

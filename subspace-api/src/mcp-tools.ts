@@ -1,5 +1,6 @@
 import { OptionalRelay, withCrew } from "./crew";
 import { decisionTools } from "./mcp-decision-tools";
+import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
 import { managementTools } from "./mcp-management-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
@@ -54,16 +55,6 @@ import {
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
 import {
-  changeDocument,
-  createDocument,
-  CreateDocument,
-  DocumentQuery,
-  EditDocument,
-  getDocument,
-  listDocumentRevisions,
-  listDocuments,
-} from "./documents";
-import {
   documentReviewStatus,
   getRequirements,
   issueReviewStatus,
@@ -117,7 +108,6 @@ import {
   ShowSchema,
 } from "./mcp-apps";
 import { answerTool, showTool } from "./mcp-apps/contract";
-import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
 import {
   chooseSubscription,
   listNotifications,
@@ -426,12 +416,6 @@ export const mcpTools = {
     (member, { issue, rootId, ...input }) =>
       changeComment(member, issue, rootId, { ...input, action: "resolve" }),
   ),
-  subspace_list_documents: tool(
-    "List documents attached to an issue.",
-    true,
-    Schema.Struct({ ...issue, ...DocumentQuery.fields }),
-    (member, { issue, ...query }) => listDocuments(member, issue, query),
-  ),
   ...issueMediaTools,
   subspace_list_project_attachments: tool(
     "List a project's own files, newest first, with their ATT references and UUIDs. Filter by uploadedBy (a user UUID, or me) to find a file someone just uploaded. Issue attachments are listed per issue.",
@@ -549,48 +533,7 @@ export const mcpTools = {
     TextPageInput,
     readTextPage,
   ),
-  subspace_get_document: tool(
-    "Get a document by reference or UUID.",
-    true,
-    Schema.Struct(document),
-    (member, { document }) => getDocument(member, document),
-  ),
-  subspace_create_document: tool(
-    "Create a versioned document on an issue. For a custom type, set type to general and use documentTypeId from subspace_list_project_document_types. Agent revisions that require human approval are sent to Decisions automatically.",
-    false,
-    Schema.Struct({ ...issue, ...CreateDocument.fields }),
-    (member, { issue, ...input }) => createDocument(member, issue, input),
-  ),
-  subspace_list_project_document_types: tool(
-    "List organisation document types and their stable IDs. Retired types cannot be newly assigned.",
-    true,
-    TypeQuery,
-    listProjectDocumentTypes,
-  ),
-  subspace_update_document: tool(
-    "Save a new revision using the current baseRevision. With rear-admiral document writes enabled, captains ask their rear admiral and include the document reference, proposed change and original request reference. Rear admirals use their signed connection.",
-    false,
-    Schema.Struct({ ...document, ...EditDocument.fields }),
-    (member, { document, ...input }) => changeDocument(member, document, input),
-  ),
-  subspace_archive_document: tool(
-    "Archive a document. When signed officer document writes are enabled, captains ask the rear admiral. A person archives a document that requires human approval.",
-    false,
-    Schema.Struct(document),
-    (member, { document }) => changeDocument(member, document, true),
-  ),
-  subspace_unarchive_document: tool(
-    "Restore a document. When signed officer document writes are enabled, captains ask the rear admiral to use their signed connection.",
-    false,
-    Schema.Struct(document),
-    (member, { document }) => changeDocument(member, document, false),
-  ),
-  subspace_list_document_revisions: tool(
-    "List revisions of a document.",
-    true,
-    Schema.Struct({ ...document, ...PageQuery }),
-    (member, { document, ...query }) => listDocumentRevisions(member, document, query),
-  ),
+  ...documentTools,
   subspace_get_review_requirements: tool(
     "Get project review requirements.",
     true,
