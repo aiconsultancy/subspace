@@ -491,7 +491,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     const documentPath = "/api/v1/projects/EXA/documents/" + id;
     expect((await api.call(documentPath, viewer.token)).status).toBe(200);
     await database.client.query(
-      "UPDATE project_documents SET source_project_ids = '{}' WHERE id = $1",
+      "UPDATE project_documents SET home_project_id = NULL, source_project_ids = '{}' WHERE id = $1",
       [id],
     );
     expect((await api.call(documentPath, viewer.token)).status).toBe(404);

@@ -157,8 +157,13 @@ type Backend = {
   readonly setCreatedAt: (documentId: string, at: Date) => Effect.Effect<void, unknown>;
   /** Makes the organisation scoped, so people see only the projects they hold a grant on. */
   readonly scope: () => Effect.Effect<void, unknown>;
-  readonly sources: (documentId: string) => Effect.Effect<string[], unknown>;
-  readonly setSources: (documentId: string, sources: string[]) => Effect.Effect<void, unknown>;
+  readonly location: (
+    documentId: string,
+  ) => Effect.Effect<{ sources: string[]; homeProjectId: string | null }, unknown>;
+  readonly setLegacySources: (
+    documentId: string,
+    sources: string[],
+  ) => Effect.Effect<void, unknown>;
 };
 
 function membersById(rows: readonly Member[], ids: Record<Role, string>): Record<Role, Member> {
@@ -242,16 +247,19 @@ function sqliteBackend(db: SqliteDatabase) {
           .set({ initiativeAccessMode: "scoped" })
           .where(eq(sqlite.organisations.id, data.ids.org))
           .pipe(Effect.asVoid),
-      sources: (documentId) =>
+      location: (documentId) =>
         db
-          .select({ sources: sqlite.projectDocuments.sourceProjectIds })
+          .select({
+            sources: sqlite.projectDocuments.sourceProjectIds,
+            homeProjectId: sqlite.projectDocuments.homeProjectId,
+          })
           .from(sqlite.projectDocuments)
           .where(eq(sqlite.projectDocuments.id, documentId))
-          .pipe(Effect.map(([row]) => row!.sources)),
-      setSources: (documentId, sources) =>
+          .pipe(Effect.map(([row]) => row!)),
+      setLegacySources: (documentId, sources) =>
         db
           .update(sqlite.projectDocuments)
-          .set({ sourceProjectIds: sources })
+          .set({ homeProjectId: null, sourceProjectIds: sources })
           .where(eq(sqlite.projectDocuments.id, documentId))
           .pipe(Effect.asVoid),
     } satisfies Backend;
@@ -327,16 +335,19 @@ function postgresBackend(db: PgDb) {
           .set({ initiativeAccessMode: "scoped" })
           .where(eq(postgres.organisations.id, data.ids.org))
           .pipe(Effect.asVoid),
-      sources: (documentId) =>
+      location: (documentId) =>
         db
-          .select({ sources: postgres.projectDocuments.sourceProjectIds })
+          .select({
+            sources: postgres.projectDocuments.sourceProjectIds,
+            homeProjectId: postgres.projectDocuments.homeProjectId,
+          })
           .from(postgres.projectDocuments)
           .where(eq(postgres.projectDocuments.id, documentId))
-          .pipe(Effect.map(([row]) => row!.sources)),
-      setSources: (documentId, sources) =>
+          .pipe(Effect.map(([row]) => row!)),
+      setLegacySources: (documentId, sources) =>
         db
           .update(postgres.projectDocuments)
-          .set({ sourceProjectIds: sources })
+          .set({ homeProjectId: null, sourceProjectIds: sources })
           .where(eq(postgres.projectDocuments.id, documentId))
           .pipe(Effect.asVoid),
     } satisfies Backend;
@@ -821,7 +832,7 @@ function cases(run: Run) {
           content: "Steps",
           version: yield* b.version("web"),
         });
-        expect(yield* b.sources(created.id)).toEqual([web]);
+        expect(yield* b.location(created.id)).toEqual({ sources: [web], homeProjectId: web });
         const unlinked = yield* createProjectDocumentWith(b.store, b.members.admin, "API", {
           title: "Other",
           content: "Elsewhere",
@@ -833,7 +844,7 @@ function cases(run: Run) {
             (row) => row.id,
           ),
         ).toEqual([created.id]);
-        yield* b.setSources(created.id, [web, other]);
+        yield* b.setLegacySources(created.id, [web, other]);
         expect((yield* listProjectDocumentsWith(b.store, lead, "WEB", {}, false)).items).toEqual(
           [],
         );
@@ -846,7 +857,7 @@ function cases(run: Run) {
         expect(
           yield* Effect.flip(readProjectDocumentWith(b.store, lead, "WEB", created.id, 1)),
         ).toMatchObject({ status: 404 });
-        yield* b.setSources(created.id, []);
+        yield* b.setLegacySources(created.id, []);
         expect((yield* recentProjectDocumentsWith(b.store, lead, "WEB")).items).toEqual([]);
         expect(
           yield* Effect.flip(

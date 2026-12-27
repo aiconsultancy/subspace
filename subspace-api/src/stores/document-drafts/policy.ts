@@ -1,10 +1,10 @@
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { isProblem, problem } from "../../problems";
-import { isUuid } from "../../validation";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
+import { requireDocumentHomeWrite } from "../project-document-references/access";
 import type { ProjectDocumentReads } from "../project-document-references/contract";
 import type { Draft, DraftAction, DraftStore, DraftTarget } from "./contract";
 
@@ -26,11 +26,15 @@ const limit = () => problem(409, "The document revision limit has been reached."
 const draftChanged = (latest: number) =>
   problem(409, "The draft changed. Reload it before editing again.", latest);
 
-function editableProject(store: DocumentWriteStore, reference: string) {
-  return store.writableProject(reference).pipe(
+const hideRefusal = <A, E, R>(check: Effect.Effect<A, E, R>) =>
+  check.pipe(
     Effect.mapError((error) =>
       isProblem(error) && [403, 404, 409].includes(error.status) ? unavailable() : error,
     ),
+  );
+
+function editableProject(store: DocumentWriteStore, reference: string) {
+  return hideRefusal(store.writableProject(reference)).pipe(
     Effect.flatMap((project) =>
       project.archivedAt ? Effect.fail(unavailable()) : Effect.succeed(project),
     ),
@@ -63,12 +67,13 @@ function editableProjectDocument(store: Store, id: string, hostId: string) {
   return Effect.gen(function* () {
     const policy = yield* store.projects.scope();
     const row = yield* store.projects.read(hostId, id, policy);
-    if (!row || row.document.archivedAt || !row.document.sourceProjectIds.length)
-      return yield* Effect.fail(unavailable());
-    for (const sourceId of row.document.sourceProjectIds) {
-      if (!isUuid(sourceId)) return yield* Effect.fail(unavailable());
-      if (sourceId !== hostId) yield* editableProject(store.issues, sourceId);
-    }
+    if (!row || row.document.archivedAt) return yield* Effect.fail(unavailable());
+    yield* hideRefusal(
+      requireDocumentHomeWrite(row.document, {
+        project: (id) => (id === hostId ? Effect.void : editableProject(store.issues, id)),
+        initiative: store.projects.requireInitiativeWrite,
+      }),
+    );
     return {
       kind: "project",
       latestRevision: row.document.revisionNumber,

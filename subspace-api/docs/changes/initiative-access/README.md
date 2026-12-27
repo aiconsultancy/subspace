@@ -230,13 +230,13 @@ against the same database snapshot after the first request commits.
 Scope REST, MCP, search, counts, notifications, decision and review reads,
 media downloads and live issue updates through the same initiative rules.
 Document or file references preserve the access rules of both the content and
-the referencing work. Check access again on download. New project documents
-keep their source project when references change. Earlier project documents
-without recorded provenance remain available to administrators in scoped mode.
-An operator can restore scoped visibility after verifying and recording their
-source projects. New chat copies of issue files retain their issue scope. Chat
-uploads that predate source tracking remain administrator-only in scoped mode
-until they expire.
+the referencing work. Check access again on download. A project document's home
+project or initiative controls who can read it. New documents keep the creating
+project as their home when links change. In scoped mode, a document without a
+home is available to administrators and to people who can read every recorded
+source project, if it has any. New chat copies of issue files retain their issue
+scope. Chat uploads that predate source tracking remain administrator-only in
+scoped mode until they expire.
 
 The existing update stream can carry this control event:
 
