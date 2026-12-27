@@ -658,16 +658,12 @@ a person, and its rules for decisions that need a person are unchanged.
   Ask a person to archive a document that requires human approval.
 - **Project documents** hold what outlives one issue, such as a guide or a
   plan. They have a UUID and no reference. Call
-  `subspace_list_project_documents` first: it finds a document that already
-  covers the subject and returns the project's `version`. Pass that `version`
-  to `subspace_create_project_document` with a `title` and `content`. Each new
-  document raises it, so list again before the next one. After a 409, or a
-  lost answer, list again before you retry. To revise a document, read it and
-  call `subspace_update_project_document` with the document's own `version`
-  and the whole `title` and `content`, which replace the current ones.
-  Creating and archiving need the human project lead or an organisation
-  administrator, so a fleet agent asks one of them. Saving a revision needs
-  Contributor access.
+  `subspace_list_project_documents` first, to find one that already covers the
+  subject and to read the project's `version`. Create one with
+  `subspace_create_project_document` and revise it with
+  `subspace_update_project_document`. After a 409, or a lost answer, list
+  again before you retry. A fleet agent cannot create or archive one: ask the
+  lead of its project or the owner of its initiative.
 - **Reviews**: `subspace_get_review_requirements`, `subspace_record_review`,
   `subspace_list_reviews` and `subspace_get_review_status`.
   Use the `subspace-irc` skill to request or repeat a review with an officer.
