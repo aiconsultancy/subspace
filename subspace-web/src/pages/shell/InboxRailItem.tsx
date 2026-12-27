@@ -5,6 +5,7 @@ import {
   useUnreadCounts,
 } from "@/integrations/notifications/queries.ts";
 
+import { RailBadge } from "./RailBadge.tsx";
 import { RailItem } from "./RailItem.tsx";
 
 export function InboxRailItem({
@@ -33,10 +34,7 @@ export function InboxRailItem({
       active={active}
       badge={
         total > 0 ? (
-          <span className="ml-auto rounded-full bg-primary px-1.5 text-xs leading-5 font-semibold text-primary-foreground">
-            {total > 99 ? "99+" : total}
-            <span className="sr-only"> unread</span>
-          </span>
+          <RailBadge label="unread">{total > 99 ? "99+" : total}</RailBadge>
         ) : undefined
       }
       collapsedLabel={total > 0 ? `Inbox ${String(total)} unread` : undefined}
