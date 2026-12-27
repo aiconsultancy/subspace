@@ -1,24 +1,25 @@
 import { useSearch } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-import { supportsFleetAccess } from "@/integrations/fleets/support.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
+import { adminPages } from "./admin-pages.ts";
 import { AdminTabRow } from "./AdminTabRow.tsx";
 
 import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
-import type { AdminTab } from "./AdminTabRow.tsx";
+import type { AdminPage } from "./admin-pages.ts";
 
 export interface AdminHeaderProps extends Omit<PageHeaderProps, "width"> {
   /** The page this header is on. */
-  readonly current: AdminTab["to"];
+  readonly current: AdminPage["to"];
+  /** Every page has one: without it the bar is shorter and the tabs move up. */
+  readonly description: string;
 }
 
 /**
- * An administration page's header, then links to the others and, under
- * Fleets, between the fleet pages. The links are the pages this person can
- * open: without being an administrator, only Fleets. The routes and the API
- * decide access. Every page has the same width, so the tabs stay in place.
+ * An administration page's header, then the tabs: links to the others and,
+ * under Fleets, between the fleet pages, which keep the chosen fleet. Every
+ * page has the same width, so the tabs stay in place.
  */
 export function AdminHeader({
   current,
@@ -28,37 +29,18 @@ export function AdminHeader({
 }: AdminHeaderProps) {
   const { me } = useIdentity();
   const { fleet } = useSearch({ strict: false });
-  const fleets: AdminTab[] = [];
 
-  if (supportsFleetAccess(me))
-    fleets.push({
-      to: "/admin/fleet-access",
-      label: "Fleet access",
-      search: { fleet },
-    });
+  const pages = adminPages(me).map((page) => ({
+    ...page,
+    label: page.title,
+    fleet: page.tab === "Fleets" ? fleet : undefined,
+  }));
 
-  // Failures first: the page says so, and how to see the rest.
-  if (me.isAdmin)
-    fleets.push({
-      to: "/admin/fleet-activity",
-      label: "Fleet activity",
-      search: { fleet, outcome: "failed" },
-    });
+  const currentTab = pages.find(({ to }) => to === current)?.tab;
+  const siblings = pages.filter(({ tab }) => tab === currentTab);
 
-  const [firstFleet] = fleets;
-  const inFleets = fleets.some(({ to }) => to === current);
-
-  const fleetsTab: AdminTab[] =
-    firstFleet === undefined ? [] : [{ to: firstFleet.to, label: "Fleets" }];
-
-  const tabs: AdminTab[] = me.isAdmin
-    ? [
-        { to: "/admin/people", label: "People" },
-        { to: "/admin/access", label: "Initiatives" },
-        ...fleetsTab,
-        { to: "/admin/document-types", label: "Organisation" },
-      ]
-    : fleetsTab;
+  // A tab opens the first of its pages.
+  const tabs = pages.filter(({ tab }, index) => pages[index - 1]?.tab !== tab);
 
   return (
     <>
@@ -71,11 +53,11 @@ export function AdminHeader({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <AdminTabRow
           label="Admin"
-          tabs={tabs}
-          current={inFleets && firstFleet ? firstFleet.to : current}
+          tabs={tabs.map((page) => ({ ...page, label: page.tab }))}
+          current={siblings[0]?.to ?? current}
         />
-        {inFleets && fleets.length > 1 ? (
-          <AdminTabRow label="Fleets" tabs={fleets} current={current} />
+        {siblings.length > 1 ? (
+          <AdminTabRow label="Fleets" tabs={siblings} current={current} />
         ) : null}
       </div>
     </>

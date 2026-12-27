@@ -5,7 +5,6 @@ import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-import { allMembers } from "./fleet-access.ts";
 import { cellClass, headCellClass, scrollRegionClass } from "./styles.ts";
 
 import type { ReactNode } from "react";
@@ -86,16 +85,11 @@ export function FleetGrantsTable({
           {rows.map((subject) => {
             const name = nameOf(subject);
             const editing = subject === open;
-            const align = editing && "align-top";
 
             return (
               <tr key={subject} className={rowClass}>
-                <td className={cn(stackedCellClass, align)}>
-                  <PersonChip
-                    person={subject === allMembers ? null : { name }}
-                    emptyLabel={name}
-                    wrap
-                  />
+                <td className={cn(stackedCellClass, editing && "align-top")}>
+                  <PersonChip person={{ name }} wrap />
                 </td>
                 <td
                   className={`${stackedCellClass} @max-grants-table:col-span-full`}
@@ -116,8 +110,11 @@ export function FleetGrantsTable({
                 <td
                   className={cn(
                     stackedCellClass,
-                    "text-right @max-grants-table:col-start-2 @max-grants-table:row-start-1",
-                    align,
+                    "text-right",
+                    // Close follows the editor, for the keyboard as on the screen.
+                    editing
+                      ? "align-top @max-grants-table:col-span-full"
+                      : "@max-grants-table:col-start-2 @max-grants-table:row-start-1",
                   )}
                 >
                   <Button
@@ -125,7 +122,6 @@ export function FleetGrantsTable({
                     size="sm"
                     variant="ghost"
                     disabled={busy}
-                    aria-expanded={editing}
                     aria-label={`${editing ? "Close the editor" : "Change the grant"} for ${name}`}
                     onClick={() => {
                       onOpen(editing ? "" : subject);
@@ -138,8 +134,11 @@ export function FleetGrantsTable({
             );
           })}
           {rows.length === 0 ? (
-            <tr>
-              <td colSpan={3} className={cellClass}>
+            <tr className="@max-grants-table:block">
+              <td
+                colSpan={3}
+                className={`${cellClass} @max-grants-table:block`}
+              >
                 This fleet has no grants.
               </td>
             </tr>

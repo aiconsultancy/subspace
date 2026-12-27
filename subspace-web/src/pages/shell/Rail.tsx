@@ -54,11 +54,12 @@ export function Rail({
   onNavigate,
   closeRef,
 }: RailProps) {
-  const { identity, admin, fleetAccess, pending } = useRailAccess();
+  const { identity, adminPages, pending } = useRailAccess();
   const projectEvidence = useProjectEvidenceSupport();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
+  const [adminPage] = adminPages;
   const project = location.search["project"];
 
   const projectScope =
@@ -199,12 +200,12 @@ export function Rail({
         </>
       ) : null}
 
-      {admin || fleetAccess ? (
+      {adminPage ? (
         <ul className="mt-3 border-t border-line pt-3">
           <RailItem
             collapsed={collapsed}
             onNavigate={onNavigate}
-            to={admin ? "/admin/people" : "/admin/fleet-access"}
+            to={adminPage.to}
             label="Admin"
             icon="access"
             active={active === "admin"}

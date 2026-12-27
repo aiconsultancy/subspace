@@ -2,19 +2,15 @@ import { Link } from "@tanstack/react-router";
 
 import { tabClass } from "@/components/patterns/classes.ts";
 
+import type { AdminPage } from "./admin-pages.ts";
+
 export interface AdminTab {
-  readonly to:
-    | "/admin/access"
-    | "/admin/document-types"
-    | "/admin/fleet-access"
-    | "/admin/fleet-activity"
-    | "/admin/people";
+  readonly to: AdminPage["to"];
   readonly label: string;
-  /** The chosen fleet, kept between the fleet pages, and what to show of it. */
-  readonly search?: {
-    readonly fleet?: string | undefined;
-    readonly outcome?: "failed";
-  };
+  /** The chosen fleet, kept between the fleet pages. */
+  readonly fleet?: string | undefined;
+  /** What Fleet activity opens on. */
+  readonly outcome?: "failed";
 }
 
 export interface AdminTabRowProps {
@@ -29,11 +25,11 @@ export function AdminTabRow({ label, tabs, current }: AdminTabRowProps) {
   return (
     <nav aria-label={label}>
       <ul className="flex flex-wrap gap-1">
-        {tabs.map(({ to, label: text, search = {} }) => (
+        {tabs.map(({ to, label: text, fleet, outcome }) => (
           <li key={to}>
             <Link
               to={to}
-              search={search}
+              search={{ fleet, outcome }}
               aria-current={to === current ? "page" : undefined}
               className={tabClass(to === current)}
             >

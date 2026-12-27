@@ -8,7 +8,7 @@ import { compareNames } from "@/integrations/identity/identity.ts";
 import { FleetGrantAdd } from "./FleetGrantAdd.tsx";
 import { FleetGrantForm } from "./FleetGrantForm.tsx";
 import { FleetGrantsTable } from "./FleetGrantsTable.tsx";
-import { allMembers, grantSummary } from "./fleet-access.ts";
+import { allMembers, grantSummary, sameGrant } from "./fleet-access.ts";
 
 import type { FleetAccess } from "@/integrations/fleets/types.ts";
 import type { GrantDraft } from "./fleet-access.ts";
@@ -21,6 +21,13 @@ interface FleetGrantsProps {
   readonly stale: boolean;
 }
 
+interface OpenRow {
+  /** Whose row is open, or an empty string. */
+  readonly subject: string;
+  /** Its unsaved change. */
+  readonly draft: GrantDraft | null;
+}
+
 /** The fleet's grants as a table, and the editor for the row that is open. */
 export function FleetGrants({
   access,
@@ -29,11 +36,12 @@ export function FleetGrants({
   initialSubject,
   stale,
 }: FleetGrantsProps) {
-  const [subject, setSubject] = useState(
-    initialSubject === allMembers ? "" : (initialSubject ?? ""),
-  );
+  const [openRow, setOpenRow] = useState<OpenRow>({
+    subject: initialSubject === allMembers ? "" : (initialSubject ?? ""),
+    draft: null,
+  });
 
-  const [draft, setDraft] = useState<GrantDraft | null>(null);
+  const { subject, draft } = openRow;
   const [busy, setBusy] = useState(false);
   const names = new Map(access.people.map(({ id, name }) => [id, name]));
 
@@ -55,14 +63,9 @@ export function FleetGrants({
       ? "All members"
       : (names.get(id) ?? `Former member ${recipients.indexOf(id) + 1}`);
 
-  const subjects = [
-    ...new Set([
-      ...names.keys(),
-      ...access.grants.map((grant) => grant.subject),
-    ]),
-  ]
-    .filter((id) => id !== allMembers)
-    .toSorted((a, b) => compareNames(nameOf(a), nameOf(b)));
+  const subjects = [...new Set([...names.keys(), ...recipients])].toSorted(
+    (a, b) => compareNames(nameOf(a), nameOf(b)),
+  );
 
   const selected =
     subject === allMembers || subjects.includes(subject) ? subject : "";
@@ -72,7 +75,7 @@ export function FleetGrants({
 
   const grant = grantFor(selected);
 
-  // Someone being given access has a row before they have a grant.
+  // The open row stays without a grant: before one is given, or after it goes.
   const rows = [allMembers, ...subjects].filter(
     (id) => id === selected || grantFor(id) !== undefined,
   );
@@ -89,15 +92,18 @@ export function FleetGrants({
 
   const next = useRef("");
 
+  function setDraft(change: GrantDraft | null) {
+    setOpenRow((row) => ({ ...row, draft: change }));
+  }
+
   const guard = useDiscardGuard({
     dirty:
-      selected !== "" &&
-      draft !== null &&
-      !busy &&
-      grantSummary(draft) !== grantSummary(grant),
-    onClose: () => {
+      selected !== "" && draft !== null && !busy && !sameGrant(draft, grant),
+    onDiscard: () => {
       setDraft(null);
-      setSubject(next.current);
+    },
+    onClose: () => {
+      setOpenRow({ subject: next.current, draft: null });
     },
   });
 
@@ -121,7 +127,6 @@ export function FleetGrants({
         </p>
       ) : null}
       <FleetGrantForm
-        key={selected}
         fleetId={fleetId}
         subject={selected}
         name={nameOf(selected)}
@@ -150,7 +155,10 @@ export function FleetGrants({
         {editor}
       </FleetGrantsTable>
       <FleetGrantAdd
-        subjects={[allMembers, ...subjects].filter((id) => !rows.includes(id))}
+        subjects={[
+          allMembers,
+          ...subjects.filter((id) => names.has(id)),
+        ].filter((id) => !rows.includes(id))}
         nameOf={nameOf}
         unavailable={subject !== selected}
         busy={busy}

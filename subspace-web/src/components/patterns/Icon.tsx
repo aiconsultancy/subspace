@@ -40,12 +40,6 @@ const glyphs = {
       <circle cx="12" cy="12" r="4" />
     </>
   ),
-  people: (
-    <>
-      <circle cx="9" cy="8" r="3" />
-      <path d="M3 20c0-3 3-5 6-5s6 2 6 5M16 11a3 3 0 100-6M21 20c0-2-1.5-4-4-4.5" />
-    </>
-  ),
   access: <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />,
   moon: <path d="M20 14A8 8 0 019 4a8 8 0 1011 10z" />,
   signOut: <path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10" />,
