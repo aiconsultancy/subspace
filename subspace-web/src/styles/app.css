@@ -111,6 +111,19 @@
   }
 }
 
+/*
+ * iOS zooms the page in to a focused field whose text is under 16 px, and an
+ * installed app leaves it zoomed. Outside a layer, so it beats `text-sm`.
+ */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea,
+  [contenteditable="true"] {
+    font-size: 16px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
