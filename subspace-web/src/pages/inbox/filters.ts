@@ -21,6 +21,8 @@ export const typeLabels = {
   issueStateChanged: "State changes",
   decisionCommentAdded: "Decision comments",
   decisionAnswerChanged: "Decision answers",
+  documentCommentAdded: "Document comments",
+  documentRevisionAdded: "Document revisions",
 } satisfies Record<NotificationType, string>;
 
 // Shared links can group several notification types under one name.
@@ -31,6 +33,8 @@ const sharedGroup: Record<NotificationType, string> = {
   issueStateChanged: "states",
   decisionCommentAdded: "decisions",
   decisionAnswerChanged: "decisions",
+  documentCommentAdded: "documents",
+  documentRevisionAdded: "documents",
 };
 
 function isNotificationType(type: string): type is NotificationType {

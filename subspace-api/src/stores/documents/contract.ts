@@ -3,8 +3,12 @@ import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { ReferenceKind as ReferenceKindSchema, Uses } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
+import type { IssueSubscriptionState } from "../../issue-contract";
+import type { InboxCursorAnchor } from "../../paging";
 import type { problem } from "../../problems";
-import type { documentRevisions, documents, projects } from "../../schema";
+import type { documentComments, documentRevisions, documents, projects } from "../../schema";
+import type { DocumentChangeEvent } from "../../updates/document-change";
+import type { AuditFields } from "../audit/contract";
 import type { DocumentReadStore } from "../document-reads/contract";
 import type { DocumentType, DocumentTypeLookup } from "../document-types/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -84,8 +88,51 @@ export type DocumentRevisionReads = {
   readonly people: (ids: readonly string[]) => Query<readonly Member[]>;
 };
 
+export type CommentRow = typeof documentComments.$inferSelect;
+export type CommentRecord = { readonly comment: CommentRow; readonly replyCount: number };
+
+export type DocumentDiscussionReads = {
+  readonly comment: (documentId: string, id: string) => Query<CommentRecord | undefined>;
+  /** The root comments, or the replies to one root, oldest first. */
+  readonly comments: (
+    documentId: string,
+    page: { readonly root: string | null; readonly after?: InboxCursorAnchor },
+    limit: number,
+  ) => Query<CommentRecord[]>;
+  /** The caller's choice to follow the document, when there is one. */
+  readonly subscription: (
+    documentId: string,
+  ) => Query<typeof IssueSubscriptionState.Type | undefined>;
+};
+
+/** One change to a document, for the people and the open clients who hear of it. */
+export type DocumentActivity = Omit<typeof DocumentChangeEvent.Type, "actorType"> & {
+  readonly title: string;
+  readonly mentionUserIds?: readonly string[];
+};
+
+export type DocumentDiscussionWrites = {
+  readonly insertComment: (
+    values: Pick<CommentRow, "id" | "documentId" | "parentCommentId" | "body" | "passage">,
+  ) => Query<void>;
+  readonly updateComment: (
+    id: string,
+    changes: Pick<CommentRow, "version"> &
+      Partial<Pick<CommentRow, "body" | "editedAt" | "deletedAt" | "resolvedAt" | "resolvedById">>,
+  ) => Query<void>;
+  /** Follows the document for the actor, unless they already chose. */
+  readonly follow: (documentId: string) => Query<void>;
+  /** Stores the actor's choice, and reports whether it changed anything. */
+  readonly chooseSubscription: (documentId: string, subscribed: boolean) => Query<boolean>;
+  /** Notifies each person who hears of the change once, and the open update streams on commit. */
+  readonly announce: (activity: DocumentActivity) => Query<void>;
+  readonly audit: (fields: AuditFields) => Query<void>;
+};
+
+type StoredDocumentReads = DocumentRevisionReads & DocumentDiscussionReads;
+
 /** The reads of one request, as one caller and over one snapshot. */
-export type ProjectDocumentReads = DocumentRevisionReads & {
+export type ProjectDocumentReads = StoredDocumentReads & {
   readonly actor: Member;
   /** What the actor may see. `documents`, `countDocuments` and `uses` leave out everything else. */
   readonly policy: InitiativePolicy | null;
@@ -156,7 +203,8 @@ export type SubtreePage = Pick<DocumentRow, "id" | "version" | "revisionNumber">
 
 /** The reads and writes of one change, inside the transaction that holds the write lock. */
 export type ProjectDocumentEdits = ProjectDocumentReads &
-  DocumentStorage & {
+  DocumentStorage &
+  DocumentDiscussionWrites & {
     /** An issue document that the caller can read, which has no place in a tree. */
     readonly issueDocument: DocumentReadStore["document"];
     readonly allocateRank: (

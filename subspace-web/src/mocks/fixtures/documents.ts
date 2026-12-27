@@ -63,6 +63,7 @@ const savedOnce = {
   path: [],
   mentions: [],
   media: [],
+  subscription: { subscribed: false, explicitChoice: false },
   earlier: [],
 };
 

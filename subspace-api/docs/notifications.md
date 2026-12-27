@@ -1,7 +1,7 @@
 # Notification inbox
 
-The inbox shows notifications for the issues and decisions the signed-in
-member can read. Each item includes `actorKind`, which is `human` or `agent` from the
+The inbox shows notifications for the issues, decisions and project or
+initiative documents the signed-in member can read. Each item includes `actorKind`, which is `human` or `agent` from the
 actor's current user record, or `null` if the actor is missing.
 
 An `issueAssigned` notification goes to the new assignee when someone else
@@ -15,10 +15,18 @@ self-assignment, an unassignment or an import creates no assignment notice.
 accept the same filters. Combine them to narrow the results.
 
 The `types` filter accepts `mentioned`, `issueCommentAdded`,
-`issueStateChanged`, `issueAssigned`, `decisionAnswerChanged` and
-`decisionCommentAdded`. The last two count as important when the actor is a
-person. See [decision collaboration](decision-collaboration.md) for decision
-notice recipients.
+`issueStateChanged`, `issueAssigned`, `decisionAnswerChanged`,
+`decisionCommentAdded`, `documentCommentAdded` and `documentRevisionAdded`. The
+last four count as important when the actor is a person. See
+[decision collaboration](decision-collaboration.md) for decision notice
+recipients.
+
+A document notification has a `documentId`, with `issueId` and `decisionId`
+null. It goes to the people who
+[follow the document](../README.md#document-comments-and-following). A comment or
+reply is `documentCommentAdded`, or `mentioned` for the people it mentions, with
+its `commentId`. A save with a new title or text is one `documentRevisionAdded`.
+Clients should show a type they do not know by its `title` and `body`.
 
 | Filter           | Matches                                                                                                                                        |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -648,6 +648,7 @@ A document has one home, a project or an initiative, which decides who can read
 and change it. Projects and issues can link to it. `GET /api/v1/me` lists
 `documents` in `features` when these routes are served, and `documentHomes`
 when documents have a `home`. `documentIssueLinks` enables issue reference targets.
+`documentComments` enables [comments and following](#document-comments-and-following).
 
 | Route under `/api/v1`                                     | What it does                                                                                                                 |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -739,6 +740,54 @@ revisions are addressed by number. New clients should use the routes in
 
 Agents reach the same documents through the
 [MCP document tools](#project-and-issue-documents-over-mcp).
+
+### Document comments and following
+
+People and agents can discuss a project or initiative document, or a passage in
+it. These routes answer 404 for an issue document.
+
+| Route under `/api/v1/documents/{id}`   | What it does                                                                                  |
+| -------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `GET /comments`                        | Lists root comments, oldest first, each with its `replyCount`. Takes `limit` and `cursor`.    |
+| `POST /comments`                       | Comments with a Markdown `body` and an optional `passage`, or replies with `parentCommentId`. |
+| `GET /comments/{commentId}`            | Reads one comment.                                                                            |
+| `GET /comments/{commentId}/replies`    | Lists the replies to a root comment, oldest first.                                            |
+| `PUT /comments/{commentId}`            | Edits your own comment. Send `body`.                                                          |
+| `POST /comments/{commentId}/delete`    | Deletes a comment. Its replies stay, and the comment keeps its place with an empty `body`.    |
+| `PUT /comments/{commentId}/resolution` | Resolves or reopens the thread of a root comment. Send `resolved`.                            |
+| `PUT /subscription`                    | Follows or unfollows the document. Send `subscribed`. The document's `subscription` shows it. |
+
+Everyone who can read a document can read its comments and follow it. Commenting
+and resolving need contributor access to the home. Only the author can edit a
+comment. A person with that access can also delete other people's comments, and
+an agent only its own. While the document or its home is archived, comments can
+be read but not changed. Edit, delete and resolve take the comment's `version`:
+a stale one returns 409 with `currentVersion`, and without one the last write wins.
+
+A `passage` ties a comment to text. Send the `revisionNumber`, the exact Markdown
+as `quote` (at most 10,000 UTF-16 code units), and the text just `before` and `after`
+it (at most 200 UTF-16 code units each) when the quote alone is not unique. The
+API answers 404 for a revision that does not exist, and 400 unless they name one
+place in it. The comment then keeps the quote and up to 200 characters on each
+side, with LF line endings. Replies have no passage. Nothing changes a passage
+later, so to show it in the current text, first replace CRLF and CR in the
+content with LF, as older documents can still hold them. Then:
+
+1. Search the content for `before + quote + after`. In the passage's own
+   revision this always finds one place.
+2. Otherwise search for `quote` alone, and use it if it occurs once.
+3. Otherwise the passage is gone. Show the comment with its quote.
+
+Creating, saving, restoring or commenting on a document follows it, unless you
+chose to unfollow. Followers get a
+[notification](docs/notifications.md) for each comment, reply and new revision
+that someone else makes. A comment that mentions people in
+`@[Alex](member:<uuid>)` form notifies them whether or not they follow the
+document, if they can read it. Every update stream sends `documentChanged`
+with `documentId`, `commentId`, `action` and `actorType` to callers who can read
+the document, whichever projects the stream names. Reload the comments for
+`comment.created`, `comment.edited`, `comment.deleted` and `comment.resolved`,
+and the document for `revision.created`, where `commentId` is null.
 
 ## Issue documents
 
@@ -2281,6 +2330,10 @@ belongs to a project, or to an initiative.
 | `subspace_get_document`                                       | Any `document`, with an optional `revision` number for an earlier one.                                                                             |
 | `subspace_list_document_revisions`                            | Any `document`, with `cursor` and `limit`.                                                                                                         |
 | `subspace_archive_document` and `subspace_unarchive_document` | Any `document`. To archive a page with active children, pass `children` as `archive` or `moveUp`.                                                  |
+| `subspace_list_document_comments`                             | `document` (UUID), with `cursor` and `limit`, and `rootId` for the replies to a root comment.                                                      |
+| `subspace_create_document_comment`                            | `document` (UUID) and `body`, with an optional `passage`, or `parentCommentId` to reply.                                                           |
+| `subspace_edit_document_comment`                              | `document`, `commentId` and `body`, with an optional `version`. `subspace_delete_document_comment` takes no `body`.                                |
+| `subspace_set_document_comment_resolution`                    | `document`, `rootId` and `resolved`, with an optional `version`.                                                                                   |
 
 "Any `document`" is an issue document's reference or UUID, or a project or
 initiative document's UUID. An update tool given the other kind of document

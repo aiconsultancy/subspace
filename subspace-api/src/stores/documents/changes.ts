@@ -55,6 +55,25 @@ export function changeStoredDocument(
   });
 }
 
+/** A save of a core document. Its editor follows it from now on, and its followers hear of new text. */
+export function saveStoredDocument(
+  tx: ProjectDocumentEdits,
+  document: DocumentRow,
+  change: Pick<DocumentChange, "typeId" | "text">,
+) {
+  return Effect.gen(function* () {
+    yield* changeStoredDocument(tx, document, change);
+    yield* tx.follow(document.id);
+    if (!change.text) return;
+    yield* tx.announce({
+      documentId: document.id,
+      title: change.text.title,
+      commentId: null,
+      action: "revision.created",
+    });
+  });
+}
+
 /** Changes the host once, after a batch changed at least one link. */
 function updateHost(tx: ProjectDocumentEdits, host: ReferenceHost) {
   switch (host.kind) {
@@ -95,7 +114,7 @@ export const linkToProject = (
     changeLinks(tx, host, documentIds, true),
   );
 
-/** Creates the document with its first revision and links it to each specified host. */
+/** Creates the document with its first revision, follows it and links it to each specified host. */
 export function createStoredDocument(
   tx: ProjectDocumentEdits,
   {
@@ -117,6 +136,7 @@ export function createStoredDocument(
     const rank = yield* tx.allocateRank(home, parentId);
     yield* tx.insertDocument({ id, typeId, parentId, rank, ...newDocumentHome(home) });
     yield* tx.insertRevision({ documentId: id, number: 1, title, content });
+    yield* tx.follow(id);
     if (home.kind === "project") yield* linkToProject(tx, home.id, [id]);
     if (host) yield* changeLinks(tx, host, [id], true);
     return id;

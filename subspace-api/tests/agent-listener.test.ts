@@ -385,6 +385,7 @@ describe("requests on the agent listener", () => {
           "documentNesting",
           "documentIssueLinks",
           "issueDocuments",
+          "documentComments",
         ],
         initiativeAccessMode: "organisation",
         accessStatus: "available",

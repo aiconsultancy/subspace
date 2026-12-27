@@ -84,6 +84,10 @@ export function documentDetail(reads: ProjectDocumentReads, id: string) {
       archivedBy: people(document.archivedById),
       mentions: [],
       media: [],
+      subscription: (yield* reads.subscription(document.id)) ?? {
+        subscribed: false,
+        explicitChoice: false,
+      },
     };
   });
 }

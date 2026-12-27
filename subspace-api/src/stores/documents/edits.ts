@@ -18,6 +18,7 @@ import {
   changeReferences,
   changeStoredDocument,
   createStoredDocument,
+  saveStoredDocument,
   linkToProject,
   requireActive,
   requireVersion,
@@ -124,7 +125,7 @@ export function saveDocumentWith(
       const current = yield* currentRevision(tx, document);
       const sameText = current.title === title && unixLines(current.content) === content;
       if (sameText && typeId === document.typeId) return yield* saved(tx, document.id, "unchanged");
-      yield* changeStoredDocument(tx, document, {
+      yield* saveStoredDocument(tx, document, {
         typeId,
         text: sameText ? undefined : { title, content },
       });
@@ -170,7 +171,7 @@ export function restoreRevisionWith(
       );
       if (number === document.revisionNumber)
         return yield* Effect.fail(problem(400, "This is already the current revision."));
-      yield* changeStoredDocument(tx, document, {
+      yield* saveStoredDocument(tx, document, {
         text: { title, content, restoredFromNumber: number },
       });
       return yield* saved(tx, document.id, "updated");
