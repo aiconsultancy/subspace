@@ -6,10 +6,6 @@ import { readReviewRequirements, writeReviewRequirements } from "../../model-rev
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { issueReviews, projects, users } from "../../schema";
 import { documentReadStorePostgres } from "../document-reads/postgres";
-import {
-  lookupReadableIssuePostgres,
-  postgresInitiativeAuthorisation,
-} from "../initiative-access/postgres";
 import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
@@ -25,12 +21,10 @@ const versionCas = projectVersionCas(projects, sql`now()`);
 export function modelReviewReadsPostgres(db: Db, member: Member): ModelReviewReads {
   const org = member.organisationId;
   const query = reviewQueries({ issueReviews, users }, org);
+  const documents = documentReadStorePostgres(db, member);
   return {
-    documents: documentReadStorePostgres(db, member),
-    issue: (reference) =>
-      Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), (policy) =>
-        lookupReadableIssuePostgres(db, member, policy, reference),
-      ),
+    documents,
+    issue: documents.issue,
     ...projectAccessPostgres(db),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),

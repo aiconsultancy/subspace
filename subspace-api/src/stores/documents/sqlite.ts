@@ -21,12 +21,13 @@ import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { documentVisibility } from "./access";
 import type {
+  DocumentRevisionReads,
   DocumentStorage,
   ProjectDocumentEdits,
   ProjectDocumentReads,
   ProjectDocumentStore,
 } from "./contract";
-import { projectDocumentQueries } from "./query";
+import { documentRevisionQueries, projectDocumentQueries } from "./query";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 const {
@@ -43,6 +44,36 @@ const dialect = {
   milliseconds: (time: SQLWrapper) => time,
   folded: (title: SQLWrapper) => sql`lower(${title})`,
 };
+
+/** The revision reads of one caller, for a document of any home that they can read. */
+export function documentRevisionReadsSqlite(
+  tx: Pick<SqliteDatabase, "select">,
+  member: Member,
+): DocumentRevisionReads {
+  const query = documentRevisionQueries(sqlite, member.organisationId.toLowerCase());
+  return {
+    revisions: (documentId, through, limit) =>
+      tx
+        .select(query.fields)
+        .from(revisions)
+        .where(query.through(documentId, through))
+        .orderBy(desc(revisions.number))
+        .limit(limit),
+    revision: (documentId, key) =>
+      tx
+        .select({ ...query.fields, content: revisions.content })
+        .from(revisions)
+        .where(query.byKey(documentId, key))
+        .pipe(Effect.map(([row]) => row)),
+    revisionIds: (documentId, numbers) =>
+      tx
+        .select({ id: revisions.id, number: revisions.number })
+        .from(revisions)
+        .where(query.byNumbers(documentId, numbers))
+        .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.number, row.id])))),
+    people: (ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
+  };
+}
 
 function projectDocumentReadsSqlite(
   tx: SqliteIssueTransaction,
@@ -86,26 +117,7 @@ function projectDocumentReadsSqlite(
             )
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
-    revisions: (documentId, through, limit) =>
-      tx
-        .select(query.revisionFields)
-        .from(revisions)
-        .where(query.revisions(documentId, through))
-        .orderBy(desc(revisions.number))
-        .limit(limit),
-    revision: (documentId, key) =>
-      tx
-        .select({ ...query.revisionFields, content: revisions.content })
-        .from(revisions)
-        .where(query.revision(documentId, key))
-        .pipe(Effect.map(([row]) => row)),
-    revisionIds: (documentId, numbers) =>
-      tx
-        .select({ id: revisions.id, number: revisions.number })
-        .from(revisions)
-        .where(query.revisionNumbers(documentId, numbers))
-        .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.number, row.id])))),
-    people: (ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
+    ...documentRevisionReadsSqlite(tx, member),
   };
 }
 

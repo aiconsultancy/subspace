@@ -17,12 +17,13 @@ import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { documentVisibility } from "./access";
 import { currentRevisionPostgres } from "./current-revision";
 import type {
+  DocumentRevisionReads,
   DocumentStorage,
   ProjectDocumentEdits,
   ProjectDocumentReads,
   ProjectDocumentStore,
 } from "./contract";
-import { projectDocumentQueries } from "./query";
+import { documentRevisionQueries, projectDocumentQueries } from "./query";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
 
 type Db = (typeof Database)["Service"];
@@ -41,6 +42,33 @@ const dialect = {
   milliseconds: (time: SQLWrapper) => sql`date_trunc('milliseconds', ${time})`,
   folded: (title: SQLWrapper) => sql`lower(${title} collate "C")`,
 };
+
+/** The revision reads of one caller, for a document of any home that they can read. */
+export function documentRevisionReadsPostgres(db: Db, member: Member): DocumentRevisionReads {
+  const query = documentRevisionQueries(postgres, member.organisationId);
+  return {
+    revisions: (documentId, through, limit) =>
+      db
+        .select(query.fields)
+        .from(revisions)
+        .where(query.through(documentId, through))
+        .orderBy(desc(revisions.number))
+        .limit(limit),
+    revision: (documentId, key) =>
+      db
+        .select({ ...query.fields, content: revisions.content })
+        .from(revisions)
+        .where(query.byKey(documentId, key))
+        .pipe(Effect.map(([row]) => row)),
+    revisionIds: (documentId, numbers) =>
+      db
+        .select({ id: revisions.id, number: revisions.number })
+        .from(revisions)
+        .where(query.byNumbers(documentId, numbers))
+        .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.number, row.id])))),
+    people: (ids) => mentionPeople(db, member, [...ids]),
+  };
+}
 
 function projectDocumentReadsPostgres(
   db: Db,
@@ -84,26 +112,7 @@ function projectDocumentReadsPostgres(
             )
             .pipe(Effect.map((rows) => documentUses(rows, limit)))
         : Effect.succeed(new Map()),
-    revisions: (documentId, through, limit) =>
-      db
-        .select(query.revisionFields)
-        .from(revisions)
-        .where(query.revisions(documentId, through))
-        .orderBy(desc(revisions.number))
-        .limit(limit),
-    revision: (documentId, key) =>
-      db
-        .select({ ...query.revisionFields, content: revisions.content })
-        .from(revisions)
-        .where(query.revision(documentId, key))
-        .pipe(Effect.map(([row]) => row)),
-    revisionIds: (documentId, numbers) =>
-      db
-        .select({ id: revisions.id, number: revisions.number })
-        .from(revisions)
-        .where(query.revisionNumbers(documentId, numbers))
-        .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.number, row.id])))),
-    people: (ids) => mentionPeople(db, member, [...ids]),
+    ...documentRevisionReadsPostgres(db, member),
   };
 }
 

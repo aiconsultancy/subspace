@@ -1,6 +1,6 @@
 import { readProjectSqlite } from "../../projects";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
-import { and, inArray } from "drizzle-orm";
+import { and, asc, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -12,6 +12,7 @@ import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
+import { documentRevisionReadsSqlite } from "../documents/sqlite";
 import type { DocumentReadStore } from "./contract";
 import { documentQueries } from "./queries";
 
@@ -27,8 +28,15 @@ const canonical = (id: string) => id.toLowerCase();
  */
 export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadStore {
   const organisation = canonical(member.organisationId);
-  const query = documentQueries(sqlite, organisation);
-  const { documents: stored, documentRevisions, issueDocuments, issues, users } = sqlite;
+  const query = documentQueries(sqlite, organisation, sqliteRawLiteralSearch);
+  const {
+    documents: stored,
+    documentRevisions,
+    issueDocuments,
+    issues,
+    projectDocumentTypes,
+    users,
+  } = sqlite;
   const scoped = <A, E>(use: (policy: InitiativePolicy | null) => Effect.Effect<A, E>) =>
     Effect.flatMap(sqliteInitiativeAuthorisation(db).scoped(member), use);
   const visible = (policy: InitiativePolicy | null) =>
@@ -41,12 +49,20 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
   /** Each document with its issue and current revision. Lists leave out the text. */
   const documents = <R extends typeof documentRevisions | typeof query.documentMetadata>(rev: R) =>
     db
-      .select({ doc: query.document, rev, author: users, issueReference: issues.identifier })
+      .select({
+        doc: query.document,
+        rev,
+        author: users,
+        documentType: projectDocumentTypes,
+        issueReference: issues.identifier,
+      })
       .from(stored)
       .innerJoin(issueDocuments, query.metadataJoin)
       .innerJoin(issues, query.issueJoin)
-      .innerJoin(documentRevisions, query.currentRevisionJoin)
-      .innerJoin(users, query.authorJoin);
+      .innerJoin(users, query.authorJoin)
+      // CROSS JOIN starts from the documents, so SQLite never reads every revision.
+      .crossJoin(documentRevisions)
+      .leftJoin(projectDocumentTypes, query.typeJoin);
   const revisions = (policy: InitiativePolicy | null, documentId: string, number?: number) =>
     db
       .select({ rev: documentRevisions, author: users })
@@ -54,45 +70,37 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
       .innerJoin(users, query.revisionAuthorJoin)
       .where(query.revisions(documentId, number, visible(policy)));
   return {
+    issue: (reference) =>
+      scoped((policy) =>
+        lookupReadableIssueSqlite(db, { organisationId: organisation }, policy, reference),
+      ),
     document: (reference) =>
       scoped((policy) =>
         documents(documentRevisions)
-          .where(query.byReference(reference, visible(policy)))
+          .where(and(query.currentRevision, query.byReference(reference, visible(policy))))
           .pipe(Effect.map(([row]) => row)),
       ),
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
         const { project, policy } = yield* readProjectSqlite(db, member, reference);
         const created = stored.createdAt;
-        const page = query.projectDocuments(
-          project.id,
-          visible(policy),
-          created,
-          anchor,
-          search ? sqliteRawLiteralSearch(search) : undefined,
-        );
+        const page = query.projectDocuments(project.id, visible(policy), created, anchor, search);
         const rows = yield* documents(query.documentMetadata)
-          .where(page.where)
+          .where(and(query.currentRevision, page.where))
           .orderBy(...page.order)
           .limit(take);
         return { rows };
       }),
-    issueDocuments: (issueReference, filter) =>
-      scoped((policy) =>
-        Effect.gen(function* () {
-          const issue = yield* lookupReadableIssueSqlite(
-            db,
-            { organisationId: organisation },
-            policy,
-            issueReference,
-          );
-          if (!issue) return undefined;
-          const rows = yield* documents(query.documentMetadata).where(
-            query.issueDocuments(issue.id, filter, visible(policy)),
-          );
-          return { issueId: issue.id, rows };
-        }),
-      ),
+    issueDocuments: (issueId, filter, page) =>
+      scoped((policy) => {
+        const rows = documents(query.documentMetadata).where(
+          and(
+            query.currentRevision,
+            query.issueDocuments(issueId, filter, visible(policy), page?.after),
+          ),
+        );
+        return page ? rows.orderBy(asc(stored.id)).limit(page.take) : rows;
+      }),
     revisions: (documentId, number) => scoped((policy) => revisions(policy, documentId, number)),
     revisionMetadata: (documentId) =>
       scoped((policy) =>
@@ -102,5 +110,6 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
           .innerJoin(users, query.revisionAuthorJoin)
           .where(query.revisions(documentId, undefined, visible(policy))),
       ),
+    history: documentRevisionReadsSqlite(db, member),
   };
 }

@@ -56,7 +56,8 @@ import {
   issueDocumentEditRefusal,
 } from "./stores/issue-document-writes/policy";
 import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
-import { changeDocumentSqlite, createDocumentSqlite } from "./stores/issue-document-writes/sqlite";
+import type { DocumentWriteStore } from "./stores/issue-document-writes/contract";
+import { documentWritesSqlite } from "./stores/issue-document-writes/sqlite";
 import {
   documentRevisionsWith,
   documentRevisionWith,
@@ -220,26 +221,32 @@ function withApprovalReads<A, E, R>(
   });
 }
 
+/** Holds the write lock for the whole change, and publishes its activity after the commit. */
+export function withDocumentWrites<A, E, R>(
+  member: Member,
+  use: (store: DocumentWriteStore) => Effect.Effect<A, E, R>,
+) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.andThen(
+          lockInitiativeWrites(tx, member.organisationId),
+          use(documentWritesPostgres(tx, member)),
+        ),
+      ),
+    sqlite: (activity) =>
+      activity.withIssueActivity((tx, append) =>
+        use(documentWritesSqlite(tx, member, append, activity.publishAfterCommit)),
+      ),
+  });
+}
+
 export function createDocument(
   member: Member,
   reference: string,
   input: typeof CreateDocument.Type,
 ) {
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          return yield* createDocumentWith(
-            documentWritesPostgres(tx, member),
-            member,
-            reference,
-            input,
-          );
-        }),
-      ),
-    sqlite: (activity) => createDocumentSqlite(activity, member, reference, input),
-  });
+  return withDocumentWrites(member, (store) => createDocumentWith(store, member, reference, input));
 }
 
 export function changeDocument(
@@ -249,22 +256,9 @@ export function changeDocument(
 ) {
   const refusal = issueDocumentEditRefusal(member);
   if (refusal) return Effect.fail(refusal);
-
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          return yield* changeDocumentWith(
-            documentWritesPostgres(tx, member),
-            member,
-            reference,
-            change,
-          );
-        }),
-      ),
-    sqlite: (activity) => changeDocumentSqlite(activity, member, reference, change),
-  });
+  return withDocumentWrites(member, (store) =>
+    changeDocumentWith(store, member, reference, change),
+  );
 }
 
 /**

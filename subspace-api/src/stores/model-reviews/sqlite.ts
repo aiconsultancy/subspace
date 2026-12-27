@@ -5,10 +5,6 @@ import type { Member } from "../../identity";
 import type { ReviewRequirementsInput } from "../../model-review-policy";
 import { documentReadStoreSqlite } from "../document-reads/sqlite";
 import {
-  lookupReadableIssueSqlite,
-  sqliteInitiativeAuthorisation,
-} from "../initiative-access/sqlite";
-import {
   type SqliteIssueTransaction,
   touchIssueSqlite,
   type AppendSqliteIssueActivity,
@@ -47,12 +43,10 @@ export function modelReviewReadsSqlite(
 ): ModelReviewReads {
   const org = canonical(member.organisationId);
   const query = reviewQueries(sqlite, org);
+  const documents = documentReadStoreSqlite(tx, member);
   return {
-    documents: documentReadStoreSqlite(tx, member),
-    issue: (reference) =>
-      Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
-        lookupReadableIssueSqlite(tx, member, policy, reference),
-      ),
+    documents,
+    issue: documents.issue,
     ...projectAccessSqlite(tx),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, canonical(organisationId), reference, policy),

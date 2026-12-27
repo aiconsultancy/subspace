@@ -8,7 +8,7 @@ import type {
 } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import type { ChangeReferences } from "../../project-documents/records";
-import { documentConflict, problem } from "../../problems";
+import { problem } from "../../problems";
 import { unixLines } from "../../validation";
 import { documentHome } from "./access";
 import {
@@ -16,10 +16,11 @@ import {
   changeStoredDocument,
   createStoredDocument,
   linkToProject,
+  requireActive,
+  requireVersion,
 } from "./changes";
 import type {
   DocumentHome,
-  DocumentRow,
   ProjectDocumentEdits,
   ProjectDocumentStore,
   ReferenceKind,
@@ -33,14 +34,6 @@ import {
   requireHostVersion,
 } from "./rights";
 import { requireRevision } from "./summaries";
-
-const requireVersion = (document: DocumentRow, version: number) =>
-  document.version === version
-    ? Effect.void
-    : Effect.fail(problem(409, "The document version is stale.", document.version));
-
-const requireActive = (document: DocumentRow) =>
-  document.archivedAt ? Effect.fail(documentConflict()) : Effect.void;
 
 /** The answer to a save. Core documents have no mentions yet, so nobody is ever told of one. */
 const saved = (

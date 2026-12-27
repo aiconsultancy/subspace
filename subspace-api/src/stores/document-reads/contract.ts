@@ -5,9 +5,12 @@ import type {
   documentRevisions,
   documents,
   issueDocuments,
+  issues,
   reviewKinds,
   users,
 } from "../../schema";
+import type { DocumentType } from "../document-types/contract";
+import type { DocumentRevisionReads } from "../documents/contract";
 
 export type ReviewKindValue = (typeof reviewKinds)[number];
 export type DocumentRecord = typeof issueDocuments.$inferSelect &
@@ -22,21 +25,26 @@ export type UserRecord = typeof users.$inferSelect;
 export type DocumentRow = {
   readonly doc: DocumentRecord;
   readonly rev: RevisionRecord;
+  /** The person who created the document. Its revision names the one who last saved it. */
   readonly author: UserRecord;
+  readonly documentType: DocumentType | null;
 };
 export type RevisionRow = { readonly rev: RevisionRecord; readonly author: UserRecord };
 export type DocumentMetadataRow = Omit<DocumentRow, "rev"> & {
-  readonly rev: Pick<RevisionRecord, "title">;
+  readonly rev: Pick<RevisionRecord, "id" | "title" | "authorId" | "createdAt">;
 };
 export type RevisionMetadataRow = {
   readonly rev: Pick<RevisionRecord, "number" | "title" | "createdAt" | "note">;
   readonly author: UserRecord;
 };
-export type DocumentFilter = { readonly type?: ReviewKindValue; readonly includeArchived: boolean };
-export type IssueDocuments = {
-  readonly issueId: string;
-  readonly rows: readonly DocumentMetadataRow[];
+export type DocumentFilter = {
+  readonly type?: ReviewKindValue;
+  readonly documentTypeId?: string;
+  readonly includeArchived: boolean;
+  /** Literal text to find in the current title or content. */
+  readonly search?: string;
 };
+export type IssueRow = typeof issues.$inferSelect;
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError | ReturnType<typeof problem>>;
 
@@ -46,6 +54,8 @@ type Query<A> = Effect.Effect<A, EffectDrizzleQueryError | ReturnType<typeof pro
  * turns that into the HTTP problem.
  */
 export type DocumentReadStore = {
+  /** The issue a reference names, when the caller can see its project. */
+  readonly issue: (reference: string) => Query<IssueRow | undefined>;
   readonly projectDocuments: (
     reference: string,
     search: string,
@@ -55,10 +65,14 @@ export type DocumentReadStore = {
     rows: readonly (DocumentMetadataRow & { issueReference: string })[];
   }>;
   readonly document: (reference: string) => Query<DocumentRow | undefined>;
+  /** Every match, or with a page, `take` of them in ID order from the one after `after`. */
   readonly issueDocuments: (
-    issueReference: string,
+    issueId: string,
     filter: DocumentFilter,
-  ) => Query<IssueDocuments | undefined>;
+    page?: { readonly after?: string; readonly take: number },
+  ) => Query<DocumentMetadataRow[]>;
   readonly revisions: (documentId: string, number: number) => Query<RevisionRow[]>;
   readonly revisionMetadata: (documentId: string) => Query<RevisionMetadataRow[]>;
+  /** For a document that `document` or `issueDocuments` returned. They check no access themselves. */
+  readonly history: DocumentRevisionReads;
 };

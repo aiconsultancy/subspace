@@ -7,7 +7,7 @@ import { problem } from "../../problems";
 import { reviewReasoning } from "../../schema";
 import { dateTime } from "../../validation";
 import type { ReviewKindValue } from "../document-reads/contract";
-import { requireDocument, requireRevision } from "../document-reads/policy";
+import { requireDocument, requireIssue, requireRevision } from "../document-reads/policy";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
   readIssueProjectForWriteWith,
@@ -106,12 +106,6 @@ function matches(requirement: RequirementEntry, review: ReviewRow) {
       (review.reasoning !== null &&
         reviewReasoning.indexOf(review.reasoning) >=
           reviewReasoning.indexOf(requirement.reasoning)))
-  );
-}
-
-function requireIssue(store: Pick<ModelReviewReads, "issue">, reference: string) {
-  return Effect.flatMap(store.issue(reference), (issue) =>
-    issue ? Effect.succeed(issue) : Effect.fail(problem(404, "Issue not found.")),
   );
 }
 
