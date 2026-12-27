@@ -38,6 +38,7 @@ writeFileSync(join(directory, "index.html"), index);
 writeFileSync(join(directory, "assets", "index-C0ffee12.js"), script);
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
 writeFileSync(join(directory, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
+writeFileSync(join(directory, "manifest.webmanifest"), "{}");
 writeFileSync(join(directory, "nested", "file.txt"), "nested");
 // Outside WEB_DIR: no request may reach it.
 writeFileSync(join(root, "secret.txt"), "outside");
@@ -170,6 +171,7 @@ describe("the web app", () => {
     for (const path of [
       "/theme-init.js",
       "/favicon.svg",
+      "/manifest.webmanifest",
       "/index.html",
       "/assets/mermaid/index.html",
       "/assets/mermaid/render.js",
@@ -182,6 +184,8 @@ describe("the web app", () => {
         "no-cache",
       ]);
     }
+    const manifest = await call(withApp, "/manifest.webmanifest");
+    expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
     const etag = asset.headers.get("etag");
     expect(etag).toBeTruthy();
     const unchanged = await call(withApp, "/assets/index-C0ffee12.js", {

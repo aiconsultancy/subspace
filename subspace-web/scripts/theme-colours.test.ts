@@ -31,4 +31,11 @@ describe("the start-up theme colours", () => {
       stylesheetBackground("light"),
     ]);
   });
+
+  it("match the manifest's, which are the default theme's", () => {
+    expect(JSON.parse(read("public/manifest.webmanifest"))).toMatchObject({
+      theme_color: stylesheetBackground("dark"),
+      background_color: stylesheetBackground("dark"),
+    });
+  });
 });

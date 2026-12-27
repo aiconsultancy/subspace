@@ -1,0 +1,8 @@
+{
+  "title": "Search field tapped on an iPhone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    { "image": "field-dark-before.png" },
+    { "image": "field-dark-after.png" }
+  ]
+}
