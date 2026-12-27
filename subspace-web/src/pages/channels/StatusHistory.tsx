@@ -84,7 +84,7 @@ export function StatusHistory({
             : null
         }
         onMore={() => {
-          void history.fetchNextPage({ cancelRefetch: false });
+          void history.fetchNextPage();
         }}
       />
       <p className="pt-3.5 text-[13px] text-muted-foreground">

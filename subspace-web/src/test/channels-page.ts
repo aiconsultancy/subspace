@@ -80,7 +80,10 @@ async function harbourHistory() {
   return body;
 }
 
-/** The API holds back every revision on the first page of Harbour's history, and still names an older page. */
+/**
+ * The API leaves out every revision on the first page of Harbour's history,
+ * and still names an older page.
+ */
 export async function withholdRecentRevisions() {
   const page = await harbourHistory();
 
@@ -93,7 +96,10 @@ export async function withholdRecentRevisions() {
   );
 }
 
-/** Harbour's captain posts a status. Reads of its history then wait until `ready` settles. */
+/**
+ * Harbour's captain posts a status. Reads of its history then wait until
+ * `ready` settles.
+ */
 export async function postStatus(ready: Promise<void>) {
   const { body: statuses } = await call<{ items: ChannelStatus[] }>(
     `${fleetPath}/channel-statuses`,
