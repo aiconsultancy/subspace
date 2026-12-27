@@ -49,6 +49,7 @@ export const treeEdits = (
       run,
       {
         table,
+        id: sql`id`,
         column: sql`rank`,
         where: sql`organisation_id = ${org} and ${homeColumn} = ${home.id} and ${parent}`,
         missingAnchor: documentFieldProblem(

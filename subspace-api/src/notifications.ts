@@ -30,10 +30,18 @@ const Notification = Schema.Struct({
   isRead: Schema.Boolean,
   createdAt: Timestamp,
   actionUrl: Schema.String,
-  relatedEntityType: Schema.Literals(["Issue", "IssueComment", "Decision", "DecisionComment"]),
+  relatedEntityType: Schema.Literals([
+    "Issue",
+    "IssueComment",
+    "Decision",
+    "DecisionComment",
+    "Document",
+    "DocumentComment",
+  ]),
   relatedEntityId: Uuid,
   issueId: Schema.NullOr(Uuid),
   decisionId: Schema.NullOr(Uuid),
+  documentId: Schema.NullOr(Uuid),
   commentId: Schema.NullOr(Uuid),
   actorUserId: Schema.NullOr(Uuid),
   actorKind: Schema.NullOr(Schema.Literals(["human", "agent"])),
@@ -92,31 +100,37 @@ function normaliseTypes(types: NotificationFilters["types"]) {
   return types === undefined ? undefined : [...new Set(types)].sort();
 }
 
-function notificationTarget(row: NotificationRow) {
-  if (row.decisionId) {
-    const decisionUrl = `/api/v1/decisions/${row.decisionId}`;
-    return row.commentId
-      ? {
-          actionUrl: `${decisionUrl}/comments/${row.commentId}`,
-          relatedEntityType: "DecisionComment" as const,
-          relatedEntityId: row.commentId,
-        }
-      : {
-          actionUrl: decisionUrl,
-          relatedEntityType: "Decision" as const,
-          relatedEntityId: row.decisionId,
-        };
-  }
-  return row.commentId
+/** A record with its own comments, or the one comment the notice is about. */
+function discussed<Type extends "Document" | "Decision">(
+  type: Type,
+  url: string,
+  id: string,
+  commentId: string | null,
+) {
+  return commentId
     ? {
-        actionUrl: `/api/v1/issue-comments/${row.commentId}/location`,
+        actionUrl: `${url}/comments/${commentId}`,
+        relatedEntityType: `${type}Comment` as const,
+        relatedEntityId: commentId,
+      }
+    : { actionUrl: url, relatedEntityType: type, relatedEntityId: id };
+}
+
+function notificationTarget({ documentId, decisionId, issueId, commentId }: NotificationRow) {
+  if (documentId)
+    return discussed("Document", `/api/v1/documents/${documentId}`, documentId, commentId);
+  if (decisionId)
+    return discussed("Decision", `/api/v1/decisions/${decisionId}`, decisionId, commentId);
+  return commentId
+    ? {
+        actionUrl: `/api/v1/issue-comments/${commentId}/location`,
         relatedEntityType: "IssueComment" as const,
-        relatedEntityId: row.commentId,
+        relatedEntityId: commentId,
       }
     : {
-        actionUrl: `/api/v1/issues/${row.issueId}`,
+        actionUrl: `/api/v1/issues/${issueId}`,
         relatedEntityType: "Issue" as const,
-        relatedEntityId: row.issueId!,
+        relatedEntityId: issueId!,
       };
 }
 
@@ -131,6 +145,7 @@ function dto(row: NotificationRow) {
     ...notificationTarget(row),
     issueId: row.issueId,
     decisionId: row.decisionId,
+    documentId: row.documentId,
     commentId: row.commentId,
     actorUserId: row.actorUserId,
     actorKind: row.actorKind,

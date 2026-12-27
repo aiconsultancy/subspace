@@ -8,6 +8,7 @@ describe("Shared Inbox links", () => {
     ["states", ["issueStateChanged"]],
     ["comments", ["issueCommentAdded"]],
     ["decisions", ["decisionCommentAdded", "decisionAnswerChanged"]],
+    ["documents", ["documentCommentAdded", "documentRevisionAdded"]],
   ] as const)(
     "expands %s without changing the view or source",
     (types, expected) => {

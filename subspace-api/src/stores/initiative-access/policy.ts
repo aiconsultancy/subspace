@@ -77,6 +77,19 @@ export function canEditProjectWork(
   );
 }
 
+/** Its lead or an organisation admin manages a project, while its work can change. */
+export function canManageProject(
+  project: ProjectScopeTarget & { archivedAt: Date | null; leadId: string },
+  policy: InitiativePolicy | null | undefined,
+  member: Pick<Member, "id" | "role" | "agentRank">,
+) {
+  return (
+    canEditProjectWork(project, policy, policy ? projectGrant(policy, project) : undefined) &&
+    !member.agentRank &&
+    (isAdministrator(member) || member.id === project.leadId)
+  );
+}
+
 export function visibleProject(policy: InitiativePolicy | null, project: ProjectScopeTarget) {
   return !policy || projectGrant(policy, project) !== undefined;
 }
@@ -328,8 +341,11 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "documents",
         "documentHomes",
         "documentNesting",
+        "documentTemplates",
+        "documentFavourites",
         "documentIssueLinks",
         "issueDocuments",
+        "documentComments",
       ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),

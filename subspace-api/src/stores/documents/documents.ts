@@ -84,6 +84,10 @@ export function documentDetail(reads: ProjectDocumentReads, id: string) {
       archivedBy: people(document.archivedById),
       mentions: [],
       media: [],
+      subscription: (yield* reads.subscription(document.id)) ?? {
+        subscribed: false,
+        explicitChoice: false,
+      },
     };
   });
 }
@@ -106,11 +110,14 @@ function usesPage(reads: ProjectDocumentReads, documentId: string, uses?: Docume
   };
 }
 
-/** Newest save first by default. Titles and positions default to ascending. */
+/** Newest save first by default. Every other sort defaults to ascending. */
 const sortedBy = ({
   sort = "updatedAt",
   direction = sort === "updatedAt" ? "desc" : "asc",
 }: Partial<Sorted>): Sorted => ({ sort, direction });
+
+const rankIn = (sort: "position" | "favourite", row: DocumentSummary) =>
+  sort === "position" ? row.document.rank : row.favouriteRank;
 
 /** Reads the last row of the page before from a cursor bound to the sort and every filter. */
 function orderAfter(
@@ -130,7 +137,7 @@ function orderAfter(
     const after =
       anchor === undefined ? undefined : { key: anchor.slice(37), id: anchor.slice(0, 36) };
     if (after && !isUuid(after.id)) return yield* Effect.fail(invalidCursor());
-    if (sort === "position") {
+    if (sort !== "title") {
       const key = Number(after?.key);
       if (after && (!Number.isSafeInteger(key) || String(key) !== after.key))
         return yield* Effect.fail(invalidCursor());
@@ -141,7 +148,7 @@ function orderAfter(
       return {
         sort,
         direction,
-        after: after && { id: after.id, key: row?.document.rank ?? key },
+        after: after && { id: after.id, key: (row && rankIn(sort, row)) ?? key },
       } satisfies DocumentOrder;
     }
     return { sort, direction, after } satisfies DocumentOrder;
@@ -152,7 +159,7 @@ function cursorAt(sort: DocumentOrder["sort"], scope: object, row: DocumentSumma
   const { id } = row.document;
   return sort === "updatedAt"
     ? encodeInboxCursor(scope, { createdAt: row.savedAt, id })
-    : cursorAfter(scope, `${id}:${sort === "position" ? row.document.rank : row.title}`);
+    : cursorAfter(scope, `${id}:${sort === "title" ? row.title : rankIn(sort, row)}`);
 }
 
 /** A page's cursor is bound to its sort and to everything in the filter. */
@@ -216,6 +223,21 @@ export function listDocumentsWith(
     }),
   );
 }
+
+export const listFavouritesWith = (
+  store: ProjectDocumentStore,
+  member: Member,
+  { limit = 25, cursor }: PageOptions,
+) =>
+  store.reads(member, (reads) =>
+    documentPage(
+      reads,
+      { favouritesOf: member.id },
+      sortedBy({ sort: "favourite" }),
+      limit,
+      cursor,
+    ),
+  );
 
 export const documentWith = (store: ProjectDocumentStore, member: Member, id: string) =>
   store.reads(member, (reads) => documentDetail(reads, id));

@@ -648,6 +648,7 @@ A document has one home, a project or an initiative, which decides who can read
 and change it. Projects and issues can link to it. `GET /api/v1/me` lists
 `documents` in `features` when these routes are served, and `documentHomes`
 when documents have a `home`. `documentIssueLinks` enables issue reference targets.
+`documentComments` enables [comments and following](#document-comments-and-following).
 
 | Route under `/api/v1`                                     | What it does                                                                                                                 |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -696,6 +697,42 @@ makes the moved page top-level. Archiving a page with active children needs
 children in its place in order. Without a choice it returns 409. Unarchiving
 restores just that page, under its parent if active or at the top otherwise.
 
+With `documentTemplates` in `/me.features`, `GET /document-templates` lists
+the templates you can read. Send `homeKind` and `homeId` to see the templates
+for a new document in that project or initiative. Organisation templates
+apply to both homes. Project templates apply only to their own project.
+The list is paged by title, and `includeArchived=true` includes archived
+templates you can manage. A row leaves out the text and says whether you can
+manage the template.
+
+Read one with `GET /document-templates/{id}`. To create one, send `title`,
+`content`, an optional `documentTypeId` and `home` to `POST /document-templates`.
+Use `{"kind":"organisation"}` or `{"kind":"project","projectId":"…"}` for the
+home. `PUT /document-templates/{id}` replaces the title and content and needs
+the current `version`. Leave out the type to keep it or send null to clear
+it. `POST /document-templates/{id}/archive` and `/unarchive` take no body
+and can be repeated. Organisation admins manage organisation templates.
+Project leads and organisation admins manage project templates while the
+project is active.
+
+Send `templateId` to `POST /documents` to copy a template's content and type
+when those fields are omitted. Send the new document's title as usual.
+Explicit content and type, including null, override the defaults. The
+template must be active and apply to the resolved home, including when
+the home comes from a parent page. A retired type cannot be newly
+assigned. The copy has its own revisions and template changes never
+affect it. MCP has `subspace_list_document_templates` and accepts
+`templateId` in `subspace_create_project_document`.
+
+With `documentFavourites` in `/me.features`, `GET /me/document-favourites`
+returns a paged list in your order, using the same rows as `GET /documents`.
+`PUT /me/document-favourites/{documentId}` adds a document at the end or
+keeps it in place if already present. To place it explicitly, send
+`position` with `before` or `after` a favourite's UUID, or `at` set to
+`first` or `last`. `DELETE` on the same path removes it. Both writes return
+204 and can be repeated. Archived documents stay in the list. A document
+you lose access to is hidden and returns to its place if you regain access.
+
 Reference targets are `project` and `issue`. The path accepts either the
 target's key or its UUID and returns its UUID. Changing issue links requires
 issue edit access and read access to each document. Linking does not grant
@@ -739,6 +776,54 @@ revisions are addressed by number. New clients should use the routes in
 
 Agents reach the same documents through the
 [MCP document tools](#project-and-issue-documents-over-mcp).
+
+### Document comments and following
+
+People and agents can discuss a project or initiative document, or a passage in
+it. These routes answer 404 for an issue document.
+
+| Route under `/api/v1/documents/{id}`   | What it does                                                                                  |
+| -------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `GET /comments`                        | Lists root comments, oldest first, each with its `replyCount`. Takes `limit` and `cursor`.    |
+| `POST /comments`                       | Comments with a Markdown `body` and an optional `passage`, or replies with `parentCommentId`. |
+| `GET /comments/{commentId}`            | Reads one comment.                                                                            |
+| `GET /comments/{commentId}/replies`    | Lists the replies to a root comment, oldest first.                                            |
+| `PUT /comments/{commentId}`            | Edits your own comment. Send `body`.                                                          |
+| `POST /comments/{commentId}/delete`    | Deletes a comment. Its replies stay, and the comment keeps its place with an empty `body`.    |
+| `PUT /comments/{commentId}/resolution` | Resolves or reopens the thread of a root comment. Send `resolved`.                            |
+| `PUT /subscription`                    | Follows or unfollows the document. Send `subscribed`. The document's `subscription` shows it. |
+
+Everyone who can read a document can read its comments and follow it. Commenting
+and resolving need contributor access to the home. Only the author can edit a
+comment. A person with that access can also delete other people's comments, and
+an agent only its own. While the document or its home is archived, comments can
+be read but not changed. Edit, delete and resolve take the comment's `version`:
+a stale one returns 409 with `currentVersion`, and without one the last write wins.
+
+A `passage` ties a comment to text. Send the `revisionNumber`, the exact Markdown
+as `quote` (at most 10,000 UTF-16 code units), and the text just `before` and `after`
+it (at most 200 UTF-16 code units each) when the quote alone is not unique. The
+API answers 404 for a revision that does not exist, and 400 unless they name one
+place in it. The comment then keeps the quote and up to 200 characters on each
+side, with LF line endings. Replies have no passage. Nothing changes a passage
+later, so to show it in the current text, first replace CRLF and CR in the
+content with LF, as older documents can still hold them. Then:
+
+1. Search the content for `before + quote + after`. In the passage's own
+   revision this always finds one place.
+2. Otherwise search for `quote` alone, and use it if it occurs once.
+3. Otherwise the passage is gone. Show the comment with its quote.
+
+Creating, saving, restoring or commenting on a document follows it, unless you
+chose to unfollow. Followers get a
+[notification](docs/notifications.md) for each comment, reply and new revision
+that someone else makes. A comment that mentions people in
+`@[Alex](member:<uuid>)` form notifies them whether or not they follow the
+document, if they can read it. Every update stream sends `documentChanged`
+with `documentId`, `commentId`, `action` and `actorType` to callers who can read
+the document, whichever projects the stream names. Reload the comments for
+`comment.created`, `comment.edited`, `comment.deleted` and `comment.resolved`,
+and the document for `revision.created`, where `commentId` is null.
 
 ## Issue documents
 
@@ -2272,7 +2357,8 @@ belongs to a project, or to an initiative.
 | Tool                                                          | What to pass                                                                                                                                       |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `subspace_list_project_documents`                             | `project` (key or UUID), with optional `query` for titles, `sort`, `direction`, `cursor` and `limit`. Also returns the project's `version`.        |
-| `subspace_create_project_document`                            | `title` and `content`, with `project` and its current `version` or a `parentId` to inherit that page's home. Also accepts `documentTypeId`.        |
+| `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
+| `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
 | `subspace_list_documents`                                     | `issue` to list issue documents, or omit it to list project and initiative documents. Use `parentId` and `sort=position` for sibling pages.        |
 | `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
@@ -2281,6 +2367,10 @@ belongs to a project, or to an initiative.
 | `subspace_get_document`                                       | Any `document`, with an optional `revision` number for an earlier one.                                                                             |
 | `subspace_list_document_revisions`                            | Any `document`, with `cursor` and `limit`.                                                                                                         |
 | `subspace_archive_document` and `subspace_unarchive_document` | Any `document`. To archive a page with active children, pass `children` as `archive` or `moveUp`.                                                  |
+| `subspace_list_document_comments`                             | `document` (UUID), with `cursor` and `limit`, and `rootId` for the replies to a root comment.                                                      |
+| `subspace_create_document_comment`                            | `document` (UUID) and `body`, with an optional `passage`, or `parentCommentId` to reply.                                                           |
+| `subspace_edit_document_comment`                              | `document`, `commentId` and `body`, with an optional `version`. `subspace_delete_document_comment` takes no `body`.                                |
+| `subspace_set_document_comment_resolution`                    | `document`, `rootId` and `resolved`, with an optional `version`.                                                                                   |
 
 "Any `document`" is an issue document's reference or UUID, or a project or
 initiative document's UUID. An update tool given the other kind of document

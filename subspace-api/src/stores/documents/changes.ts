@@ -1,5 +1,7 @@
 import { Effect } from "effect";
+import { documentFieldProblem } from "../../core-documents/fields";
 import { documentConflict, problem } from "../../problems";
+import { readTypeWith } from "../../project-documents/types";
 import { newDocumentHome } from "./access";
 import type {
   DocumentHome,
@@ -14,6 +16,21 @@ import { referenceHost, requireHostVersion, requireReferenceWrite } from "./righ
 
 const maxVersion = 2147483647;
 const revisionLimit = () => problem(409, "The document revision limit has been reached.");
+
+/** The type a write asks for. A missing one keeps the current type, retired or not. */
+export function requestedType(
+  tx: ProjectDocumentEdits,
+  requested: string | null | undefined,
+  current: string | null = null,
+) {
+  const id = requested === undefined ? current : (requested?.toLowerCase() ?? null);
+  return id === null || id === current
+    ? Effect.succeed(id)
+    : Effect.map(
+        readTypeWith(tx.documentType, tx.actor, id, () => documentFieldProblem("documentTypeId")),
+        (type) => type.id,
+      );
+}
 
 export const requireVersion = (document: Pick<DocumentRow, "version">, version: number) =>
   document.version === version
@@ -51,6 +68,25 @@ export function changeStoredDocument(
       ...columns,
       ...(text && { revisionNumber: revisionNumber + 1 }),
       version: version + 1,
+    });
+  });
+}
+
+/** A save of a core document. Its editor follows it from now on, and its followers hear of new text. */
+export function saveStoredDocument(
+  tx: ProjectDocumentEdits,
+  document: DocumentRow,
+  change: Pick<DocumentChange, "typeId" | "text">,
+) {
+  return Effect.gen(function* () {
+    yield* changeStoredDocument(tx, document, change);
+    yield* tx.follow(document.id);
+    if (!change.text) return;
+    yield* tx.announce({
+      documentId: document.id,
+      title: change.text.title,
+      commentId: null,
+      action: "revision.created",
     });
   });
 }
@@ -95,7 +131,7 @@ export const linkToProject = (
     changeLinks(tx, host, documentIds, true),
   );
 
-/** Creates the document with its first revision and links it to each specified host. */
+/** Creates the document with its first revision, follows it and links it to each specified host. */
 export function createStoredDocument(
   tx: ProjectDocumentEdits,
   {
@@ -117,6 +153,7 @@ export function createStoredDocument(
     const rank = yield* tx.allocateRank(home, parentId);
     yield* tx.insertDocument({ id, typeId, parentId, rank, ...newDocumentHome(home) });
     yield* tx.insertRevision({ documentId: id, number: 1, title, content });
+    yield* tx.follow(id);
     if (home.kind === "project") yield* linkToProject(tx, home.id, [id]);
     if (host) yield* changeLinks(tx, host, [id], true);
     return id;

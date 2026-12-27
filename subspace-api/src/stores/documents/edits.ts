@@ -10,7 +10,6 @@ import type {
 } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import type { ChangeReferences } from "../../project-documents/records";
-import { readTypeWith } from "../../project-documents/types";
 import { problem } from "../../problems";
 import { unixLines } from "../../validation";
 import { documentHome, newDocumentHome } from "./access";
@@ -18,7 +17,9 @@ import {
   changeReferences,
   changeStoredDocument,
   createStoredDocument,
+  saveStoredDocument,
   linkToProject,
+  requestedType,
   requireActive,
   requireVersion,
 } from "./changes";
@@ -38,6 +39,7 @@ import {
 } from "./rights";
 import { archivePage, requireParent, sameHome, treeDocument, unarchivePage } from "./nesting";
 import { requireRevision } from "./summaries";
+import { templateFor } from "./templates";
 import { siblingPlace } from "../sibling-ranks";
 
 /** The answer to a save. Core documents have no mentions yet, so nobody is ever told of one. */
@@ -51,12 +53,6 @@ const saved = (
     outcome,
     mentionOutcome: { notified: [], notNotified: [] },
   }));
-
-const requireActiveType = (tx: ProjectDocumentEdits, id: string) =>
-  Effect.map(
-    readTypeWith(tx.documentType, tx.actor, id, () => documentFieldProblem("documentTypeId")),
-    (type) => type.id,
-  );
 
 const homeNamed = (home: typeof MoveDocument.Type.home): DocumentHome => ({
   kind: home.kind,
@@ -72,6 +68,7 @@ export function createDocumentWith(
     documentTypeId,
     home: named,
     parentId,
+    templateId,
     referenceContext,
   }: typeof NewCoreDocument.Type,
 ) {
@@ -90,14 +87,18 @@ export function createDocumentWith(
       const host = target && (yield* referenceHost(tx, target.kind, target.id));
       yield* requireCreationRights(tx, home, host);
       if (host && referenceContext) yield* requireHostVersion(host, referenceContext.version);
-      const typeId = documentTypeId ? yield* requireActiveType(tx, documentTypeId) : null;
+      const template = templateId ? yield* templateFor(tx, templateId, home) : undefined;
+      const typeId = yield* requestedType(
+        tx,
+        documentTypeId === undefined ? template?.typeId : documentTypeId,
+      );
       const id = yield* createStoredDocument(tx, {
         home,
         parentId: parent?.id,
         typeId,
         host,
         title,
-        content: content ?? "",
+        content: (content === undefined ? template?.content : content) ?? "",
       });
       return yield* saved(tx, id, "created");
     }),
@@ -116,15 +117,11 @@ export function saveDocumentWith(
       yield* requireDocumentEditor(tx, document);
       yield* requireVersion(document, version);
       yield* requireActive(document);
-      // A document keeps a type that was retired after it was chosen.
-      const typeId =
-        documentTypeId === undefined || documentTypeId?.toLowerCase() === document.typeId
-          ? document.typeId
-          : documentTypeId && (yield* requireActiveType(tx, documentTypeId));
+      const typeId = yield* requestedType(tx, documentTypeId, document.typeId);
       const current = yield* currentRevision(tx, document);
       const sameText = current.title === title && unixLines(current.content) === content;
       if (sameText && typeId === document.typeId) return yield* saved(tx, document.id, "unchanged");
-      yield* changeStoredDocument(tx, document, {
+      yield* saveStoredDocument(tx, document, {
         typeId,
         text: sameText ? undefined : { title, content },
       });
@@ -170,7 +167,7 @@ export function restoreRevisionWith(
       );
       if (number === document.revisionNumber)
         return yield* Effect.fail(problem(400, "This is already the current revision."));
-      yield* changeStoredDocument(tx, document, {
+      yield* saveStoredDocument(tx, document, {
         text: { title, content, restoredFromNumber: number },
       });
       return yield* saved(tx, document.id, "updated");
