@@ -124,7 +124,7 @@ case "$last" in
  repos/example/navigation/contents/AGENTS.md?ref=${base}) cat "$HOME/policy";;
  repos/example/navigation/commits/${head}/check-runs*) cat "$HOME/checks";;
  repos/example/navigation/commits/${head}/status*) echo '{"sha":"${head}","total_count":0,"statuses":[]}';;
- repos/example/navigation/pulls/42/files*) if [ "$MODE" = installer ]; then echo '[{"filename":"subspace-installer/README.md","previous_filename":"integrations/opencode-fleet-pairing/test.ts"}]'; elif [ "$MODE" = policy ]; then echo '[{"filename":".github/actions/setup/action.yml"}]'; else echo '[{"filename":"abilities.json"}]'; fi;;
+ repos/example/navigation/pulls/42/files*) if [ "$MODE" = installer ]; then echo '[{"filename":"subspace-installer/README.md","previous_filename":"integrations/opencode-fleet-pairing/test.ts"}]'; elif [ "$MODE" = policy ]; then echo '[{"filename":".github/actions/setup/action.yml"}]'; elif [ "$MODE" = rules ]; then echo '[{"filename":"AGENTS.md"}]'; else echo '[{"filename":"abilities.json"}]'; fi;;
  *) exit 1;;
 esac
 `,
@@ -158,7 +158,12 @@ esac
     checks[2].pull_requests = [{ number: 42 }];
     json("checks", { total_count: checks.length, check_runs: checks });
     expect((await run("policy")).blockers.join(" ")).toContain("maintainer");
-    expect((await run("policy", { ...input, maintainerReadAt: head })).ready).toBe(true);
+    const read = { ...input, maintainerReadAt: head };
+    expect((await run("policy", read)).ready).toBe(true);
+    json("checks", { total_count: 3, check_runs: checks.slice(0, 3) });
+    expect((await run("policy", read)).ready).toBe(true);
+    expect((await run("rules", read)).blockers.join(" ")).toContain("passing collection");
+    json("checks", { total_count: checks.length, check_runs: checks });
     expect(
       (await run("normal", { ...input, review: { ...input.review, receipts: [] } })).ready,
     ).toBe(false);
