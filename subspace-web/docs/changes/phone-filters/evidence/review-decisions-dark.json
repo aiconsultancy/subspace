@@ -1,0 +1,12 @@
+{
+  "title": "Decisions on a phone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "decisions-dark-before.png"
+    },
+    {
+      "image": "decisions-dark-after.png"
+    }
+  ]
+}
