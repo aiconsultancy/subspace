@@ -7,6 +7,7 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { OverviewContent } from "./OverviewContent.tsx";
 import { ProjectPageHeader } from "./ProjectPageHeader.tsx";
+import { useHubProject } from "./use-hub-project.ts";
 import { useProjectOverview } from "./use-project-overview.ts";
 import { useTabTitle } from "./use-tab-title.ts";
 
@@ -22,6 +23,7 @@ export function ProjectOverviewPage() {
   const { title } = route.useLoaderData();
   const overview = useProjectOverview(key);
   const project = overview.record;
+  const hub = useHubProject(key, overview.project);
 
   useTabTitle("/_shell/projects/$projectKey/", title, project?.name ?? key);
 
@@ -29,7 +31,7 @@ export function ProjectOverviewPage() {
     return (
       <>
         <ProjectPageHeader
-          projectKey={key}
+          project={hub}
           current="Overview"
           title={key}
           width="full"
@@ -49,7 +51,7 @@ export function ProjectOverviewPage() {
   return (
     <>
       <ProjectPageHeader
-        projectKey={key}
+        project={hub}
         current="Overview"
         title={project.name}
         width="full"

@@ -12,6 +12,11 @@ A project's pages now share one row of tabs under the top bar: **Overview**,
   settings, so everyone has that tab. **Evidence** shows where the API offers
   it. An archived project has **Overview**, **Decisions** and **Settings**,
   because the other pages cannot open one.
+- **Where the tabs come from.** Each page gives the row the project it already
+  shows, so the overview and settings have their tabs even when the list of
+  projects does not load, and lose three of them as soon as someone archives
+  the project. While the project itself loads, or if it does not load, those
+  two pages use the list instead. A project that is gone has no tabs.
 - **Open decisions.** The overview lists the project's five newest open
   decisions, with a link to all of them. The list follows live changes and
   keeps the last one read if a refresh fails. With none open, the panel is

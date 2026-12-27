@@ -1,6 +1,7 @@
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import {
   liveProjectKeys,
+  projectByKey,
   useProjectDirectory,
 } from "@/integrations/projects/directory.ts";
 import {
@@ -57,6 +58,11 @@ export function useDecisionLog() {
     ...filterState,
     list,
     counts,
+    /** The one project the log is filtered to, once the directory names it. */
+    project:
+      filters.project === null
+        ? undefined
+        : projectByKey(projects, filters.project),
     loggable: loggableProjects(identity, projects),
     viewOnly: viewOnlyInitiatives(identity),
     projectChoices: projectChoices(projects),

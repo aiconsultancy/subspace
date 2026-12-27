@@ -49,7 +49,7 @@ export function ProjectWorkPage({
   return (
     <>
       <ProjectPageHeader
-        projectKey={trackersOnly ? undefined : project?.key}
+        project={trackersOnly ? undefined : project}
         current="Issues"
         title={trackersOnly ? "Trackers" : "Issues"}
         width="full"

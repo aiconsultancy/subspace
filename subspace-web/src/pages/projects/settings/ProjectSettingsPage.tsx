@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 import { useProject } from "@/integrations/projects/queries.ts";
 import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
+import { useHubProject } from "@/pages/projects/use-hub-project.ts";
 import { useProjectRefresh } from "@/pages/projects/use-project-refresh.ts";
 
 import { SettingsContent } from "./SettingsContent.tsx";
@@ -16,11 +17,12 @@ export function ProjectSettingsPage() {
   const key = route.useParams().projectKey.trim().toUpperCase();
   const query = useProject(key);
   const project = unlessGone(query.data, query.error);
+  const hub = useHubProject(key, query);
   const retry = useProjectRefresh(key, project?.archived === false);
 
   const header = (
     <ProjectPageHeader
-      projectKey={key}
+      project={hub}
       current="Settings"
       title="Project settings"
       description={project ? `${project.key} · ${project.name}` : key}

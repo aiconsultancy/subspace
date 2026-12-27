@@ -35,7 +35,7 @@ export function DecisionsPage() {
   return (
     <>
       <ProjectPageHeader
-        projectKey={filters.project}
+        project={log.project}
         current="Decisions"
         title="Decisions"
         description="What was decided, by whom and why, for the projects you can see."

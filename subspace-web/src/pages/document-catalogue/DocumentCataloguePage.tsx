@@ -22,7 +22,7 @@ export function DocumentCataloguePage() {
   return (
     <>
       <ProjectPageHeader
-        projectKey={project?.key}
+        project={project}
         current="Documents"
         title="Documents"
       />

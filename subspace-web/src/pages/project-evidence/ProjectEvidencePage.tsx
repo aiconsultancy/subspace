@@ -12,9 +12,7 @@ export function ProjectEvidencePage() {
   return (
     <>
       <ProjectPageHeader
-        projectKey={
-          selection.status === "selected" ? selection.project.key : null
-        }
+        project={selection.status === "selected" ? selection.project : null}
         current="Evidence"
         title="Project evidence"
         description="Screenshots and notes that show each issue was solved, project by project."
