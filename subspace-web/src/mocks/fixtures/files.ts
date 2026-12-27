@@ -93,8 +93,9 @@ function sessionImage(
 }
 
 /**
- * PLAT-12 has two versions of the session list and a session detail. They show
- * the page on 30 November, when revision 5 was saved, not at the sample time.
+ * PLAT-12 has two versions of the session list and a session detail. Each shows
+ * the page on the day its revision was saved: 28 November for revision 4 and
+ * 30 November for revision 5.
  */
 export const designScreenshots = [
   { revision: 4, image: sessionImage(14, "sessions-draft.png") },
