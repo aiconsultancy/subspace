@@ -382,7 +382,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const unnamed: [string, string, unknown?][] = [
         ["PUT", path, { title: "Neither version", content: "" }],
         ["PUT", path, { baseRevision: 1, title: "An issue document's edit" }],
-        ["GET", `${path}/revisions/1`],
         ["GET", `${path}/revisions/first`],
         ["GET", "/documents?limit=201"],
         ["GET", `/document-references/issue/${nav.id}`],
@@ -430,6 +429,16 @@ for (const engine of ["sqlite", "postgres"] as const) {
         beta,
         ...alphas.toReversed(),
       ]);
+      const linked = `/document-references/project/${nav.id}`;
+      expect(ids(await get<Page<Row>>(linked))).toEqual([gamma, delta, alpha2, alpha, beta]);
+      const byTitle = await get<Page<Row>>(`${linked}?sort=title&limit=3`);
+      const rest = `cursor=${encodeURIComponent(byTitle.nextCursor!)}`;
+      expect(ids(byTitle)).toEqual([...alphas, beta]);
+      expect(ids(await get<Page<Row>>(`${linked}?sort=title&${rest}`))).toEqual([delta, gamma]);
+      await refused(400, `${linked}?${rest}`, undefined, "GET");
+      expect(
+        ids(await get<Page<Row>>(`${linked}/candidates?group=attached&sort=title&direction=desc`)),
+      ).toEqual([gamma, delta, beta, ...alphas.toReversed()]);
       expect(ids(await list("&q=ALPHA"))).toEqual([alpha2, alpha]);
       expect(ids(await list("&q=100%25"))).toEqual([beta]);
       expect(ids(await list("&q=a_x"))).toEqual([delta]);
@@ -484,6 +493,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(last).toMatchObject({ items: [{ number: 1 }], nextCursor: null });
       const [, , second] = first.items;
       const [oldest] = last.items;
+      expect(await get(`${path}/revisions/2`)).toEqual(
+        await get(`${path}/revisions/${second!.id}`),
+      );
+      await refused(404, `${path}/revisions/5`, undefined, "GET");
       expect(await get(`${path}/revisions/${second!.id}`)).toMatchObject({
         olderRevisionId: oldest!.id,
         newerRevisionId: first.items[1]!.id,

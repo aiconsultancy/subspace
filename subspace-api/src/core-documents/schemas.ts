@@ -97,13 +97,16 @@ export const CoreRevision = Schema.Struct({
   newerRevisionId: Schema.NullOr(Uuid),
 }).annotate({ identifier: "CoreDocumentRevision" });
 
+const Sorted = {
+  sort: Schema.optional(Schema.Literals(["updatedAt", "title"])),
+  direction: Schema.optional(Schema.Literals(["asc", "desc"])),
+};
 export const CoreDocumentQuery = Schema.Struct({
   ...PageQuery,
+  ...Sorted,
   q: Schema.optional(Schema.Trim.pipe(Schema.decodeTo(Line(200)))),
   updatedBy: Schema.optional(Uuid),
   includeArchived: Schema.optional(Schema.Boolean),
-  sort: Schema.optional(Schema.Literals(["updatedAt", "title"])),
-  direction: Schema.optional(Schema.Literals(["asc", "desc"])),
   homeKind: Schema.optional(Home.fields.kind),
   homeId: Schema.optional(Uuid),
 });
@@ -136,6 +139,7 @@ export const MoveDocument = Schema.Struct({ home: NewHome, version: Version });
 
 export const ReferenceQuery = Schema.Struct({
   ...PageQuery,
+  ...Sorted,
   query: Schema.optional(Schema.Trim.pipe(Schema.decodeTo(Paragraph(200)))),
 });
 export const CandidateQuery = Schema.Struct({

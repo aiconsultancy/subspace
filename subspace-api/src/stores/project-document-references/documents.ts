@@ -16,11 +16,13 @@ import type {
   DocumentUses,
   ProjectDocumentReads,
   ProjectDocumentStore,
+  RevisionKey,
   RevisionRow,
 } from "./contract";
 import { managesProject, requireProjectManager } from "./rights";
 import { documentSummary, requireRevision, revisionPage } from "./summaries";
 
+type Sorted = Pick<DocumentOrder, "sort" | "direction">;
 type PageOptions = { readonly limit?: number; readonly cursor?: string };
 
 const invalidCursor = () => problem(400, "The cursor is invalid for these filters.");
@@ -102,12 +104,14 @@ function usesPage(reads: ProjectDocumentReads, documentId: string, uses?: Docume
   };
 }
 
+/** The newest save first, or titles from A to Z. */
+const sortedBy = ({
+  sort = "updatedAt",
+  direction = sort === "title" ? "asc" : "desc",
+}: Partial<Sorted>): Sorted => ({ sort, direction });
+
 /** Reads the last row of the page before from a cursor bound to the sort and every filter. */
-function orderAfter(
-  { sort, direction }: Pick<DocumentOrder, "sort" | "direction">,
-  scope: object,
-  cursor?: string,
-) {
+function orderAfter({ sort, direction }: Sorted, scope: object, cursor?: string) {
   return Effect.gen(function* () {
     if (sort === "updatedAt") {
       const anchor = yield* readInboxCursor(scope, cursor);
@@ -132,7 +136,7 @@ function cursorAt(sort: DocumentOrder["sort"], scope: object, row: DocumentSumma
 function documentPage(
   reads: ProjectDocumentReads,
   filter: DocumentFilter,
-  sorted: Pick<DocumentOrder, "sort" | "direction">,
+  sorted: Sorted,
   /** The request's own filters, which its cursors are bound to. */
   filters: object,
   limit: number,
@@ -170,7 +174,7 @@ export function listDocumentsWith(
   member: Member,
   { limit = 25, cursor, ...query }: typeof CoreDocumentQuery.Type,
 ) {
-  const { homeKind, homeId, sort = "updatedAt" } = query;
+  const { homeKind, homeId } = query;
   if ((homeKind === undefined) !== (homeId === undefined))
     return Effect.fail(documentFieldProblem("homeId"));
   return store.reads(member, (reads) =>
@@ -186,7 +190,7 @@ export function listDocumentsWith(
           savedById: query.updatedBy,
           search: query.q ? { text: query.q, in: "titleAndContent" } : undefined,
         },
-        { sort, direction: query.direction ?? (sort === "title" ? "asc" : "desc") },
+        sortedBy(query),
         { ...query, list: "documents" },
         limit,
         cursor,
@@ -249,12 +253,12 @@ export function documentRevisionWith(
   store: ProjectDocumentStore,
   member: Member,
   id: string,
-  revisionId: string,
+  key: RevisionKey,
 ) {
   return store.reads(member, (reads) =>
     Effect.gen(function* () {
       const { document } = yield* requireDocument(reads, id);
-      const revision = yield* requireRevision(reads.revision(document.id, { id: revisionId }));
+      const revision = yield* requireRevision(reads.revision(document.id, key));
       const { number, restoredFromNumber } = revision;
       const ids = yield* reads.revisionIds(document.id, [
         number - 1,
@@ -301,7 +305,7 @@ export function projectReferencesWith(
   store: ProjectDocumentStore,
   member: Member,
   reference: string,
-  { query, group, limit = 20, cursor }: typeof CandidateQuery.Type,
+  { query, group, sort, direction, limit = 20, cursor }: typeof CandidateQuery.Type,
   candidates: boolean,
 ) {
   return store.reads(member, (reads) =>
@@ -318,7 +322,7 @@ export function projectReferencesWith(
           host: { projectId: project.id, linked },
           search: query ? { text: query, in: "title" } : undefined,
         },
-        { sort: "updatedAt", direction: "desc" },
+        sortedBy({ sort, direction }),
         { references: project.id, candidates, query, group },
         limit,
         cursor,

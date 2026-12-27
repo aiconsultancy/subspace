@@ -23786,11 +23786,11 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                sort?: "updatedAt" | "title";
+                direction?: "asc" | "desc";
                 q?: string;
                 updatedBy?: string;
                 includeArchived?: "true" | "false";
-                sort?: "updatedAt" | "title";
-                direction?: "asc" | "desc";
                 homeKind?: "project" | "initiative";
                 homeId?: string;
             };
@@ -24321,6 +24321,8 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                sort?: "updatedAt" | "title";
+                direction?: "asc" | "desc";
                 query?: string;
             };
             header?: never;
@@ -24434,6 +24436,8 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                sort?: "updatedAt" | "title";
+                direction?: "asc" | "desc";
                 query?: string;
                 group?: "available" | "attached";
             };

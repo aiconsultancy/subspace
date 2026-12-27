@@ -457,9 +457,12 @@ export const documentHandlers = (
               : wrongKind();
           }),
         (store, member) =>
-          typeof number === "number"
-            ? wrongKind()
-            : documentRevisionWith(store, member, reference, number),
+          documentRevisionWith(
+            store,
+            member,
+            reference,
+            typeof number === "number" ? { number } : { id: number },
+          ),
       ),
     )
     .handle("revisionApprovalStatus", ({ params }) =>

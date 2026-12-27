@@ -47,6 +47,7 @@ export type DocumentOrder = { readonly direction: "asc" | "desc" } & (
   | { readonly sort: "title"; readonly after?: { readonly key: string; readonly id: string } }
 );
 
+export type RevisionKey = { readonly id: string } | { readonly number: number };
 export type RevisionRow = Pick<
   typeof projectDocumentRevisions.$inferSelect,
   "id" | "number" | "title" | "authorId" | "restoredFromNumber" | "createdAt"
@@ -88,7 +89,7 @@ export type ProjectDocumentReads = {
   readonly revisions: (documentId: string, through: number, limit: number) => Query<RevisionRow[]>;
   readonly revision: (
     documentId: string,
-    key: { readonly id: string } | { readonly number: number },
+    key: RevisionKey,
   ) => Query<(RevisionRow & { readonly content: string }) | undefined>;
   readonly revisionIds: (
     documentId: string,

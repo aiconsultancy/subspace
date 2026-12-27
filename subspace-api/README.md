@@ -652,7 +652,7 @@ when documents have a `home`.
 | `PUT /documents/{id}`                                     | Replaces `title` and `content`. Send the `version` you read. A missing `documentTypeId` keeps the type and `null` clears it. |
 | `POST /documents/{id}/archive`, `/unarchive`              | Archives or unarchives. Takes no body, and repeating it changes nothing.                                                     |
 | `GET /documents/{id}/revisions`                           | Lists revisions, newest first.                                                                                               |
-| `GET /documents/{id}/revisions/{revisionId}`              | Reads one revision by its UUID.                                                                                              |
+| `GET /documents/{id}/revisions/{revisionId}`              | Reads one revision by its UUID or its number.                                                                                |
 | `POST /documents/{id}/revisions/{revisionId}/restore`     | Copies an earlier title and text into a new revision. Send `version`.                                                        |
 | `PUT /documents/{id}/home`                                | Moves a document. Send `home` and `version`.                                                                                 |
 | `GET /documents/{id}/references`                          | Lists the projects that link to a document and that you can open.                                                            |
@@ -673,7 +673,8 @@ new home's readers.
 `updatedBy`, `includeArchived`, `sort` (`updatedAt` or `title`), `direction`,
 and `homeKind` with `homeId`. `totalCount` counts every match. Each row's
 `usedIn` holds the first three projects that link to the document, and its
-`nextCursor` continues on `GET /documents/{id}/references`. A cursor works only
+`nextCursor` continues on `GET /documents/{id}/references`. A project's linked
+documents and candidates take `sort` and `direction` too. A cursor works only
 with the filters and sort it came from.
 
 | Action                           | Who may do it                                                                                                       |
