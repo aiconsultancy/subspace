@@ -33,7 +33,7 @@ export function ProjectListHeader({
         description={listDescription(scoped)}
         width="full"
         actions={
-          <div className="flex flex-wrap gap-2">
+          <>
             <Button
               variant="outline"
               size="sm"
@@ -56,7 +56,7 @@ export function ProjectListHeader({
                 Archived projects
               </Button>
             ) : null}
-          </div>
+          </>
         }
       />
       {showTypes ? <DocumentTypes /> : null}

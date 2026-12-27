@@ -24,7 +24,11 @@ function menuButtonLabel(phone: boolean, expanded: boolean) {
   return expanded ? "Collapse menu" : "Expand menu";
 }
 
-/** The bar above every shell page: menu button, title, page actions, account. */
+/**
+ * The bar above every shell page: menu button, title, page actions, account.
+ * Where the bar is narrow, two or more actions take a row of their own and
+ * wrap, so the title keeps its place and the page never scrolls sideways.
+ */
 export function TopBar({
   title,
   description,
@@ -38,7 +42,7 @@ export function TopBar({
   const menuLabel = menuButtonLabel(phone, menuExpanded);
 
   return (
-    <header className="sticky top-0 z-20 flex min-h-13 items-center gap-2 border-b border-line bg-background px-4 py-2 sm:gap-3 sm:px-6">
+    <header className="@container sticky top-0 z-20 flex min-h-13 flex-wrap items-center gap-2 border-b border-line bg-background px-4 py-2 sm:gap-3 sm:px-6">
       <button
         ref={menuRef}
         type="button"
@@ -62,7 +66,7 @@ export function TopBar({
       </div>
       <div
         ref={actionsRef}
-        className="flex shrink-0 items-center gap-2 whitespace-nowrap"
+        className="flex shrink-0 items-center gap-2 whitespace-nowrap @max-2xl:has-[>:nth-child(2)]:order-last @max-2xl:has-[>:nth-child(2)]:w-full @max-2xl:has-[>:nth-child(2)]:flex-wrap"
       />
       <SearchAction />
       <UserMenu onSignOut={onSignOut} />

@@ -29,7 +29,7 @@ export function IssuesCell({ name, row }: IssuesCellProps) {
   if (row.state === "failed" || row.progress.total === 0) return <>—</>;
 
   return (
-    <span className="flex items-center gap-2">
+    <span className="flex flex-wrap items-center gap-x-2">
       <span className="flex w-[90px] shrink-0">
         <ProgressBar
           done={row.progress.done}
