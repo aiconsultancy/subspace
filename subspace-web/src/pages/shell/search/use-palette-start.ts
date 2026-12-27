@@ -12,7 +12,8 @@ import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { recentSearches } from "@/lib/search-recents.ts";
 import { useRailAccess } from "@/pages/shell/use-rail-access.ts";
 
-const pages = [
+/** The pages of the main menu, in its order. A test compares the two. */
+export const searchPages = [
   { to: "/issues/mine", title: "My issues" },
   { to: "/inbox", title: "Inbox", when: "inbox" },
   { to: "/channels", title: "Channels", when: "channels" },
@@ -40,7 +41,7 @@ interface Offer {
 }
 
 export interface PageOffer extends Offer {
-  readonly to: (typeof pages)[number]["to"];
+  readonly to: (typeof searchPages)[number]["to"];
 }
 
 export interface ActionOffer extends Offer {
@@ -76,7 +77,7 @@ export function usePaletteStart(user: string) {
   };
 
   const offers: Offers = {
-    pages: pages.flatMap((page) => {
+    pages: searchPages.flatMap((page) => {
       if ("when" in page && !allowed[page.when]) return [];
 
       return { ...page, context: page.to.startsWith("/admin/") ? "Admin" : "" };

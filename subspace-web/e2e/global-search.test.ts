@@ -184,13 +184,13 @@ for (const [name, viewport] of [
   ["the narrowest phone", { width: 320, height: 700 }],
   ["a phone turned sideways", { width: 667, height: 375 }],
 ] as const) {
-  test(`fits ${name}, and shows the last page`, async ({ page }) => {
+  test(`fits ${name}, and shows the last row`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto(start, { waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "Search workspace" }).click();
 
     const dialog = page.getByRole("dialog", { name: "Global search" });
-    const last = dialog.getByRole("option", { name: /^Fleet activity/u });
+    const last = dialog.getByRole("option", { name: /^Give access/u });
 
     await expect(dialog).toBeInViewport({ ratio: 1 });
     await expect

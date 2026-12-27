@@ -77,15 +77,17 @@ function recordRow(
   };
 }
 
-/** The offers whose name or area holds the text. */
+/** The offers whose name holds the text, or whose area starts with it. */
 function matching<Item extends PageOffer | ActionOffer>(
   offers: readonly Item[],
   text: string,
 ) {
   const wanted = text.toLowerCase();
 
-  return offers.filter(({ title, context }) =>
-    [title, context].some((value) => value.toLowerCase().includes(wanted)),
+  return offers.filter(
+    ({ title, context }) =>
+      title.toLowerCase().includes(wanted) ||
+      context.toLowerCase().startsWith(wanted),
   );
 }
 
@@ -207,13 +209,13 @@ export function resultGroups(
     );
   }
 
-  if (!named) appendActions();
-
   if (filter === "all")
     append(
       "Go to",
       matching(offers.pages, text).map((page) => ({ type: "page", ...page })),
     );
+
+  if (!named) appendActions();
 
   return groups;
 }
