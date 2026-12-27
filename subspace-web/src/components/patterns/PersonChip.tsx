@@ -17,6 +17,8 @@ export interface PersonChipProps {
   readonly emptyLabel?: string;
   /** Small lines under the name, such as a role or a date. */
   readonly details?: ReactNode;
+  /** A long name wraps in full instead of being cut short. */
+  readonly wrap?: boolean;
 }
 
 /**
@@ -27,6 +29,7 @@ export function PersonChip({
   person,
   emptyLabel = "Unassigned",
   details,
+  wrap = false,
 }: PersonChipProps) {
   return (
     <span className="inline-flex min-w-0 items-start gap-2">
@@ -37,7 +40,7 @@ export function PersonChip({
         decorative
       />
       <span className="flex min-w-0 flex-col">
-        <span className="truncate">
+        <span className={wrap ? "wrap-anywhere" : "truncate"}>
           {person ? person.name : emptyLabel}
           {person?.kind === "agent" ? (
             <span className="text-xs text-muted-foreground">
