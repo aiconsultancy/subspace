@@ -93,8 +93,29 @@ fixture below, so it needs that project's tools and dependencies: run
 `mise install` and `mise run deps` in `subspace-web/` first. Use it for every
 capture that the shared data can show. The options that change the Subspace
 API fixture, such as `CAPTURE_DECISION_SCENARIO` or `CAPTURE_FLEET`, do not
-apply to it, and capture refuses them together. PRs and Actions still show the
-GitHub fixture's own repositories.
+apply to it, and capture refuses them together.
+
+The other fixtures tell the same story with `--sample-data`, which capture
+passes for you:
+
+- **PRs and Actions.** `scripts/github_sample_data.py` has the open pull
+  requests of `marsh/portal` and `marsh/tracker`, as `ada` sees them.
+- **Fleets.** With `CAPTURE_FLEET_API=1`, `scripts/fleet_sample_data.py` has
+  the Example fleet, held still unless `CAPTURE_FLEET_TICK` is set, and the
+  sample data lists the fixture's address as that fleet's `fleetApiUrl`.
+  `CAPTURE_CREW_DETAIL_MODE=over-cap` and `checkout-update` belong to the
+  aurora fleet and are refused.
+
+`scripts/test-sample-data.py` compares both, and the channel conversation,
+with the web app's data. When it fails, change the fixture: the web app's data
+decides.
+
+For Lynx's checkout in PRs, open **Settings › Fleets** first on Linux, as the
+[Fleet fixture](#fleet-fixture) explains, then use:
+
+```text
+link:github,subspace-crew-diff://open?fleet=00000000-0000-4000-8000-000000000040&ship=example-perseus&member=lynx&project=portal
+```
 
 For Channels, start the loopback IRC server, play the conversation that
 belongs to the data, and connect as `ada`, whom the data signs in:
@@ -115,7 +136,8 @@ make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_IRC_PORT=16701 CAPTURE_IRC_CONF
 ## Isolation and options
 
 The app starts under `env -i` with a fresh HOME, separate XDG directories,
-fictional `octo-dev` accounts and a fixture `gh`. Its GitHub and Subspace API
+fictional `octo-dev` accounts (`ada` and `ada_work` with the sample data) and a
+fixture `gh`. Its GitHub and Subspace API
 URLs point to temporary loopback servers. A private file contains the fixture
 bearer token. Caller tokens, proxy settings, tool paths and D-Bus session
 addresses are not inherited. Linux also discards the caller's X11 and Wayland

@@ -312,8 +312,8 @@ refuse_sample_data() {
 }
 refuse_sample_data 'cannot take: --no-evidence' CAPTURE_NO_EVIDENCE=1
 refuse_sample_data 'cannot take: --fleet CAPTURE_RELATIONS_UNAVAILABLE' CAPTURE_FLEET=1 CAPTURE_RELATIONS_UNAVAILABLE=1
-refuse_sample_data 'cannot take: CAPTURE_FLEET_API' CAPTURE_FLEET_API=1
-refuse_sample_data 'run mise install and mise run deps in subspace-web' CAPTURE_NO_GH=1
+refuse_sample_data 'cannot take: CAPTURE_CREW_DETAIL_MODE=over-cap' CAPTURE_FLEET_API=1 CAPTURE_CREW_DETAIL_MODE=over-cap
+refuse_sample_data 'run mise install and mise run deps in subspace-web' CAPTURE_FLEET_API=1
 
 # A caller's desktop connection must never reach the private capture display.
 rm "$fixture/xvfb-args.txt"
