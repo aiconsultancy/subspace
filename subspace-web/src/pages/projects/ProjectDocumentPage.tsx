@@ -53,9 +53,7 @@ export function ProjectDocumentPage() {
       available={
         document.archivedAt === null && page.requested.kind !== "invalid"
       }
-      ready={
-        page.older === null || page.snapshot?.revisionNumber === page.older
-      }
+      ready={page.older === null || page.snapshot?.number === page.older}
       onRefresh={page.handleRetry}
       onPublished={() => {
         void navigate({ search: revisionSearch(search), replace: true });

@@ -4,21 +4,24 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   CataloguePageQuery,
-  DocumentRevision,
   DraftTarget,
   DraftWrite,
   ProjectDocumentSummary,
 } from "./types.ts";
 
+/** One page of the documents linked to a project, by title. */
 export async function fetchProjectDocumentPage(
   api: ApiClient,
   project: string,
-  query: CataloguePageQuery,
+  { q, ...page }: CataloguePageQuery,
   signal?: AbortSignal,
 ) {
   return api.unwrap(
-    api.client.GET("/api/v1/projects/{project}/documents", {
-      params: { path: { project }, query },
+    api.client.GET("/api/v1/document-references/{targetKind}/{targetId}", {
+      params: {
+        path: { targetKind: "project", targetId: project },
+        query: { ...page, sort: "title", ...(q !== undefined && { query: q }) },
+      },
       ...(signal && { signal }),
     }),
   );
@@ -50,71 +53,80 @@ export async function fetchProjectDocuments(
   return items;
 }
 
-/** One project document with its Markdown. */
-export async function fetchProjectDocument(
-  api: ApiClient,
-  projectKey: string,
-  documentId: string,
-) {
-  return api.unwrap(
-    api.client.GET("/api/v1/projects/{project}/documents/{documentId}", {
-      params: { path: { project: projectKey, documentId } },
-    }),
-  );
-}
-
 /**
- * `/documents/{reference}` also serves the documents of projects and
- * initiatives, by UUID and in another shape. The reads below are for issue
- * documents, so to them a document of the other kind does not exist.
+ * `/documents/{reference}` serves two kinds of document, each in its own
+ * shape: an issue's, and by UUID also a project's or an initiative's. The
+ * exported reads are for one kind, so to them a document of the other kind
+ * does not exist.
  */
-const notAnIssueDocument = () => apiErrorFor(404, null);
+const otherKind = () => apiErrorFor(404, null);
 
-/** An issue document at its latest revision, with that revision's Markdown. */
-export async function fetchDocument(api: ApiClient, reference: string) {
-  const document = await api.unwrap(
+async function readDocument(api: ApiClient, reference: string) {
+  return api.unwrap(
     api.client.GET("/api/v1/documents/{reference}", {
       params: { path: { reference } },
     }),
   );
-
-  if (!("reference" in document)) throw notAnIssueDocument();
-
-  return document;
 }
 
 /** Every revision's metadata, newest first, every page up to the cap. */
-export async function fetchRevisions(
+async function readRevisions(
   api: ApiClient,
   reference: string,
-): Promise<readonly DocumentRevision[]> {
-  const { items } = await collectPages(async (page) =>
+  signal?: AbortSignal,
+) {
+  const { items } = await collectPages(async (query) =>
     api.unwrap(
       api.client.GET("/api/v1/documents/{reference}/revisions", {
-        params: {
-          path: { reference },
-          query: page,
-        },
+        params: { path: { reference }, query },
+        ...(signal && { signal }),
       }),
     ),
   );
 
-  return items.flatMap((revision) => ("savedAt" in revision ? [] : [revision]));
+  return items;
 }
 
 /** One revision's snapshot; 404 when the revision does not exist. */
+async function readRevision(
+  api: ApiClient,
+  reference: string,
+  number: number,
+  signal?: AbortSignal,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/documents/{reference}/revisions/{number}", {
+      params: { path: { reference, number: String(number) } },
+      ...(signal && { signal }),
+    }),
+  );
+}
+
+/** An issue document at its latest revision, with that revision's Markdown. */
+export async function fetchDocument(api: ApiClient, reference: string) {
+  const document = await readDocument(api, reference);
+
+  if (!("reference" in document)) throw otherKind();
+
+  return document;
+}
+
+export async function fetchRevisions(api: ApiClient, reference: string) {
+  const revisions = await readRevisions(api, reference);
+
+  return revisions.flatMap((revision) =>
+    "savedAt" in revision ? [] : [revision],
+  );
+}
+
 export async function fetchRevision(
   api: ApiClient,
   reference: string,
   number: number,
 ) {
-  const revision = await api.unwrap(
-    api.client.GET("/api/v1/documents/{reference}/revisions/{number}", {
-      params: { path: { reference, number: String(number) } },
-    }),
-  );
+  const revision = await readRevision(api, reference, number);
 
-  if ("savedAt" in revision) throw notAnIssueDocument();
+  if ("savedAt" in revision) throw otherKind();
 
   return revision;
 }
@@ -149,43 +161,36 @@ export async function fetchApprovalStatus(
   );
 }
 
+/** One project document at its latest revision, with its Markdown. */
+export async function fetchProjectDocument(api: ApiClient, documentId: string) {
+  const document = await readDocument(api, documentId);
+
+  if ("reference" in document) throw otherKind();
+
+  return document;
+}
+
 export async function fetchProjectRevisions(
   api: ApiClient,
-  project: string,
   documentId: string,
   signal: AbortSignal,
 ) {
-  const { items } = await collectPages(async (query) =>
-    api.unwrap(
-      api.client.GET(
-        "/api/v1/projects/{project}/documents/{documentId}/revisions",
-        {
-          params: { path: { project, documentId }, query },
-          signal,
-        },
-      ),
-    ),
-  );
+  const revisions = await readRevisions(api, documentId, signal);
 
-  return items;
+  return revisions.filter((revision) => "savedAt" in revision);
 }
 
 export async function fetchProjectRevision(
   api: ApiClient,
-  project: string,
   documentId: string,
   number: number,
   signal: AbortSignal,
 ) {
-  return api.unwrap(
-    api.client.GET(
-      "/api/v1/projects/{project}/documents/{documentId}/revisions/{number}",
-      {
-        params: { path: { project, documentId, number: String(number) } },
-        signal,
-      },
-    ),
-  );
+  const revision = await readRevision(api, documentId, number, signal);
+
+  if (!("savedAt" in revision)) throw otherKind();
+
+  return revision;
 }
 
 export async function fetchRevisionApprovalEvidence(

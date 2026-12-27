@@ -1,16 +1,14 @@
 import { HttpResponse, http } from "msw";
 
-import { architectureHistory } from "@/mocks/fixtures/document-revisions.ts";
-import {
-  architectureId,
-  projectDocuments,
-} from "@/mocks/fixtures/documents.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
-import { readableProject } from "@/mocks/scope.ts";
 
 import { allRecords, canReadKey, projectOf } from "./decisions-store.ts";
-import { issueDocuments, published } from "./documents-store.ts";
+import {
+  earlierRevisions,
+  issueDocuments,
+  readableProjectDocument,
+} from "./documents-store.ts";
 import { findIssue } from "./issues-store.ts";
 
 import type {
@@ -19,47 +17,40 @@ import type {
   RevisionApprovalStatus,
 } from "@/integrations/documents/types.ts";
 
-function projectRevisions(
-  projectRef: string,
+/** Every revision of a project's document, newest first; undefined if it can't be read. */
+export function projectRevisions(
   documentId: string,
-): readonly ProjectRevisionDetail[] {
-  const project = readableProject(projectRef);
+): readonly ProjectRevisionDetail[] | undefined {
+  const document = readableProjectDocument(documentId)?.document;
 
-  const document = projectDocuments.find(
-    (item) => item.projectKey === project?.key && item.id === documentId,
-  );
+  if (!document) return;
 
-  if (document === undefined) return [];
+  const saves = [document, ...(earlierRevisions.get(documentId) ?? [])];
 
-  const { projectKey: _key, ...detail } = document;
+  const revisionId = (number: number) =>
+    String(number).padStart(8, "0") + documentId.slice(8);
 
-  const history =
-    document.id === architectureId
-      ? architectureHistory
-      : [
-          {
-            number: document.revisionNumber,
-            createdAt: "2026-11-15T10:00:00Z",
-            authorUserId: null,
-          },
-        ];
+  const ids = saves.map((save) => revisionId(save.revisionNumber));
 
-  const original = history.map((entry) => ({
-    ...detail,
-    title: "title" in entry ? entry.title : detail.title,
-    content: "content" in entry ? entry.content : detail.content,
-    revisionNumber: entry.number,
-    authorUserId: entry.authorUserId,
-    createdAt: entry.createdAt,
-    latestRevisionNumber: document.revisionNumber,
+  return saves.map((save, index) => ({
+    id: revisionId(save.revisionNumber),
+    number: save.revisionNumber,
+    savedAt: save.lastSavedAt,
+    savedBy: save.lastSavedBy,
+    isCurrent: index === 0,
+    restoredFromRevisionId: null,
+    restoredFromRevisionNumber: null,
+    title: save.title,
+    content: save.content,
+    mentions: [],
+    media: [],
+    documentId,
+    documentVersion: document.version,
+    currentRevisionNumber: document.revisionNumber,
+    isArchived: document.archivedAt !== null,
+    olderRevisionId: ids[index + 1] ?? null,
+    newerRevisionId: ids[index - 1] ?? null,
   }));
-
-  const revisions = [...(published.get(documentId) ?? []), ...original];
-
-  const latestRevisionNumber =
-    revisions[0]?.revisionNumber ?? document.revisionNumber;
-
-  return revisions.map((item) => ({ ...item, latestRevisionNumber }));
 }
 
 function approvalEvidence(
@@ -108,45 +99,6 @@ function approvalEvidence(
 }
 
 export const handlers = [
-  http.get<{ project: string; documentId: string }>(
-    "*/api/v1/projects/:project/documents/:documentId/revisions",
-    mockRoute(({ params, request }) => {
-      const revisions = projectRevisions(params.project, params.documentId);
-
-      if (revisions.length === 0)
-        return problem(404, "Document not found on this project.");
-
-      const items = revisions.map(
-        ({
-          revisionNumber: number,
-          title,
-          createdAt,
-          authorUserId,
-          latestRevisionNumber,
-        }) => ({
-          number,
-          title,
-          createdAt,
-          authorUserId,
-          latestRevisionNumber,
-        }),
-      );
-
-      return pageResponse(items, new URL(request.url));
-    }),
-  ),
-  http.get<{ project: string; documentId: string; number: string }>(
-    "*/api/v1/projects/:project/documents/:documentId/revisions/:number",
-    mockRoute(({ params }) => {
-      const revision = projectRevisions(params.project, params.documentId).find(
-        (row) => String(row.revisionNumber) === params.number,
-      );
-
-      return revision === undefined
-        ? problem(404, "Document not found on this project.")
-        : HttpResponse.json(revision);
-    }),
-  ),
   http.get<{ reference: string; number: string }>(
     "*/api/v1/documents/:reference/revisions/:number/human-approval-status",
     mockRoute(({ params }) => {

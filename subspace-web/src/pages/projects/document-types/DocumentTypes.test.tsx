@@ -53,7 +53,9 @@ describe("the organisation document type catalogue", () => {
     await user.click(await button("Retire System design"));
     await user.click(await button("Confirm retire"));
     await expect(button("Restore System design")).resolves.toBeVisible();
-    expect((await call("/projects/PLAT/documents")).body).toMatchObject({
+    expect(
+      (await call("/document-references/project/PLAT")).body,
+    ).toMatchObject({
       items: expect.arrayContaining([
         expect.objectContaining({
           documentType: {

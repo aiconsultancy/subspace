@@ -24,6 +24,8 @@ export interface FixturePerson {
   readonly lastActiveAt: string | null;
 }
 
+export const organisationId = "00000000-0000-4000-8000-0000000000aa";
+
 export const initiativeIds = {
   platform: "00000000-0000-4000-8000-000000000101",
   mobile: "00000000-0000-4000-8000-000000000102",

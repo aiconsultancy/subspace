@@ -99,7 +99,7 @@ describe("a project document", () => {
 
   it("keeps a 403 as not allowed", async () => {
     server.use(
-      http.get("*/api/v1/projects/:project/documents/:documentId", () =>
+      http.get("*/api/v1/documents/:documentId", () =>
         HttpResponse.json({ detail: "No." }, { status: 403 }),
       ),
     );
@@ -115,7 +115,7 @@ describe("a project document", () => {
 
     await screen.findByRole("article", { name: "Platform API architecture" });
     server.use(
-      http.get("*/api/v1/projects/:project/documents/:documentId", () =>
+      http.get("*/api/v1/documents/:documentId", () =>
         HttpResponse.json({ detail: "No." }, { status: 404 }),
       ),
     );
@@ -152,7 +152,7 @@ describe("a project document", () => {
 
   it("shows a skeleton while the document loads", async () => {
     server.use(
-      http.get("*/api/v1/projects/:project/documents/:documentId", async () => {
+      http.get("*/api/v1/documents/:documentId", async () => {
         await delay("infinite");
 
         return HttpResponse.json({});
@@ -224,9 +224,8 @@ describe("project document revision history", () => {
     });
 
     server.use(
-      http.get(
-        "*/api/v1/projects/:project/documents/:documentId/revisions/2",
-        () => HttpResponse.json({}, { status: 403 }),
+      http.get("*/api/v1/documents/:documentId/revisions/2", () =>
+        HttpResponse.json({}, { status: 403 }),
       ),
     );
     await services.queryClient.invalidateQueries();

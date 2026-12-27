@@ -1,7 +1,10 @@
+import { architectureHistory } from "@/mocks/fixtures/document-revisions.ts";
 import {
+  architectureId,
   issueDocuments as issues,
   projectDocuments as projects,
 } from "@/mocks/fixtures/documents.ts";
+import { personOf } from "@/mocks/fixtures/people.ts";
 import {
   canEditProject,
   readableProject,
@@ -12,24 +15,36 @@ import { onMockReset } from "@/mocks/state.ts";
 import { liveChange } from "./issues-rules.ts";
 import { findIssue } from "./issues-store.ts";
 
-import type {
-  DraftState,
-  ProjectRevisionDetail,
-} from "@/integrations/documents/types.ts";
+import type { DraftState } from "@/integrations/documents/types.ts";
+import type { SavedRevision } from "@/mocks/fixtures/document-revisions.ts";
 
 export type Draft = NonNullable<DraftState["draft"]>;
 
 export const issueDocuments = [...issues];
 export const projectDocuments = [...projects];
-export const published = new Map<string, ProjectRevisionDetail[]>();
+
+/** A project document's revisions before its latest, newest first. */
+export const earlierRevisions = new Map<string, readonly SavedRevision[]>([
+  [architectureId, architectureHistory],
+]);
+
 export const drafts = new Map<string, Draft>();
 
 onMockReset(() => {
   issueDocuments.splice(0, issueDocuments.length, ...issues);
   projectDocuments.splice(0, projectDocuments.length, ...projects);
-  published.clear();
+  earlierRevisions.clear();
+  earlierRevisions.set(architectureId, architectureHistory);
   drafts.clear();
 });
+
+/** A project's document by its ID, if the persona can open the project. */
+export function readableProjectDocument(id: string) {
+  const document = projectDocuments.find((item) => item.id === id);
+  const project = document && readableProject(document.projectKey);
+
+  return project && { document, project };
+}
 
 export type Params = Record<"project" | "kind" | "documentId", string>;
 
@@ -92,25 +107,19 @@ export function appendRevision(target: Target, { title, content }: Draft) {
   } else {
     const doc = target.current;
 
-    const next = {
+    earlierRevisions.set(doc.id, [
+      doc,
+      ...(earlierRevisions.get(doc.id) ?? []),
+    ]);
+    projectDocuments[projectDocuments.indexOf(doc)] = {
       ...doc,
       title,
       content,
       revisionNumber: number,
       version: doc.version + 1,
+      lastSavedAt: createdAt,
+      lastSavedBy: personOf(author),
     };
-
-    projectDocuments[projectDocuments.indexOf(doc)] = next;
-    const { projectKey: _key, ...details } = next;
-    published.set(doc.id, [
-      {
-        ...details,
-        authorUserId: author.id,
-        createdAt,
-        latestRevisionNumber: number,
-      },
-      ...(published.get(doc.id) ?? []),
-    ]);
   }
 
   return number;

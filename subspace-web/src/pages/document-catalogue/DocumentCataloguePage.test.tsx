@@ -10,7 +10,7 @@ import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-const endpoint = "*/api/v1/projects/PLAT/documents";
+const endpoint = "*/api/v1/document-references/project/PLAT";
 const architecture = /^Platform API architecture/u;
 
 describe("Documents", () => {

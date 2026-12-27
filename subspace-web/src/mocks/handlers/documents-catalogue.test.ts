@@ -3,9 +3,15 @@ import { describe, expect, it } from "vitest";
 import { setPersona } from "@/mocks/state.ts";
 import { call } from "@/test/mock-requests.ts";
 
-import type { ProjectIssueDocumentSummary } from "@/integrations/documents/types.ts";
+import type {
+  ProjectDocumentSummary,
+  ProjectIssueDocumentSummary,
+} from "@/integrations/documents/types.ts";
 
-type Page = { items: ProjectIssueDocumentSummary[]; nextCursor: string | null };
+type Page<Item = ProjectIssueDocumentSummary> = {
+  items: Item[];
+  nextCursor: string | null;
+};
 
 describe("mock document catalogue", () => {
   it("searches issue document references in a readable project and applies the page limit", async () => {
@@ -32,9 +38,34 @@ describe("mock document catalogue", () => {
     );
   });
 
+  it("searches a project's documents by title, sorts them and applies the page limit", async () => {
+    const list = "/document-references/project/PLAT";
+
+    const titles = async (query: string) => {
+      const { body } = await call<Page<ProjectDocumentSummary>>(list + query);
+
+      return body.items.map(({ title }) => title);
+    };
+
+    await expect(titles("")).resolves.toStrictEqual([
+      "Platform API architecture",
+      "Release checklist",
+      "Old onboarding notes",
+    ]);
+    await expect(titles("?sort=title&limit=2")).resolves.toStrictEqual([
+      "Old onboarding notes",
+      "Platform API architecture",
+    ]);
+    await expect(titles("?query=RELEASE")).resolves.toStrictEqual([
+      "Release checklist",
+    ]);
+    expect((await call(`${list}?limit=201`)).status).toBe(400);
+  });
+
   it("rejects a project outside this person's access", async () => {
     setPersona("viewer");
 
+    expect((await call("/document-references/project/MOB")).status).toBe(404);
     expect((await call("/projects/MOB/issue-documents")).status).toBe(404);
   });
 });
