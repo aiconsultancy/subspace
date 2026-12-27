@@ -20,8 +20,11 @@ import type { Finding } from "./shared.ts";
  * 25% headroom. Raise it only on purpose, in its own commit, with the reason.
  * Raised to 120,000 on 12 December 2026: project files and the Project
  * evidence menu entry brought the entry to 119,070 bytes.
+ * Raised to 121,000 on 27 December 2026: the Channels routes, icon and lazy
+ * menu entry brought it from about 119,600 to 120,466 bytes. The pages
+ * themselves load on demand.
  */
-export const entryBudgetBytes = 120_000;
+export const entryBudgetBytes = 121_000;
 
 /** Strings that exist only in mock code (see src/mocks/markers.ts). */
 export const mockMarkers = ["subspace-web-mock-api", "example.test"];
