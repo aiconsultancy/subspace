@@ -2,6 +2,7 @@ import { Avatar } from "@/components/patterns/Avatar.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
 
 import { officerRank } from "./channels.ts";
+import { RankPill } from "./RankPill.tsx";
 
 import type { ChannelBriefing } from "@/integrations/channels/types.ts";
 import type { Channel } from "./channels.ts";
@@ -21,9 +22,7 @@ export function StatusOfficer({ briefing, channel }: StatusOfficerProps) {
           <strong className="font-semibold break-words text-strong">
             {briefing.author}
           </strong>
-          <span className="rounded-full border border-line px-2 text-[11px] leading-[18px] font-semibold text-tone-blue">
-            {officerRank(channel)}
-          </span>
+          <RankPill rank={officerRank(channel)} />
         </p>
         <p className="text-[13px] text-muted-foreground">
           Updated <DateText value={briefing.updatedAt} format="datetime" />
