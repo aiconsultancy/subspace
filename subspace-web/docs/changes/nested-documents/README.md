@@ -32,3 +32,20 @@ tree and an open document are read again every minute while the page is visible.
 ## Evidence
 
 All captures come from mock mode with sample data.
+
+| Screen                                                    | Twilight Two                                                                            | Subspace Channel Light                                                                    |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| The tree, five levels deep, before and after, 1440 px     | [Card](evidence/card-tree-1440-dark.png) · [Capture](evidence/tree-1440-dark.png)       | [Card](evidence/card-tree-1440-light.png) · [Capture](evidence/tree-1440-light.png)       |
+| The tree, five levels deep, before and after, 390 px      | [Card](evidence/card-tree-390-dark.png) · [Capture](evidence/tree-390-dark.png)         | [Card](evidence/card-tree-390-light.png) · [Capture](evidence/tree-390-light.png)         |
+| A document and its child pages, before and after, 1440 px | [Card](evidence/card-page-1440-dark.png) · [Capture](evidence/page-1440-dark.png)       | [Card](evidence/card-page-1440-light.png) · [Capture](evidence/page-1440-light.png)       |
+| A document and its child pages, before and after, 390 px  | [Card](evidence/card-page-390-dark.png) · [Capture](evidence/page-390-dark.png)         | [Card](evidence/card-page-390-light.png) · [Capture](evidence/page-390-light.png)         |
+| The path above a page on the fourth level, 1440 px        | [Card](evidence/card-path-1440-dark.png) · [Capture](evidence/path-1440-dark.png)       | [Card](evidence/card-path-1440-light.png) · [Capture](evidence/path-1440-light.png)       |
+| The path above a page on the fourth level, 390 px         | [Card](evidence/card-path-390-dark.png) · [Capture](evidence/path-390-dark.png)         | [Card](evidence/card-path-390-light.png) · [Capture](evidence/path-390-light.png)         |
+| A page's menu at the deepest level, 1440 px               | [Card](evidence/card-menu-1440-dark.png) · [Capture](evidence/menu-1440-dark.png)       | [Card](evidence/card-menu-1440-light.png) · [Capture](evidence/menu-1440-light.png)       |
+| A page's menu at the deepest level, 390 px                | [Card](evidence/card-menu-390-dark.png) · [Capture](evidence/menu-390-dark.png)         | [Card](evidence/card-menu-390-light.png) · [Capture](evidence/menu-390-light.png)         |
+| New document, 1440 px                                     | [Card](evidence/card-new-1440-dark.png) · [Capture](evidence/new-1440-dark.png)         | [Card](evidence/card-new-1440-light.png) · [Capture](evidence/new-1440-light.png)         |
+| New document, 390 px                                      | [Card](evidence/card-new-390-dark.png) · [Capture](evidence/new-390-dark.png)           | [Card](evidence/card-new-390-light.png) · [Capture](evidence/new-390-light.png)           |
+| **Move under…**, a place that does not fit, 1440 px       | [Card](evidence/card-move-1440-dark.png) · [Capture](evidence/move-1440-dark.png)       | [Card](evidence/card-move-1440-light.png) · [Capture](evidence/move-1440-light.png)       |
+| **Move under…**, a place that does not fit, 390 px        | [Card](evidence/card-move-390-dark.png) · [Capture](evidence/move-390-dark.png)         | [Card](evidence/card-move-390-light.png) · [Capture](evidence/move-390-light.png)         |
+| **Archive…**, a page with child pages, 1440 px            | [Card](evidence/card-archive-1440-dark.png) · [Capture](evidence/archive-1440-dark.png) | [Card](evidence/card-archive-1440-light.png) · [Capture](evidence/archive-1440-light.png) |
+| **Archive…**, a page with child pages, 390 px             | [Card](evidence/card-archive-390-dark.png) · [Capture](evidence/archive-390-dark.png)   | [Card](evidence/card-archive-390-light.png) · [Capture](evidence/archive-390-light.png)   |
