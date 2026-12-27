@@ -559,6 +559,10 @@ both be active. The tool returns the issue file's `mediaId` and
 Retrying as the same caller with the same crew attribution reuses the ready
 copy. A copy still being saved returns 409.
 
+The project document routes below stay for installed desktop versions. New
+clients use [the document routes](#documents-of-projects-and-initiatives),
+which work on the same documents.
+
 Use `q` on `GET /api/v1/projects/{project}/documents` or its `/candidates`
 list to find a literal phrase in the current title. Keep the same search
 when following a cursor. Start again without a cursor if the search changes.
@@ -632,6 +636,67 @@ home to existing documents with exactly one source project in their organisation
 and adds a stable UUID to each project revision. It fills in a missing first
 revision author from the document's creator. Later revisions keep their recorded
 attribution, including absent authors.
+
+## Documents of projects and initiatives
+
+A document has one home, a project or an initiative, which decides who can read
+and change it. Any number of projects can link to it. `GET /api/v1/me` lists
+`documents` in `features` when these routes are served, and `documentHomes`
+when documents have a `home`.
+
+| Route under `/api/v1`                                     | What it does                                                                                                                 |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `GET /documents`                                          | Lists the documents you can read, newest save first.                                                                         |
+| `POST /documents`                                         | Creates a document from `title`, `content`, an optional `documentTypeId`, and a `home` or a `referenceContext`.              |
+| `GET /documents/{id}`                                     | Reads a document with its Markdown.                                                                                          |
+| `PUT /documents/{id}`                                     | Replaces `title` and `content`. Send the `version` you read. A missing `documentTypeId` keeps the type and `null` clears it. |
+| `POST /documents/{id}/archive`, `/unarchive`              | Archives or unarchives. Takes no body, and repeating it changes nothing.                                                     |
+| `GET /documents/{id}/revisions`                           | Lists revisions, newest first.                                                                                               |
+| `GET /documents/{id}/revisions/{revisionId}`              | Reads one revision by its UUID.                                                                                              |
+| `POST /documents/{id}/revisions/{revisionId}/restore`     | Copies an earlier title and text into a new revision. Send `version`.                                                        |
+| `PUT /documents/{id}/home`                                | Moves a document. Send `home` and `version`.                                                                                 |
+| `GET /documents/{id}/references`                          | Lists the projects that link to a document and that you can open.                                                            |
+| `GET /document-references/project/{project}`              | Lists a project's linked documents, with the project's `version` and `canChangeReferences`. `query` searches titles.         |
+| `GET /document-references/project/{project}/candidates`   | Lists active documents to link. `group` is `available` or `attached`. Needs the right to change the project's links.         |
+| `POST /document-references/project/{project}/add`         | Links 1 to 50 `documentIds`. Send the project's `version`. `/remove` unlinks them.                                           |
+| `GET`, `POST /document-types`, `PUT /document-types/{id}` | Lists, creates and edits document types. Writing needs an organisation admin.                                                |
+
+`home` is `{"kind": "project", "projectId": "…"}` or
+`{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
+`{"target": {"kind": "project", "id": "…"}, "version": 7}` with the project's
+version: it links the new document to that project, which also becomes the home
+when no `home` is given. A document whose home is a project is always linked to
+it, after a move too. A move keeps the existing links and gives the document the
+new home's readers.
+
+`GET /documents` takes `q` (literal text in the current title or content),
+`updatedBy`, `includeArchived`, `sort` (`updatedAt` or `title`), `direction`,
+and `homeKind` with `homeId`. `totalCount` counts every match. Each row's
+`usedIn` holds the first three projects that link to the document, and its
+`nextCursor` continues on `GET /documents/{id}/references`. A cursor works only
+with the filters and sort it came from.
+
+| Action                           | Who may do it                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Save, restore                    | A contributor to the home. Without a home, a contributor to every source project.                                   |
+| Create, archive, unarchive, move | The project's lead or the initiative's owner, or an organisation admin. Without a home, an organisation admin only. |
+| Change a project's links         | The project's lead or an organisation admin, for documents they can read.                                           |
+
+A move needs the right in both homes. While a home is archived, changes answer
+409 and reading still works. An archived document can only be unarchived, moved
+or unlinked.
+[Private drafts](#private-document-drafts) need a project that links to the
+document, so save a document that only an initiative holds directly.
+
+A save answers with `outcome`: `created`, `updated` or `unchanged`. `version`
+rises with every change. `revisionNumber`, `lastSavedAt` and `lastSavedBy` change
+only with the title or content. Line endings are stored as LF. A stale `version`
+returns 409 with `currentVersion`. A 400 names the field in `errors` where it
+can. A document that you can't read answers 404, as a missing one does.
+
+`/documents/{reference}` also serves issue documents, by key or UUID, with their
+own fields and requests. Only an issue document has a `reference` field. Their
+revisions are addressed by number.
 
 ## Issue evidence
 
