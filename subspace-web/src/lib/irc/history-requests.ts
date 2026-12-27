@@ -6,7 +6,6 @@ import type { Batch } from "./batches.ts";
 import type {
   Anchor,
   ChatLine,
-  HistoryPage,
   ReactionChange,
   SessionEvent,
   WantedPage,
@@ -22,9 +21,7 @@ export interface HistoryRequestsOptions {
 
 interface HistoryRequest {
   readonly channel: string;
-  readonly place: HistoryPage["place"];
-  /** Where the page starts; `*` for the newest one. */
-  readonly selector: string;
+  readonly page: WantedPage;
   readonly limit: number;
 }
 
@@ -32,17 +29,21 @@ interface HistoryRequest {
 const pageLines = 100;
 const missedLines = 500;
 
-/** The selector of a channel's newest page. */
-const newest = "*";
-
 /** A time as `CHATHISTORY` and `MARKREAD` have it. */
 export const timestamp = (milliseconds: number) =>
   `timestamp=${new Date(milliseconds).toISOString()}`;
 
-function selectorOf(anchor: Anchor | null) {
-  if (anchor === null) return newest;
+const selector = ({ id, time }: Anchor) =>
+  id === null ? timestamp(time) : `msgid=${id}`;
 
-  return anchor.id === null ? timestamp(anchor.time) : `msgid=${anchor.id}`;
+/** The subcommand that gets a page, where it starts and its lines at most. */
+function query(page: WantedPage): readonly [string, string, number] {
+  if (page.place === "older")
+    return ["BEFORE", selector(page.before), pageLines];
+
+  return page.after === null
+    ? ["LATEST", "*", pageLines]
+    : ["LATEST", selector(page.after), missedLines];
 }
 
 /** Asks for pages of history on one connection, and reads the answers. */
@@ -66,13 +67,19 @@ export class HistoryRequests {
     }
   }
 
-  public ask(channel: string, { place, anchor }: WantedPage) {
-    this.request({
-      channel,
-      place,
-      selector: selectorOf(anchor),
-      limit: place === "older" ? pageLines : missedLines,
+  public ask(channel: string, page: WantedPage) {
+    const [command, from, wanted] = query(page);
+    const limit = Math.min(wanted, this.serverLimit);
+    const request = { channel, page, limit };
+
+    this.open.push(request);
+    this.options.afterPatience(() => {
+      if (this.take(this.open.indexOf(request)) !== undefined)
+        this.reportFailure(request);
     });
+    this.options.send(
+      formatMessage("CHATHISTORY", [command, channel, from, limit.toString()]),
+    );
   }
 
   /** Reads a page; one that nobody asked for is left out. */
@@ -85,7 +92,7 @@ export class HistoryRequests {
 
     if (request === undefined) return;
 
-    const { channel, place, limit } = request;
+    const { channel, page, limit } = request;
     const lines: ChatLine[] = [];
     const reactions: ReactionChange[] = [];
     const now = Date.now();
@@ -101,10 +108,7 @@ export class HistoryRequests {
 
       if (line !== null) lines.push(line);
       else if (message.command === "TAGMSG") {
-        const change = readReaction(message, me, {
-          now: messageTime(message, now),
-          live: false,
-        });
+        const change = readReaction(message, me, { now, live: false });
 
         if (change !== null) reactions.push(change);
       }
@@ -113,7 +117,7 @@ export class HistoryRequests {
     this.options.emit({
       type: "history",
       channel,
-      place,
+      wanted: page,
       lines,
       oldest: first
         ? { id: first.tags.get("msgid") ?? null, time: messageTime(first, now) }
@@ -143,29 +147,9 @@ export class HistoryRequests {
     if (request === undefined) return;
 
     // What we held may be gone from the server: start from its newest page.
-    if (request.place === "missed" && request.selector !== newest)
-      this.request({ ...request, selector: newest, limit: pageLines });
+    if (request.page.place === "latest" && request.page.after !== null)
+      this.ask(request.channel, { place: "latest", after: null });
     else this.reportFailure(request);
-  }
-
-  private request(wanted: HistoryRequest) {
-    const { channel, place, selector } = wanted;
-    const limit = Math.min(wanted.limit, this.serverLimit);
-    const request = { ...wanted, limit };
-
-    this.open.push(request);
-    this.options.afterPatience(() => {
-      if (this.take(this.open.indexOf(request)) !== undefined)
-        this.reportFailure(request);
-    });
-    this.options.send(
-      formatMessage("CHATHISTORY", [
-        place === "older" && selector !== newest ? "BEFORE" : "LATEST",
-        channel,
-        selector,
-        limit.toString(),
-      ]),
-    );
   }
 
   /** Takes an open request out of the queue; undefined for one that is not there. */

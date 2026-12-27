@@ -33,7 +33,9 @@ export interface ChatLine {
   readonly own: boolean;
   /** Names our nick as a whole word. */
   readonly mention: boolean;
-  /** Asks something of us, by the rule that tells whom a request is for. */
+  /** The folded nicks it asks something of; none when it is no request. */
+  readonly asks: readonly string[];
+  /** Asks something of us. */
   readonly addressed: boolean;
 }
 
@@ -61,6 +63,13 @@ export interface Anchor {
   readonly time: number;
 }
 
+/** Someone in a channel. */
+export interface Person {
+  readonly nick: string;
+  /** The server says that they are away. */
+  readonly away: boolean;
+}
+
 /** How a send ended. `unconfirmed` may or may not have arrived. */
 export type SendResult =
   | { readonly status: "refused"; readonly reason: string }
@@ -71,8 +80,6 @@ export type SendResult =
 export type ChannelEvent = { readonly channel: string } & (
   | HistoryPage
   | { readonly type: "historyFailed" }
-  /** Who of those in the channel is away. */
-  | { readonly type: "away"; readonly nicks: readonly string[] }
   | {
       readonly type: "left";
       /** Why, when it was not our own choice. */
@@ -80,8 +87,8 @@ export type ChannelEvent = { readonly channel: string } & (
     }
   | { readonly type: "joined" }
   | { readonly type: "line"; readonly line: ChatLine }
-  /** The nicks of everyone in the channel now. */
-  | { readonly type: "members"; readonly nicks: readonly string[] }
+  /** Everyone in the channel now. */
+  | { readonly type: "members"; readonly people: readonly Person[] }
   | { readonly type: "reaction"; readonly change: ReactionChange }
   | { readonly type: "readMarker"; readonly time: number }
   | { readonly type: "topic"; readonly topic: string }
@@ -101,20 +108,16 @@ export type SessionEvent =
 export type TypingState = "active" | "done" | "paused";
 
 /** Which page of history to ask for. */
-export interface WantedPage {
-  readonly place: HistoryPage["place"];
-  /** What the page comes before or after; null for the newest page. */
-  readonly anchor: Anchor | null;
-}
+export type WantedPage =
+  /** The one that reaches up to now, from after what we held if anything. */
+  | { readonly place: "latest"; readonly after: Anchor | null }
+  | { readonly place: "older"; readonly before: Anchor };
 
 /** A page of history, oldest line first. */
 export interface HistoryPage {
   readonly type: "history";
-  /**
-   * `older` lines go before the held ones; `missed` lines came after the
-   * newest held one, while we were away.
-   */
-  readonly place: "missed" | "older";
+  /** The page that was asked for. */
+  readonly wanted: WantedPage;
   readonly lines: readonly ChatLine[];
   /** The first thing on the page, which can also be one that makes no line. */
   readonly oldest: Anchor | null;

@@ -75,7 +75,7 @@ const shows = (view: ChannelView | null, sent: readonly string[]) =>
   view && {
     sent: sent.filter((line) => compared.test(line)).map(withoutNames),
     topic: view.topic,
-    people: view.people.toSorted(),
+    people: view.people.map(({ nick }) => nick).toSorted(),
     lines: view.lines.map(shownLine),
     unread: view.unread,
     mentions: view.mentions,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { askedOf, readRequests } from "./requests.ts";
+import { readRequests } from "./requests.ts";
 
 import type { ChatLine } from "./model.ts";
 
@@ -18,14 +18,15 @@ const line = (changes: Partial<ChatLine>): ChatLine => ({
   text: "",
   own: false,
   mention: false,
+  asks: [],
   addressed: false,
   ...changes,
 });
 
-/** From when the progress of `text` is out of date, after one notice. */
-function staleFrom(text: string, progress: string, live = true) {
+/** From when the progress of a request is out of date, after one notice. */
+function staleFrom(asks: readonly string[], progress: string, live = true) {
   const lines = [
-    line({ text }),
+    line({ asks }),
     line({
       id: "notice",
       kind: "notice",
@@ -39,7 +40,6 @@ function staleFrom(text: string, progress: string, live = true) {
     line: said,
     live,
     connection: 1,
-    asks: askedOf(said),
   }));
 
   return readRequests(lines, 1).progress.get("ask")?.officers[0]?.staleFrom;
@@ -47,16 +47,16 @@ function staleFrom(text: string, progress: string, live = true) {
 
 describe("the progress of a request", () => {
   it.each([
-    ["one of several officers at work", "@lark @wren go", "tool", 6 * minute],
-    ["one who waits for an answer", "@lark @wren go", "waiting", null],
-    ["one who has other work first", "@lark @wren go", "queued", null],
-    ["one who has finished", "@lark @wren go", "completed", null],
-    ["the only officer asked", "@lark go", "tool", null],
-  ])("ages for %s", (_, text, progress, expected) => {
-    expect(staleFrom(text, progress)).toBe(expected);
+    ["one of several officers at work", ["lark", "wren"], "tool", 6 * minute],
+    ["one who waits for an answer", ["lark", "wren"], "waiting", null],
+    ["one who has other work first", ["lark", "wren"], "queued", null],
+    ["one who has finished", ["lark", "wren"], "completed", null],
+    ["the only officer asked", ["lark"], "tool", null],
+  ])("ages for %s", (_, asks, progress, expected) => {
+    expect(staleFrom(asks, progress)).toBe(expected);
   });
 
   it("ages when it comes from history, where nobody saw it go on", () => {
-    expect(staleFrom("@lark go", "tool", false)).toBe(6 * minute);
+    expect(staleFrom(["lark"], "tool", false)).toBe(6 * minute);
   });
 });
