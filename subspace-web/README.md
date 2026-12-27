@@ -63,6 +63,15 @@ the number of notifications shown. Select several notifications to
 mark them read or unread together. See [Inbox triage](docs/changes/inbox-triage/README.md)
 for selecting across pages, retrying failed updates and saving the Important filter.
 
+## Channels
+
+**Channels** shows the status of each ship and Starbase in the fleets you
+command or administer, with a count of the requests that need you. **Comms**
+lists those requests together. Statuses and Comms are read only: messages
+still open in the desktop app. Pull requests written as `owner/name#12` or as
+a GitHub address show as tiles, here and in issues, comments and documents.
+See [Channels with Status](docs/changes/web-channels/README.md).
+
 ## Issue properties
 
 Open a property with its pencil or focus the pencil and press F2.
