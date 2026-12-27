@@ -69,6 +69,11 @@ async function changeStatus(fields: Partial<ChannelStatus>) {
   );
 }
 
+/** Harbour's status no longer counts, for example when its captain changes. */
+export async function withdrawStatus() {
+  await changeStatus({ current: null });
+}
+
 /**
  * Harbour's captain posts a status. Reads of its history then wait until
  * `ready` settles.

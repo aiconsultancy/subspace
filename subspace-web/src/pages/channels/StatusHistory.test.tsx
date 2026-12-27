@@ -15,6 +15,7 @@ import {
 import {
   holdOlderRevisions,
   postStatus,
+  withdrawStatus,
   withholdRecentRevisions,
 } from "@/test/harbour-status.ts";
 import { server } from "@/test/msw-server.ts";
@@ -204,6 +205,19 @@ describe("a status history behind the channel's current status", () => {
     letCatchUp();
     await list.findByRole("heading", { name: replaced });
     expect(list.getAllByRole("listitem")).toHaveLength(24);
+  });
+
+  it("shows nothing earlier as soon as the status is withdrawn", async () => {
+    const { services } = await openHistory();
+    await withdrawStatus();
+    failReads("channel-status");
+    await refreshStatuses(services);
+
+    expect(main().getByText("No earlier status available.")).toBeVisible();
+    expect(main().queryByRole("list", { name: "Earlier statuses" })).toBeNull();
+    expect(
+      main().queryByRole("button", { name: "Older revisions" }),
+    ).toBeNull();
   });
 });
 

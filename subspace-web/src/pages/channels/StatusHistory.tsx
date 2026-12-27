@@ -27,6 +27,10 @@ export function StatusHistory({
 }: StatusHistoryProps) {
   const history = useChannelHistory(fleetId, channel.shipId, revision);
 
+  // The API gives no history without a current status, so one read before
+  // the status was withdrawn no longer counts.
+  if (revision === null) return <p>No earlier status available.</p>;
+
   if (history.isPending)
     return <Skeleton count={5} label="Loading status history…" />;
 
