@@ -200,7 +200,10 @@ describe("a project's overview", () => {
     );
     await renderApp("/projects/PLAT", { persona: "admin" });
 
-    await screen.findByText("The trackers did not load.");
+    // It says so only after three failed reads.
+    await screen.findByText("The trackers did not load.", undefined, {
+      timeout: 4000,
+    });
     await user.click(
       await screen.findByRole("button", { name: "Retry milestones" }),
     );
