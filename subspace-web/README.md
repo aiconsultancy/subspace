@@ -126,6 +126,9 @@ or an entry and all of its screenshots. See the
 
 ## Issue attachments
 
+An issue without files has no Attachments panel. **Add files** is then in the
+[Add row](docs/changes/issue-add-row/README.md), above Activity.
+
 If [attachments fail to load](docs/changes/attachment-retry/README.md), choose
 **Retry** in the Attachments panel. The files you last saw stay visible if
 a refresh fails. You can retry even if you have read-only access.
