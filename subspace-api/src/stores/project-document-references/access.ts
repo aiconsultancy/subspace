@@ -1,36 +1,39 @@
 import { inArray, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
-import { isUuid } from "../../validation";
 import type * as sqlite from "../../db/sqlite-schema";
+import type { Member } from "../../identity";
+import { problem } from "../../problems";
 import type * as postgres from "../../schema";
+import { isUuid } from "../../validation";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import type { DocumentRow, ProjectDocumentReads } from "./contract";
+import type { DocumentRow } from "./contract";
 
 type Documents = typeof postgres.projectDocuments | typeof sqlite.projectDocuments;
 
-/** Project links never grant access to the document they point to. */
+/** `legacySources` selects one `project_id` for each recorded source of the document. */
 export function projectDocumentVisibility(
   documents: Documents,
-  sources: SQL,
-  sourceId: SQL,
-  policy: InitiativePolicy | null,
-  readableProjects: () => SQL,
+  legacySources: SQL,
+  readableProjects: (member: Member, policy: InitiativePolicy) => SQL,
 ) {
-  if (!policy) return undefined;
-  const readable = readableProjects();
-  return sql`
-    case
-      when ${documents.homeProjectId} is not null then
-        ${inArray(documents.homeProjectId, readable)}
-      when ${documents.homeInitiativeId} is not null then
-        ${inArray(documents.homeInitiativeId, [...policy.grants.keys()])}
-      else exists (select 1 from ${sources})
-        and not exists (
-          select 1 from ${sources}
-          where ${sourceId} is null or ${sourceId} not in ${readable}
-        )
-    end
-  `;
+  /** Project links never grant access to the document they point to. */
+  return (member: Member, policy: InitiativePolicy | null) => {
+    if (!policy) return undefined;
+    const readable = readableProjects(member, policy);
+    return sql`
+      case
+        when ${documents.homeProjectId} is not null then
+          ${inArray(documents.homeProjectId, readable)}
+        when ${documents.homeInitiativeId} is not null then
+          ${inArray(documents.homeInitiativeId, [...policy.grants.keys()])}
+        else exists (${legacySources})
+          and not exists (
+            select 1 from (${legacySources}) as source
+            where project_id is null or project_id not in ${readable}
+          )
+      end
+    `;
+  };
 }
 
 export function newDocumentHome(projectId: string) {
@@ -38,28 +41,19 @@ export function newDocumentHome(projectId: string) {
   return { homeProjectId: projectId, sourceProjectIds: [projectId] };
 }
 
-/** In addition to visibility, editing requires an active home or known, writable legacy sources. */
-export function canEditVisibleProjectDocument<A, E>(
+/** Fails with the home's own refusal. Without a home, every recorded source must be writable. */
+export function requireDocumentHomeWrite<E>(
   document: DocumentRow,
-  hostId: string,
-  scope: ProjectDocumentReads["scope"],
-  policy: InitiativePolicy | null,
-  requireWritableProject: (id: string) => Effect.Effect<A, E>,
+  require: Record<"project" | "initiative", (id: string) => Effect.Effect<unknown, E>>,
 ) {
   return Effect.gen(function* () {
-    if (document.archivedAt) return false;
     if (document.homeInitiativeId) {
-      const current = policy ?? (yield* scope({ includeAdministrators: true }));
-      if (!current) return true;
-      const grant = current.grants.get(document.homeInitiativeId);
-      return grant !== undefined && grant.role !== "viewer" && !grant.archived;
+      yield* require.initiative(document.homeInitiativeId);
+      return;
     }
     const projects = document.homeProjectId ? [document.homeProjectId] : document.sourceProjectIds;
-    if (!projects.length) return false;
-    for (const id of projects) {
-      if (!isUuid(id)) return false;
-      if (id !== hostId) yield* requireWritableProject(id);
-    }
-    return true;
+    if (!projects.length || !projects.every(isUuid))
+      return yield* Effect.fail(problem(404, "Document not found."));
+    yield* Effect.forEach(projects, require.project, { discard: true });
   });
 }

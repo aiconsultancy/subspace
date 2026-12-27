@@ -4,7 +4,7 @@ import { postgresLiteralSearch } from "../../db/literal-search";
 import type { Database } from "../../db";
 import type * as postgres from "../../schema";
 import type { Member } from "../../identity";
-import { readableProjectIds, type InitiativePolicy } from "../../initiative-policy";
+import { readableProjectIds } from "../../initiative-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { readProject } from "../../projects";
 import {
@@ -29,15 +29,11 @@ const tables = {
   projectDocumentReferences: links,
 };
 
-function visibility(member: Member, policy: InitiativePolicy | null) {
-  return projectDocumentVisibility(
-    documents,
-    sql`unnest(${documents.sourceProjectIds}) as source(project_id)`,
-    sql`source.project_id`,
-    policy,
-    () => readableProjectIds(member, policy),
-  );
-}
+const visibility = projectDocumentVisibility(
+  documents,
+  sql`select project_id from unnest(${documents.sourceProjectIds}) as legacy(project_id)`,
+  readableProjectIds,
+);
 
 export function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDocumentReads {
   const organisationId = member.organisationId;
@@ -49,7 +45,9 @@ export function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDoc
       .innerJoin(revisions, query.revisionJoin(revision))
       .leftJoin(types, query.typeJoin);
   return {
-    scope: (options) => postgresInitiativeAuthorisation(db).scoped(member, options),
+    scope: () => postgresInitiativeAuthorisation(db).scoped(member),
+    requireInitiativeWrite: (id) =>
+      postgresInitiativeAuthorisation(db).requireInitiativeWrite(member, id),
     project: (reference) => readProject(db, member, reference),
     listed: (projectId, candidates, policy, search) =>
       documentRows({ title: revisions.title, linkedDocumentId: links.documentId })

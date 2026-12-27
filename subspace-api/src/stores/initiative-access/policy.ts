@@ -131,20 +131,28 @@ export function initiativeAccessDto(
   };
 }
 
+const requireContributor = Effect.fnUntraced(function* (
+  target: "project" | "initiative",
+  grant: Pick<ProjectGrant, "role" | "archived"> | undefined,
+) {
+  if (!grant)
+    return yield* Effect.fail(
+      problem(404, target === "project" ? "Project not found." : "Initiative not found."),
+    );
+  if (grant.role === "viewer")
+    return yield* Effect.fail(
+      problem(403, `Contributing to this ${target} requires Contributor access.`),
+    );
+  if (grant.archived)
+    return yield* Effect.fail(problem(409, "Unarchive the initiative branch before editing."));
+});
+
 export function requireProjectContributor(
   policy: InitiativePolicy | null,
   project: ProjectScopeTarget,
 ) {
   return Effect.gen(function* () {
-    if (!policy) return;
-    const access = projectGrant(policy, project);
-    if (!access) return yield* Effect.fail(problem(404, "Project not found."));
-    if (access.role === "viewer")
-      return yield* Effect.fail(
-        problem(403, "Contributing to this project requires Contributor access."),
-      );
-    if (access.archived)
-      return yield* Effect.fail(problem(409, "Unarchive the initiative branch before editing."));
+    if (policy) yield* requireContributor("project", projectGrant(policy, project));
   });
 }
 
@@ -181,12 +189,8 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     } satisfies InitiativePolicy;
   });
 
-  const scoped = Effect.fnUntraced(function* (
-    member: InitiativeCaller,
-    { includeAdministrators = false }: { includeAdministrators?: boolean } = {},
-  ) {
-    if ((!includeAdministrators && isAdministrator(member)) || (yield* mode(member)) !== "scoped")
-      return null;
+  const scoped = Effect.fnUntraced(function* (member: InitiativeCaller) {
+    if (isAdministrator(member) || (yield* mode(member)) !== "scoped") return null;
     return yield* load(member, undefined, "scoped");
   });
 
@@ -297,6 +301,12 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     return actor;
   });
 
+  const requireInitiativeWrite = Effect.fnUntraced(function* (member: Member, id: string) {
+    const actor = yield* currentScopedActor(member);
+    yield* requireContributor("initiative", (yield* load(actor)).grants.get(id));
+    return actor;
+  });
+
   const profile = Effect.fnUntraced(function* (member: Member) {
     const accessMode = yield* mode(member);
     const waiting =
@@ -331,6 +341,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     requirePeople,
     requireAdmin,
     requireProjectWrite,
+    requireInitiativeWrite,
     profile,
   };
 }

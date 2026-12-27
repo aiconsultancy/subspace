@@ -49,7 +49,8 @@ export type DocumentInsert = {
  * policy so it can check access to the document's home or legacy sources.
  */
 export type ProjectDocumentReads = {
-  readonly scope: (options?: { includeAdministrators?: boolean }) => Query<InitiativePolicy | null>;
+  readonly scope: () => Query<InitiativePolicy | null>;
+  readonly requireInitiativeWrite: (id: string) => Query<Member>;
   /** The project the reference names, when the caller can see it. */
   readonly project: (
     reference: string,

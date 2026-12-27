@@ -5,9 +5,8 @@ UPDATE project_documents AS document
 SET home_project_id = project.id
 FROM projects AS project
 WHERE project.organisation_id = document.organisation_id
-  AND array_ndims(document.source_project_ids) = 1
   AND cardinality(document.source_project_ids) = 1
-  AND project.id = document.source_project_ids[array_lower(document.source_project_ids, 1)];
+  AND project.id = ANY(document.source_project_ids);
 --> statement-breakpoint
 UPDATE project_document_revisions AS revision
 SET author_id = document.author_id

@@ -9,7 +9,6 @@ import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
-import type { InitiativePolicy } from "../initiative-access/policy";
 import { readProjectSqlite } from "../../projects";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
 import { newDocumentHome, projectDocumentVisibility } from "./access";
@@ -26,15 +25,11 @@ const links = sqlite.projectDocumentReferences;
 const types = sqlite.projectDocumentTypes;
 const projects = sqlite.projects;
 
-function visibility(member: Member, policy: InitiativePolicy | null) {
-  return projectDocumentVisibility(
-    documents,
-    sql`json_each(${documents.sourceProjectIds}) as source`,
-    sql`source.value`,
-    policy,
-    () => readableProjectIdsSqlite(member, policy),
-  );
-}
+const visibility = projectDocumentVisibility(
+  documents,
+  sql`select value as project_id from json_each(${documents.sourceProjectIds})`,
+  readableProjectIdsSqlite,
+);
 
 export function projectDocumentReadsSqlite(
   tx: SqliteTransaction,
@@ -49,7 +44,9 @@ export function projectDocumentReadsSqlite(
       .innerJoin(revisions, query.revisionJoin(revision))
       .leftJoin(types, query.typeJoin);
   return {
-    scope: (options) => sqliteInitiativeAuthorisation(tx).scoped(member, options),
+    scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
+    requireInitiativeWrite: (id) =>
+      sqliteInitiativeAuthorisation(tx).requireInitiativeWrite(member, id),
     project: (reference) => readProjectSqlite(tx, member, reference),
     listed: (projectId, candidates, policy, search) =>
       documentRows({ title: revisions.title, linkedDocumentId: links.documentId })

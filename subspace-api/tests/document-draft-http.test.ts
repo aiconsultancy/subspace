@@ -475,6 +475,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await call(200, `${path}/${id}`, editor);
       await call(404, draftPath, editor);
       await call(404, draftPath, admin);
+      await execute("update organisations set initiative_access_mode = 'organisation'");
+      try {
+        await call(404, draftPath, editor);
+      } finally {
+        await execute("update organisations set initiative_access_mode = 'scoped'");
+      }
     });
 
     test("refuses unknown sources and publication when a project revision or version is exhausted", async () => {
