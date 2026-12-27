@@ -23,6 +23,12 @@ initiative's document opens in a project. If you can open no project that has
 it, you can read its latest revision there but not edit it. See
 [documents by ID](docs/changes/document-links/README.md).
 
+Searching **Project documents** looks in the title and the text of every
+document linked to the project that you can read, including one that belongs
+to another project or to an initiative. **Details**, beside the document,
+names its home project or initiative and lists the projects and issues that
+[link to it](docs/changes/linked-documents/README.md).
+
 Use [**Previous page**](docs/changes/catalogue-navigation/README.md) to
 step back through pages you visited in this tab for the same project,
 document type and search. If you open a shared page or reload the browser,
@@ -108,6 +114,15 @@ Uploads, including evidence images, continue as you move between pages.
 If you reload or close the tab during an upload, your browser may ask you
 to stay. Stay until the transfer finishes.
 Reloading or closing the tab clears the upload queue.
+
+## Linked documents
+
+**Documents** on an issue lists the project and initiative documents linked
+to it. If you can edit the issue, choose **Link documents**, search by title
+or text, tick up to 50 documents and link them together. **Unlink** removes
+a link and leaves the document as it is. Linking does not share a document:
+people who cannot read it do not see it on the issue. See
+[linked documents](docs/changes/linked-documents/README.md).
 
 ## Issue evidence
 
@@ -438,14 +453,16 @@ separate from Safari's.
 ## Global search
 
 Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
-focus is outside an editor. The palette searches issues, decisions and
-projects you can read. Filter by type or project, or type the full key to
-open an issue or decision. Use the arrow keys to select a result, Enter to
-open it, and Escape to return to the page.
+focus is outside an editor. The palette searches issues, documents,
+decisions and projects you can read. Filter by type or project, or type the
+full key to open an issue or decision. Use the arrow keys to select a
+result, Enter to open it, and Escape to return to the page.
 
 Issue results show the issue type and workflow state. Decisions show their
-status and date. Older servers return just the title and key. Type **Inbox**
-in the **All** tab to jump to your notifications.
+status and date. Documents match by title or by their latest published text,
+and show the text around the match. Older servers return just the title and
+key, and no documents. Type **Inbox** in the **All** tab to jump to your
+notifications.
 
 With no search text, the palette offers page shortcuts and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
