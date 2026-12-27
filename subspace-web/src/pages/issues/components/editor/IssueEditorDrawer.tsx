@@ -16,6 +16,7 @@ export function IssueEditorDrawer({
   onOpenChange,
   mode,
   onSubmit,
+  onCloseAutoFocus,
   onReload,
 }: IssueEditorDrawerProps) {
   const [openings, setOpenings] = useState(0);
@@ -36,6 +37,7 @@ export function IssueEditorDrawer({
       onOpenChange={onOpenChange}
       mode={mode}
       onSubmit={onSubmit}
+      onCloseAutoFocus={onCloseAutoFocus}
       onReload={onReload}
     />
   );

@@ -76,6 +76,7 @@ export function SearchAction() {
             onOpenChange={(next) => {
               setNewIssue({ ...newIssue, open: next });
             }}
+            restoreFocus={restoreFocus}
           />
         </Suspense>
       ) : null}

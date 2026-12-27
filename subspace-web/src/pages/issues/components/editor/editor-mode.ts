@@ -66,6 +66,8 @@ export interface IssueEditorDrawerProps {
     start: EditorStart,
     files: readonly CheckedFile[],
   ) => Promise<void>;
+  /** Runs as the drawer closes; see `Drawer`. */
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;
 }

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 export interface EditorDrawerFrameProps {
   readonly open: boolean;
   readonly onClose: () => void;
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
   /** True while closing would lose a filled-in draft (values or files). */
   readonly dirty: boolean;
   readonly caption: string;
@@ -26,6 +27,7 @@ export interface EditorDrawerFrameProps {
 export function EditorDrawerFrame({
   open,
   onClose,
+  onCloseAutoFocus,
   dirty,
   caption,
   title,
@@ -43,6 +45,7 @@ export function EditorDrawerFrame({
       onOpenChange={(next) => {
         if (!next) guard.handleClose();
       }}
+      onCloseAutoFocus={onCloseAutoFocus}
       size="lg"
       caption={caption}
       title={title}

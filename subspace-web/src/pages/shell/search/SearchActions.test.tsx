@@ -1,6 +1,8 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
+import { failNext } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
 import { openSearch, searchGroups, searchRows } from "@/test/search.ts";
 
@@ -114,6 +116,52 @@ describe("New issue from search", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
     expect(router.state.location.pathname).toBe("/inbox");
+  });
+
+  it("links to the new issue when a draft keeps the person on the page", async () => {
+    const { router } = await renderApp("/issues/PLAT-31");
+
+    const user = userEvent.setup();
+
+    const panel = within(
+      await screen.findByRole("complementary", { name: "Properties" }),
+    );
+
+    failNext({ status: 503, path: "/issues/PLAT-31", method: "PATCH" });
+    await user.click(panel.getByRole("button", { name: "Edit priority" }));
+    await user.selectOptions(
+      panel.getByRole("combobox", { name: "Priority" }),
+      "Low",
+    );
+    await panel.findByRole("alert");
+
+    const drawer = await newIssue(await openSearch());
+
+    await user.type(
+      drawer.getByRole("textbox", { name: "Title" }),
+      "Check the notes",
+    );
+    await user.type(
+      drawer.getByRole("textbox", { name: "Summary" }),
+      "Read them once more.",
+    );
+    await user.click(drawer.getByRole("button", { name: "Create issue" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+
+    await waitFor(() => {
+      expect(searchButton()).toHaveFocus();
+    });
+
+    const notices = within(
+      await screen.findByRole("region", { name: /^Notifications/u }),
+    );
+
+    await expect(
+      notices.findByRole("link", { name: /^PLAT-\d+$/u }),
+    ).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/issues/PLAT-31");
   });
 });
 

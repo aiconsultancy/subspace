@@ -19,6 +19,10 @@ export interface NewIssueDrawerProps {
   /** The state to start in, else the project's default. */
   readonly stateId?: string | undefined;
   readonly tracker?: boolean | undefined;
+  /** Takes the new issue's key instead of opening it. */
+  readonly onCreated?: (issueKey: string) => void;
+  /** Runs as the drawer closes; see `Drawer`. */
+  readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
 /**
@@ -33,6 +37,8 @@ export function NewIssueDrawer({
   projectKey,
   stateId,
   tracker,
+  onCreated,
+  onCloseAutoFocus,
 }: NewIssueDrawerProps) {
   const create = useCreateIssue();
   const { sessionResets } = useServices();
@@ -43,6 +49,7 @@ export function NewIssueDrawer({
     <IssueEditorDrawer
       open={open}
       onOpenChange={onOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       mode={{ kind: "create", projects, projectKey, stateId, tracker }}
       onSubmit={async (values, effective, _start, files) => {
         const scope = sessionResets.scope();
@@ -55,10 +62,13 @@ export function NewIssueDrawer({
 
         uploads.send({ key: issue.identifier, kind: "attachment" }, files);
         onOpenChange(false);
-        await navigate({
-          to: "/issues/$issueKey",
-          params: { issueKey: issue.identifier },
-        });
+
+        if (onCreated) onCreated(issue.identifier);
+        else
+          await navigate({
+            to: "/issues/$issueKey",
+            params: { issueKey: issue.identifier },
+          });
       }}
     />
   );
