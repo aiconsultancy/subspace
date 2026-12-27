@@ -22,7 +22,8 @@ It also spaces the project overview's repositories panel from the one below
 it, and gives the inbox's header button the size the other pages use.
 
 `e2e/phone-layout.test.ts` opens every signed-in page at 320 px. It checks
-the page width, the tables and that field text is 16 px, because iOS zooms the page in to anything smaller (see
+the page width, the tables and that field text is 16 px, because iOS zooms
+the page in to anything smaller (see
 [Installable web app](../installable-app/README.md)). Pages with several
 actions are also checked for a whole title, upright and sideways.
 
