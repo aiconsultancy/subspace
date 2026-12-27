@@ -1,5 +1,4 @@
-import { useLocation } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 
@@ -8,6 +7,7 @@ import { IssueAddRow } from "./IssueAddRow.tsx";
 import { IssueEvidencePanel } from "./IssueEvidencePanel.tsx";
 
 import { useIssueAttachments } from "./use-issue-attachments.ts";
+import { useLinkedScroll } from "./use-linked-scroll.ts";
 import { addIds, useMovingFocus } from "./use-moving-focus.ts";
 import { useRestoredEditor } from "./use-restored-editor.ts";
 import type {
@@ -59,25 +59,7 @@ export function IssueEvidenceAndAttachments({
     evidence.status !== "unsupported" &&
     (evidence.status !== "ready" || canEdit || evidence.entries.length > 0);
 
-  const settled = !evidenceLoading && !filesLoading;
-
-  const linkedToEvidence = useLocation({
-    select: (location) => location.hash === evidenceId,
-  });
-
-  useEffect(() => {
-    // Until every part is in, the page is too short to scroll to the target.
-    const target = document.querySelector(`#${evidenceId}`);
-
-    if (
-      linkedToEvidence &&
-      settled &&
-      evidenceVisible &&
-      target &&
-      "scrollIntoView" in target
-    )
-      target.scrollIntoView();
-  }, [linkedToEvidence, settled, evidenceVisible]);
+  useLinkedScroll(evidenceId, evidenceLoading, filesLoading);
 
   function handleAddEvidence() {
     changeEditor({ kind: "new" });
