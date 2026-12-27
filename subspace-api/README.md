@@ -4249,7 +4249,7 @@ earlier database in this order.
 Suppress live notifications during the import and use an isolated target for
 verification. File storage supports local disk and private S3-compatible storage.
 
-## Images and files in IRC
+## Looking up references
 
 Call `POST /api/v1/resolve` or `subspace_resolve` with `references` to look up
 1–50 references at once, each up to 160 characters. The result echoes each
@@ -4269,6 +4269,8 @@ input in order, including duplicates.
   null `pullRequest`.
 
 Inaccessible references have the same status as unknown references.
+
+## Images and files in IRC
 
 Use `subspace_read_chat_upload` with a visible `UPL-…` reference to read a
 shared file as the signed-in member or officer. It returns text for a small

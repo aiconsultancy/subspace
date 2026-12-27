@@ -27,9 +27,9 @@ import {
   listRemovedFiles,
   purgeUploads,
   readChatUpload,
-  resolveReferences,
   restoreFile,
 } from "../src/media";
+import { resolveReferences } from "../src/references";
 import * as postgres from "../src/schema";
 import { Storage, storage, uploadObjectKey } from "../src/storage";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
