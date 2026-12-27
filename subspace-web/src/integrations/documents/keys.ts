@@ -1,6 +1,10 @@
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
-import { documentReads, projectDocumentKey } from "./read-keys.ts";
+import {
+  documentPlaceKey,
+  documentReads,
+  projectDocumentKey,
+} from "./read-keys.ts";
 
 import type { DraftTarget } from "./types.ts";
 
@@ -19,7 +23,7 @@ export const documentKeys = {
   projectDocument: projectDocumentKey,
   document: (reference: string) =>
     ["document", reference.toUpperCase()] as const,
-  place: (id: string) => ["document", id.toUpperCase(), "place"] as const,
+  place: documentPlaceKey,
   latest: (reference: string) =>
     ["document", reference.toUpperCase(), "latest"] as const,
   revisions: (reference: string) =>

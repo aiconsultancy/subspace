@@ -4,6 +4,7 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   CataloguePageQuery,
+  DocumentPlace,
   DraftTarget,
   DraftWrite,
   ProjectDocumentSummary,
@@ -116,13 +117,16 @@ export async function fetchDocument(api: ApiClient, reference: string) {
  * project's or an initiative's is read in a project: its home, else one that
  * links to it, else null.
  */
-export async function fetchDocumentPlace(api: ApiClient, id: string) {
+export async function fetchDocumentPlace(
+  api: ApiClient,
+  id: string,
+): Promise<DocumentPlace> {
   const document = await readDocument(api, id);
 
-  if (!("lastSavedAt" in document)) return { kind: "issue" } as const;
+  if (!("lastSavedAt" in document)) return { kind: "issue" };
 
   if (document.home?.kind === "project")
-    return { kind: "shared", document, projectId: document.home.id } as const;
+    return { kind: "shared", document, projectId: document.home.id };
 
   const { items } = await collectPages(async (query) =>
     api.unwrap(
@@ -140,7 +144,7 @@ export async function fetchDocumentPlace(api: ApiClient, id: string) {
     kind: "shared",
     document,
     projectId: project?.target.id ?? null,
-  } as const;
+  };
 }
 
 export async function fetchRevisions(api: ApiClient, reference: string) {

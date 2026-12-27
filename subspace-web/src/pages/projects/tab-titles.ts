@@ -3,12 +3,18 @@
  * the pages load the data, and `useTabTitle` reloads the route once it is
  * there.
  */
-import { projectDocumentKey } from "@/integrations/documents/read-keys.ts";
+import {
+  documentPlaceKey,
+  projectDocumentKey,
+} from "@/integrations/documents/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
-import type { ProjectDocument } from "@/integrations/documents/types.ts";
+import type {
+  DocumentPlace,
+  ProjectDocument,
+} from "@/integrations/documents/types.ts";
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
@@ -48,4 +54,13 @@ export function projectDocumentTitle(
   );
 
   return document?.title ?? "Document";
+}
+
+/** The title of the document with this ID, or "Document". */
+export function documentTitle(queryClient: QueryClient, documentId: string) {
+  const place = queryClient.getQueryData<DocumentPlace>(
+    documentPlaceKey(documentId.trim()),
+  );
+
+  return place?.kind === "shared" ? place.document.title : "Document";
 }

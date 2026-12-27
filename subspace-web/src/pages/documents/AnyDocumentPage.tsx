@@ -8,6 +8,7 @@ import { isDocumentId } from "@/lib/document-search.ts";
 import { DocumentPending } from "./components/DocumentPending.tsx";
 import { DocumentPage } from "./DocumentPage.tsx";
 import { UnplacedDocument } from "./UnplacedDocument.tsx";
+import { missingRevision, parseRevision } from "./document-view.ts";
 
 const route = getRouteApi("/_shell/documents/$reference");
 
@@ -27,24 +28,29 @@ export function AnyDocumentPage() {
 
   if (!byId || place?.kind === "issue") return <DocumentPage />;
 
-  if (place === undefined || directory.isPending)
+  if (place === undefined || directory.data === undefined)
     return (
       <DocumentPending
         kind="project"
         search={search}
-        error={query.error}
+        error={place === undefined ? query.error : directory.error}
         onRetry={() => {
           void query.refetch();
+          void directory.refetch();
         }}
       />
     );
 
-  const project = directory.data?.find(({ id }) => id === place.projectId);
+  const project = directory.data.find(({ id }) => id === place.projectId);
 
   if (project === undefined)
     return (
       <UnplacedDocument
         document={place.document}
+        missing={missingRevision(
+          parseRevision(search.revision?.toString()),
+          place.document.revisionNumber,
+        )}
         refreshFailed={query.isRefetchError}
       />
     );
