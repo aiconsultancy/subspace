@@ -87,6 +87,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await call(200, `${path}/${editor.id}`, admin, "PUT", { version, role });
     }
 
+    async function revoke(project: string) {
+      const path = `/projects/${project}/members`;
+      const { version } = await call<Item>(200, path);
+      await call(200, `${path}/${editor.id}?version=${version}`, admin, "DELETE");
+    }
+
     async function project(key: string) {
       return call<Item>(201, "/projects", admin, "POST", { key, name: key, initiativeId });
     }
@@ -313,6 +319,162 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       await call(404, draftPath, editor);
       expect(await call(200, sourcePath, editor)).toEqual({ latestRevision: 2, draft: null });
+    });
+
+    test("preserves list, read and edit access when a valid legacy source becomes the home", async () => {
+      const source = await project("MATRIXA");
+      const host = await project("MATRIXB");
+      const hostPath = `/projects/${host.id}/documents`;
+      const cases = [
+        { name: "One", sources: [source.id], readable: true, editable: true },
+        { name: "Several", sources: [source.id, host.id], readable: true, editable: true },
+        { name: "Duplicate", sources: [source.id, source.id], readable: true, editable: true },
+        { name: "None", sources: [], readable: false, editable: false },
+        { name: "Missing", sources: [crypto.randomUUID()], readable: false, editable: false },
+      ];
+      const docs = [];
+      for (const entry of cases) {
+        const path = `/projects/${source.id}/documents`;
+        const { version } = await call<Item>(200, path);
+        const { id } = await call<Item>(201, path, admin, "POST", {
+          version,
+          title: entry.name,
+          content: "Published text.",
+        });
+        const sources =
+          engine === "postgres" ? `{${entry.sources.join(",")}}` : JSON.stringify(entry.sources);
+        await execute(`update project_documents set home_project_id = null,
+          source_project_ids = '${sources}' where id = '${id}'`);
+        docs.push({ ...entry, id });
+      }
+      await call(200, `${hostPath}/attach`, admin, "POST", {
+        version: host.version,
+        documentIds: docs.map(({ id }) => id),
+      });
+
+      const scopes: {
+        person: Person;
+        role: "viewer" | "contributor" | null;
+        read: boolean;
+        write: boolean;
+        unrestricted?: boolean;
+        unscoped?: boolean;
+      }[] = [
+        { person: editor, role: "viewer", read: true, write: false },
+        { person: editor, role: "contributor", read: true, write: true },
+        { person: editor, role: null, read: false, write: false },
+        { person: admin, role: null, read: true, write: true, unrestricted: true },
+        { person: editor, role: null, read: true, write: true, unrestricted: true, unscoped: true },
+      ];
+      await grant(host.id, "contributor");
+      for (const backfilled of [false, true]) {
+        if (backfilled) {
+          await execute(`update project_documents set home_project_id = '${source.id}'
+            where id = '${docs[0]!.id}'`);
+        }
+        for (const scope of scopes) {
+          if (scope.role) await grant(source.id, scope.role);
+          else if (!scope.unrestricted) await revoke(source.id);
+          if (scope.unscoped)
+            await execute("update organisations set initiative_access_mode = 'organisation'");
+          try {
+            const visible = docs.filter(
+              (doc) => scope.unrestricted || (scope.read && doc.readable),
+            );
+            const { items } = await call<{ items: Item[] }>(200, hostPath, scope.person);
+            expect(items.map(({ id }) => id).sort()).toEqual(visible.map(({ id }) => id).sort());
+            for (const doc of docs) {
+              await call(visible.includes(doc) ? 200 : 404, `${hostPath}/${doc.id}`, scope.person);
+              const draftPath = `/projects/${host.id}/document-drafts/project/${doc.id}`;
+              if (scope.write && doc.editable) {
+                const saved = await call<State>(200, draftPath, scope.person, "PUT", next);
+                await call(200, `${draftPath}/discard`, scope.person, "POST", {
+                  token: saved.draft!.token,
+                });
+              } else {
+                await call(404, draftPath, scope.person, "PUT", next);
+              }
+            }
+          } finally {
+            if (scope.unscoped)
+              await execute("update organisations set initiative_access_mode = 'scoped'");
+          }
+        }
+      }
+    });
+
+    test("a linked project's access cannot reveal a document or its private draft", async () => {
+      const { source, doc } = await createDocument("HOME");
+      const host = await project("LINK");
+      const path = `/projects/${host.id}/documents`;
+      await call(200, `${path}/attach`, admin, "POST", {
+        version: host.version,
+        documentIds: [doc.id],
+      });
+      await grant(host.id, "contributor");
+      await grant(source.id, "contributor");
+      const draftPath = `/projects/${host.id}/document-drafts/project/${doc.id}`;
+      const saved = await call<State>(200, draftPath, editor, "PUT", next);
+      await revoke(source.id);
+
+      const linkedSources = engine === "postgres" ? `{${host.id}}` : JSON.stringify([host.id]);
+      await execute(
+        `update project_documents set source_project_ids = '${linkedSources}' where id = '${doc.id}'`,
+      );
+      for (const suffix of ["", "/recent", "/candidates"]) {
+        const { items } = await call<{ items: Item[] }>(200, path + suffix, editor);
+        expect(items.some(({ id }) => id === doc.id)).toBe(false);
+      }
+      for (const suffix of ["", "/revisions", "/revisions/1"])
+        await call(404, `${path}/${doc.id}${suffix}`, editor);
+      await call(404, draftPath, editor);
+      const finish = { token: saved.draft!.token };
+      await call(404, draftPath, editor, "PUT", { ...next, ...finish });
+      await call(404, `${draftPath}/publish`, editor, "POST", finish);
+      await call(404, `${draftPath}/discard`, editor, "POST", finish);
+      await grant(source.id, "contributor");
+      expect(await call(200, draftPath, editor)).toEqual(saved);
+    });
+
+    test("an initiative home uses its own readers and contributors", async () => {
+      const home = await call<Item>(201, "/initiatives", admin, "POST", {
+        name: "Initiative home",
+        ownerId: admin.id,
+      });
+      const host = await project("INITDOC");
+      const id = crypto.randomUUID();
+      await execute(`insert into project_documents (id, organisation_id, home_initiative_id, author_id)
+        select '${id}', organisation_id, id, owner_id from initiatives where id = '${home.id}'`);
+      await execute(`insert into project_document_revisions (organisation_id, document_id, number, title, content, author_id)
+        select organisation_id, id, 1, 'Initiative document', 'Published text.', author_id
+        from project_documents where id = '${id}'`);
+      const path = `/projects/${host.id}/documents`;
+      await call(200, `${path}/attach`, admin, "POST", {
+        version: host.version,
+        documentIds: [id],
+      });
+      await grant(host.id, "contributor");
+      const draftPath = `/projects/${host.id}/document-drafts/project/${id}`;
+      await call(404, `${path}/${id}`, editor);
+      await call(404, draftPath, editor, "PUT", next);
+
+      const members = `/initiatives/${home.id}/members`;
+      const grantHome = async (role: "viewer" | "contributor") => {
+        const { version } = await call<Item>(200, members);
+        await call(200, `${members}/${editor.id}`, admin, "PUT", { version, role });
+      };
+      await grantHome("viewer");
+      expect(await call(200, path, editor)).toMatchObject({ items: [{ id }] });
+      await call(200, `${path}/${id}/revisions/1`, editor);
+      await call(404, draftPath, editor, "PUT", next);
+      await grantHome("contributor");
+      const saved = await call<State>(200, draftPath, editor, "PUT", next);
+      expect(await call(200, draftPath, editor)).toEqual(saved);
+      const { version } = await call<Item>(200, `/initiatives/${home.id}`);
+      await call(200, `/initiatives/${home.id}/archive`, admin, "POST", { version });
+      await call(200, `${path}/${id}`, editor);
+      await call(404, draftPath, editor);
+      await call(404, draftPath, admin);
     });
 
     test("refuses unknown sources and publication when a project revision or version is exhausted", async () => {
