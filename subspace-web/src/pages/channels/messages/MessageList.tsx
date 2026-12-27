@@ -1,7 +1,12 @@
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 
-import { MessageRow } from "./MessageRow.tsx";
-import { readTimeline } from "./timeline.ts";
+import { JumpToNewest } from "./JumpToNewest.tsx";
+import { ListHead } from "./ListHead.tsx";
+import { ListNotices } from "./ListNotices.tsx";
+import { MessageAnnouncer } from "./MessageAnnouncer.tsx";
+import { MessageRows } from "./MessageRows.tsx";
+import { NoMessages } from "./NoMessages.tsx";
+import { useMessageList } from "./use-message-list.ts";
 
 import type { Conversation } from "./conversation.ts";
 
@@ -11,21 +16,50 @@ export interface MessageListProps {
 
 /** What was said in a channel, the newest message at the end. */
 export function MessageList({ conversation }: MessageListProps) {
+  const { fleet, view } = conversation;
+
+  const {
+    list,
+    firstDay,
+    rows,
+    state,
+    newCount,
+    isMissing,
+    dismissMissing,
+    retry,
+    jump,
+  } = useMessageList(conversation);
+
   return (
-    <ScrollRegion
-      label="Messages"
-      className="relative min-h-0 flex-1 overflow-y-auto"
-    >
-      {readTimeline(conversation.view.lines).map((row) =>
-        row.type === "message" ? (
-          <MessageRow
-            key={row.key}
-            conversation={conversation}
-            line={row.line}
-            continues={row.continues}
-          />
-        ) : null,
-      )}
-    </ScrollRegion>
+    <div className="relative isolate flex min-h-0 flex-1 flex-col">
+      <ListNotices
+        refusal={rows.length === 0 ? null : view.refusal}
+        isMissing={isMissing}
+        onDismissMissing={dismissMissing}
+      />
+      <ScrollRegion
+        ref={list}
+        label="Messages"
+        className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [overflow-anchor:none]"
+      >
+        {rows.length === 0 ? (
+          <div className="px-4 pt-5 md:px-8 md:pt-7">
+            <NoMessages view={view} onRetry={retry} />
+          </div>
+        ) : (
+          // A few messages stand at the bottom, by the box to write one.
+          <div className="relative mt-auto shrink-0">
+            <ListHead older={view.older} onRetry={retry} firstDay={firstDay} />
+            <MessageRows
+              conversation={conversation}
+              rows={rows}
+              state={state}
+            />
+          </div>
+        )}
+      </ScrollRegion>
+      {state.atNewest ? null : <JumpToNewest count={newCount} onJump={jump} />}
+      <MessageAnnouncer officers={fleet.officers} rows={rows} />
+    </div>
   );
 }
