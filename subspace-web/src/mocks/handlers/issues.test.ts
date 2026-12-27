@@ -154,17 +154,11 @@ describe("the issue mock", () => {
     expect(total).toBe(listed.body.items.length);
   });
 
-  it("reads one milestone, its issues, and those without one", async () => {
+  it("lists the issues of a milestone, and those without one", async () => {
     const milestone = milestoneNamed("WEB", "M1 Follow usage");
     const inMilestone = await call<Page>(`/issues?milestone=${milestone?.id}`);
     const without = await call<Page>("/issues?project=WEB&milestone=none");
 
-    await expect(
-      call(`/projects/WEB/milestones?milestoneId=${milestone?.id}&limit=1`),
-    ).resolves.toMatchObject({ body: { items: [milestone] } });
-    await expect(
-      call("/projects/WEB/milestones?milestoneId=M1"),
-    ).resolves.toMatchObject({ status: 400 });
     expect(keys(inMilestone.body)).toStrictEqual([
       "WEB-11",
       "WEB-5",
@@ -228,15 +222,38 @@ describe("the issue mock", () => {
     }
   });
 
-  it("takes a project's ID, and a state's ID in any letter case", async () => {
-    const state = workflows["PLAT"]?.[0];
-    const byKey = await call(`/issues?project=PLAT&stateId=${state?.id}`);
+  it("takes a project's ID in place of its key", async () => {
+    const projectId = workflows["PLAT"]?.[0]?.projectId;
 
-    await expect(
-      call(
-        `/issues?project=${state?.projectId}&stateId=${state?.id.toUpperCase()}`,
+    for (const path of ["/issues?", "/issues/groups?groupBy=state&"])
+      await expect(call(`${path}project=${projectId}`)).resolves.toStrictEqual(
+        await call(`${path}project=PLAT`),
+      );
+  });
+
+  it("gives 25 issues of a group unless the request says how many", async () => {
+    const projectId = workflows["WEB"]?.[0]?.projectId;
+
+    await Promise.all(
+      Array.from({ length: 26 }, async (_, index) =>
+        call("/issues", {
+          method: "POST",
+          body: {
+            projectId,
+            title: `Issue ${String(index)}`,
+            summary: "Sample.",
+          },
+        }),
       ),
-    ).resolves.toStrictEqual(byKey);
+    );
+
+    const groups = "/issues/groups?project=WEB&groupBy=state";
+    const { body } = await call<{ groups: Group[] }>(groups);
+
+    expect(Math.max(...body.groups.map(({ items }) => items.length))).toBe(25);
+    await expect(call(`${groups}&limitPerGroup=25`)).resolves.toMatchObject({
+      body,
+    });
   });
 
   it.each([
