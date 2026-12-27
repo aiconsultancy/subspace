@@ -1,0 +1,319 @@
+{
+  "about": "A first page of history with every kind of line, then what is said live.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 332 mira #ops :Work in progress",
+        ":irc.test 353 mira = #ops :@aurora-lark mira tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test MARKREAD #ops *"
+      ]
+    },
+    {
+      "receive": [
+        ":irc.test BATCH +h1 chathistory #ops",
+        "@batch=h1;account=tavi;msgid=j1;time=2026-11-13T09:01:00.000Z :tavi!u@fleet.test JOIN #ops",
+        "@batch=h1;account=tavi;msgid=m1;time=2026-11-13T09:02:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Good morning",
+        "@batch=h1;account=tavi;msgid=m2;time=2026-11-13T09:03:00.000Z :tavi!u@fleet.test PRIVMSG #ops :\u0001ACTION waves\u0001",
+        "@batch=h1;account=mira;msgid=t1;time=2026-11-13T09:04:00.000Z :mira!u@fleet.test TOPIC #ops :Work in progress",
+        "@batch=h1;account=mira;msgid=o1;time=2026-11-13T09:04:30.000Z :mira!u@fleet.test MODE #ops +o aurora-lark",
+        "@account=aurora-lark;batch=h1;msgid=m3;time=2026-11-13T09:05:00.000Z;+draft/reply=m1 :aurora-lark!u@fleet.test BATCH +ml draft/multiline #ops",
+        "@batch=ml :aurora-lark!u@fleet.test PRIVMSG #ops :First line, cut",
+        "@batch=ml;draft/multiline-concat :aurora-lark!u@fleet.test PRIVMSG #ops : in two",
+        "@batch=ml :aurora-lark!u@fleet.test PRIVMSG #ops :",
+        "@batch=ml :aurora-lark!u@fleet.test PRIVMSG #ops :Third line",
+        "@batch=h1 :irc.test BATCH -ml",
+        "@batch=h1;account=mira;msgid=k1;time=2026-11-13T09:06:00.000Z :mira!u@fleet.test KICK #ops oren :Wrong channel",
+        "@batch=h1;account=tavi;msgid=p1;time=2026-11-13T09:07:00.000Z :tavi!u@fleet.test PART #ops :Lunch",
+        "@batch=h1;account=corvin;msgid=n1;time=2026-11-13T09:08:00.000Z :corvin!u@fleet.test NICK corvin-2",
+        "@batch=h1;account=corvin;msgid=q1;time=2026-11-13T09:09:00.000Z :corvin!u@fleet.test QUIT :Connection lost",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "expect": {
+        "sent": ["JOIN #ops", "CHATHISTORY LATEST #ops * 100"],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "j1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "join",
+            "from": "tavi",
+            "text": "joined",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Good morning",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "action",
+            "from": "tavi",
+            "text": "waves",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "t1",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "topic",
+            "from": "mira",
+            "text": "changed the topic to: Work in progress",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "o1",
+            "time": "2026-11-13T09:04:30.000Z",
+            "kind": "mode",
+            "from": "mira",
+            "text": "sets mode +o aurora-lark",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "m3",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "message",
+            "from": "aurora-lark",
+            "text": "First line, cut in two\n\nThird line",
+            "replyTo": "m1",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "k1",
+            "time": "2026-11-13T09:06:00.000Z",
+            "kind": "kick",
+            "from": "mira",
+            "text": "kicked oren (Wrong channel)",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "p1",
+            "time": "2026-11-13T09:07:00.000Z",
+            "kind": "part",
+            "from": "tavi",
+            "text": "left (Lunch)",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "n1",
+            "time": "2026-11-13T09:08:00.000Z",
+            "kind": "nick",
+            "from": "corvin",
+            "text": "is now known as corvin-2",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "q1",
+            "time": "2026-11-13T09:09:00.000Z",
+            "kind": "quit",
+            "from": "corvin",
+            "text": "quit (Connection lost)",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 0,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    },
+    {
+      "receive": [
+        "@account=tavi;msgid=m4;time=2026-11-13T09:20:00.000Z :tavi!u@fleet.test PRIVMSG #ops :mira: could you look at this?",
+        "@account=tavi;msgid=m5;time=2026-11-13T09:21:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Admiral mirabel is away",
+        "@account=mira;msgid=m6;time=2026-11-13T09:22:00.000Z :mira!u@fleet.test PRIVMSG #ops :mira here",
+        "@account=tavi;msgid=m7;time=2026-11-13T09:23:00.000Z :tavi!u@fleet.test PRIVMSG #ops :\u0001VERSION\u0001",
+        "@account=aurora-lark;msgid=m8;time=2026-11-13T09:24:00.000Z :aurora-lark!u@fleet.test NOTICE #ops :The build is green",
+        "@account=tavi;msgid=m1;time=2026-11-13T09:02:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Good morning",
+        "@time=2026-11-13T09:25:00.000Z :irc.test NOTICE #other :Not for this channel"
+      ]
+    },
+    {
+      "expect": {
+        "sent": [],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "j1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "join",
+            "from": "tavi",
+            "text": "joined",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Good morning",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "action",
+            "from": "tavi",
+            "text": "waves",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "t1",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "topic",
+            "from": "mira",
+            "text": "changed the topic to: Work in progress",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "o1",
+            "time": "2026-11-13T09:04:30.000Z",
+            "kind": "mode",
+            "from": "mira",
+            "text": "sets mode +o aurora-lark",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "m3",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "message",
+            "from": "aurora-lark",
+            "text": "First line, cut in two\n\nThird line",
+            "replyTo": "m1",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "k1",
+            "time": "2026-11-13T09:06:00.000Z",
+            "kind": "kick",
+            "from": "mira",
+            "text": "kicked oren (Wrong channel)",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "p1",
+            "time": "2026-11-13T09:07:00.000Z",
+            "kind": "part",
+            "from": "tavi",
+            "text": "left (Lunch)",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "n1",
+            "time": "2026-11-13T09:08:00.000Z",
+            "kind": "nick",
+            "from": "corvin",
+            "text": "is now known as corvin-2",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "q1",
+            "time": "2026-11-13T09:09:00.000Z",
+            "kind": "quit",
+            "from": "corvin",
+            "text": "quit (Connection lost)",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m4",
+            "time": "2026-11-13T09:20:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "mira: could you look at this?",
+            "replyTo": null,
+            "own": false,
+            "mention": true
+          },
+          {
+            "id": "m5",
+            "time": "2026-11-13T09:21:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Admiral mirabel is away",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m6",
+            "time": "2026-11-13T09:22:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "mira here",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "m8",
+            "time": "2026-11-13T09:24:00.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "The build is green",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 3,
+        "mentions": 1,
+        "readUntil": null,
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    }
+  ]
+}
