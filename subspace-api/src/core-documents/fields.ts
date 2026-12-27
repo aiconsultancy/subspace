@@ -1,5 +1,5 @@
 import type { SchemaIssue } from "effect";
-import { validationProblem } from "../problems";
+import { problem, validationProblem } from "../problems";
 
 /** What to do about each field that a document request can get wrong. */
 const messages = {
@@ -10,7 +10,7 @@ const messages = {
   home: "Choose a project or an initiative.",
   homeKind: "Use project or initiative.",
   homeId: "Send homeKind and homeId together, with a UUID.",
-  referenceContext: "Name a project by its UUID, with its version.",
+  referenceContext: "Name a project or issue by its UUID, with its version.",
   documentIds: "Choose 1 to 50 different documents.",
   updatedBy: "Use the person's UUID.",
   sort: "Use updatedAt or title.",
@@ -30,6 +30,8 @@ type Issues = ReturnType<ReturnType<typeof SchemaIssue.makeFormatterStandardSche
 /** The refusal of a malformed request to a core document's route, when it can name a field. */
 export function malformedDocumentRequest(group: string, endpoint: string, issues: Issues) {
   const [first, second] = issues.map((issue) => issue.path?.[0]);
+  if (group === "coreDocuments" && first === "targetKind")
+    return problem(400, "Target kind must be project or issue.");
   let field = group === "coreDocuments" ? first : undefined;
   // A save shares its path with an issue document's edit, whose missing `baseRevision` comes first.
   // A body with neither `baseRevision` nor `version` could be meant for either, so it names nothing.

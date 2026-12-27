@@ -36,11 +36,11 @@ export interface AccessMembersProps {
 
 /** In a narrow region a row stacks: person and action, then the role. */
 const rowClass =
-  "@max-[400px]:grid @max-[400px]:grid-cols-[minmax(0,1fr)_auto] @max-[400px]:items-center @max-[400px]:gap-x-3 @max-[400px]:gap-y-1.5 @max-[400px]:border-t @max-[400px]:border-line @max-[400px]:py-2.5";
+  "@max-members-table:grid @max-members-table:grid-cols-[minmax(0,1fr)_auto] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
 
-const personCellClass = `${cellClass} @max-[400px]:border-t-0 @max-[400px]:p-0`;
-const roleCellClass = `${personCellClass} @max-[400px]:col-span-full`;
-const actionCellClass = `${personCellClass} text-right @max-[400px]:col-start-2 @max-[400px]:row-start-1`;
+const personCellClass = `${cellClass} @max-members-table:border-t-0 @max-members-table:p-0`;
+const roleCellClass = `${personCellClass} @max-members-table:col-span-full`;
+const actionCellClass = `${personCellClass} text-right @max-members-table:col-start-2 @max-members-table:row-start-1`;
 
 /**
  * One initiative's people by the access rule: owners above (contributors
@@ -70,8 +70,8 @@ export function AccessMembers({
 
   return (
     <ScrollRegion label={label} className={scrollRegionClass}>
-      <table className="w-full border-collapse text-left @max-[400px]:block">
-        <thead className="@max-[400px]:sr-only">
+      <table className="w-full border-collapse text-left @max-members-table:block">
+        <thead className="@max-members-table:sr-only">
           <tr>
             <th scope="col" className={headCellClass}>
               Person
@@ -84,7 +84,7 @@ export function AccessMembers({
             </th>
           </tr>
         </thead>
-        <tbody className="@max-[400px]:block">
+        <tbody className="@max-members-table:block">
           {rows.owners.map((row) => (
             <tr key={`owner-${row.userId}`} className={rowClass}>
               <td className={personCellClass}>

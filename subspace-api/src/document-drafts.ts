@@ -64,7 +64,12 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
             {
               drafts: draftQueries((statement) => tx.all(statement), actor, target),
               issues: documentWritesSqlite(tx, actor, append, activity.publishAfterCommit),
-              projects: yield* projectDocumentEditsSqlite(tx, actor),
+              projects: yield* projectDocumentEditsSqlite(
+                tx,
+                actor,
+                append,
+                activity.publishAfterCommit,
+              ),
             },
             actor,
             target,

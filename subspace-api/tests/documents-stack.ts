@@ -177,6 +177,8 @@ export async function documentsStack(engine: Engine) {
     put,
     run,
     send,
+    updates: async (project: string, by = admin) =>
+      api.call(`/api/v1/updates?project=${project}`, await by.token()),
     /** Creates a document in the home and returns it. */
     async create(home: Named & { kind: Place["kind"] }, title: string, content = "First edition.") {
       const named = home.kind === "project" ? { projectId: home.id } : { initiativeId: home.id };
