@@ -7,44 +7,22 @@ import { useProjectEvidenceSupport } from "@/integrations/project-evidence/suppo
 import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
 import type { Project } from "@/integrations/projects/types.ts";
 
-/** A project's pages, with what each needs from the project and the API. */
+/**
+ * A project's pages. An `activeOnly` page cannot open an archived project,
+ * and `needsEvidence` waits for an API that has project evidence.
+ */
 const pages = [
-  {
-    label: "Overview",
-    to: "/projects/$projectKey",
-    opensArchived: true,
-    needsEvidence: false,
-  },
-  {
-    label: "Issues",
-    to: "/issues",
-    opensArchived: false,
-    needsEvidence: false,
-  },
-  {
-    label: "Decisions",
-    to: "/decisions",
-    opensArchived: true,
-    needsEvidence: false,
-  },
-  {
-    label: "Documents",
-    to: "/documents",
-    opensArchived: false,
-    needsEvidence: false,
-  },
+  { label: "Overview", to: "/projects/$projectKey" },
+  { label: "Issues", to: "/issues", activeOnly: true },
+  { label: "Decisions", to: "/decisions" },
+  { label: "Documents", to: "/documents", activeOnly: true },
   {
     label: "Evidence",
     to: "/project-evidence",
-    opensArchived: false,
+    activeOnly: true,
     needsEvidence: true,
   },
-  {
-    label: "Settings",
-    to: "/projects/$projectKey/settings",
-    opensArchived: true,
-    needsEvidence: false,
-  },
+  { label: "Settings", to: "/projects/$projectKey/settings" },
 ] as const;
 
 /** What the tabs need to know about their project. */
@@ -71,9 +49,9 @@ export function ProjectPageHeader({
   const hasEvidence = useProjectEvidenceSupport();
 
   const shown = pages.filter(
-    ({ opensArchived, needsEvidence }) =>
-      (opensArchived || project?.archived !== true) &&
-      (hasEvidence || !needsEvidence),
+    (page) =>
+      !("activeOnly" in page && project?.archived) &&
+      !("needsEvidence" in page && !hasEvidence),
   );
 
   const tabs = project ? (
