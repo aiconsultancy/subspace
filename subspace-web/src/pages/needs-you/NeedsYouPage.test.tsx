@@ -245,6 +245,47 @@ describe("Needs you", () => {
     ).resolves.toBeVisible();
   });
 
+  it("leaves a document's mention to the Inbox, unread", async () => {
+    const user = userEvent.setup();
+    const changes: string[] = [];
+
+    server.use(
+      http.get(notificationsPath, () =>
+        HttpResponse.json({
+          items: [
+            {
+              ...notificationSeeds[0],
+              type: "mentioned",
+              title: "Release plan",
+              relatedEntityType: "DocumentComment",
+              issueId: null,
+              decisionId: null,
+              documentId: "00000000-0000-4000-8000-000000000901",
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+      http.post(`${notificationsPath}/*`, ({ request }) => {
+        changes.push(request.url);
+
+        return undefined;
+      }),
+    );
+
+    const { router } = await renderApp("/");
+
+    await user.click(
+      await screen.findByRole("link", { name: /^Mention Release plan/u }),
+    );
+
+    await expect(
+      screen.findByRole("heading", { level: 1, name: "Inbox" }),
+    ).resolves.toBeVisible();
+    expect(router.state.location.searchStr).toBe("?types=mentioned");
+    expect(changes).toStrictEqual([]);
+  });
+
   it("shows five mentions and links to the rest", async () => {
     const seed = notificationSeeds.find(({ type }) => type === "mentioned");
 

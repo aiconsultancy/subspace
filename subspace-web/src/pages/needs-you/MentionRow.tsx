@@ -9,7 +9,7 @@ import { mentionNeed } from "./needs.ts";
 
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 
-/** A mention, with its record's key. As in the Inbox, opening it marks it as read. */
+/** A mention, with its record's key. As in the Inbox, opening the comment marks it as read. */
 export function MentionRow({ item }: { readonly item: NotificationItem }) {
   const { id, decisionId, issueId } = item;
   const inDecision = decisionId !== null;
@@ -29,8 +29,8 @@ export function MentionRow({ item }: { readonly item: NotificationItem }) {
     <NeedRow
       need={mentionNeed(item, (inDecision ? decision : issue).data?.identifier)}
       onOpen={() => {
-        // The read-only demo would refuse it, and the person did not ask.
-        if (!import.meta.env.DEMO) void markRead();
+        // The read-only demo would refuse it. A document's mention is read in the Inbox.
+        if (!import.meta.env.DEMO && (decisionId ?? issueId)) void markRead();
       }}
     />
   );

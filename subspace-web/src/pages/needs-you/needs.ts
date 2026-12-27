@@ -76,11 +76,24 @@ export function decisionNeed(decision: Decision): Need {
   };
 }
 
-/** Opens the comment that mentions the person, by its record's key or, until that is known, ID. */
-export function mentionNeed(item: NotificationItem, key?: string): Need {
-  const hash = item.commentId === null ? "" : `comment-${item.commentId}`;
-  const record = key ?? item.decisionId ?? item.issueId ?? "";
+/** The comment, by its record's key or ID; the Inbox for a document's, which has no page here. */
+function mentionLink(item: NotificationItem, key?: string): NeedLink {
+  const { commentId, decisionId, issueId } = item;
+  const hash = commentId === null ? "" : `comment-${commentId}`;
 
+  if (decisionId !== null)
+    return {
+      to: "/decisions/$decisionId",
+      params: { decisionId: key ?? decisionId },
+      hash,
+    };
+
+  return issueId === null
+    ? needKinds.mention.all
+    : { to: "/issues/$issueKey", params: { issueKey: key ?? issueId }, hash };
+}
+
+export function mentionNeed(item: NotificationItem, key?: string): Need {
   return {
     key: item.id,
     kind: "mention",
@@ -88,14 +101,7 @@ export function mentionNeed(item: NotificationItem, key?: string): Need {
     title: item.title,
     detail: item.body,
     at: item.createdAt,
-    link:
-      item.decisionId === null
-        ? { to: "/issues/$issueKey", params: { issueKey: record }, hash }
-        : {
-            to: "/decisions/$decisionId",
-            params: { decisionId: record },
-            hash,
-          },
+    link: mentionLink(item, key),
     notification: item,
   };
 }
