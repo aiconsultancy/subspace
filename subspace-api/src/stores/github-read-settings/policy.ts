@@ -3,7 +3,7 @@ import type { DeploymentState, GithubIntegration, RepositoryChange } from "../..
 import { isAdministrator, type Member } from "../../identity";
 import { byKey, cursorAfter, cursorAnchor, decodeDescendingTimestamp, page } from "../../paging";
 import { problem } from "../../problems";
-import { repositoryItems } from "../../project-repositories";
+import { type PullRequestReference, repositoryItems } from "../../project-repositories";
 import { projectDto } from "../../projects";
 import { dateTime, dateTimeOrNull } from "../../validation";
 import {
@@ -227,34 +227,54 @@ export function setFleetCheckoutWith(
   );
 }
 
-function prDto(row: PullRequestRow, link: PullRequestLinkRow) {
-  const [owner, name] = row.repository.split("/");
-  const repository = {
-    owner: owner!,
-    name: name!,
-    fullName: row.repository,
-    url: fullUrl(row.repository),
-  };
+function pullDetails(row: PullRequestRow) {
   return {
-    id: row.id,
-    repository,
+    repository: row.repository,
     number: row.number,
-    url: `${repository.url}/pull/${row.number}`,
+    url: `${fullUrl(row.repository)}/pull/${row.number}`,
     title: row.title,
     authorLogin: row.authorLogin,
     state: row.state,
     isDraft: row.isDraft,
     headBranch: row.headBranch,
     baseBranch: row.baseBranch,
+    githubUpdatedAt: dateTime(row.githubUpdatedAt),
+    lastObservedAt: dateTime(row.lastObservedAt),
+  };
+}
+
+function prDto(row: PullRequestRow, link: PullRequestLinkRow) {
+  const [owner, name] = row.repository.split("/");
+  return {
+    ...pullDetails(row),
+    id: row.id,
+    repository: {
+      owner: owner!,
+      name: name!,
+      fullName: row.repository,
+      url: fullUrl(row.repository),
+    },
     referenceKind: link.kind,
     referenceSources: link.sources,
     referenceActive: link.active,
     completion: link.completion,
     mergedAt: dateTimeOrNull(row.mergedAt),
     closedAt: dateTimeOrNull(row.closedAt),
-    githubUpdatedAt: dateTime(row.githubUpdatedAt),
-    lastObservedAt: dateTime(row.lastObservedAt),
   };
+}
+
+export function resolvePullRequestsWith(
+  store: GithubReadStore,
+  member: InitiativeCaller,
+  references: readonly PullRequestReference[],
+) {
+  return store.reads((reads) =>
+    Effect.gen(function* () {
+      const policy = yield* reads.scope(member);
+      const rows = yield* reads.pullsByReference(member.organisationId, policy, references);
+      return rows.map(({ pr, review }) => ({ ...pullDetails(pr), review }));
+    }),
+  );
 }
 
 export function listPullRequestsWith(

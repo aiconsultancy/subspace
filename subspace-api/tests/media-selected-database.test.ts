@@ -27,7 +27,7 @@ import {
   listRemovedFiles,
   purgeUploads,
   readChatUpload,
-  resolveUploads,
+  resolveReferences,
   restoreFile,
 } from "../src/media";
 import * as postgres from "../src/schema";
@@ -295,7 +295,7 @@ function selectedDatabaseTests(open: () => Promise<Harness>) {
       nextOffset: null,
     });
     expect(bodyBytes(await run(chatBytes(uploader, created.reference)))).toEqual(text);
-    expect(await run(resolveUploads(uploader, [created.reference]))).toEqual({
+    expect(await run(resolveReferences(uploader, [created.reference]))).toEqual({
       items: [
         {
           reference: created.reference,

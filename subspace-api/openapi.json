@@ -29803,7 +29803,7 @@
                     "type": "array",
                     "items": {
                       "type": "string",
-                      "maxLength": 100
+                      "maxLength": 160
                     },
                     "minItems": 1,
                     "maxItems": 50
@@ -70189,48 +70189,171 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {
-                "reference": {
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "chatUpload"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "available",
-                    "expired",
-                    "missing"
-                  ]
-                },
-                "upload": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ChatUpload"
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "type": "string"
                     },
-                    {
-                      "type": "null"
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "chatUpload"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "expired",
+                        "missing"
+                      ]
+                    },
+                    "upload": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/ChatUpload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "required": [
+                    "reference",
+                    "kind",
+                    "status",
+                    "upload"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "pullRequest"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "missing"
+                      ]
+                    },
+                    "pullRequest": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/PullRequestCard"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reference",
+                    "kind",
+                    "status",
+                    "pullRequest"
+                  ],
+                  "additionalProperties": false
                 }
-              },
-              "required": [
-                "reference",
-                "kind",
-                "status",
-                "upload"
-              ],
-              "additionalProperties": false
+              ]
             }
           }
         },
         "required": [
           "items"
+        ],
+        "additionalProperties": false
+      },
+      "PullRequestCard": {
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "authorLogin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "merged"
+            ]
+          },
+          "isDraft": {
+            "type": "boolean"
+          },
+          "headBranch": {
+            "type": "string"
+          },
+          "baseBranch": {
+            "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "approved",
+                  "changesRequested"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "githubUpdatedAt": {
+            "type": "string"
+          },
+          "lastObservedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "number",
+          "url",
+          "title",
+          "authorLogin",
+          "state",
+          "isDraft",
+          "headBranch",
+          "baseBranch",
+          "review",
+          "githubUpdatedAt",
+          "lastObservedAt"
         ],
         "additionalProperties": false
       },

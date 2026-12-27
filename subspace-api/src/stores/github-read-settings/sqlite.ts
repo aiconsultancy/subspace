@@ -8,6 +8,7 @@ import {
 } from "../initiative-access/sqlite";
 import { decodeSqliteProject, lookupProjectSqlite } from "../project-lookup/sqlite";
 import { projectVersionCas } from "../project-version-cas/query";
+import { pullReview } from "../pull-reviews";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
 import { githubProjectQueries } from "./query";
 import { repositoryEdits } from "./repository-edits";
@@ -33,6 +34,11 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
         .from(sqlite.pullRequestLinks)
         .innerJoin(sqlite.pullRequests, query.pullJoin(organisationId))
         .where(query.pulls(organisationId, issue, includeInactive, scoped)),
+    pullsByReference: (organisationId, policy, references) =>
+      tx
+        .select({ pr: sqlite.pullRequests, review: pullReview })
+        .from(sqlite.pullRequests)
+        .where(query.pullsByReference(canonical(organisationId), policy, references)),
     deploymentStatuses: (organisationId, projectId, page) => {
       const organisation = canonical(organisationId);
       const base = tx

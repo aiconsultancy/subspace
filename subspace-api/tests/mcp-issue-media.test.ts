@@ -56,12 +56,18 @@ for (const engine of ["sqlite", "postgres"] as const) {
           organisation,
         })
       ).accessToken;
-    const createIssue = (id = projectId) =>
-      request<Issue>("/issues", 201, "POST", {
-        projectId: id,
-        title: "Inspect a file",
-        summary: "Example work",
-      });
+    const createIssue = (id = projectId, token = admin) =>
+      request<Issue>(
+        "/issues",
+        201,
+        "POST",
+        {
+          projectId: id,
+          title: "Inspect a file",
+          summary: "Example work",
+        },
+        token,
+      );
     const rpc = (method: string, params: object, token = admin) =>
       api.call("/mcp", token, "POST", { jsonrpc: "2.0", id: 1, method, params });
     const call = (name: string, args: object, token = admin) =>
@@ -88,12 +94,18 @@ for (const engine of ["sqlite", "postgres"] as const) {
     }
     const file = (issue: string) => value<File>("create_attachment", { issue, ...notes });
     const image = (issue: string) => value<Picture>("upload_issue_image", { issue, ...picture });
-    const project = (key: string, initiativeId: string) =>
-      request<{ id: string }>("/projects", 201, "POST", {
-        key,
-        name: "Example " + key,
-        initiativeId,
-      });
+    const project = (key: string, initiativeId: string, token = admin) =>
+      request<{ id: string }>(
+        "/projects",
+        201,
+        "POST",
+        {
+          key,
+          name: "Example " + key,
+          initiativeId,
+        },
+        token,
+      );
 
     beforeAll(async () => {
       api = await mcpEvidenceFixture(engine);
@@ -174,11 +186,174 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await value("get_chat_upload", { reference }, viewer)).toEqual(upload);
     });
 
-    test("enforces the same chat reference bounds as REST", async () => {
-      const references = Array.from({ length: 50 }, () => "x".repeat(100));
+    test("resolves visible pull requests and uploads in one ordered response", async () => {
+      const initiative = (await request<Page<{ id: string }>>("/me/initiatives")).items[0]!;
+      const outside = (
+        await request<Page<{ id: string }>>("/me/initiatives", 200, "GET", undefined, foreign)
+      ).items[0]!;
+      const visibleIssue = await createIssue();
+      const hiddenIssue = await createIssue((await project("HIDDEN", initiative.id)).id);
+      const outsideIssue = await createIssue(
+        (await project("OUTSIDE", outside.id, foreign)).id,
+        foreign,
+      );
+      const { mediaId } = await file(visibleIssue.id);
+      const upload = await value<typeof ChatUpload.Type>("share_attachment", {
+        mediaId,
+        uploadId: crypto.randomUUID(),
+      });
+
+      const repository = "Example/Widget";
+      const head = "b".repeat(40);
+      const old = "a".repeat(40);
+      const updatedAt = "2026-01-02T03:04:05.000Z";
+      const observedAt = "2026-01-02T04:05:06.000Z";
+      const timestamp = (date: string) => (engine === "sqlite" ? Date.parse(date) : date);
+      async function pull(issueId: string, number: number, active = true, repo = repository) {
+        const id = crypto.randomUUID();
+        await api.execute(
+          `insert into github_pull_requests
+            (id, organisation_id, repository, number, title, author_login, state, is_draft,
+            head_branch, head_sha, base_branch, github_updated_at, last_observed_at)
+          select $1, organisation_id, $2, $3, 'Example change', 'contributor', 'open', true,
+            'feature', $4, 'main', $5, $6 from issues where id = $7`,
+          id,
+          repo,
+          number,
+          head,
+          timestamp(updatedAt),
+          timestamp(observedAt),
+          issueId,
+        );
+        await api.execute(
+          `insert into issue_pull_request_links
+            (organisation_id, issue_id, pull_request_id, kind, sources, active)
+          select organisation_id, id, $1, 'mentions', '["body"]', ${active ? "true" : "false"}
+          from issues where id = $2`,
+          id,
+          issueId,
+        );
+      }
+      for (const id of [visibleIssue.id, hiddenIssue.id, outsideIssue.id]) {
+        await api.execute(
+          `insert into project_repositories (organisation_id, project_id, repository)
+          select organisation_id, project_id, $1 from issues where id = $2`,
+          repository,
+          id,
+        );
+      }
+      for (const number of [1, 2, 3, 4, 5]) await pull(visibleIssue.id, number);
+      await pull(hiddenIssue.id, 6);
+      await pull(visibleIssue.id, 7, false);
+      await pull(outsideIssue.id, 8);
+      await pull(visibleIssue.id, 9, true, "example/unmapped");
+      await api.execute(
+        `insert into issue_pull_request_links
+          (organisation_id, issue_id, pull_request_id, kind, sources)
+        select p.organisation_id, $1, p.id, 'mentions', '["body"]'
+        from github_pull_requests p where p.repository = $2 and p.number = 1`,
+        (await createIssue()).id,
+        repository,
+      );
+      async function review(
+        number: number,
+        login: string,
+        sha: string,
+        verdict: string,
+        order: number,
+      ) {
+        await api.execute(
+          `insert into github_pull_reviews
+            (organisation_id, repository, number, login, head_sha, verdict, submitted_at, review_id, observed_at)
+          select organisation_id, $1, $2, $3, $4, $5, $6, $7, 0 from issues where id = $8`,
+          repository,
+          number,
+          login,
+          sha,
+          verdict,
+          `2026-01-02T05:00:0${order}.000Z`,
+          String(order).padStart(20, "0"),
+          visibleIssue.id,
+        );
+      }
+      await review(1, "reviewer", old, "changes_requested", 1);
+      await review(1, "reviewer", head, "approved", 2);
+      await review(2, "first", head, "approved", 1);
+      await review(2, "second", old, "changes_requested", 2);
+      await review(3, "reviewer", old, "approved", 1);
+      await review(4, "reviewer", head, "approved", 1);
+      await review(4, "reviewer", old, "dismissed", 2);
+
+      const refs = [
+        "example/widget#1",
+        upload.reference,
+        "EXAMPLE/WIDGET#2",
+        "Example/Widget#3",
+        "Example/Widget#4",
+        "Example/Widget#5",
+        "Example/Widget#6",
+        "Example/Widget#7",
+        "Example/Widget#8",
+        "example/unmapped#9",
+        "Example/Widget#10",
+        "owner/name#0",
+        "example/widget#1",
+        upload.reference,
+      ];
+      const args = { references: refs };
+      const card = (reference: string, number: number, review: string | null) => ({
+        reference,
+        kind: "pullRequest",
+        status: "available",
+        pullRequest: {
+          repository,
+          number,
+          url: `https://github.com/${repository}/pull/${number}`,
+          title: "Example change",
+          authorLogin: "contributor",
+          state: "open",
+          isDraft: true,
+          headBranch: "feature",
+          baseBranch: "main",
+          review,
+          githubUpdatedAt: updatedAt,
+          lastObservedAt: observedAt,
+        },
+      });
+      const uploadCard = {
+        reference: upload.reference,
+        kind: "chatUpload",
+        status: "available",
+        upload,
+      };
+      const cards = await request("/resolve", 200, "POST", args, viewer);
+      expect(cards).toEqual({
+        items: [
+          card(refs[0]!, 1, "approved"),
+          uploadCard,
+          card(refs[2]!, 2, "changesRequested"),
+          card(refs[3]!, 3, null),
+          card(refs[4]!, 4, null),
+          card(refs[5]!, 5, null),
+          ...refs.slice(6, 11).map((reference) => ({
+            reference,
+            kind: "pullRequest",
+            status: "missing",
+            pullRequest: null,
+          })),
+          { reference: "owner/name#0", kind: "chatUpload", status: "missing", upload: null },
+          card(refs[0]!, 1, "approved"),
+          uploadCard,
+        ],
+      });
+      expect(await value("resolve", args, viewer)).toEqual(cards);
+    });
+
+    test("enforces the same reference bounds as REST", async () => {
+      const references = Array.from({ length: 50 }, () => "x".repeat(160));
       const cards = await value<typeof ReferenceCards.Type>("resolve", { references });
       expect(cards.items).toHaveLength(50);
-      for (const invalid of [[], [...references, "extra"], ["x".repeat(101)], [1]]) {
+      for (const invalid of [[], [...references, "extra"], ["x".repeat(161)], [1]]) {
         await refusal("resolve", { references: invalid }, 400);
         expect(
           (await api.call("/api/v1/resolve", admin, "POST", { references: invalid })).status,

@@ -16,7 +16,7 @@ import {
   listAttachmentsWith,
   listFilesWith,
   readChatUploadWith,
-  resolveUploadsWith,
+  resolveChatUploadWith,
   shareAttachmentWith,
 } from "../src/media";
 import { Storage, storage, uploadObjectKey } from "../src/storage";
@@ -367,12 +367,10 @@ describe("media provenance on a migrated SQLite file", () => {
         ),
       ).rejects.toMatchObject({ status: 404, detail: "Issue not found." });
       expect(
-        (
-          await store.run(({ reads, chats }) =>
-            resolveUploadsWith(reads, chats, viewer, [shared.reference]),
-          )
-        ).items.map(({ status }) => status),
-      ).toEqual(["missing"]);
+        await store.run(({ reads, chats }) =>
+          resolveChatUploadWith(reads, chats, viewer, shared.reference),
+        ),
+      ).toMatchObject({ status: "missing" });
       expect(
         await store.run(({ reads, chats }) =>
           chatUploadWith(reads, chats, owner, shared.reference),

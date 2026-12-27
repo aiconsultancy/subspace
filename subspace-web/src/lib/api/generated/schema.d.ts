@@ -4585,14 +4585,36 @@ export interface components {
             } | null;
         };
         ReferenceCards: {
-            items: {
+            items: ({
                 reference: string;
                 /** @enum {string} */
                 kind: "chatUpload";
                 /** @enum {string} */
                 status: "available" | "expired" | "missing";
                 upload: components["schemas"]["ChatUpload"] | null;
-            }[];
+            } | {
+                reference: string;
+                /** @enum {string} */
+                kind: "pullRequest";
+                /** @enum {string} */
+                status: "available" | "missing";
+                pullRequest: components["schemas"]["PullRequestCard"] | null;
+            })[];
+        };
+        PullRequestCard: {
+            repository: string;
+            number: number;
+            url: string;
+            title: string;
+            authorLogin: string | null;
+            /** @enum {string} */
+            state: "open" | "closed" | "merged";
+            isDraft: boolean;
+            headBranch: string;
+            baseBranch: string;
+            review: ("approved" | "changesRequested") | null;
+            githubUpdatedAt: string;
+            lastObservedAt: string;
         };
         ChatUpload: {
             /** Format: uuid */

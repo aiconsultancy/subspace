@@ -32,7 +32,7 @@ import {
   createChatUpload,
   chatUpload,
   readChatUpload,
-  resolveUploads,
+  resolveReferences,
   deleteChat,
   attachChatUpload,
 } from "./media";
@@ -511,10 +511,10 @@ export const mcpTools = {
       ),
   ),
   subspace_resolve: tool(
-    "Resolve 1–50 temporary chat upload references (UPL-…) to metadata cards in input order, including duplicates. Missing or inaccessible uploads return no metadata. Use subspace_read_chat_upload for file contents.",
+    "Resolve 1–50 references, up to 160 characters each, to chat upload (UPL-…) or pull request (owner/name#number) cards in input order, including duplicates. Missing or inaccessible references return no metadata. Use subspace_read_chat_upload for file contents.",
     true,
     ResolveInput,
-    (member, { references }) => resolveUploads(member, references),
+    (member, { references }) => resolveReferences(member, references),
   ),
   subspace_get_chat_upload: tool(
     "Look up temporary chat upload metadata by UPL reference or upload UUID, including after an ambiguous upload result.",

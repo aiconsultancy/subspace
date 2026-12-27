@@ -5,6 +5,26 @@ import { postgresRows, sqliteRows } from "./fleet-reads/queries";
 
 export const GitSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
 
+export type PullReview = "approved" | "changesRequested" | null;
+
+/** Storage retains one verdict per reviewer and head. Compare those heads for the latest verdict. */
+export const pullReview = sql<PullReview>`(
+    select case max(case
+      when r.verdict = 'changes_requested' then 2
+      when r.verdict = 'approved' and r.head_sha = github_pull_requests.head_sha then 1
+      else 0 end)
+      when 2 then 'changesRequested' when 1 then 'approved' end
+    from github_pull_reviews r
+    where r.organisation_id = github_pull_requests.organisation_id
+      and r.repository = github_pull_requests.repository and r.number = github_pull_requests.number
+      and not exists (
+        select 1 from github_pull_reviews newer
+        where newer.organisation_id = r.organisation_id and newer.repository = r.repository
+          and newer.number = r.number and newer.login = r.login
+          and (newer.submitted_at, newer.review_id) > (r.submitted_at, r.review_id)
+      )
+  )`;
+
 // A comment does not supersede a verdict. A dismissal wins ties even when
 // the webhook delivery is replayed. Keep evidence scoped to the exact head.
 export function recordReview(

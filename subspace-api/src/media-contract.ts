@@ -97,19 +97,42 @@ export const ProjectAttachmentQuery = Schema.Struct({
   order: Schema.optional(Schema.Literals(["newest", "oldest"])),
 });
 export const ResolveInput = Schema.Struct({
-  references: Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(
+  references: Schema.Array(Schema.String.check(Schema.isMaxLength(160))).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(50),
   ),
 });
+const PullRequestCard = Schema.Struct({
+  repository: Schema.String,
+  number: Schema.Int,
+  url: Schema.String,
+  title: Schema.String,
+  authorLogin: Schema.NullOr(Schema.String),
+  state: Schema.Literals(["open", "closed", "merged"]),
+  isDraft: Schema.Boolean,
+  headBranch: Schema.String,
+  baseBranch: Schema.String,
+  review: Schema.NullOr(Schema.Literals(["approved", "changesRequested"])),
+  githubUpdatedAt: Timestamp,
+  lastObservedAt: Timestamp,
+}).annotate({ identifier: "PullRequestCard" });
+
 export const ReferenceCards = Schema.Struct({
   items: Schema.Array(
-    Schema.Struct({
-      reference: Schema.String,
-      kind: Schema.Literal("chatUpload"),
-      status: Schema.Literals(["available", "expired", "missing"]),
-      upload: Schema.NullOr(ChatUpload),
-    }),
+    Schema.Union([
+      Schema.Struct({
+        reference: Schema.String,
+        kind: Schema.Literal("chatUpload"),
+        status: Schema.Literals(["available", "expired", "missing"]),
+        upload: Schema.NullOr(ChatUpload),
+      }),
+      Schema.Struct({
+        reference: Schema.String,
+        kind: Schema.Literal("pullRequest"),
+        status: Schema.Literals(["available", "missing"]),
+        pullRequest: Schema.NullOr(PullRequestCard),
+      }),
+    ]),
   ),
 }).annotate({ identifier: "ReferenceCards" });
 export const mediaBody = HttpApiSchema.StreamUint8Array({
