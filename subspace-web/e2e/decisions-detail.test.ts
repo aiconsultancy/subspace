@@ -169,3 +169,42 @@ for (const width of [390, 320])
       )
       .toBe(0);
   });
+
+for (const width of [1100, 390])
+  test(`keeps a pull request in a table on one line at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/decisions?${asAdmin}`);
+
+    const row = page.getByRole("link", { name: /^D-00042-PLAT/u });
+
+    await expect(row).toBeVisible();
+    await page.evaluate(
+      `import("/src/mocks/handlers/decisions-store.ts").then(({ allRecords, saveRecord }) => {
+        const record = allRecords().find(({ identifier }) => identifier === "D-00042-PLAT");
+
+        saveRecord({
+          ...record,
+          decision: "| PR | Change |\\n| --- | --- |\\n| marsh/tracker#47 | PLAT-2: ${"agents renew their tokens before they expire. ".repeat(4)}|",
+        });
+      })`,
+    );
+    await row.click();
+
+    const height = async (name: string) => {
+      const tile = page.getByRole("table").getByRole("link", { name });
+      const box = await tile.boundingBox();
+
+      return box?.height;
+    };
+
+    await expect(page.getByRole("table").getByRole("link")).toHaveCount(2);
+    // An issue's tile never breaks, so it is one line high.
+    expect(await height("marsh/tracker#47")).toBe(await height("PLAT-2"));
+    expect(
+      await page
+        .locator("html")
+        .evaluate((root) => root.scrollWidth - root.clientWidth),
+    ).toBe(0);
+  });

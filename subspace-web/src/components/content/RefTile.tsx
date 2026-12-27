@@ -25,9 +25,13 @@ const TILE_CLASSES =
 
 const ONE_LINE = "items-center whitespace-nowrap";
 
-/** A pull request's name can be wider than a phone: it breaks, and its mark stays on the first line. */
+/**
+ * A pull request's name can be wider than a phone: it breaks, and its mark
+ * stays on the first line. In a table, which scrolls inside itself, it stays
+ * whole, or its column would shrink to a few letters.
+ */
 const WRAPPING =
-  "max-w-[calc(100%-2px)] items-start wrap-anywhere whitespace-normal *:first:h-lh";
+  "max-w-[calc(100%-2px)] items-start wrap-anywhere whitespace-normal *:first:h-lh in-[.markdown-table-scroll]:whitespace-nowrap";
 
 /**
  * A resolved key: a link with its mark and label. Hovering it with a
