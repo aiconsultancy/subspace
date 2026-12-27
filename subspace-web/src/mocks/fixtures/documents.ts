@@ -66,7 +66,7 @@ export const projectDocuments: readonly FixtureProjectDocument[] = [
     title: "Platform API architecture",
     version: 3,
     revisionNumber: 3,
-    lastSavedAt: "2026-11-30T12:00:00Z",
+    lastSavedAt: "2026-12-02T12:00:00Z",
     lastSavedBy: personOf(people.ada),
     documentType: {
       id: customTypeIds.architecture,
@@ -81,6 +81,8 @@ export const projectDocuments: readonly FixtureProjectDocument[] = [
     projectKey: "PLAT",
     id: "00000000-0000-4000-8000-000000000902",
     title: "Release checklist",
+    createdAt: "2026-11-30T16:00:00Z",
+    lastSavedAt: "2026-11-30T16:00:00Z",
     content: [
       "- [ ] Load test the session store",
       "- [x] Agree the support rota",

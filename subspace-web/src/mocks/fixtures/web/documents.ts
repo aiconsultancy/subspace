@@ -149,7 +149,7 @@ const runbook = [
   "# When a customer asks about a charge",
   "",
   "1. Open their Billing page and find the invoice they mean.",
-  "2. For a part-month charge, read the sum to them: the difference between the plans, for the days left (WEB-DOC-2 has an example).",
+  "2. For a part-month charge, read the sum to them: the difference between the plans, for the days left (WEB-7).",
   "3. If the amount is wrong, do not refund it yourself. File an issue in WEB and write its number in the reply.",
   "",
   "# When receipts do not arrive",
@@ -206,7 +206,7 @@ export const webProjectDocuments: readonly FixtureProjectDocument[] = [
     content: billing,
   },
   {
-    ...savedBy(people.noor, "2026-11-27T11:45:00Z"),
+    ...savedBy(people.joe, "2026-11-27T11:45:00Z"),
     id: webId("document", 103),
     title: "Billing questions: a guide for support",
     documentType: {

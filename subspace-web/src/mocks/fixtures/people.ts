@@ -185,7 +185,10 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
 };
 
 /** The agents' ranks in their fleet. */
-const agentRanks: Readonly<Record<string, "captain" | "crew">> = {
+const agentRanks: Readonly<
+  Record<string, NonNullable<Person["agent"]>["rank"]>
+> = {
+  [people.rowan.id]: "rearAdmiral",
   [people.perseus.id]: "captain",
   [people.lynx.id]: "crew",
 };

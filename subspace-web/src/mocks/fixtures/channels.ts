@@ -129,7 +129,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
       briefing({
         revision: 4,
         author: people.perseus.displayName,
-        updatedAt: "2026-12-02T09:41:00Z",
+        updatedAt: "2026-12-02T10:12:00Z",
         headline: "The token work needs one choice from you.",
         body: "Lynx has a first version for PLAT-12 in marsh/tracker#47. Two of three load runs are back, level with the PLAT-2 baseline.",
         nextStep:
@@ -187,7 +187,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         reference: "D-00042-PLAT",
         title: "Rotate agent API tokens every 30 days",
         urgent: false,
-        createdAt: "2026-12-02T09:30:00Z",
+        createdAt: "2026-12-02T10:00:00Z",
       },
       {
         id: `request:${ships.beacon}:tokens`,

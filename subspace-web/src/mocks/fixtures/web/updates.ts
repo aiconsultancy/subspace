@@ -23,6 +23,6 @@ export const webUpdates: readonly ProjectUpdateSeed[] = [
     author: "joe",
     at: "2026-11-20T16:00:00Z",
     health: "onTrack",
-    body: "200 customers can see and download every invoice from today (WEB-2). In the first test week, billing messages from those customers fell by half.",
+    body: "200 customers can see and download every invoice from today (WEB-2). The 20 test customers have had the page since Wednesday, and none of them has asked support for a copy.",
   },
 ];

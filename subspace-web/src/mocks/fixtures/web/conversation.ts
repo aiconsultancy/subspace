@@ -23,7 +23,7 @@ const changePlan: readonly CommentSeed[] = [
     issue: "WEB-3",
     parent: comment(1),
     author: "perseus",
-    body: "Understood. The API can work out the exact charge before anyone confirms, so the page shows the same number that we take. I have added it to WEB-DOC-2.",
+    body: "Understood. The API can work out the exact charge before anyone confirms, so the page shows the same number that we take. I will write it into WEB-DOC-2.",
     at: "2026-11-24T10:31:00Z",
   },
   {
