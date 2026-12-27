@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq, sql } from "drizzle-orm";
@@ -452,7 +453,7 @@ function seedSqlite(db: SqliteDatabase) {
     yield* db
       .insert(sqlite.issues)
       .values(issueRows.map((row) => ({ ...row, ...issueTextValues(row) })));
-    yield* db.insert(sqlite.issueDocuments).values(documentRows);
+    yield* insertIssueDocumentsSqlite(db, documentRows);
     yield* db.insert(sqlite.comments).values(commentRows);
   });
 }
@@ -465,7 +466,7 @@ function seedPostgres(db: PgDb) {
     yield* db.insert(postgres.projects).values(projectRows);
     yield* db.insert(postgres.states).values(stateRows);
     yield* db.insert(postgres.issues).values(issueRows);
-    yield* db.insert(postgres.issueDocuments).values(documentRows);
+    yield* insertIssueDocumentsPostgres(db, documentRows);
     yield* db.insert(postgres.comments).values(commentRows);
   });
 }
@@ -638,9 +639,9 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
         .pipe(Effect.asVoid),
     setRevision: (documentId, revision) =>
       db
-        .update(sqlite.issueDocuments)
-        .set({ currentRevision: revision })
-        .where(eq(sqlite.issueDocuments.id, documentId))
+        .update(sqlite.documents)
+        .set({ revisionNumber: revision, version: revision })
+        .where(eq(sqlite.documents.id, documentId))
         .pipe(Effect.asVoid),
   };
 }
@@ -805,9 +806,9 @@ function postgresBackend(db: PgDb): Backend {
         .pipe(Effect.asVoid),
     setRevision: (documentId, revision) =>
       db
-        .update(postgres.issueDocuments)
-        .set({ currentRevision: revision })
-        .where(eq(postgres.issueDocuments.id, documentId))
+        .update(postgres.documents)
+        .set({ revisionNumber: revision, version: revision })
+        .where(eq(postgres.documents.id, documentId))
         .pipe(Effect.asVoid),
   };
 }

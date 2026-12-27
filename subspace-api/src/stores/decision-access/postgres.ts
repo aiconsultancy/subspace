@@ -10,13 +10,13 @@ import {
   readableIssueExists,
   readableProjectIds,
 } from "../../initiative-policy";
-import { issueDocuments, issues, users } from "../../schema";
+import { documents, issueDocuments, issues, users } from "../../schema";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
 import type { ApprovalDocument } from "./policy";
 import type { CachedApprovalReads } from "./sqlite";
 
-const target = approvalTargetQueries({ issueDocuments, issues });
+const target = approvalTargetQueries({ documents, issueDocuments, issues });
 
 const targetKey = (ref: ApprovalTargetRef) =>
   `${ref.documentId.toLowerCase()}:${ref.issueId.toLowerCase()}`;
@@ -60,12 +60,13 @@ export function decisionApprovalReadsPostgres(
       const docIds = [...new Set(uniqueRefs.map((ref) => ref.documentId))];
       return db
         .select({
-          id: issueDocuments.id,
-          issueId: issueDocuments.issueId,
+          id: documents.id,
+          issueId: target.issueId,
           ...target.type,
         })
-        .from(issueDocuments)
-        .where(and(eq(issueDocuments.organisationId, org), inArray(issueDocuments.id, docIds)))
+        .from(documents)
+        .innerJoin(issueDocuments, target.metadataJoin)
+        .where(and(eq(documents.organisationId, org), inArray(documents.id, docIds)))
         .pipe(
           Effect.map((rows) => {
             const found = new Map(
@@ -86,7 +87,8 @@ export function decisionApprovalReadsPostgres(
     currentDocument: (projectId, { target: ref, field }) =>
       db
         .select({ reference: target.reference, ...target.type })
-        .from(issueDocuments)
+        .from(documents)
+        .innerJoin(issueDocuments, target.metadataJoin)
         .innerJoin(issues, target.issueJoin)
         .where(target.current(org, projectId, ref, field))
         .pipe(Effect.map(([row]) => row)),
@@ -95,14 +97,15 @@ export function decisionApprovalReadsPostgres(
       let policyCache = canReadTargetCache.get(policy);
       if (policyCache?.has(key)) return Effect.succeed(policyCache.get(key)!);
       return db
-        .select({ id: issueDocuments.id })
-        .from(issueDocuments)
+        .select({ id: documents.id })
+        .from(documents)
+        .innerJoin(issueDocuments, target.metadataJoin)
         .where(
           and(
             target.scope(org, ref),
             target.visible(
               readableProjectIds(member, policy),
-              readableIssueExists(member, policy, issueDocuments.issueId),
+              readableIssueExists(member, policy, documents.homeIssueId),
             ),
           ),
         )
@@ -134,7 +137,8 @@ export function decisionApprovalReadsPostgres(
       if (documentTypeCache.has(key)) return Effect.succeed(documentTypeCache.get(key));
       return db
         .select(target.type)
-        .from(issueDocuments)
+        .from(documents)
+        .innerJoin(issueDocuments, target.metadataJoin)
         .where(target.scope(org, ref))
         .pipe(
           Effect.map(([row]) => {

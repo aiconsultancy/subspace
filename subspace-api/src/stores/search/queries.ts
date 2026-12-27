@@ -13,9 +13,10 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { issueJoins } from "../issue-list/query";
 import { projectLeadJoin, projectScope } from "../project-lookup/query";
-import { documentVisibility } from "../project-document-references/access";
-import { documentsLinkedTo } from "../project-document-references/links";
-import { currentDocumentRevision } from "../project-document-references/query";
+import { documentVisibility } from "../documents/access";
+import { documentsLinkedTo } from "../documents/links";
+import { currentRevisionPostgres } from "../documents/current-revision";
+import { currentDocumentRevision } from "../documents/query";
 
 export function searchQueries(
   backend: "postgres" | "sqlite",
@@ -53,7 +54,7 @@ export function searchQueries(
   const decisionExact = eq(decisions.identifier, first);
   const projectExact = eq(projects.key, first);
 
-  const { projectDocuments: documents, projectDocumentRevisions: revisions } = tables;
+  const { documents, documentRevisions: revisions } = tables;
   const documentTitle = textMatch(revisions.title);
   const projectId = sql`(select ${projects.id} from ${projects} where ${and(visible, projectFilter)})`;
   const documentScope = project
@@ -115,7 +116,12 @@ export function searchQueries(
       limit ${limit + 1}`,
     documents: sql`select ${documents.id} as id, ${revisions.title} as title
       from ${documents}
-      inner join ${revisions} on ${currentDocumentRevision(tables)}
+      cross join ${
+        // Both forms start from the documents. Otherwise every issue revision is searched too.
+        backend === "postgres"
+          ? sql`lateral ${currentRevisionPostgres}`
+          : sql`${revisions} on ${currentDocumentRevision(tables)}`
+      }
       where ${and(
         eq(documents.organisationId, organisationId),
         isNull(documents.archivedAt),

@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { asc, eq } from "drizzle-orm";
 import { Effect } from "effect";
@@ -373,7 +374,7 @@ async function openSqliteBackend(): Promise<Backend> {
               .update(sqlite.issues)
               .set({ readyForAgents: true })
               .where(eq(sqlite.issues.id, ids.root));
-            yield* tx.insert(sqlite.issueDocuments).values(document);
+            yield* insertIssueDocumentsSqlite(tx, document);
             yield* tx.insert(sqlite.documentRevisions).values(revision);
           }),
         ),
@@ -496,7 +497,7 @@ async function openPostgresBackend(): Promise<Backend> {
                 .update(postgres.issues)
                 .set({ readyForAgents: true })
                 .where(eq(postgres.issues.id, ids.root));
-              yield* tx.insert(postgres.issueDocuments).values(document);
+              yield* insertIssueDocumentsPostgres(tx, document);
               yield* tx.insert(postgres.documentRevisions).values(revision);
             }),
           ),

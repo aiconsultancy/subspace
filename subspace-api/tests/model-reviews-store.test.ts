@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
@@ -301,7 +302,7 @@ function seedSqlite(db: SqliteDatabase) {
         createdById: ids.foreignOwner,
       },
     ]);
-    yield* db.insert(sqlite.issueDocuments).values([
+    yield* insertIssueDocumentsSqlite(db, [
       {
         id: ids.spec,
         organisationId: ids.home,
@@ -500,7 +501,7 @@ function seedPostgres(db: PgDb) {
         createdById: ids.foreignOwner,
       },
     ]);
-    yield* db.insert(postgres.issueDocuments).values([
+    yield* insertIssueDocumentsPostgres(db, [
       {
         id: ids.spec,
         organisationId: ids.home,
@@ -670,9 +671,9 @@ function sqliteEngine(
           authorId: ids.owner,
         });
         yield* db
-          .update(sqlite.issueDocuments)
-          .set({ currentRevision: number })
-          .where(eq(sqlite.issueDocuments.id, documentId));
+          .update(sqlite.documents)
+          .set({ revisionNumber: number, version: number })
+          .where(eq(sqlite.documents.id, documentId));
       }),
     insertReview: (row) =>
       db.insert(sqlite.issueReviews).values({
@@ -809,9 +810,9 @@ function postgresEngine(db: PgDb): Engine {
           authorId: ids.owner,
         });
         yield* db
-          .update(postgres.issueDocuments)
-          .set({ currentRevision: number })
-          .where(eq(postgres.issueDocuments.id, documentId));
+          .update(postgres.documents)
+          .set({ revisionNumber: number, version: number })
+          .where(eq(postgres.documents.id, documentId));
       }),
     insertReview: (row) =>
       db.insert(postgres.issueReviews).values({
