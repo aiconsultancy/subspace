@@ -119,8 +119,9 @@ export interface HistoryPage {
   /** The page that was asked for. */
   readonly wanted: WantedPage;
   readonly lines: readonly ChatLine[];
-  /** The first thing on the page, which can also be one that makes no line. */
-  readonly oldest: Anchor | null;
-  /** The server had no more to give than this. */
-  readonly complete: boolean;
+  /**
+   * The first thing on the page, which can also be one that makes no line;
+   * null when the server had no more to give than this page.
+   */
+  readonly before: Anchor | null;
 }

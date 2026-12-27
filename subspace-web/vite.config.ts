@@ -171,6 +171,8 @@ export default defineConfig(({ mode }) => ({
                 // Needs Docker; `pnpm check:irc` runs it.
                 exclude: ["src/lib/irc/server.live.test.ts"],
                 setupFiles: ["./src/test/setup.ts"],
+                // Several times the wait in `src/test/setup.ts`.
+                testTimeout: 15_000,
               },
             },
             {

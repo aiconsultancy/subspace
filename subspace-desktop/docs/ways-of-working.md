@@ -104,10 +104,11 @@ it. The repository's pull request template
   to show records its checks and their results there instead.
 - [ ] Run an independent
   [thermo-nuclear code quality review](../../AGENTS.md#pull-request-reviews) on
-  the PR's final diff and record an explicit review attestation naming the
-  reviewed head commit, independent reviewer or ephemeral session (including
-  agent/model), findings, and resolution. For a documentation-only diff, leave
-  the review box unticked and mark the outcome N/A.
+  the PR's final diff, resolve every finding, and record an explicit review
+  attestation naming the reviewed head commit, independent reviewer or
+  ephemeral session (including agent/model), findings, and resolution. For a
+  documentation-only diff, leave the review box unticked and mark the outcome
+  N/A.
 - [ ] The screenshots are compared with the shell anatomy image and the
   checklist in the [design guide](../../subspace-framework/docs/design-guide.md#reviewing-a-ui-change):
   the same zones in the same places, one text edge, aligned strips, views in

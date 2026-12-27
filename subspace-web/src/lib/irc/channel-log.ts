@@ -52,7 +52,6 @@ const lineKey = ({ id, time, from, text }: ChatLine) =>
 export class ChannelLog {
   public readonly name: string;
   private lines: readonly HeldLine[] = [];
-  private readonly seen = new Set<string>();
   private readonly reactions = new Reactions();
   private readonly typing = new Map<string, number>();
   /** The connection open now, counted from one. */
@@ -62,6 +61,8 @@ export class ChannelLog {
   private topic = "";
   private people: readonly Person[] = [];
   private readUntil: number | null = null;
+  /** `readUntil` as the server last had it. */
+  private savedReadUntil: number | null = null;
   /** How the page of history stands that was asked for last. */
   private page: "failed" | "idle" | "loading" = "loading";
   /** After what something may have passed unseen; null when nothing has. */
@@ -86,7 +87,7 @@ export class ChannelLog {
 
   /** Starts on what was missed, else on what is older; null without either. */
   public startNextPage(): WantedPage | null {
-    if (this.gap === null && this.before === null) return null;
+    if (!this.hasMore()) return null;
 
     this.page = "loading";
     this.view = null;
@@ -107,6 +108,8 @@ export class ChannelLog {
     this.joined = false;
     this.typing.clear();
     this.miss();
+    // A marker that was on its way may not have arrived.
+    this.readUntil = this.savedReadUntil;
     // The first page is asked for again as soon as we are back.
     this.page = this.gap?.after === null ? "loading" : "idle";
     this.said = null;
@@ -121,7 +124,8 @@ export class ChannelLog {
       }
 
       case "historyFailed": {
-        this.page = "failed";
+        // Another page may have brought the same by now.
+        this.page = this.hasMore() ? "failed" : "idle";
         break;
       }
 
@@ -142,7 +146,7 @@ export class ChannelLog {
       case "line": {
         // Whoever says something has stopped typing it.
         this.typing.delete(event.line.from ?? "");
-        this.hold([...this.lines, ...this.unseen([event.line], true)]);
+        this.addLive(event.line);
         break;
       }
 
@@ -160,6 +164,7 @@ export class ChannelLog {
       }
 
       case "readMarker": {
+        this.savedReadUntil = Math.max(this.savedReadUntil ?? 0, event.time);
         this.readUntil = Math.max(this.readUntil ?? 0, event.time);
         break;
       }
@@ -200,6 +205,10 @@ export class ChannelLog {
     return newest;
   }
 
+  private hasMore() {
+    return this.gap !== null || this.before !== null;
+  }
+
   /** From now on things may be said that we do not see. */
   private miss() {
     // What came after an earlier gap does not close it.
@@ -214,7 +223,14 @@ export class ChannelLog {
     };
   }
 
-  private addHistory({ wanted, lines, oldest, complete }: HistoryPage) {
+  private addLive(line: ChatLine) {
+    const key = lineKey(line);
+
+    if (!this.lines.some((held) => lineKey(held.line) === key))
+      this.hold([...this.lines, this.asHeld(line, true)]);
+  }
+
+  private addHistory({ wanted, lines, before }: HistoryPage) {
     this.page = "idle";
 
     // Since it was asked for, what is held began again from another page.
@@ -222,16 +238,22 @@ export class ChannelLog {
 
     // More was said than one page holds. Keep only what goes with the page,
     // so that what lies between is not left out unnoticed but loads as older.
-    if (wanted.place === "latest" && !complete) {
-      this.lines = this.lines.filter(
-        ({ line }) => oldest !== null && line.time >= oldest.time,
-      );
-      this.seen.clear();
+    const kept =
+      wanted.place === "latest" && before !== null
+        ? this.lines.filter(({ line }) => line.time >= before.time)
+        : this.lines;
 
-      for (const { line } of this.lines) this.seen.add(lineKey(line));
-    }
+    const known = new Map(kept.map((held) => [lineKey(held.line), held]));
 
-    const page = this.unseen(lines, false);
+    const page = new Map(
+      lines.map((line) => {
+        const key = lineKey(line);
+
+        return [key, known.get(key) ?? this.asHeld(line, false)];
+      }),
+    );
+
+    const rest = kept.filter(({ line }) => !page.has(lineKey(line)));
 
     // Of the same millisecond, the page came after what was held at the gap,
     // and before anything else.
@@ -240,38 +262,24 @@ export class ChannelLog {
 
     this.hold(
       [
-        ...this.lines.filter(({ line }) => line.time <= gapTime),
-        ...page,
-        ...this.lines.filter(({ line }) => line.time > gapTime),
+        ...rest.filter(({ line }) => line.time <= gapTime),
+        ...page.values(),
+        ...rest.filter(({ line }) => line.time > gapTime),
       ].toSorted((a, b) => a.line.time - b.line.time),
     );
 
-    if (wanted.place === "older" || !complete)
-      this.before = complete || this.lines.length >= mostLines ? null : oldest;
+    if (wanted.place === "older" || before !== null)
+      this.before = this.lines.length < mostLines ? before : null;
 
     if (wanted.place === "latest") this.gap = null;
   }
 
-  /** The lines among `lines` that are not held yet. */
-  private unseen(lines: readonly ChatLine[], live: boolean) {
-    return lines.flatMap((line): readonly HeldLine[] => {
-      const key = lineKey(line);
-
-      if (this.seen.has(key)) return [];
-
-      this.seen.add(key);
-
-      return [{ line, live, connection: this.connection ?? 0 }];
-    });
+  private asHeld(line: ChatLine, live: boolean): HeldLine {
+    return { line, live, connection: this.connection ?? 0 };
   }
 
   private hold(lines: readonly HeldLine[]) {
-    const extra = lines.length - mostLines;
-
-    for (const { line } of lines.slice(0, Math.max(0, extra)))
-      this.seen.delete(lineKey(line));
-
-    this.lines = extra > 0 ? lines.slice(extra) : lines;
+    this.lines = lines.slice(-mostLines);
     this.said = null;
   }
 

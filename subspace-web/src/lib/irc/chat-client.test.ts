@@ -207,6 +207,22 @@ describe("the chat client", () => {
     expect(texts(client)).toStrictEqual(["Nearly", "Now"]);
   });
 
+  it("asks for the newest page when its last message may be gone from the server", async () => {
+    const { client, network } = await connected();
+
+    vi.setSystemTime(Date.UTC(2026, 11, 20));
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.takeSent();
+    network.latest.receive(welcome, joined);
+
+    expect(network.latest.takeSent()).toContain(
+      "CHATHISTORY LATEST #ops * 100",
+    );
+    expect(texts(client)).toStrictEqual(["Good morning"]);
+  });
+
   it("asks for the newest page when the server forgot where it was", async () => {
     const { network } = await connected();
 
@@ -254,6 +270,62 @@ describe("the chat client", () => {
     ).toBe("none");
     expect(texts(client)?.slice(0, 2)).toStrictEqual(["Oldest", "Filler"]);
     expect(texts(client)).toHaveLength(101);
+  });
+
+  it("puts what it missed after what it held at the same moment", async () => {
+    const { client, network } = await connected();
+
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.receive(
+      welcome,
+      joined,
+      ...history(said("m2", "And one more thing", 1)),
+    );
+
+    expect(texts(client)).toStrictEqual(["Good morning", "And one more thing"]);
+  });
+
+  it("forgets a failure once another page brought everything", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(
+      ":irc.test KICK #ops mira",
+      joined,
+      ":irc.test KICK #ops mira",
+      joined,
+      ...history(said("m2", "Welcome back", 2)),
+      ":irc.test FAIL CHATHISTORY MESSAGE_ERROR LATEST #ops :Try later",
+      ":irc.test FAIL CHATHISTORY MESSAGE_ERROR LATEST #ops :Try later",
+    );
+
+    expect(client.getChannel(channel)?.older).toBe("none");
+  });
+
+  it("keeps the server's order when a page repeats a line of the same moment", async () => {
+    const { client, network } = await connected();
+
+    network.latest.receive(
+      "@account=lark;msgid=j1;time=2026-11-13T09:02:00.000Z :lark!u@example.test JOIN #ops",
+    );
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.receive(
+      welcome,
+      joined,
+      ...history(
+        "@account=lark;msgid=j1;time=2026-11-13T09:02:00.000Z :lark!u@example.test JOIN #ops",
+        said("m2", "Here I am", 2),
+      ),
+    );
+
+    expect(texts(client)).toStrictEqual([
+      "Good morning",
+      "joined",
+      "Here I am",
+    ]);
   });
 
   it("leaves out an older page that no longer joins what it holds", async () => {
@@ -525,6 +597,29 @@ describe("the chat client", () => {
     ]);
   });
 
+  it("marks as read again what the server may not have heard of", async () => {
+    const { client, network } = await connected();
+    const unread = () => client.getChannel(channel)?.unread;
+
+    network.latest.receive(
+      ":irc.test MARKREAD #ops timestamp=2026-11-13T09:01:00.000Z",
+      said("m2", "News", 2),
+    );
+    client.markRead(channel);
+    expect(unread()).toBe(0);
+    network.latest.drop();
+    expect(unread()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.receive(welcome, joined);
+    network.latest.takeSent();
+    client.markRead(channel);
+
+    expect(network.latest.takeSent()).toStrictEqual([
+      "MARKREAD #ops timestamp=2026-11-13T09:02:00.000Z",
+    ]);
+  });
+
   it("marks nothing as read while no device can be told", async () => {
     const { client, network } = await connected();
 
@@ -669,7 +764,13 @@ describe("the chat client", () => {
     const { client, network } = await connected();
     const [first] = network.connections;
 
+    const seen: unknown[] = [];
+
+    client.subscribe(() => {
+      seen.push(client.getChannel(channel)?.joined);
+    });
     client.setChannels([channel, "#design"]);
+    expect(seen).toStrictEqual([false]);
     await vi.advanceTimersByTimeAsync(0);
     expect(first?.isOpen).toBe(false);
     network.latest.signIn();
