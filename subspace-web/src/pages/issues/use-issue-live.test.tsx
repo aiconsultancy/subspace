@@ -19,7 +19,7 @@ const [image] = issueEvidenceEntry.media;
 
 if (image === undefined) throw new Error("Missing screenshot fixture.");
 
-describe("evidence live updates", { timeout: 15_000 }, () => {
+describe("evidence live updates", () => {
   it("refreshes evidence after the open issue moves to another project", async () => {
     const { body, status } = await call<IssueDetail>("/issues/PLAT-31");
     let issue = body;

@@ -17,11 +17,7 @@ const updates = /routine updates?/u;
 const roots = issue + "/comments";
 
 async function issuePanel() {
-  const panel = await screen.findByRole(
-    "region",
-    { name: "Activity" },
-    { timeout: 4000 },
-  );
+  const panel = await screen.findByRole("region", { name: "Activity" });
 
   await within(panel).findByRole("heading", { name: "Comments" });
 
@@ -356,11 +352,7 @@ describe("routine updates", () => {
   it("refreshes decision updates on reconnect without losing the author filter", async () => {
     const { live } = await renderLive(decision);
 
-    const panel = await screen.findByRole(
-      "region",
-      { name: "Comments" },
-      { timeout: 4000 },
-    );
+    const panel = await screen.findByRole("region", { name: "Comments" });
 
     const view = within(panel);
     await userEvent.click(
