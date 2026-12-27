@@ -5,6 +5,7 @@ import { call, request } from "@/test/mock-requests.ts";
 import { relateToWholeProject, storedIssue } from "@/test/issues.ts";
 
 import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
+import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
 import { setPersona } from "@/mocks/state.ts";
 
 import type {
@@ -130,6 +131,38 @@ describe("the issue mock", () => {
     const listed = await call<Page>("/issues?project=PLAT&limit=200");
 
     expect(total).toBe(listed.body.items.length);
+  });
+
+  it("reads one milestone, its issues, and those without one", async () => {
+    const milestone = milestoneNamed("WEB", "M1 Follow usage");
+    const inMilestone = await call<Page>(`/issues?milestone=${milestone?.id}`);
+    const without = await call<Page>("/issues?project=WEB&milestone=none");
+
+    await expect(
+      call(`/projects/WEB/milestones?milestoneId=${milestone?.id}&limit=1`),
+    ).resolves.toMatchObject({ body: { items: [milestone] } });
+    await expect(
+      call("/projects/WEB/milestones?milestoneId=M1"),
+    ).resolves.toMatchObject({ status: 400 });
+    expect(keys(inMilestone.body)).toStrictEqual([
+      "WEB-11",
+      "WEB-5",
+      "WEB-13",
+      "WEB-10",
+    ]);
+    expect(keys(without.body)).not.toHaveLength(0);
+    expect(keys(without.body)).not.toContain("WEB-11");
+  });
+
+  it("reads a project's workflow by its key or its ID", async () => {
+    const [byKey, byId] = await Promise.all(
+      ["PLAT", workflows["PLAT"]?.[0]?.projectId].map((project) =>
+        call(`/projects/${project}/workflow-states`),
+      ),
+    );
+
+    expect(byKey?.status).toBe(200);
+    expect(byId).toStrictEqual(byKey);
   });
 
   it("answers 404 for an issue in a project the persona can't read", async () => {

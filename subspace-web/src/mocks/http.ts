@@ -136,6 +136,11 @@ export function mockRoute<Params extends PathParams>(
   };
 }
 
+/** Whether the API's schema takes a value for a record's ID. */
+export function isUuid(value: string) {
+  return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(value);
+}
+
 export interface PageLimits {
   readonly defaultLimit?: number;
   readonly maxLimit?: number;

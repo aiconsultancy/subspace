@@ -2,7 +2,7 @@
 import { http } from "msw";
 
 import { milestonesByProject } from "@/mocks/fixtures/milestones.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import { isUuid, mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
 export const handlers = [
@@ -13,11 +13,17 @@ export const handlers = [
 
       if (!project) return problem(404, "Project not found.");
 
-      const items = (milestonesByProject[project.key] ?? []).toSorted(
-        (a, b) => a.sortOrder - b.sortOrder,
-      );
+      const url = new URL(request.url);
+      const wanted = url.searchParams.get("milestoneId")?.toLowerCase();
 
-      return pageResponse(items, new URL(request.url));
+      if (wanted !== undefined && !isUuid(wanted))
+        return problem(400, "The request contains invalid fields.");
+
+      const items = (milestonesByProject[project.key] ?? [])
+        .filter(({ id }) => id === (wanted ?? id))
+        .toSorted((a, b) => a.sortOrder - b.sortOrder);
+
+      return pageResponse(items, url);
     }),
   ),
 ];

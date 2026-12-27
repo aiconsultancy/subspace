@@ -8,7 +8,11 @@ import { HttpResponse, http } from "msw";
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
 import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
-import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
+import {
+  readableProject,
+  readableProjects,
+  signedInPerson,
+} from "@/mocks/scope.ts";
 
 import { workflows } from "./project-store.ts";
 
@@ -79,6 +83,7 @@ function matching(url: URL): IssueRecord[] | Response {
   const stateTypes = params.getAll("stateType");
   const priorities = params.getAll("priority");
   const labels = params.getAll("label");
+  const milestones = params.getAll("milestone");
   const assignees = params.getAll("assignee");
   const owners = params.getAll("owner");
   const type = params.get("type");
@@ -109,6 +114,7 @@ function matching(url: URL): IssueRecord[] | Response {
       (archived || issue.archivedAt === null) &&
       hasAny(stateTypes, stateOf(issue).type) &&
       hasAny(priorities, String(issue.priority)) &&
+      hasAny(milestones, issue.milestoneId ?? "none") &&
       (labels.length === 0 ||
         labels.some((label) => issue.labelIds.includes(label))) &&
       namesPerson(assignees, issue.assigneeId, me) &&
@@ -385,12 +391,11 @@ export const handlers = [
   http.get(
     "*/api/v1/projects/:reference/workflow-states",
     mockRoute(({ params, request }) => {
-      const key = String(params["reference"]).toUpperCase();
+      const project = readableProject(String(params["reference"]));
 
-      if (!readableProjects().some((project) => project.key === key))
-        return problem(404, "Project not found.");
+      if (!project) return problem(404, "Project not found.");
 
-      return pageResponse(workflows[key] ?? [], new URL(request.url));
+      return pageResponse(workflows[project.key] ?? [], new URL(request.url));
     }),
   ),
 
