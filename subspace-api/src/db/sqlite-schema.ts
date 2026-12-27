@@ -2403,7 +2403,7 @@ export const projectDocumentTypes = sqliteTable(
   ],
 );
 
-export const projectDocuments = sqliteTable(
+export const documents = sqliteTable(
   "project_documents",
   {
     id: id(),
@@ -2411,6 +2411,7 @@ export const projectDocuments = sqliteTable(
     sourceProjectIds: json<string[]>("source_project_ids").notNull().default([]),
     homeProjectId: uuid("home_project_id"),
     homeInitiativeId: uuid("home_initiative_id"),
+    homeIssueId: uuid("home_issue_id"),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().notNull().default(1),
@@ -2429,16 +2430,29 @@ export const projectDocuments = sqliteTable(
       t.authorId,
       t.homeProjectId,
       t.homeInitiativeId,
+      t.homeIssueId,
       t.archivedById,
     ),
     unique().on(t.organisationId, t.id),
     jsonCheck("project_documents", t.sourceProjectIds, "array"),
     check(
       "project_documents_one_home",
-      sql`${t.homeProjectId} is null or ${t.homeInitiativeId} is null`,
+      sql`(case when ${t.homeProjectId} is null then 0 else 1 end) +
+          (case when ${t.homeInitiativeId} is null then 0 else 1 end) +
+          (case when ${t.homeIssueId} is null then 0 else 1 end) <= 1`,
     ),
     index("project_documents_home_project_idx").on(t.organisationId, t.homeProjectId),
     index("project_documents_home_initiative_idx").on(t.organisationId, t.homeInitiativeId),
+    index("project_documents_home_issue_idx")
+      .on(t.organisationId, t.homeIssueId)
+      .where(sql`${t.homeIssueId} is not null`),
+    index("project_documents_core_idx")
+      .on(t.organisationId, t.id)
+      .where(sql`${t.homeIssueId} is null`),
+    foreignKey({
+      columns: [t.organisationId, t.homeIssueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.homeProjectId],
       foreignColumns: [projects.organisationId, projects.id],
@@ -2462,7 +2476,7 @@ export const projectDocuments = sqliteTable(
   ],
 );
 
-export const projectDocumentRevisions = sqliteTable(
+export const documentRevisions = sqliteTable(
   "project_document_revisions",
   {
     id: id(),
@@ -2471,6 +2485,7 @@ export const projectDocumentRevisions = sqliteTable(
     number: integer().notNull(),
     title: text().notNull(),
     content: text().notNull(),
+    note: text(),
     authorId: uuid("author_id"),
     restoredFromNumber: integer("restored_from_number"),
     createdAt: createdAt(),
@@ -2491,12 +2506,12 @@ export const projectDocumentRevisions = sqliteTable(
     }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
 
-export const projectDocumentReferences = sqliteTable(
+export const documentLinks = sqliteTable(
   "project_document_references",
   {
     organisationId: organisationId(),
@@ -2513,7 +2528,7 @@ export const projectDocumentReferences = sqliteTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
@@ -2535,7 +2550,7 @@ export const issueDocumentReferences = sqliteTable(
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
@@ -2543,50 +2558,27 @@ export const issueDocumentReferences = sqliteTable(
 export const issueDocuments = sqliteTable(
   "issue_documents",
   {
-    id: id(),
+    id: uuid("id").notNull(),
     organisationId: organisationId(),
-    issueId: uuid("issue_id").notNull(),
     originalProjectId: uuid("original_project_id").notNull(),
     reference: text().notNull(),
     type: text({ enum: reviewKinds }).notNull(),
     subtype: text(),
-    documentTypeId: uuid("document_type_id"),
-    authorId: uuid("author_id").notNull(),
-    currentRevision: integer("current_revision").notNull().default(1),
-    archivedAt: timestamp("archived_at"),
-    createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     primaryKey({ columns: [t.id] }),
-    ...canonicalUuids(
-      "issue_documents",
-      t.id,
-      t.organisationId,
-      t.issueId,
-      t.originalProjectId,
-      t.documentTypeId,
-      t.authorId,
-    ),
+    ...canonicalUuids("issue_documents", t.id, t.organisationId, t.originalProjectId),
     unique().on(t.organisationId, t.id),
     unique().on(t.organisationId, t.reference),
-    index("issue_documents_organisation_id_issue_id_index").on(t.organisationId, t.issueId),
     enumCheck("issue_documents", t.type, reviewKinds),
     foreignKey({
-      columns: [t.organisationId, t.issueId],
-      foreignColumns: [issues.organisationId, issues.id],
+      columns: [t.organisationId, t.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.originalProjectId],
       foreignColumns: [projects.organisationId, projects.id],
-    }),
-    foreignKey({
-      columns: [t.organisationId, t.documentTypeId],
-      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
-    }),
-    foreignKey({
-      columns: [t.organisationId, t.authorId],
-      foreignColumns: [users.organisationId, users.id],
     }),
   ],
 );
@@ -2596,66 +2588,23 @@ export const documentDrafts = sqliteTable(
   {
     organisationId: organisationId(),
     authorId: uuid("author_id").notNull(),
-    issueDocumentId: uuid("issue_document_id"),
-    projectDocumentId: uuid("project_document_id"),
+    documentId: uuid("document_id").notNull(),
     token: uuid("token").notNull(),
     baseRevision: integer("base_revision").notNull(),
     title: text().notNull(),
     content: text().notNull(),
   },
   (t) => [
-    ...canonicalUuids(
-      "document_drafts",
-      t.organisationId,
-      t.authorId,
-      t.issueDocumentId,
-      t.projectDocumentId,
-      t.token,
-    ),
-    check(
-      "document_drafts_one_document",
-      sql`(${t.issueDocumentId} is null) <> (${t.projectDocumentId} is null)`,
-    ),
-    unique().on(t.organisationId, t.issueDocumentId, t.authorId),
-    unique().on(t.organisationId, t.projectDocumentId, t.authorId),
+    ...canonicalUuids("document_drafts", t.organisationId, t.authorId, t.documentId, t.token),
+    unique().on(t.organisationId, t.documentId, t.authorId),
     foreignKey({
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
     }).onDelete("cascade"),
-    foreignKey({
-      columns: [t.organisationId, t.issueDocumentId],
-      foreignColumns: [issueDocuments.organisationId, issueDocuments.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [t.organisationId, t.projectDocumentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
-    }).onDelete("cascade"),
-  ],
-);
-
-export const documentRevisions = sqliteTable(
-  "issue_document_revisions",
-  {
-    organisationId: organisationId(),
-    documentId: uuid("document_id").notNull(),
-    number: integer().notNull(),
-    title: text().notNull(),
-    content: text().notNull(),
-    note: text(),
-    authorId: uuid("author_id").notNull(),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    ...canonicalUuids("issue_document_revisions", t.organisationId, t.documentId, t.authorId),
-    primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [issueDocuments.organisationId, issueDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
-    foreignKey({
-      columns: [t.organisationId, t.authorId],
-      foreignColumns: [users.organisationId, users.id],
-    }),
   ],
 );
 

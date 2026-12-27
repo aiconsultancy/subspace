@@ -39,7 +39,7 @@ import {
   sqliteInitiativeAuthorisation,
 } from "./stores/initiative-access/sqlite";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
-import type { ProjectDocumentStore } from "./stores/project-document-references/contract";
+import type { ProjectDocumentStore } from "./stores/documents/contract";
 import {
   docDto,
   listDocumentsWith,
@@ -62,8 +62,8 @@ import {
   documentRevisionWith,
   documentWith,
   isCoreDocumentWith,
-} from "./stores/project-document-references/documents";
-import { archiveDocumentWith, saveDocumentWith } from "./stores/project-document-references/edits";
+} from "./stores/documents/documents";
+import { archiveDocumentWith, saveDocumentWith } from "./stores/documents/edits";
 import {
   DocumentContent,
   isUuid,

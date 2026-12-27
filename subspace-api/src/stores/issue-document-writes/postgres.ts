@@ -4,7 +4,8 @@ import { type Database } from "../../db";
 import { localMedia } from "../../issue-media";
 import type { Member } from "../../identity";
 import { readProjectForWrite } from "../../projects";
-import { documentCounters, documentRevisions, issueDocuments } from "../../schema";
+import { documentCounters, issueDocuments } from "../../schema";
+import { documentStoragePostgres } from "../documents/postgres";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
 import { supersedePendingApprovalsWith } from "../decision-writes/supersession";
 import { queueDocumentApprovalWith } from "../decision-writes/creation";
@@ -51,25 +52,14 @@ export function documentWritesPostgres(db: Db, member: Member): DocumentWriteSto
         })
         .returning()
         .pipe(Effect.map(([counter]) => counter?.number)),
-    insertDocument: (values) =>
-      db
-        .insert(issueDocuments)
-        .values(values)
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
-    insertRevision: (values) =>
-      db
-        .insert(documentRevisions)
-        .values(values)
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
-    updateDocument: (documentId, change) =>
+    ...documentStoragePostgres(db, member),
+    insertMetadata: (values) => db.insert(issueDocuments).values(values).pipe(Effect.asVoid),
+    touchDocument: (documentId) =>
       db
         .update(issueDocuments)
-        .set({ ...change, updatedAt: sql`now()` })
+        .set({ updatedAt: sql`now()` })
         .where(and(eq(issueDocuments.organisationId, org), eq(issueDocuments.id, documentId)))
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
+        .pipe(Effect.asVoid),
     touchIssue: (issueId) => touchIssuePostgres(db, org, issueId),
     recordActivity: (issueId, kind, data) =>
       appendPostgresIssueActivity(db, issueActivityInput(member, issueId, kind, data)).pipe(

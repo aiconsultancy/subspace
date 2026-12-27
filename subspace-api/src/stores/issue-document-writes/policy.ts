@@ -3,7 +3,10 @@ import { approvalType } from "../../document-approval-policy";
 import type { Member } from "../../identity";
 import { documentConflict, problem } from "../../problems";
 import { readTypeWith } from "../../project-documents/types";
+import type { DocumentRecord } from "../document-reads/contract";
 import { docDto, requireDocument } from "../document-reads/policy";
+import { newDocumentHome } from "../documents/access";
+import { changeStoredDocument, type DocumentChange } from "../documents/changes";
 import {
   clearHumanApprovalReadinessWith,
   hasFrontendLabelWith,
@@ -11,7 +14,6 @@ import {
 } from "../human-approvals/policy";
 import type {
   DocumentEditInput,
-  DocumentRecord,
   DocumentWriteStore,
   NewDocumentInput,
   ProjectRow,
@@ -105,6 +107,18 @@ function submitForApproval(
   });
 }
 
+/** Saves through the shared step, stamps the issue's own row and reads the document back. */
+const saveDocument = (
+  store: DocumentWriteStore,
+  { id, version, currentRevision }: DocumentRecord,
+  change: DocumentChange,
+) =>
+  Effect.gen(function* () {
+    yield* changeStoredDocument(store, { id, version, revisionNumber: currentRevision }, change);
+    yield* store.touchDocument(id);
+    return yield* requireDocument(store.documents, id);
+  });
+
 /**
  * Creates a document with its number, first revision, activity and any approval it needs, in the
  * caller's write transaction. The caller holds the write lock and the snapshot its reads see.
@@ -128,29 +142,27 @@ export function createDocumentWith(
     const number = yield* store.nextDocumentNumber(project.id);
     if (number === undefined)
       return yield* Effect.fail(problem(409, "The project has reached its document number limit."));
-    const doc = yield* store.insertDocument({
-      organisationId: member.organisationId,
-      issueId: issue.id,
+    const id = crypto.randomUUID();
+    const updatedAt = yield* store.insertDocument({
+      id,
+      ...newDocumentHome({ kind: "issue", id: issue.id }),
+      typeId: input.documentTypeId?.toLowerCase() ?? null,
+    });
+    yield* store.insertMetadata({
+      id,
+      organisationId: member.organisationId.toLowerCase(),
       originalProjectId: project.id,
       reference: `${project.key}-DOC-${number}`,
       type: input.type,
       subtype: input.subtype,
-      documentTypeId: input.documentTypeId,
-      authorId: member.id,
+      updatedAt,
     });
-    if (!doc) return yield* Effect.fail(problem(500, "The document could not be created."));
-    const rev = yield* store.insertRevision({
-      organisationId: member.organisationId,
-      documentId: doc.id,
-      number: 1,
-      title: input.title,
-      content: input.content,
-      note: input.note,
-      authorId: member.id,
-    });
-    yield* recordDocumentEvent(store, doc, "document.created");
-    yield* submitForApproval(store, member, doc, project);
-    return docDto({ doc, rev: rev!, author: member });
+    const { title, content, note } = input;
+    yield* store.insertRevision({ documentId: id, number: 1, title, content, note });
+    const row = yield* requireDocument(store.documents, id);
+    yield* recordDocumentEvent(store, row.doc, "document.created");
+    yield* submitForApproval(store, member, row.doc, project);
+    return docDto(row);
   });
 }
 
@@ -173,9 +185,7 @@ export function changeDocumentWith(
         return yield* Effect.fail(
           problem(403, "Ask a person to archive a document that requires human approval."),
         );
-      const saved = yield* store.updateDocument(doc.id, {
-        archivedAt: change ? new Date() : null,
-      });
+      const saved = yield* saveDocument(store, doc, { archivedAt: change ? new Date() : null });
       if (
         !change &&
         issue.readyForAgents &&
@@ -187,10 +197,10 @@ export function changeDocumentWith(
       }
       yield* recordDocumentEvent(
         store,
-        saved!,
+        saved.doc,
         change ? "document.archived" : "document.unarchived",
       );
-      return docDto({ doc: saved!, rev, author });
+      return docDto(saved);
     }
     if (doc.archivedAt) return yield* Effect.fail(documentConflict());
     if (doc.currentRevision !== change.baseRevision)
@@ -199,19 +209,9 @@ export function changeDocumentWith(
     const content = change.content ?? rev.content;
     if (title === rev.title && content === rev.content) return docDto({ doc, rev, author });
     yield* store.media(doc.issueId, content);
-    const number = doc.currentRevision + 1;
-    const saved = yield* store.updateDocument(doc.id, { currentRevision: number });
-    const revision = yield* store.insertRevision({
-      organisationId: member.organisationId,
-      documentId: doc.id,
-      number,
-      title,
-      content,
-      note: change.note,
-      authorId: member.id,
-    });
-    yield* recordDocumentEvent(store, saved!, "document.revised");
-    yield* submitForApproval(store, member, saved!, project);
-    return docDto({ doc: saved!, rev: revision!, author });
+    const saved = yield* saveDocument(store, doc, { text: { title, content, note: change.note } });
+    yield* recordDocumentEvent(store, saved.doc, "document.revised");
+    yield* submitForApproval(store, member, saved.doc, project);
+    return docDto(saved);
   });
 }

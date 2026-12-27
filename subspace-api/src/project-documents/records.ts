@@ -9,10 +9,10 @@ import {
   readProjectDocumentWith,
   projectRevisionsWith,
   recentProjectDocumentsWith,
-} from "../stores/project-document-references/policy";
-import type { ProjectDocumentStore } from "../stores/project-document-references/contract";
-import { projectDocumentStorePostgres } from "../stores/project-document-references/postgres";
-import { projectDocumentStoreSqlite } from "../stores/project-document-references/sqlite";
+} from "../stores/documents/policy";
+import type { ProjectDocumentStore } from "../stores/documents/contract";
+import { projectDocumentStorePostgres } from "../stores/documents/postgres";
+import { projectDocumentStoreSqlite } from "../stores/documents/sqlite";
 import { DocumentContent, Line, PageQuery, pageOf, Timestamp, Uuid } from "../validation";
 import { TypeSummary } from "./types";
 

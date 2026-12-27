@@ -67,20 +67,22 @@ function openReviews({ organisationId, projectId }: Target) {
       on link.organisation_id = d.organisation_id and link.decision_id = d.id
     join issues i on i.organisation_id = d.organisation_id
       and i.id = link.issue_id and i.project_id = d.project_id
-    join issue_documents doc on doc.organisation_id = d.organisation_id
-      and doc.issue_id = i.id and doc.original_project_id = d.project_id
-    join issue_document_revisions rev on rev.organisation_id = doc.organisation_id
-      and rev.document_id = doc.id and rev.number = doc.current_revision
+    join project_documents doc on doc.organisation_id = d.organisation_id
+      and doc.home_issue_id = i.id
+    join issue_documents metadata on metadata.organisation_id = doc.organisation_id
+      and metadata.id = doc.id and metadata.original_project_id = d.project_id
+    join project_document_revisions rev on rev.organisation_id = doc.organisation_id
+      and rev.document_id = doc.id and rev.number = doc.revision_number
     where d.organisation_id = ${organisationId} and d.project_id = ${projectId}
-      and length(p.key) between 2 and 5 and length(doc.reference) between 1 and 200 and length(i.identifier) between 1 and 200
+      and length(p.key) between 2 and 5 and length(metadata.reference) between 1 and 200 and length(i.identifier) between 1 and 200
       and d.status = 'proposed' and d.withdrawn_at is null and d.superseded_by_id is null
       and p.archived_at is null and i.archived_at is null
-      and doc.archived_at is null and doc.type = 'design'
+      and doc.archived_at is null and metadata.type = 'design'
       and d.choices ->> 'documentApproval' is null
       and lower(d.choices -> 'designApproval' ->> 'issueId') = cast(i.id as text)
       and lower(d.choices -> 'designApproval' ->> 'documentId') = cast(doc.id as text)
-      and cast(d.choices -> 'designApproval' -> 'documentRevision' as text) = cast(doc.current_revision as text)
-      and coalesce(d.choices -> 'designApproval' ->> 'documentReference', doc.reference) = doc.reference
+      and cast(d.choices -> 'designApproval' -> 'documentRevision' as text) = cast(doc.revision_number as text)
+      and coalesce(d.choices -> 'designApproval' ->> 'documentReference', metadata.reference) = metadata.reference
       and d.choices -> 'options' -> 2 is null
       and (
         (d.choices -> 'options' -> 0 ->> 'id' = ${approveDesign}
@@ -126,8 +128,8 @@ function reads(rows: Rows, target: Target) {
     Effect.gen(function* () {
       const page = yield* rows<typeof Review.Type>(sql`
         select d.project_id as "projectId", d.id as "decisionId", d.version as "decisionVersion",
-          d.identifier, i.identifier as issue, doc.id as "documentId", doc.reference as document,
-          doc.current_revision as "designRevision"
+          d.identifier, i.identifier as issue, doc.id as "documentId", metadata.reference as document,
+          doc.revision_number as "designRevision"
         ${scope}
         order by d.created_at, d.id limit ${pageSize + 1} offset ${offset}`);
       const next = offset + pageSize;
@@ -145,7 +147,7 @@ function reads(rows: Rows, target: Target) {
         content: string;
         identifier: string;
       }>(sql`
-        select i.id as "issueId", doc.id as "documentId", doc.current_revision as "designRevision",
+        select i.id as "issueId", doc.id as "documentId", doc.revision_number as "designRevision",
           rev.content, d.identifier
         ${scope} and d.id = ${decisionId} and d.version = ${version}`);
       if (!document || !Schema.is(Review.fields.identifier)(document.identifier))

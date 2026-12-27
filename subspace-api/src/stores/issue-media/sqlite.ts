@@ -1,12 +1,12 @@
 import { sql } from "drizzle-orm";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { comments, documentRevisions, issueDocuments, uploads } from "../../db/sqlite-schema";
+import { comments, documentRevisions, documents, uploads } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { type IssueForMediaRemoval, localMediaWith, mediaRemovalWith } from "../../issue-media";
 import { issueMediaQueries } from "./query";
 
 const media = issueMediaQueries(
-  { uploads, comments, issueDocuments, documentRevisions },
+  { uploads, comments, documents, documentRevisions },
   uploads.id,
   // The pinned locale folds İ to i and K to k. Neither reference prefix nor UUID can contain k.
   (body, target) => sql`instr(lower(replace(${body}, 'İ', 'i')), ${target}) > 0`,

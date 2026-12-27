@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
@@ -578,7 +579,7 @@ function seedSqlite(db: SqliteDatabase, fx: Fixture) {
       })),
     );
     yield* db.insert(sqlite.issueLabels).values(data.issueLabels);
-    yield* db.insert(sqlite.issueDocuments).values(data.documents);
+    yield* insertIssueDocumentsSqlite(db, data.documents);
     yield* db.insert(sqlite.documentRevisions).values(data.documentRevisions);
   });
 }
@@ -596,7 +597,7 @@ function seedPostgres(fx: Fixture) {
     yield* db.insert(postgres.labels).values(data.labels);
     yield* db.insert(postgres.issues).values(data.issues);
     yield* db.insert(postgres.issueLabels).values(data.issueLabels);
-    yield* db.insert(postgres.issueDocuments).values(data.documents);
+    yield* insertIssueDocumentsPostgres(db, data.documents);
     yield* db.insert(postgres.documentRevisions).values(data.documentRevisions);
   });
 }
