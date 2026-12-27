@@ -208,6 +208,12 @@ test("Tab moves through a wrapped top bar in the order it shows", async ({
     await page.keyboard.press("Tab");
     await expect(bar.getByRole("button", { name })).toBeFocused();
   }
+
+  // And back up from the second row to the first.
+  for (const name of ["Document types", /^Account:/u]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
+  }
 });
 
 /** Gives a table's region this much room inside its border. */
