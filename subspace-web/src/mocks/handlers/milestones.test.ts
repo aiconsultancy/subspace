@@ -74,6 +74,8 @@ describe("the milestones mock", () => {
       ],
     );
 
+    // The API sends null for a milestone that no issue names.
+    expect(body.items.at(-1)?.issueProgress).toBeNull();
     expect(progress).toStrictEqual([
       ["M0 See invoices", 3, 3, "manualAndIssues"],
       ["M1 Follow usage", 2, 4, null],
