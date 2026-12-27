@@ -21,6 +21,9 @@ export type Doc = Versioned & {
   lastSavedAt: string;
   archivedAt: string | null;
   home: Place | null;
+  parentId: string | null;
+  childCount: number;
+  path: { id: string; title: string }[];
 };
 export type Saved = { document: Doc; outcome: string };
 export type Page<T> = { items: T[]; nextCursor: string | null; totalCount: number };
@@ -82,7 +85,11 @@ export async function documentsStack(engine: Engine) {
 
   async function send(path: string, by: Caller, method: string, body?: unknown) {
     const response = await api.call(`/api/v1${path}`, await by.token(), method, body);
-    return { status: response.status, headers: response.headers, body: await response.json() };
+    return {
+      status: response.status,
+      headers: response.headers,
+      body: response.status === 204 ? undefined : await response.json(),
+    };
   }
   async function call<T = Record<string, unknown>>(
     status: number,

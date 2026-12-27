@@ -1,4 +1,4 @@
-import { and, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import * as postgres from "../../schema";
@@ -8,6 +8,7 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import type { DocumentHome, DocumentPlace } from "./contract";
 
 type Documents = typeof postgres.documents | typeof sqlite.documents;
+type Reader = Pick<Member, "organisationId">;
 
 export const homeKinds = ["project", "initiative"] as const;
 
@@ -20,10 +21,10 @@ export const homeColumns = {
 function projectDocumentVisibility(
   documents: Documents,
   legacySources: SQL,
-  readableProjects: (member: Member, policy: InitiativePolicy) => SQL,
+  readableProjects: (member: Reader, policy: InitiativePolicy) => SQL,
 ) {
   /** Project links never grant access to the document they point to. */
-  return (member: Member, policy: InitiativePolicy | null) => {
+  return (member: Reader, policy: InitiativePolicy | null) => {
     const core = isNull(documents.homeIssueId);
     if (!policy) return core;
     const readable = readableProjects(member, policy);
@@ -57,6 +58,23 @@ export const documentVisibility = {
     sql`select value as project_id from json_each(${sqlite.documents.sourceProjectIds})`,
     readableProjectIdsSqlite,
   ),
+};
+
+const readableExists =
+  (documents: Documents, visible: typeof documentVisibility.postgres) =>
+  (member: Reader, policy: InitiativePolicy | null, id: SQLWrapper) =>
+    exists(
+      sql`(select 1 from ${documents} where ${and(
+        eq(documents.organisationId, member.organisationId),
+        eq(documents.id, id),
+        visible(member, policy),
+      )})`,
+    );
+
+/** Whether the caller can read the core document that a row of another table names. */
+export const readableDocumentExists = {
+  postgres: readableExists(postgres.documents, documentVisibility.postgres),
+  sqlite: readableExists(sqlite.documents, documentVisibility.sqlite),
 };
 
 export function documentHome(document: DocumentPlace): DocumentHome | null {

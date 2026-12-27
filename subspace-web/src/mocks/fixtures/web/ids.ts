@@ -1,0 +1,25 @@
+/** IDs of the Customer portal records, in a block no other fixture uses. */
+const blocks = {
+  cycle: 0,
+  comment: 1,
+  todo: 2,
+  evidence: 3,
+  image: 4,
+  pullRequest: 5,
+  document: 6,
+  file: 7,
+  approval: 8,
+  decisionComment: 9,
+} as const;
+
+export function webId(kind: keyof typeof blocks, sequence: number) {
+  return `00000000-0000-4000-8000-00000004${String(blocks[kind])}${String(sequence).padStart(3, "0")}`;
+}
+
+/** The issue documents, which decisions that approve them name. */
+export const webDocumentIds = {
+  changePlanDesign: webId("document", 1),
+  planChangesSpec: webId("document", 2),
+  releasePlan: webId("document", 3),
+  invoicesReleasePlan: webId("document", 4),
+} as const;

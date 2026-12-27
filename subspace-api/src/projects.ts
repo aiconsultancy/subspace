@@ -41,6 +41,7 @@ import {
 } from "./schema";
 import {
   canEditProjectWork,
+  canManageProject,
   projectGrant,
   type InitiativeCaller,
   type InitiativePolicy,
@@ -375,8 +376,7 @@ export function projectDto(
                 : "inherited",
         fromInitiativeId: from && policy?.grants.has(from) ? from : null,
         canEditWork,
-        canManageSettings:
-          canEditWork && !member.agentRank && (admin || member.id === project.leadId),
+        canManageSettings: canManageProject(project, policy, member),
         canManageMembers: admin && !project.archivedAt && project.initiativeId !== null,
       }
     : undefined;

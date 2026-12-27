@@ -63,7 +63,7 @@ describe("the administration mock", () => {
     const rows = (body as PeopleBody).items;
 
     expect(rows.every((row) => row.kind === "human")).toBe(true);
-    expect(rows).toHaveLength(7);
+    expect(rows).toHaveLength(9);
 
     const waiting = await call(
       "/api/v1/users?view=initiativeAccess&membership=none",

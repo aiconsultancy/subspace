@@ -38,13 +38,16 @@ type PageOptions = { readonly limit?: number; readonly cursor?: string };
 
 const invalidCursor = () => problem(400, "The cursor is invalid for these filters.");
 
-/** The document, when the caller can read it. A hidden one answers as a missing one does. */
-export function requireDocument(reads: ProjectDocumentReads, id: string) {
-  return Effect.gen(function* () {
-    const [row] = isUuid(id) ? yield* reads.documents({ ids: [id] }) : [];
-    return row ?? (yield* Effect.fail(problem(404, "Document not found.")));
-  });
-}
+/** A core document can be addressed by its UUID, when it is visible to the caller. */
+export const findDocument = (reads: ProjectDocumentReads, id: string) =>
+  isUuid(id)
+    ? Effect.map(reads.documents({ ids: [id] }), ([row]) => row)
+    : Effect.succeed(undefined);
+
+export const requireDocument = (reads: ProjectDocumentReads, id: string) =>
+  Effect.flatMap(findDocument(reads, id), (row) =>
+    row ? Effect.succeed(row) : Effect.fail(problem(404, "Document not found.")),
+  );
 
 export const currentRevision = (reads: ProjectDocumentReads, document: DocumentRow) =>
   requireRevision(reads.revision(document.id, { number: document.revisionNumber }));
@@ -53,6 +56,8 @@ function savedSummary(row: DocumentSummary, people: People) {
   const home = documentHome(row.document);
   return {
     ...documentSummary(row),
+    parentId: row.document.parentId,
+    childCount: row.childCount,
     lastSavedAt: dateTime(row.savedAt),
     lastSavedBy: people(row.savedById),
     home: home && { ...home, name: row.homeName ?? "" },
@@ -73,11 +78,16 @@ export function documentDetail(reads: ProjectDocumentReads, id: string) {
       ...savedSummary(row, people),
       orgId: document.organisationId,
       content,
+      path: document.parentId ? yield* reads.path(document.parentId) : [],
       createdAt: dateTime(document.createdAt),
       createdBy: people(document.authorId)!,
       archivedBy: people(document.archivedById),
       mentions: [],
       media: [],
+      subscription: (yield* reads.subscription(document.id)) ?? {
+        subscribed: false,
+        explicitChoice: false,
+      },
     };
   });
 }
@@ -100,14 +110,23 @@ function usesPage(reads: ProjectDocumentReads, documentId: string, uses?: Docume
   };
 }
 
-/** The newest save first, or titles from A to Z. */
+/** Newest save first by default. Every other sort defaults to ascending. */
 const sortedBy = ({
   sort = "updatedAt",
-  direction = sort === "title" ? "asc" : "desc",
+  direction = sort === "updatedAt" ? "desc" : "asc",
 }: Partial<Sorted>): Sorted => ({ sort, direction });
 
+const rankIn = (sort: "position" | "favourite", row: DocumentSummary) =>
+  sort === "position" ? row.document.rank : row.favouriteRank;
+
 /** Reads the last row of the page before from a cursor bound to the sort and every filter. */
-function orderAfter({ sort, direction }: Sorted, scope: object, cursor?: string) {
+function orderAfter(
+  reads: ProjectDocumentReads,
+  filter: DocumentFilter,
+  { sort, direction }: Sorted,
+  scope: object,
+  cursor?: string,
+) {
   return Effect.gen(function* () {
     if (sort === "updatedAt") {
       const anchor = yield* readInboxCursor(scope, cursor);
@@ -118,15 +137,29 @@ function orderAfter({ sort, direction }: Sorted, scope: object, cursor?: string)
     const after =
       anchor === undefined ? undefined : { key: anchor.slice(37), id: anchor.slice(0, 36) };
     if (after && !isUuid(after.id)) return yield* Effect.fail(invalidCursor());
+    if (sort !== "title") {
+      const key = Number(after?.key);
+      if (after && (!Number.isSafeInteger(key) || String(key) !== after.key))
+        return yield* Effect.fail(invalidCursor());
+      // Re-spacing can shift the anchor, even one that was archived or no longer matches a search.
+      // If it left these siblings, its saved rank applies.
+      const { home, parentId } = filter;
+      const [row] = after ? yield* reads.documents({ ids: [after.id], home, parentId }) : [];
+      return {
+        sort,
+        direction,
+        after: after && { id: after.id, key: (row && rankIn(sort, row)) ?? key },
+      } satisfies DocumentOrder;
+    }
     return { sort, direction, after } satisfies DocumentOrder;
   });
 }
 
 function cursorAt(sort: DocumentOrder["sort"], scope: object, row: DocumentSummary) {
   const { id } = row.document;
-  return sort === "title"
-    ? cursorAfter(scope, `${id}:${row.title}`)
-    : encodeInboxCursor(scope, { createdAt: row.savedAt, id });
+  return sort === "updatedAt"
+    ? encodeInboxCursor(scope, { createdAt: row.savedAt, id })
+    : cursorAfter(scope, `${id}:${sort === "title" ? row.title : rankIn(sort, row)}`);
 }
 
 /** A page's cursor is bound to its sort and to everything in the filter. */
@@ -139,7 +172,7 @@ function documentPage(
 ) {
   return Effect.gen(function* () {
     const scope = { ...filter, ...sorted, org: reads.actor.organisationId };
-    const order = yield* orderAfter(sorted, scope, cursor);
+    const order = yield* orderAfter(reads, filter, sorted, scope, cursor);
     const found = yield* reads.documents(filter, order, limit + 1);
     const rows = found.slice(0, limit);
     const people = yield* peopleNamed(
@@ -179,6 +212,7 @@ export function listDocumentsWith(
         {
           activeOnly: !query.includeArchived,
           home: homeKind && homeId ? { kind: homeKind, id: homeId } : undefined,
+          parentId: query.parentId === "none" ? null : query.parentId,
           savedById: query.updatedBy,
           search: query.q ? { text: query.q, in: "titleAndContent" } : undefined,
         },
@@ -189,6 +223,21 @@ export function listDocumentsWith(
     }),
   );
 }
+
+export const listFavouritesWith = (
+  store: ProjectDocumentStore,
+  member: Member,
+  { limit = 25, cursor }: PageOptions,
+) =>
+  store.reads(member, (reads) =>
+    documentPage(
+      reads,
+      { favouritesOf: member.id },
+      sortedBy({ sort: "favourite" }),
+      limit,
+      cursor,
+    ),
+  );
 
 export const documentWith = (store: ProjectDocumentStore, member: Member, id: string) =>
   store.reads(member, (reads) => documentDetail(reads, id));

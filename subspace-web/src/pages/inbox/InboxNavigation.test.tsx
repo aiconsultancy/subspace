@@ -47,7 +47,9 @@ describe("Inbox navigation", () => {
   });
 
   it("moves focus to the empty state after the last filtered row disappears", async () => {
-    await renderApp("/inbox?types=mentioned", { persona: "contributor" });
+    await renderApp("/inbox?types=mentioned&from=people", {
+      persona: "contributor",
+    });
     const user = userEvent.setup();
     await user.click(
       await screen.findByRole("button", { name: `Mark read: ${mention}` }),
@@ -64,7 +66,7 @@ describe("Inbox navigation", () => {
     const { router } = await renderApp("/inbox", { persona: "contributor" });
     const user = userEvent.setup();
     await user.click(
-      await screen.findByRole("button", { name: /^Important\s*4$/u }),
+      await screen.findByRole("button", { name: /^Important\s*6$/u }),
     );
     await user.click(screen.getByRole("button", { name: "All" }));
     await user.click(screen.getByRole("button", { name: /^People/u }));

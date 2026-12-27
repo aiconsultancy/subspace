@@ -2,7 +2,9 @@ import { commentKinds, discussionKinds } from "./comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rules";
 import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
 import type { AnswerProvenance } from "./decision-provenance";
+import type { Passage } from "./document-comments";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -1887,7 +1889,9 @@ export const issueNotifications = pgTable(
     userId: uuid("user_id").notNull(),
     issueId: uuid("issue_id"),
     decisionId: uuid("decision_id"),
-    projectId: uuid("project_id").notNull(),
+    documentId: uuid("document_id"),
+    /** Null for a document, whose home decides who can read it. */
+    projectId: uuid("project_id"),
     commentId: uuid("comment_id"),
     actorUserId: uuid("actor_user_id"),
     changeId: uuid("change_id").notNull(),
@@ -1915,9 +1919,14 @@ export const issueNotifications = pgTable(
       columns: [table.organisationId, table.decisionId],
       foreignColumns: [decisions.organisationId, decisions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
     check(
       "issue_notifications_target",
-      sql`${table.issueId} is not null or ${table.decisionId} is not null`,
+      sql`${table.documentId} is not null or
+          (${table.projectId} is not null and (${table.issueId} is not null or ${table.decisionId} is not null))`,
     ),
   ],
 );
@@ -2058,6 +2067,10 @@ export const documents = pgTable(
     homeProjectId: uuid("home_project_id"),
     homeInitiativeId: uuid("home_initiative_id"),
     homeIssueId: uuid("home_issue_id"),
+    // The writes keep a parent in its page's organisation. SQLite adds a column with a key on that
+    // column alone, and a composite key would rebuild the table.
+    parentId: uuid("parent_id").references((): AnyPgColumn => documents.id),
+    rank: bigint("rank", { mode: "number" }).notNull().default(0),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().default(1).notNull(),
@@ -2080,6 +2093,7 @@ export const documents = pgTable(
     index("project_documents_home_issue_idx")
       .on(t.organisationId, t.homeIssueId)
       .where(sql`${t.homeIssueId} is not null`),
+    index("project_documents_sibling_idx").on(t.organisationId, t.parentId, t.rank, t.id),
     index("project_documents_core_idx")
       .on(t.organisationId, t.id)
       .where(sql`${t.homeIssueId} is null`),
@@ -2139,6 +2153,67 @@ export const documentRevisions = pgTable(
   ],
 );
 
+export const documentComments = pgTable(
+  "document_comments",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    parentCommentId: uuid("parent_comment_id"),
+    authorId: uuid("author_id").notNull(),
+    body: text().notNull(),
+    passage: jsonb().$type<Passage>(),
+    version: integer().default(1).notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedById: uuid("resolved_by_id"),
+  },
+  (t) => [
+    unique().on(t.organisationId, t.documentId, t.id),
+    index("document_comments_thread_idx").on(t.organisationId, t.documentId, t.parentCommentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId, t.parentCommentId],
+      foreignColumns: [t.organisationId, t.documentId, t.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.resolvedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const documentSubscriptions = pgTable(
+  "document_subscriptions",
+  {
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    subscribed: boolean().notNull().default(true),
+    explicitChoice: boolean("explicit_choice").notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.documentId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const documentLinks = pgTable(
   "project_document_references",
   {
@@ -2177,6 +2252,53 @@ export const issueDocumentReferences = pgTable(
     foreignKey({
       columns: [t.organisationId, t.documentId],
       foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const documentTemplates = pgTable(
+  "document_templates",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    projectId: uuid("project_id"),
+    typeId: uuid("type_id"),
+    title: text().notNull(),
+    content: text().notNull(),
+    version: integer().notNull().default(1),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("document_templates_home_idx").on(t.organisationId, t.projectId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.typeId],
+      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
+    }),
+  ],
+);
+
+export const documentFavourites = pgTable(
+  "document_favourites",
+  {
+    documentId: uuid("document_id").notNull(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    rank: bigint("rank", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.userId, t.documentId] }),
+    index("document_favourites_rank_idx").on(t.organisationId, t.userId, t.rank, t.documentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
     }).onDelete("cascade"),
   ],
 );
