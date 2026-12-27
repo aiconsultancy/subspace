@@ -87,6 +87,16 @@ async function signedDocumentWrites(
     const { reference, id } = (await created.json()) as { reference: string; id: string };
     draftPath = `/api/v1/projects/${projectId}/document-drafts/issue/${id}`;
     documentPath = `/api/v1/documents/${reference}`;
+    const updateIssueDocument = async (key: AgentKey, input: object) => {
+      const path = `/api/v1/issues/${issueId}/issue-documents/${id}`;
+      return (await api.call(path, await agentToken(key, audience), "PUT", input)).status;
+    };
+    for (const input of [
+      { version: 1, body: "Updated runbook" },
+      { version: 1, archived: true },
+      { version: 9, archived: true },
+    ])
+      expect(await updateIssueDocument(captainKey, input)).toBe(403);
     const change = { baseRevision: 1, content: "Updated runbook" };
     const denied = await api.call(
       documentPath,
@@ -140,6 +150,8 @@ async function signedDocumentWrites(
       expect(changed.status).toBe(200);
       expect((await changed.json()).result.isError).not.toBe(true);
     }
+    expect(await updateIssueDocument(admiralKey, { version: 4, archived: true })).toBe(200);
+    expect(await updateIssueDocument(admiralKey, { version: 5, archived: false })).toBe(200);
   } finally {
     await api.close();
   }

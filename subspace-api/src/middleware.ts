@@ -43,7 +43,12 @@ export const validationErrors = HttpApiMiddleware.layerSchemaErrorTransform(
       const url = new URL(request.url, "http://localhost");
       const { issues } = formatIssues(error.cause.issue);
       const invalid = issues[0]?.path?.[0];
-      const document = malformedDocumentRequest(group.identifier, endpoint.identifier, issues);
+      const document = malformedDocumentRequest(
+        group.identifier,
+        endpoint.identifier,
+        issues,
+        error.kind === "Query" ? url.searchParams : undefined,
+      );
       if (document) return yield* Effect.fail(document);
       if (error.kind === "Query" && pagedResources.has(group.identifier)) {
         const value = typeof invalid === "string" ? url.searchParams.get(invalid) : null;
