@@ -30,14 +30,21 @@ function directoryEntry(
 ): Fleet {
   const nick = (officer: string) => `${slug}-${officer.toLowerCase()}`;
 
+  const server = {
+    host: `${slug}.chat.example.test`,
+    port: 6697,
+    tls: true,
+    websocketUrl: `wss://${slug}.chat.example.test/irc`,
+  };
+
   return {
     id,
     slug,
     name,
-    ircHost: null,
-    ircPort: null,
-    ircTls: null,
-    ircWebsocketUrl: null,
+    ircHost: server.host,
+    ircPort: server.port,
+    ircTls: server.tls,
+    ircWebsocketUrl: server.websocketUrl,
     vmHost: null,
     starbaseChannel: `#${slug}-starbase`,
     commandChannel: `#${slug}-command`,
@@ -45,7 +52,7 @@ function directoryEntry(
     agentsViewUrl: null,
     rearAdmiralName: rearAdmiral.name,
     captainNames: captains.map((captain) => captain.name),
-    irc: { host: null, port: null, tls: null, websocketUrl: null },
+    irc: server,
     createdAt: "2026-10-01T09:00:00Z",
     updatedAt: "2026-11-20T09:00:00Z",
     version: 1,
