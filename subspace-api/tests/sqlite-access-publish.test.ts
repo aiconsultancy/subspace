@@ -8,6 +8,9 @@ import * as sqlite from "../src/db/sqlite-schema";
 import { agentCatalogueSqlite, agentReadsSqlite } from "../src/stores/agent-catalogue/sqlite";
 import { agentAdministrationSqlite } from "../src/stores/agent-administration/sqlite";
 import { localMemberSqlite } from "../src/stores/dev-bootstrap/sqlite";
+import type { FleetWriteTransaction } from "../src/stores/fleet-writes/contract";
+import { createFleetWith, updateFleetWith } from "../src/stores/fleet-writes/policy";
+import { runFleetWritesSqlite } from "../src/stores/fleet-writes/sqlite";
 import { memberRegistrationSqlite } from "../src/stores/member-registration/sqlite";
 import { provisionMember } from "../src/stores/member-registration/policy";
 import {
@@ -296,6 +299,59 @@ describe("agent catalogue and administration publish agent access changes after 
         expect((yield* agentReadsSqlite(db, organisationId).agent(agent))?.agent.active).toBe(
           false,
         );
+      }),
+    ));
+});
+
+describe("fleet writes publish changes to people's fleet lists after commit", () => {
+  const fleet = {
+    slug: "alpha",
+    name: "Alpha",
+    ircHost: "irc.example.com",
+    ircPort: 6697,
+    ircTls: true,
+  };
+  const administrator = (db: SqliteDatabase) =>
+    Effect.gen(function* () {
+      const organisationId = yield* seedOrganisation(db);
+      const userId = yield* seedUser(db, organisationId, { role: "admin" });
+      const [member] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, userId));
+      return member!;
+    });
+
+  test("a new or renamed fleet publishes once, and any other edit publishes nothing", () =>
+    withSqlite((db) =>
+      Effect.gen(function* () {
+        const { publish, events } = recorder();
+        const { publishAccessChanged } = sqliteIssueActivity(db, publish);
+        const transact = runFleetWritesSqlite(db, publishAccessChanged);
+        const admin = yield* administrator(db);
+        yield* createFleetWith(transact, admin, fleet);
+        expect(events()).toEqual([accessEvent(admin.organisationId)]);
+        yield* updateFleetWith(transact, admin, "alpha", { name: "Bravo" });
+        expect(events()).toHaveLength(2);
+        yield* updateFleetWith(transact, admin, "alpha", { slug: "bravo", ircPort: 6698 });
+        yield* updateFleetWith(transact, admin, "bravo", { name: "Bravo" });
+        expect(events()).toHaveLength(2);
+      }),
+    ));
+
+  test("a creation or rename that rolls back publishes nothing", () =>
+    withSqlite((db) =>
+      Effect.gen(function* () {
+        const { publish, events } = recorder();
+        const { publishAccessChanged } = sqliteIssueActivity(db, publish);
+        const transact = runFleetWritesSqlite(db, publishAccessChanged);
+        const failAfter: FleetWriteTransaction = (work) =>
+          transact((store) => Effect.andThen(work(store), Effect.die("refused")));
+        const admin = yield* administrator(db);
+        yield* seedFleet(db, admin.organisationId, "bravo");
+        for (const write of [
+          createFleetWith(failAfter, admin, fleet),
+          updateFleetWith(failAfter, admin, "bravo", { name: "Bravo" }),
+        ])
+          expect(Exit.isFailure(yield* Effect.exit(write))).toBe(true);
+        expect(events()).toEqual([]);
       }),
     ));
 });

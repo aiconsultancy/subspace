@@ -19,6 +19,7 @@ import { isAdministrator, type Member, requestRole } from "../identity";
 import type { OpenCodeOfficer } from "../opencode-pairing-roster";
 import { problem } from "../problems";
 import { auditLogs } from "../schema";
+import { publishAccessChangedPostgres } from "../updates/access-change";
 import { auditInput, type AuditFields } from "./audit/contract";
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
@@ -106,15 +107,7 @@ function postgresWriter(db: Postgres): WriteStore {
     rows: postgresRows(db),
     lock: sql`FOR UPDATE`,
     organisationLock: sql`FOR KEY SHARE`,
-    changed: (organisationId) =>
-      db
-        .execute(
-          sql`
-      SELECT pg_notify('subspace_issues', ${JSON.stringify({ organisationId, accessChanged: true })})
-    `,
-          "objects",
-        )
-        .pipe(Effect.asVoid),
+    changed: (organisationId) => publishAccessChangedPostgres(db, organisationId),
     audit: (member, fields, source) =>
       db
         .insert(auditLogs)
