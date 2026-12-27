@@ -1,0 +1,11 @@
+{
+  "title": "People with long names, 1000 px wide · light theme",
+  "panels": [
+    {
+      "image": "people-light-before.png"
+    },
+    {
+      "image": "people-light-after.png"
+    }
+  ]
+}
