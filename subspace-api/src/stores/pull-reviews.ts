@@ -7,7 +7,10 @@ export const GitSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
 
 export type PullReview = "approved" | "changesRequested" | null;
 
-/** Storage retains one verdict per reviewer and head. Compare those heads for the latest verdict. */
+/**
+ * Correlates with an outer query on an unaliased `github_pull_requests`.
+ * Storage retains one verdict per reviewer and head. Compare those heads for the latest verdict.
+ */
 export const pullReview = sql<PullReview>`(
     select case max(case
       when r.verdict = 'changes_requested' then 2

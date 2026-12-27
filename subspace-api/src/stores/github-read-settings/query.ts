@@ -95,10 +95,7 @@ export function githubProjectQueries(
         eq(pullRequests.organisationId, org),
         or(
           ...references.map(({ repository, number }) =>
-            and(
-              eq(sql`lower(${pullRequests.repository})`, repository),
-              eq(pullRequests.number, number),
-            ),
+            and(eq(pullRequests.repository, repository), eq(pullRequests.number, number)),
           ),
         ) ?? sql`false`,
         sql`exists (

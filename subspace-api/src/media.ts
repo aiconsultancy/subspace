@@ -388,18 +388,16 @@ export const resolveReferences = (member: Member, refs: readonly string[]) =>
         reference,
         pull: parsePullRequestReference(reference),
       }));
-      const requests = parsed.flatMap(({ pull }) =>
-        pull && pull.number <= 2147483647 ? [pull] : [],
+      const cards = yield* resolvePullRequests(
+        member,
+        parsed.flatMap(({ pull }) => (pull ? [pull] : [])),
       );
-      const cards = requests.length ? yield* resolvePullRequests(member, requests) : [];
-      const pulls = new Map(
-        cards.map((card) => [`${card.repository.toLowerCase()}#${card.number}`, card]),
-      );
+      const pulls = new Map(cards.map((card) => [`${card.repository}#${card.number}`, card]));
       const items = yield* Effect.forEach(
         parsed,
         Effect.fnUntraced(function* ({ reference, pull }) {
           if (!pull) return yield* resolveChatUploadWith(reads, chats, member, reference);
-          const pullRequest = pulls.get(reference.toLowerCase()) ?? null;
+          const pullRequest = pulls.get(`${pull.repository}#${pull.number}`) ?? null;
           return {
             reference,
             kind: "pullRequest" as const,

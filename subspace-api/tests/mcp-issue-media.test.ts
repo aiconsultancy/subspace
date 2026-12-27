@@ -203,7 +203,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         uploadId: crypto.randomUUID(),
       });
 
-      const repository = "Example/Widget";
+      const repository = "example/widget";
       const head = "b".repeat(40);
       const old = "a".repeat(40);
       const updatedAt = "2026-01-02T03:04:05.000Z";
@@ -296,6 +296,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         "Example/Widget#8",
         "example/unmapped#9",
         "Example/Widget#10",
+        "Example/Widget#2147483648",
         "owner/name#0",
         "example/widget#1",
         upload.reference,
@@ -335,7 +336,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           card(refs[3]!, 3, null),
           card(refs[4]!, 4, null),
           card(refs[5]!, 5, null),
-          ...refs.slice(6, 11).map((reference) => ({
+          ...refs.slice(6, 12).map((reference) => ({
             reference,
             kind: "pullRequest",
             status: "missing",

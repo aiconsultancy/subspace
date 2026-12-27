@@ -268,10 +268,12 @@ export function resolvePullRequestsWith(
   member: InitiativeCaller,
   references: readonly PullRequestReference[],
 ) {
+  const valid = references.filter(({ number }) => number <= 2_147_483_647);
+  if (!valid.length) return Effect.succeed([]);
   return store.reads((reads) =>
     Effect.gen(function* () {
       const policy = yield* reads.scope(member);
-      const rows = yield* reads.pullsByReference(member.organisationId, policy, references);
+      const rows = yield* reads.pullsByReference(member.organisationId, policy, valid);
       return rows.map(({ pr, review }) => ({ ...pullDetails(pr), review }));
     }),
   );

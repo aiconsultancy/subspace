@@ -1394,8 +1394,9 @@ pull requests with a durable checkpoint per mapped repository. The integration
 status endpoint at `GET /api/v1/integrations/github/status` reports poll times,
 counts and errors for the caller's organisation. [GitHub App authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app)
 
-Set `GITHUB_WEBHOOK_SECRET` and configure GitHub to send `pull_request` and
-`deployment_status` events to `POST /api/v1/integrations/github/webhook`. Set
+Set `GITHUB_WEBHOOK_SECRET` and configure GitHub to send `pull_request`,
+`pull_request_review` and `deployment_status` events to
+`POST /api/v1/integrations/github/webhook`. Set
 `GITHUB_ORGANISATION_ID` to the internal UUID of the one organisation served by
 this integration. Signed events and polling are scoped to that organisation.
 Its administrators map repositories with `PUT /api/v1/projects/{reference}/repositories`
@@ -1405,6 +1406,9 @@ writes check the installation's accessible repository list, and signed deliverie
 must carry its installation ID. With webhook-only configuration, the trusted
 sender supplies events for the single configured organisation. Unconfigured
 stacks still support project repository links and reverse lookup.
+
+Pull request cards need `pull_request_review` events to show review state.
+Their `review` is null until a review event arrives.
 
 Observed pull requests link issues in mapped projects. Closing references in
 titles and bodies on newly observed merges move eligible issues to the first
