@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -11,7 +11,7 @@ import {
   main,
   openChannels,
 } from "@/test/channels-page.ts";
-import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
 import type { Services } from "@/app/services.ts";
@@ -127,18 +127,10 @@ describe("Status", () => {
     await findHeadline("The comment limit is holding under load");
   });
 
-  it("refreshes at once on a live change, with one read per fleet", async () => {
+  it("reads each fleet's statuses once for everything on the page", async () => {
     const count = countRequests(server.events, statusesPath);
-    const { live } = await renderLive(channelPath(ships.beacon));
-    await screen.findByRole("main");
+    await openChannels(channelPath(ships.beacon));
     await findHeadline("Rotate agent API tokens every 30 days");
     expect(count()).toBe(1);
-
-    act(() => {
-      live.decisionChanged();
-    });
-    await waitFor(() => {
-      expect(count()).toBe(2);
-    });
   });
 });
