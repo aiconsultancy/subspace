@@ -1,5 +1,6 @@
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { ShowMore } from "@/components/patterns/ShowMore.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { RefText } from "@/components/content/RefText.tsx";
@@ -74,23 +75,19 @@ export function StatusHistory({
           ))}
         </ol>
       )}
-      {history.hasNextPage ? (
-        <Button
-          variant="ghost"
-          className="mt-3 -ml-3 text-muted-foreground max-md:h-11"
-          disabled={history.isFetching}
-          onClick={() => {
-            void history.fetchNextPage({ cancelRefetch: false });
-          }}
-        >
-          Older revisions
-        </Button>
-      ) : null}
-      {history.isFetchNextPageError ? (
-        <p role="alert" className="mt-2 text-[13px] text-danger">
-          Older revisions did not load. Try again.
-        </p>
-      ) : null}
+      <ShowMore
+        label="Older revisions"
+        hasMore={history.hasNextPage}
+        loading={history.isFetching}
+        problem={
+          history.isFetchNextPageError
+            ? "Older revisions did not load. Try again."
+            : null
+        }
+        onMore={() => {
+          void history.fetchNextPage({ cancelRefetch: false });
+        }}
+      />
       <p className="pt-3.5 text-[13px] text-muted-foreground">
         Older revisions are kept for 30 days.
       </p>

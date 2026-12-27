@@ -138,6 +138,23 @@ test("loads the older revisions of a long history", async ({ page }) => {
   await expect(entries).toHaveCount(23);
 });
 
+test("keeps the focus on the button while older revisions load", async ({
+  page,
+}) => {
+  await page.goto(`/channels/${fleet}/${harbour}?tab=history&${mock}`);
+
+  const older = page.getByRole("button", { name: "Older revisions" });
+  await expect(older).toBeVisible();
+
+  // The next read stays unanswered for the rest of the test.
+  await page.evaluate(`import("/src/mocks/state.ts").then(({ setLatency }) => {
+    setLatency(600_000);
+  })`);
+  await older.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Loading…" })).toBeFocused();
+});
+
 test("keeps the last status, unverified, when a refresh fails", async ({
   page,
 }) => {
