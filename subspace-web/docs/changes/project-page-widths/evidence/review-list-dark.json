@@ -1,0 +1,8 @@
+{
+  "title": "Projects list on a phone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    { "image": "list-dark-before.png" },
+    { "image": "list-dark-after.png" }
+  ]
+}
