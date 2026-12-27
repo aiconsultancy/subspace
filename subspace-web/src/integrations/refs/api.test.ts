@@ -168,7 +168,7 @@ describe("apiRefResolver", () => {
       title: "Back off before reconnecting the update stream",
     });
     await expect(
-      resolve({ kind: "pullRequest", key: "marsh/tracker#999" }),
+      resolve({ kind: "pullRequest", key: "marsh/tracker#99" }),
     ).resolves.toBeNull();
   });
 });

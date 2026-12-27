@@ -211,7 +211,7 @@ describe("pull requests in text", () => {
     "marsh#42",
     "marsh/tracker",
     "marsh/tracker#0",
-    "marsh/tracker#42a",
+    "marsh/tracker#42x",
     "marsh/tracker/more#42",
     "example.com/tracker#42",
     "`marsh/tracker#42`",

@@ -46,7 +46,7 @@ describe("RefText", () => {
 
   it("opens a pull request on GitHub and leaves an unknown one as text", async () => {
     const { container } = await renderText(
-      "In https://github.com/marsh/tracker/pull/43, not marsh/tracker#999.",
+      "In https://github.com/marsh/tracker/pull/43, not marsh/tracker#99.",
     );
 
     await expect(
@@ -56,7 +56,7 @@ describe("RefText", () => {
       "https://github.com/marsh/tracker/pull/43",
     );
     expect(screen.getAllByRole("link")).toHaveLength(1);
-    expect(container).toHaveTextContent("not marsh/tracker#999.");
+    expect(container).toHaveTextContent("not marsh/tracker#99.");
   });
 
   it("opens the card on hover and closes it with Escape", async () => {

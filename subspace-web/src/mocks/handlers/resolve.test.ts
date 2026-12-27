@@ -6,7 +6,7 @@ import type { components } from "@/lib/api/generated/schema.d.ts";
 
 describe("mock reference cards", () => {
   it("answers each reference in order, whatever the case of its repository", async () => {
-    const references = ["Marsh/Tracker#43", "marsh/tracker#999", "upload-1"];
+    const references = ["Marsh/Tracker#43", "marsh/tracker#99", "upload-1"];
 
     const { body } = await call<components["schemas"]["ReferenceCards"]>(
       "/resolve",
@@ -19,7 +19,7 @@ describe("mock reference cards", () => {
         status: "available",
         pullRequest: { number: 43, state: "open", review: "approved" },
       },
-      { reference: "marsh/tracker#999", status: "missing", pullRequest: null },
+      { reference: "marsh/tracker#99", status: "missing", pullRequest: null },
       { reference: "upload-1", kind: "chatUpload", status: "missing" },
     ]);
   });
