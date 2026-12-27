@@ -19,17 +19,22 @@ import type { Member } from "../../identity";
 import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { homeColumns, type documentVisibility } from "./access";
-import type { DocumentFilter, DocumentOrder } from "./contract";
+import type { DocumentFilter, DocumentOrder, RevisionKey } from "./contract";
 import { documentsLinkedTo, type LinkTables } from "./links";
 
 type Tables = LinkTables &
   Pick<
     typeof postgres | typeof sqlite,
-    "initiatives" | "documentRevisions" | "projectDocumentTypes" | "documents" | "projects"
+    | "initiatives"
+    | "documentRevisions"
+    | "projectDocumentTypes"
+    | "documents"
+    | "documentFavourites"
+    | "projects"
   >;
 
 /** What the two engines spell differently. */
-type Dialect = {
+export type Dialect = {
   readonly visibility: typeof documentVisibility.postgres;
   readonly search: (text: string) => (column: SQLWrapper) => SQL;
   /** A revision's time to the millisecond, which is what the API serves and a cursor holds. */
@@ -49,6 +54,36 @@ export function currentDocumentRevision({
   );
 }
 
+/** The queries of the revisions of one document that the caller can read. */
+export function documentRevisionQueries<S extends Pick<Tables, "documentRevisions">>(
+  schema: S,
+  organisationId: string,
+) {
+  const revisions = column(schema, "documentRevisions");
+  const scope = (documentId: string) =>
+    and(eq(revisions.organisationId, organisationId), eq(revisions.documentId, documentId));
+  return {
+    fields: {
+      id: column(revisions, "id"),
+      number: column(revisions, "number"),
+      title: column(revisions, "title"),
+      note: column(revisions, "note"),
+      authorId: column(revisions, "authorId"),
+      restoredFromNumber: column(revisions, "restoredFromNumber"),
+      createdAt: column(revisions, "createdAt"),
+    },
+    through: (documentId: string, number: number) =>
+      and(scope(documentId), lte(revisions.number, number)),
+    byKey: (documentId: string, key: RevisionKey) =>
+      and(
+        scope(documentId),
+        "id" in key ? eq(revisions.id, key.id.toLowerCase()) : eq(revisions.number, key.number),
+      ),
+    byNumbers: (documentId: string, numbers: readonly number[]) =>
+      and(scope(documentId), inArray(revisions.number, [...numbers])),
+  };
+}
+
 /** The project document queries both engines run with their own schema and dialect. */
 export function projectDocumentQueries<S extends Tables>(
   schema: S,
@@ -63,20 +98,46 @@ export function projectDocumentQueries<S extends Tables>(
   const initiatives = column(schema, "initiatives");
   const organisationId = member.organisationId;
 
-  const revisionScope = (documentId: string) =>
-    and(eq(revisions.organisationId, organisationId), eq(revisions.documentId, documentId));
+  const favourites = column(schema, "documentFavourites");
+  const favourite = (select: SQLWrapper, userId: string, only?: SQL) =>
+    sql`(select ${select} from ${favourites} where ${and(
+      eq(favourites.organisationId, organisationId),
+      eq(favourites.userId, userId),
+      only,
+    )})`;
+  /** The document's place among the caller's favourites. */
+  const favouriteRank = favourite(
+    favourites.rank,
+    member.id,
+    eq(favourites.documentId, documents.id),
+  );
+
   const sortKey = {
     updatedAt: dialect.milliseconds(revisions.createdAt),
     title: dialect.folded(revisions.title),
+    position: documents.rank,
+    favourite: favouriteRank,
   };
 
-  const matches = ({ ids, activeOnly, host, home, savedById, search }: DocumentFilter) => {
+  const matches = ({
+    ids,
+    activeOnly,
+    favouritesOf,
+    host,
+    home,
+    parentId,
+    savedById,
+    search,
+  }: DocumentFilter) => {
     const found = search && dialect.search(search.text);
     return and(
       eq(documents.organisationId, organisationId),
       dialect.visibility(member, policy),
       ids && inArray(documents.id, [...ids]),
       activeOnly ? isNull(documents.archivedAt) : undefined,
+      favouritesOf === undefined
+        ? undefined
+        : inArray(documents.id, favourite(favourites.documentId, favouritesOf)),
       host?.linked === undefined
         ? undefined
         : (host.linked ? inArray : notInArray)(
@@ -84,6 +145,11 @@ export function projectDocumentQueries<S extends Tables>(
             documentsLinkedTo(schema, organisationId, host),
           ),
       home && eq(documents[homeColumns[home.kind]], home.id),
+      parentId === null
+        ? isNull(documents.parentId)
+        : parentId === undefined
+          ? undefined
+          : eq(documents.parentId, parentId),
       savedById === undefined ? undefined : eq(revisions.authorId, savedById),
       found &&
         (search.in === "title"
@@ -97,7 +163,9 @@ export function projectDocumentQueries<S extends Tables>(
     const key =
       order.sort === "title"
         ? dialect.folded(sql`${order.after.key}`)
-        : sql.param(order.after.key, revisions.createdAt);
+        : order.sort === "updatedAt"
+          ? sql.param(order.after.key, revisions.createdAt)
+          : sql.param(order.after.key, documents.rank);
     return sql`(${sortKey[order.sort]}, ${documents.id})
       ${order.direction === "asc" ? sql`>` : sql`<`} (${key}, ${sql.param(order.after.id, documents.id)})`;
   };
@@ -110,20 +178,16 @@ export function projectDocumentQueries<S extends Tables>(
       savedAt: column(revisions, "createdAt"),
       savedById: column(revisions, "authorId"),
       homeName: sql<string | null>`coalesce(${projects.name}, ${initiatives.name})`,
+      childCount: sql`(select count(*) from ${documents} as child
+        where child.organisation_id = ${documents.organisationId}
+          and child.parent_id = ${documents.id} and child.archived_at is null)`.mapWith(Number),
+      favouriteRank: sql<number | null>`${favouriteRank}`.mapWith(Number),
       linked: (host
         ? sql`${inArray(documents.id, documentsLinkedTo(schema, organisationId, host))}`
         : sql`false`
       ).mapWith(Boolean),
     }),
     count: { count: count() },
-    revisionFields: {
-      id: column(revisions, "id"),
-      number: column(revisions, "number"),
-      title: column(revisions, "title"),
-      authorId: column(revisions, "authorId"),
-      restoredFromNumber: column(revisions, "restoredFromNumber"),
-      createdAt: column(revisions, "createdAt"),
-    },
     currentRevision: currentDocumentRevision(schema),
     type: and(eq(types.organisationId, documents.organisationId), eq(types.id, documents.typeId)),
     homeProject: and(
@@ -140,15 +204,6 @@ export function projectDocumentQueries<S extends Tables>(
       const direction = order.direction === "asc" ? asc : desc;
       return [direction(sortKey[order.sort]), direction(documents.id)];
     },
-    revisions: (documentId: string, through: number) =>
-      and(revisionScope(documentId), lte(revisions.number, through)),
-    revision: (documentId: string, key: { id: string } | { number: number }) =>
-      and(
-        revisionScope(documentId),
-        "id" in key ? eq(revisions.id, key.id) : eq(revisions.number, key.number),
-      ),
-    revisionNumbers: (documentId: string, numbers: readonly number[]) =>
-      and(revisionScope(documentId), inArray(revisions.number, [...numbers])),
     project: (id: string) => and(eq(projects.organisationId, organisationId), eq(projects.id, id)),
     ownedInitiative: (id: string) =>
       and(

@@ -1,3 +1,4 @@
+import { publicPath } from "@/lib/base-path.ts";
 import { isRecord } from "@/lib/is-record.ts";
 
 import {
@@ -79,7 +80,7 @@ async function requestSvg(
   frame.setAttribute("aria-hidden", "true");
   frame.className = "pointer-events-none fixed size-px border-0 opacity-0";
   frame.tabIndex = -1;
-  frame.src = framePath;
+  frame.src = publicPath(framePath);
 
   let channelPort: MessagePort | null = null;
 

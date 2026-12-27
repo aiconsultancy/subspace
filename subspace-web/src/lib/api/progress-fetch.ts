@@ -28,6 +28,9 @@ function headersOf(request: XMLHttpRequest) {
 /** A `fetch` that tells `onProgress` how much of the body has gone. */
 export function progressFetch(onProgress?: UploadProgress) {
   return async (input: Request): Promise<Response> => {
+    // The demo answers `fetch` in the page; this must not reach its host.
+    if (import.meta.env.DEMO) return globalThis.fetch(input);
+
     input.signal.throwIfAborted();
     const body = await input.blob();
     input.signal.throwIfAborted();

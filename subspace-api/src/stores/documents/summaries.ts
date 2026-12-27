@@ -1,8 +1,9 @@
 import { Effect } from "effect";
 import { cursorAfter, cursorAnchor } from "../../paging";
 import { problem } from "../../problems";
+import { person } from "../../projects";
 import { dateTimeOrNull } from "../../validation";
-import type { DocumentRow, DocumentSummary, ProjectDocumentReads, Query } from "./contract";
+import type { DocumentRevisionReads, DocumentRow, DocumentSummary, Query } from "./contract";
 
 /** The fields every route gives a document, under the same names. */
 export function documentSummary({ document, title, documentType }: DocumentSummary) {
@@ -18,6 +19,19 @@ export function documentSummary({ document, title, documentType }: DocumentSumma
   };
 }
 
+/** The people the IDs name, former members included. */
+export function peopleNamed(
+  reads: Pick<DocumentRevisionReads, "people">,
+  ids: readonly (string | null)[],
+) {
+  const named = [...new Set(ids.flatMap((id) => (id ? [id] : [])))];
+  return Effect.map(reads.people(named), (rows) => {
+    const people = new Map(rows.map((row) => [row.id, person(row)]));
+    return (id: string | null) => (id && people.get(id)) || null;
+  });
+}
+export type People = Effect.Success<ReturnType<typeof peopleNamed>>;
+
 export const requireRevision = <A>(
   revision: Query<A | undefined>,
   missing = () => problem(404, "Document revision not found."),
@@ -25,7 +39,7 @@ export const requireRevision = <A>(
 
 /** A document's revisions, newest first. */
 export function revisionPage(
-  reads: ProjectDocumentReads,
+  reads: Pick<DocumentRevisionReads, "revisions">,
   { id, revisionNumber }: Pick<DocumentRow, "id" | "revisionNumber">,
   scope: object,
   limit: number,

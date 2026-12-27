@@ -8,6 +8,7 @@ use subspace_framework::client_test_support::Mock;
 
 use crate::{Client, documents::NewProjectDocument};
 
+mod issues;
 mod older;
 mod reads;
 mod refusals;
@@ -17,12 +18,15 @@ const ORG: &str = "00000000-0000-4000-8000-000000000001";
 const PROJECT: &str = "00000000-0000-4000-8000-000000000002";
 const DOCUMENT: &str = "00000000-0000-4000-8000-000000000003";
 const TYPE: &str = "00000000-0000-4000-8000-000000000004";
+const ISSUE: &str = "00000000-0000-4000-8000-000000000005";
 const TITLE: &str = "Release & review";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Service {
     Subspace,
     Nett,
+    /// A Subspace API that shares the routes for project documents alone.
+    ProjectsOnly,
     Older,
 }
 
@@ -47,8 +51,10 @@ impl Service {
 
     fn me(self) -> String {
         let mut me = json!({"userId":"fixture", "kind":"human", "displayName":"Example Person"});
-        if self == Self::Subspace {
-            me["features"] = json!(["search", "documents"]);
+        match self {
+            Self::Subspace => me["features"] = json!(["search", "documents", "issueDocuments"]),
+            Self::ProjectsOnly => me["features"] = json!(["search", "documents"]),
+            Self::Nett | Self::Older => {}
         }
         me.to_string()
     }

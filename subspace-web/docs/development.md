@@ -25,10 +25,13 @@ pinned versions are used.
 | `mise run oxlint`    | The lint-list check, then Oxlint, type-aware, warnings denied.                                                   |
 | `mise run lint`      | `oxlint` and `fmt-check`.                                                                                        |
 | `mise run typecheck` | tsrs on `tsconfig.app.json` and `tsconfig.node.json`.                                                            |
-| `mise run check`     | Everything CI runs: lint, conventions, typecheck, tests, the production and mock builds and their `dist` checks. |
+| `mise run check`     | Everything CI runs: lint, conventions, typecheck, tests, the production, mock and demo builds with their checks. |
 
 `pnpm typecheck:tsc` runs the same type check with `tsc` from TypeScript 7.
 It is there to compare the two compilers; `check` uses tsrs.
+
+`pnpm build:demo` builds the public, read-only demo and `pnpm check:demo` also
+checks it; see [the public demo](../README.md#the-public-demo).
 
 The build needs no environment variables. `pnpm install --frozen-lockfile &&
 pnpm build` gives `dist/index.html`, hashed files under `dist/assets/` and the
@@ -326,13 +329,19 @@ lint rules cannot:
 | `routes.ts`     | A route file with JSX, an export other than `Route` and types, or a component import used outside `component`, `pendingComponent`, `errorComponent` or `notFoundComponent` (it would pull the page into the eager chunk). |
 | `api-types.ts`  | `schema.d.ts` differs from what `openapi.json` generates, or is over 2 MiB.                                                                                                                                               |
 
-`check:dist` builds twice. `scripts/conventions/check-dist.ts` then checks:
+`check:dist` builds the app, the mock build and the demo.
+`scripts/conventions/check-dist.ts` checks the first two:
 
 - the production build has `index.html`, hashed assets, no mock marker, no
   fixture e-mail domain and no `mockServiceWorker.js`;
 - the entry (the JavaScript and CSS that `index.html` loads) is at most
-  120,000 bytes after Brotli at quality 11;
+  122,000 bytes after Brotli at quality 11;
 - the mock build (`dist-mock/`) has the marker and the worker.
+
+`scripts/check-demo.ts` checks the demo (`dist-demo/`), built for
+`/subspace/demo/`: it has the marker but no worker and no web manifest, asks
+not to be indexed, loads nothing from outside its folder and lists its pages
+in `route-prefixes.json`.
 
 Each check has unit tests next to it, and `theme-contrast.test.ts` checks
 that both themes define the same tokens and that text pairs meet 4.5:1.
@@ -358,7 +367,8 @@ in the runtime-config module.
   (`src/mocks/handlers/`), as the admin persona with no latency. Tests switch
   persona or API mode with `setPersona` and `setApiMode`, inject a failure
   with `failNext`, or override a route with `server.use(...)`; the state is
-  reset after each test. The server fails on any unhandled request.
+  reset after each test. The server fails on any unhandled request. The
+  sample clock of mock mode does not run in unit tests.
 - Helpers in `src/test/`: `renderApp(path, { persona, api })` in
   `render.tsx` renders the whole app at an address, signed in through
   development sign-in (`persona: null` stays signed out), and
@@ -373,7 +383,9 @@ in the runtime-config module.
   5179 so it never reuses another server on 5173 and needs no API. Tests sign
   in with `?as=<persona>&latency=0`. `e2e/shell.test.ts` runs axe
   (`@axe-core/playwright`) over the shell in both themes and walks the
-  keyboard paths.
+  keyboard paths. The `demo` project runs `e2e/demo.test.ts` against a demo
+  build in a folder, served by `scripts/serve-demo.ts` on the first port plus
+  1,000. Its tests fail on any request outside that folder.
 
 ## Hooks
 

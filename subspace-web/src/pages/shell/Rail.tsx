@@ -6,7 +6,6 @@ import { useProjectEvidenceSupport } from "@/integrations/project-evidence/suppo
 
 import { RailBadge } from "./RailBadge.tsx";
 import { RailBrand } from "./RailBrand.tsx";
-import { RailFoot } from "./RailFoot.tsx";
 import { RailItem } from "./RailItem.tsx";
 import { activeRailItem, homePath } from "./rail-active.ts";
 import { useRailAccess } from "./use-rail-access.ts";
@@ -34,7 +33,6 @@ export interface RailProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly onNavigate: () => void;
-  readonly onSignOut: () => void;
   readonly closeRef: Ref<HTMLButtonElement>;
 }
 
@@ -46,8 +44,7 @@ function headingClass(collapsed: boolean) {
 
 /**
  * The left rail: brand, Work, Your initiatives, available administration
- * links, then live status, the dark mode switch and sign out. On phones
- * it is a drawer.
+ * links. On phones it is a drawer.
  */
 export function Rail({
   collapsed: collapsedSetting,
@@ -55,7 +52,6 @@ export function Rail({
   open,
   onClose,
   onNavigate,
-  onSignOut,
   closeRef,
 }: RailProps) {
   const { identity, admin, fleetAccess, pending } = useRailAccess();
@@ -251,8 +247,6 @@ export function Rail({
           </ul>
         </>
       ) : null}
-
-      <RailFoot collapsed={collapsed} onSignOut={onSignOut} />
     </nav>
   );
 }

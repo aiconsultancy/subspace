@@ -10,10 +10,6 @@ import { decisionWritesPostgres } from "../decision-writes/postgres";
 import { supersedePendingApprovalsWith } from "../decision-writes/supersession";
 import { queueDocumentApprovalWith } from "../decision-writes/creation";
 import { documentReadStorePostgres } from "../document-reads/postgres";
-import {
-  lookupReadableIssuePostgres,
-  postgresInitiativeAuthorisation,
-} from "../initiative-access/postgres";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
@@ -31,10 +27,6 @@ export function documentWritesPostgres(db: Db, member: Member): DocumentWriteSto
   const org = member.organisationId;
   return {
     documents: documentReadStorePostgres(db, member),
-    issue: (reference) =>
-      Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), (policy) =>
-        lookupReadableIssuePostgres(db, member, policy, reference),
-      ),
     writableProject: (projectId) =>
       readProjectForWrite(db, member, projectId).pipe(Effect.map(({ project }) => project)),
     project: (reference) =>

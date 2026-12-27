@@ -2,7 +2,7 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { problem } from "../../problems";
-import type { issueDocuments, issues, projects } from "../../schema";
+import type { issueDocuments, projects } from "../../schema";
 import type { DocumentTypeLookup } from "../document-types/contract";
 import type {
   DocumentReadStore,
@@ -17,10 +17,6 @@ type ProblemError = ReturnType<typeof problem>;
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError | ProblemError>;
 type ApprovalError = EffectDrizzleQueryError | SqlError | ProblemError;
 
-export type IssueRow = Pick<
-  typeof issues.$inferSelect,
-  "id" | "projectId" | "readyForAgents" | "archivedAt"
->;
 export type ProjectRow = Pick<
   typeof projects.$inferSelect,
   "id" | "key" | "archivedAt" | "requireFrontendDesignApproval" | "requiredHumanApprovalTypes"
@@ -52,8 +48,6 @@ export type DocumentEditInput = {
  */
 export type DocumentWriteStore = DocumentStorage & {
   readonly documents: DocumentReadStore;
-  /** The issue a reference names, when the caller can see its project. */
-  readonly issue: (reference: string) => Query<IssueRow | undefined>;
   /**
    * The project, for a write the caller may make. The caller is re-read in this transaction, and
    * the write is refused unless that caller may write the project.

@@ -16,14 +16,18 @@ if (!relayAuthResponse(globalThis.window)) {
   const services = createServices();
 
   /*
-   * Mock mode is a build mode, so production builds drop this branch and the
-   * mock modules with it. The `check-dist` convention check proves it.
+   * The demo and mock mode are build modes, so production builds drop these
+   * branches and the mock modules with them. The `check-dist` convention
+   * check proves it.
    */
-  if (import.meta.env.MODE === "mock") {
-    const { startMockApi, signInForMock } = await import("./mocks/browser.ts");
-    const persona = await startMockApi();
+  if (import.meta.env.DEMO) {
+    const { startDemo } = await import("./mocks/demo.ts");
 
-    if (persona) await signInForMock(services.auth);
+    await startDemo(services.auth);
+  } else if (import.meta.env.MOCK_API) {
+    const { startMockApi } = await import("./mocks/browser.ts");
+
+    await startMockApi(services.auth);
   }
 
   const router = createAppRouter({ services });

@@ -5,21 +5,26 @@ import type {
   NewCoreDocument,
   RestoreRevision,
   SaveDocument,
+  ArchiveDocumentQuery,
+  SetDocumentParent,
 } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import type { ChangeReferences } from "../../project-documents/records";
-import { documentConflict, problem } from "../../problems";
+import { problem } from "../../problems";
 import { unixLines } from "../../validation";
-import { documentHome } from "./access";
+import { documentHome, newDocumentHome } from "./access";
 import {
   changeReferences,
   changeStoredDocument,
   createStoredDocument,
+  saveStoredDocument,
   linkToProject,
+  requestedType,
+  requireActive,
+  requireVersion,
 } from "./changes";
 import type {
   DocumentHome,
-  DocumentRow,
   ProjectDocumentEdits,
   ProjectDocumentStore,
   ReferenceKind,
@@ -32,15 +37,10 @@ import {
   requireHomeManager,
   requireHostVersion,
 } from "./rights";
+import { archivePage, requireParent, sameHome, treeDocument, unarchivePage } from "./nesting";
 import { requireRevision } from "./summaries";
-
-const requireVersion = (document: DocumentRow, version: number) =>
-  document.version === version
-    ? Effect.void
-    : Effect.fail(problem(409, "The document version is stale.", document.version));
-
-const requireActive = (document: DocumentRow) =>
-  document.archivedAt ? Effect.fail(documentConflict()) : Effect.void;
+import { templateFor } from "./templates";
+import { siblingPlace } from "../sibling-ranks";
 
 /** The answer to a save. Core documents have no mentions yet, so nobody is ever told of one. */
 const saved = (
@@ -54,14 +54,6 @@ const saved = (
     mentionOutcome: { notified: [], notNotified: [] },
   }));
 
-function requireActiveType(tx: ProjectDocumentEdits, id: string) {
-  return Effect.gen(function* () {
-    const type = yield* tx.documentType(tx.actor.organisationId, id);
-    if (!type?.isActive) return yield* Effect.fail(documentFieldProblem("documentTypeId"));
-    return type.id;
-  });
-}
-
 const homeNamed = (home: typeof MoveDocument.Type.home): DocumentHome => ({
   kind: home.kind,
   id: (home.kind === "project" ? home.projectId : home.initiativeId).toLowerCase(),
@@ -70,27 +62,43 @@ const homeNamed = (home: typeof MoveDocument.Type.home): DocumentHome => ({
 export function createDocumentWith(
   store: ProjectDocumentStore,
   member: Member,
-  { title, content, documentTypeId, home: named, referenceContext }: typeof NewCoreDocument.Type,
+  {
+    title,
+    content,
+    documentTypeId,
+    home: named,
+    parentId,
+    templateId,
+    referenceContext,
+  }: typeof NewCoreDocument.Type,
 ) {
   const target = referenceContext?.target;
-  const home = named
-    ? homeNamed(named)
-    : target?.kind === "project"
-      ? { kind: "project" as const, id: target.id.toLowerCase() }
-      : undefined;
-  if (!home) return Effect.fail(documentFieldProblem("home"));
   return store.transaction(member, (tx) =>
     Effect.gen(function* () {
+      const specified = named ? homeNamed(named) : null;
+      const parent = parentId ? yield* requireParent(tx, parentId, specified) : null;
+      const home =
+        parent?.home ??
+        specified ??
+        (target?.kind === "project"
+          ? { kind: "project" as const, id: target.id.toLowerCase() }
+          : null);
+      if (!home) return yield* Effect.fail(documentFieldProblem("home"));
       const host = target && (yield* referenceHost(tx, target.kind, target.id));
       yield* requireCreationRights(tx, home, host);
       if (host && referenceContext) yield* requireHostVersion(host, referenceContext.version);
-      const typeId = documentTypeId ? yield* requireActiveType(tx, documentTypeId) : null;
+      const template = templateId ? yield* templateFor(tx, templateId, home) : undefined;
+      const typeId = yield* requestedType(
+        tx,
+        documentTypeId === undefined ? template?.typeId : documentTypeId,
+      );
       const id = yield* createStoredDocument(tx, {
         home,
+        parentId: parent?.id,
         typeId,
         host,
         title,
-        content: content ?? "",
+        content: (content === undefined ? template?.content : content) ?? "",
       });
       return yield* saved(tx, id, "created");
     }),
@@ -109,15 +117,11 @@ export function saveDocumentWith(
       yield* requireDocumentEditor(tx, document);
       yield* requireVersion(document, version);
       yield* requireActive(document);
-      // A document keeps a type that was retired after it was chosen.
-      const typeId =
-        documentTypeId === undefined || documentTypeId?.toLowerCase() === document.typeId
-          ? document.typeId
-          : documentTypeId && (yield* requireActiveType(tx, documentTypeId));
+      const typeId = yield* requestedType(tx, documentTypeId, document.typeId);
       const current = yield* currentRevision(tx, document);
       const sameText = current.title === title && unixLines(current.content) === content;
       if (sameText && typeId === document.typeId) return yield* saved(tx, document.id, "unchanged");
-      yield* changeStoredDocument(tx, document, {
+      yield* saveStoredDocument(tx, document, {
         typeId,
         text: sameText ? undefined : { title, content },
       });
@@ -131,16 +135,15 @@ export function archiveDocumentWith(
   member: Member,
   id: string,
   archive: boolean,
+  children?: typeof ArchiveDocumentQuery.Type.children,
 ) {
   return store.transaction(member, (tx) =>
     Effect.gen(function* () {
-      const { document } = yield* requireDocument(tx, id);
+      const row = yield* requireDocument(tx, id);
+      const { document } = row;
       yield* requireHomeManager(tx, [documentHome(document)]);
       if (archive !== (document.archivedAt !== null))
-        yield* changeStoredDocument(tx, document, {
-          archivedAt: archive ? new Date() : null,
-          archivedById: archive ? tx.actor.id : null,
-        });
+        yield* archive ? archivePage(tx, row, children) : unarchivePage(tx, document);
       return yield* documentDetail(tx, document.id);
     }),
   );
@@ -164,7 +167,7 @@ export function restoreRevisionWith(
       );
       if (number === document.revisionNumber)
         return yield* Effect.fail(problem(400, "This is already the current revision."));
-      yield* changeStoredDocument(tx, document, {
+      yield* saveStoredDocument(tx, document, {
         text: { title, content, restoredFromNumber: number },
       });
       return yield* saved(tx, document.id, "updated");
@@ -172,7 +175,38 @@ export function restoreRevisionWith(
   );
 }
 
-/** Moves a document, archived or not. Its links stay, and a new project home adds its own. */
+export function setDocumentParentWith(
+  store: ProjectDocumentStore,
+  member: Member,
+  id: string,
+  { version, parentId, position }: typeof SetDocumentParent.Type,
+) {
+  return store.transaction(member, (tx) =>
+    Effect.gen(function* () {
+      const document = yield* treeDocument(tx, id, "reference");
+      const home = documentHome(document);
+      if (!home)
+        return yield* Effect.fail(
+          documentFieldProblem(
+            "parentId",
+            "Give this document a home before nesting or ordering it.",
+          ),
+        );
+      yield* requireDocumentEditor(tx, document);
+      yield* requireVersion(document, version);
+      yield* requireActive(document);
+      const parent = parentId ? (yield* requireParent(tx, parentId, home, document)).id : null;
+      if (parent === document.parentId && !position)
+        return yield* saved(tx, document.id, "unchanged");
+      const place = position && siblingPlace(position);
+      const rank = yield* tx.allocateRank(home, parent, place, document.id);
+      yield* changeStoredDocument(tx, document, { parentId: parent, rank });
+      return yield* saved(tx, document.id, "updated");
+    }),
+  );
+}
+
+/** Moves the entire subtree. Its links stay, and a new project home links every page. */
 export function moveDocumentWith(
   store: ProjectDocumentStore,
   member: Member,
@@ -186,10 +220,16 @@ export function moveDocumentWith(
       const home = homeNamed(named);
       yield* requireHomeManager(tx, [current, home]);
       yield* requireVersion(document, version);
-      if (current?.kind === home.kind && current.id === home.id)
-        return yield* saved(tx, document.id, "unchanged");
-      yield* changeStoredDocument(tx, document, { home });
-      if (home.kind === "project") yield* linkToProject(tx, home.id, document.id);
+      if (sameHome(current, home)) return yield* saved(tx, document.id, "unchanged");
+      const rank = yield* tx.allocateRank(home, null);
+      const pages = yield* tx.subtree(document.id);
+      for (const page of pages)
+        yield* changeStoredDocument(tx, page, {
+          ...newDocumentHome(home),
+          ...(page.id === document.id && { parentId: null, rank }),
+        });
+      const ids = pages.map((page) => page.id);
+      if (home.kind === "project") yield* linkToProject(tx, home.id, ids);
       return yield* saved(tx, document.id, "updated");
     }),
   );
