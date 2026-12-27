@@ -116,19 +116,20 @@ describe("Status history", () => {
     });
   });
 
-  it("offers to reload a history it could not read", async () => {
+  it("offers another try at a history it could not read", async () => {
     failReads("channel-status");
     const user = userEvent.setup();
     await openChannels(`${channelPath(ships.beacon)}?tab=history`);
 
-    const reload = await main().findByRole("button", {
-      name: "Reload history",
+    await main().findByRole("heading", {
+      name: "This status history did not load",
     });
-
-    expect(main().getByRole("alert")).toHaveTextContent("History unavailable.");
     server.resetHandlers();
-    await user.click(reload);
-    await main().findByRole("heading", { name: "A first version for PLAT-12" });
+    await user.click(main().getByRole("button", { name: "Try again" }));
+
+    await expect(
+      main().findByRole("heading", { name: "A first version for PLAT-12" }),
+    ).resolves.toBeVisible();
   });
 
   it("says when there is nothing earlier", async () => {

@@ -99,6 +99,9 @@ describe("Status", () => {
     failReads("channel-statuses");
     await refreshStatuses(services);
     await main().findByText("Status unverified");
+    expect(main().getByRole("status")).toHaveTextContent(
+      "the latest could not be read",
+    );
     expect(main().queryByText("Nothing needed from you")).toBeNull();
     await findHeadline("The comment limit is holding under load");
 

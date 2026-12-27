@@ -42,11 +42,7 @@ export function StatusSheet({
         <StatusOfficer briefing={current} channel={channel} />
       )}
       <div className="flex flex-col gap-3">
-        <StatusAttention
-          coverage={coverage}
-          requests={requests.length}
-          read={read}
-        />
+        <StatusAttention coverage={coverage} requests={requests.length} />
         <StatusNews briefing={current} lead={lead} />
       </div>
       <StatusRequests requests={requests} />

@@ -1,10 +1,11 @@
 import { DateText } from "@/components/patterns/DateText.tsx";
+import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { ShowMore } from "@/components/patterns/ShowMore.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { Button } from "@/components/ui/button.tsx";
 import { RefText } from "@/components/content/RefText.tsx";
 import { useChannelHistory } from "@/integrations/channels/queries.ts";
+import { toApiError } from "@/lib/api/errors.ts";
 
 import { officerRank } from "./channels.ts";
 import { StatusText } from "./StatusText.tsx";
@@ -31,17 +32,14 @@ export function StatusHistory({
 
   if (history.data === undefined)
     return (
-      <div className="flex flex-col items-start gap-3">
-        <p role="alert">History unavailable.</p>
-        <Button
-          variant="outline"
-          onClick={() => {
-            void history.refetch();
-          }}
-        >
-          Reload history
-        </Button>
-      </div>
+      <ProblemState
+        level={3}
+        error={toApiError(history.error)}
+        what="status history"
+        onRetry={() => {
+          void history.refetch();
+        }}
+      />
     );
 
   const entries = history.data.pages.flatMap((page) => page.history);
