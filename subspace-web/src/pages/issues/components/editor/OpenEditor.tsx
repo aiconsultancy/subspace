@@ -31,7 +31,8 @@ export function OpenEditor({
   const { values, start, set, filledIn, rebase } = useEditorForm(mode);
 
   const { register, focusField } = useFieldFocus(
-    edit || start.values.projectId !== "" ? "title" : "projectId",
+    (mode.kind === "edit" ? mode.first : undefined) ??
+      (start.values.projectId === "" ? "projectId" : "title"),
   );
 
   const choices = useEditorChoices(mode, values);

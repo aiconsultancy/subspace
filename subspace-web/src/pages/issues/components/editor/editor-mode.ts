@@ -30,7 +30,12 @@ export type EditorMode =
       /** The dedicated tracker action fixes the new issue type. */
       readonly tracker?: boolean | undefined;
     }
-  | { readonly kind: "edit"; readonly issue: IssueDetail };
+  | {
+      readonly kind: "edit";
+      readonly issue: IssueDetail;
+      /** The field to focus, else the title. */
+      readonly first?: EditorField | undefined;
+    };
 
 /** Where an edit started: the values and the version they came from. */
 export interface EditorStart {

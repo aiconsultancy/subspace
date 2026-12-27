@@ -29,6 +29,10 @@ interface IssueEvidencePanelProps {
     { readonly status: "unsupported" }
   >;
   readonly canEdit: boolean;
+  /** The ID of "Add evidence", here or in the Add row. */
+  readonly addButtonId: string;
+  /** The Add row has the button, as there is no entry yet. */
+  readonly addInRow: boolean;
   readonly editor: IssueEvidenceEditor | null;
   readonly onEditorChange: (editor: IssueEvidenceEditor | null) => void;
 }
@@ -38,10 +42,11 @@ export function IssueEvidencePanel({
   issue,
   evidence,
   canEdit,
+  addButtonId,
+  addInRow,
   editor,
   onEditorChange,
 }: IssueEvidencePanelProps) {
-  const addButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const entryHeadings = useRef(new Map<string, HTMLHeadingElement>());
@@ -58,7 +63,7 @@ export function IssueEvidencePanel({
   }
 
   function focusPanel() {
-    const add = addButton.current;
+    const add = document.querySelector<HTMLButtonElement>(`#${addButtonId}`);
 
     (add?.disabled === false ? add : heading.current)?.focus();
   }
@@ -108,11 +113,9 @@ export function IssueEvidencePanel({
   switch (evidence.status) {
     case "loading": {
       return (
-        <Panel title="Evidence" headingRef={heading}>
-          <output className="text-[13px] text-muted-foreground">
-            Loading evidence…
-          </output>
-        </Panel>
+        <output className="text-[13px] text-muted-foreground">
+          Loading evidence…
+        </output>
       );
     }
 
@@ -161,9 +164,9 @@ export function IssueEvidencePanel({
         <p className="text-[13px] text-muted-foreground">
           What shows this issue was solved.
         </p>
-        {canEdit ? (
+        {canEdit && !addInRow ? (
           <Button
-            ref={addButton}
+            id={addButtonId}
             size="sm"
             variant="outline"
             disabled={editor?.kind === "edit"}

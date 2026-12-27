@@ -8,11 +8,13 @@ import { IssueEditorDrawer } from "./IssueEditorDrawer.tsx";
 import { editBody } from "./editor-model.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
+import type { EditorField } from "./editor-model.ts";
 
 export interface EditIssueDrawerProps {
   readonly issue: IssueDetail;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly first?: EditorField | undefined;
 }
 
 /**
@@ -23,6 +25,7 @@ export function EditIssueDrawer({
   issue,
   open,
   onOpenChange,
+  first,
 }: EditIssueDrawerProps) {
   const { api, queryClient } = useServices();
   const key = issue.identifier;
@@ -32,7 +35,7 @@ export function EditIssueDrawer({
     <IssueEditorDrawer
       open={open}
       onOpenChange={onOpenChange}
-      mode={{ kind: "edit", issue }}
+      mode={{ kind: "edit", issue, first }}
       onSubmit={async (values, _effective, start) => {
         const body = editBody(
           values,

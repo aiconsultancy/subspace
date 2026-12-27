@@ -7,6 +7,8 @@ export interface EditIssueActionProps {
   readonly issue: IssueDetail;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /** The field the drawer opens on. */
+  readonly first: "title" | "description";
 }
 
 /** The header's Edit button and the drawer it opens. */
@@ -14,6 +16,7 @@ export function EditIssueAction({
   issue,
   open,
   onOpenChange,
+  first,
 }: EditIssueActionProps) {
   return (
     <>
@@ -26,7 +29,12 @@ export function EditIssueAction({
       >
         Edit
       </Button>
-      <EditIssueDrawer issue={issue} open={open} onOpenChange={onOpenChange} />
+      <EditIssueDrawer
+        issue={issue}
+        open={open}
+        onOpenChange={onOpenChange}
+        first={first}
+      />
     </>
   );
 }

@@ -21,6 +21,7 @@ export interface IssueMainProps {
   readonly canEdit: boolean;
   readonly userId: string;
   readonly evidence: IssueEvidenceState;
+  readonly onAddDescription: (() => void) | undefined;
 }
 
 /** The main column: title, state, description, the issue's parts and its activity. */
@@ -31,6 +32,7 @@ export function IssueMain({
   canEdit,
   userId,
   evidence,
+  onAddDescription,
 }: IssueMainProps) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -52,6 +54,7 @@ export function IssueMain({
         issue={issue}
         canEdit={canEdit}
         evidence={evidence}
+        onAddDescription={onAddDescription}
       />
       <ActivityPanel
         issue={issue}

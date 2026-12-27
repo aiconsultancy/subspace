@@ -119,15 +119,15 @@ describe("evidence removal", { timeout: 30_000 }, () => {
           expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
         });
 
-        const heading = screen.getByRole("heading", {
-          name: /^Evidence/u,
-          level: 3,
+        // Somewhere else on the page: Evidence closes with its last entry.
+        const elsewhere = screen.getByRole("textbox", {
+          name: "Add a comment",
         });
 
-        heading.focus();
+        elsewhere.focus();
         release();
         await screen.findByText(announcement);
-        expect(heading).toHaveFocus();
+        expect(elsewhere).toHaveFocus();
       });
 
       it("moves focus to the fallback when the opener still has focus", async () => {
@@ -329,19 +329,17 @@ describe("evidence removal", { timeout: 30_000 }, () => {
         expect(opener).toHaveFocus();
       });
 
-      const heading = screen.getByRole("heading", {
-        name: /^Evidence/u,
-        level: 3,
-      });
+      // Somewhere else on the page: Evidence closes with its last entry.
+      const elsewhere = screen.getByRole("textbox", { name: "Add a comment" });
 
-      heading.focus();
+      elsewhere.focus();
 
       failListReads();
       release.resolve();
       await screen.findByText(notice, {}, { timeout: 4000 });
 
       expect(article.isConnected).toBe(entryVisible);
-      expect(heading).toHaveFocus();
+      expect(elsewhere).toHaveFocus();
       expect(restored).toHaveBeenCalledTimes(1);
     },
   );

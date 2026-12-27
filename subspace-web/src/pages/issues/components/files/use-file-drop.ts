@@ -1,9 +1,11 @@
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+
+import { inDialog } from "./use-pasted-files.ts";
 
 import type { DragEvent } from "react";
 
-function carriesFiles(event: DragEvent) {
-  return event.dataTransfer.types.includes("Files");
+function carriesFiles(event: { readonly dataTransfer: DataTransfer | null }) {
+  return event.dataTransfer?.types.includes("Files") === true;
 }
 
 /**
@@ -51,4 +53,66 @@ export function useFileDrop(
       if (enabled) onFiles([...event.dataTransfer.files]);
     },
   };
+}
+
+const dragEvents = [
+  "dragstart",
+  "dragend",
+  "dragover",
+  "dragleave",
+  "drop",
+] as const;
+
+/**
+ * While `enabled`, takes files dropped anywhere on the page, unless a form
+ * takes them or a dialog is open, and says while files are dragged over it.
+ */
+export function usePageFileDrop(
+  enabled: boolean,
+  onFiles: (files: readonly File[]) => void,
+) {
+  const [dragging, setDragging] = useState(false);
+  // An image dragged from the page itself carries a file in some browsers.
+  const ownDrag = useRef(false);
+
+  const handleDrag = useEffectEvent((event: globalThis.DragEvent) => {
+    if (event.type === "dragstart" || event.type === "dragend")
+      ownDrag.current = event.type === "dragstart";
+
+    // Leaving one element for another is still over the page.
+    if (event.type === "dragleave" && event.relatedTarget) return;
+
+    const taken =
+      enabled &&
+      !ownDrag.current &&
+      !event.defaultPrevented &&
+      !inDialog(document.activeElement) &&
+      carriesFiles(event);
+
+    setDragging(taken && event.type === "dragover");
+
+    if (!taken) return;
+
+    // Without this the browser opens a dropped file instead.
+    event.preventDefault();
+
+    if (event.type === "drop") onFiles([...(event.dataTransfer?.files ?? [])]);
+  });
+
+  useEffect(() => {
+    const page = new AbortController();
+
+    const listener = (event: globalThis.DragEvent) => {
+      handleDrag(event);
+    };
+
+    for (const type of dragEvents)
+      document.addEventListener(type, listener, { signal: page.signal });
+
+    return () => {
+      page.abort();
+    };
+  }, []);
+
+  return enabled && dragging;
 }

@@ -21,6 +21,7 @@ export interface IssueDetailViewProps {
   readonly states: readonly WorkflowState[] | undefined;
   readonly userId: string;
   readonly onPropertyDirtyChange: (dirty: boolean) => void;
+  readonly onAddDescription: () => void;
 }
 
 /** The loaded issue: breadcrumbs and notices, the main column and the Properties panel. */
@@ -33,10 +34,13 @@ export function IssueDetailView({
   states,
   userId,
   onPropertyDirtyChange,
+  onAddDescription,
 }: IssueDetailViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [version, setVersion] = useState(issue.version);
   const evidence = useIssueEvidenceState(issue.id);
+  const { summary, description } = issue;
+  const described = `${summary ?? ""}${description ?? ""}`.trim() !== "";
 
   // A saved change (or someone else's) brings a new version: the notice about
   // a failed follow no longer applies.
@@ -61,6 +65,9 @@ export function IssueDetailView({
           canEdit={canEdit}
           userId={userId}
           evidence={evidence}
+          onAddDescription={
+            canEdit && !described ? onAddDescription : undefined
+          }
         />
         <PropertiesPanel
           issueKey={issueKey}

@@ -16,6 +16,8 @@ export interface PanelProps {
   readonly count?: string | undefined;
   /** The panel's name when it has no title. */
   readonly label?: string;
+  /** Keeps the panel's state while it has nothing to show. */
+  readonly hidden?: boolean;
   readonly className?: string;
   readonly children?: ReactNode;
 }
@@ -36,6 +38,7 @@ export function Panel({
   headingRef,
   count,
   label,
+  hidden,
   className,
   children,
 }: PanelProps) {
@@ -44,6 +47,7 @@ export function Panel({
 
   return (
     <section
+      hidden={hidden}
       aria-label={label}
       aria-labelledby={title === undefined ? undefined : id}
       className={cn(panelClass, "flex min-w-0 flex-col gap-3", className)}

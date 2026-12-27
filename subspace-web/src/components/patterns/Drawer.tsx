@@ -99,10 +99,15 @@ export function Drawer({
 
           if (event.defaultPrevented || element === null) return;
 
-          if (!element.isConnected || element === document.body) return;
+          // What took the place of an opener that is gone can have its ID.
+          const target = element.isConnected
+            ? element
+            : document.querySelector<HTMLElement>(`[id="${element.id}"]`);
+
+          if (target === null || target === document.body) return;
 
           event.preventDefault();
-          element.focus();
+          target.focus();
         }}
         className={cn(
           "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line sm:max-w-none",

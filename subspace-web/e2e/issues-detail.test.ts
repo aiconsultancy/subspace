@@ -68,6 +68,32 @@ for (const theme of ["dark", "light"] as const) {
       await expectNoViolations(page);
     });
 
+    test("fits the Add row on a small phone, without violations", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await openIssue(page, "PLAT-5");
+
+      const row = page.getByRole("group", { name: "Add to this issue" });
+
+      await expect(row.getByRole("button")).toHaveText([
+        "Add description",
+        "Add evidence",
+        "Add files",
+        "Show removed files",
+      ]);
+      await expect(
+        page.getByRole("region", { name: /^(?:Evidence|Attachments)/u }),
+      ).toHaveCount(0);
+      await expectNoViolations(page);
+
+      const overflow = await page
+        .locator("html")
+        .evaluate((root) => root.scrollWidth - root.clientWidth);
+
+      expect(overflow).toBe(0);
+    });
+
     test("has no violations while a property and the drawer are open", async ({
       page,
     }) => {
@@ -431,6 +457,39 @@ test.describe("the issue page by keyboard", () => {
     await expect(edit).toBeFocused();
   });
 
+  test("adds a description and evidence from the Add row by keyboard", async ({
+    page,
+  }) => {
+    await openIssue(page, "PLAT-5");
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+    const describe = row.getByRole("button", { name: "Add description" });
+    const prove = row.getByRole("button", { name: "Add evidence" });
+    const drawer = page.getByRole("dialog", { name: "Edit issue" });
+
+    await describe.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      drawer.getByRole("textbox", { name: "Description" }),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(describe).toBeFocused();
+
+    await page.keyboard.press("Tab");
+    await expect(prove).toBeFocused();
+    await page.keyboard.press("Enter");
+
+    const form = page.getByRole("form", { name: "Add evidence" });
+
+    await expect(
+      form.getByRole("textbox", { name: "What does it show?" }),
+    ).toBeFocused();
+    await form.getByRole("button", { name: "Cancel" }).press("Enter");
+    await expect(form).toHaveCount(0);
+    await expect(prove).toBeFocused();
+  });
+
   test("ticks a to-do and posts a comment", async ({ page }) => {
     await openIssue(page);
 
@@ -639,7 +698,9 @@ test.describe("adding and removing files on the issue page", () => {
 
     const panel = page.getByRole("region", { name: /^Attachments/u });
 
-    await panel.getByLabel("Add files").setInputFiles([
+    await expect(page.getByRole("button", { name: "Add files" })).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await page.getByLabel("Add files").setInputFiles([
       {
         name: "notes.md",
         mimeType: "text/markdown",
