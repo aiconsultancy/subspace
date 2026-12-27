@@ -172,14 +172,18 @@ test("gives access from any page", async ({ page }) => {
 
   await page.goto(start, { waitUntil: "domcontentloaded" });
 
-  // The first opening leaves My issues. The second starts on People.
-  for (const from of ["My issues", "People"]) {
+  // The first opening leaves My issues, and the shell moves focus to a new
+  // page. The second starts on People, where focus was on Search.
+  for (const [from, place] of [
+    ["My issues", page.getByRole("main")],
+    ["People", trigger],
+  ] as const) {
     await test.step(`closes the drawer opened from ${from}`, async () => {
       await openDrawer();
       await expectNoViolations(page);
       await page.keyboard.press("Escape");
       await expect(drawer).toBeHidden();
-      await expect(trigger).toBeFocused();
+      await expect(place).toBeFocused();
     });
   }
 
