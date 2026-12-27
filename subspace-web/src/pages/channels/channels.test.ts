@@ -5,9 +5,16 @@ import { requestOf, statusOf } from "@/test/channels.ts";
 
 import { fleetChannels, requestChannel } from "./channels.ts";
 
+/** Rowan has left, and Moss serves as crew. */
+const changedAgents = exampleFleet.agents.map((agent) => ({
+  ...agent,
+  available: agent.name !== "Rowan",
+  rank: agent.name === "Moss" ? ("crew" as const) : agent.rank,
+}));
+
 describe("fleetChannels", () => {
   it("names Starbase, command and each ship with its captain", () => {
-    const fleet = fleetChannels(exampleFleet);
+    const fleet = fleetChannels(exampleFleet, true);
 
     expect(fleet.starbase).toMatchObject({
       name: "#example-starbase",
@@ -21,19 +28,38 @@ describe("fleetChannels", () => {
       name: "#example-harbour",
       label: "Harbour",
       officer: "Sable",
+      officerNick: "example-sable",
     });
   });
 
-  it("falls back to the installer's names, and to the ship's own without a captain", () => {
-    const fleet = fleetChannels({
-      ...exampleFleet,
-      starbaseChannel: null,
-      commandChannel: null,
-      ships: [
-        { id: ships.harbour, name: "Harbour", channel: null },
-        { id: "ship-new", name: "Lantern", channel: null },
-      ],
+  it("keeps who left for the names in old messages, and addresses only who is there", () => {
+    const fleet = fleetChannels(
+      { ...exampleFleet, agents: changedAgents },
+      true,
+    );
+
+    expect(fleet.officers[0]).toMatchObject({
+      name: "Rowan",
+      rank: "Rear admiral",
+      available: false,
     });
+    expect(fleet.officers.at(-1)).toMatchObject({ name: "Moss", rank: "Crew" });
+    expect(fleet.starbase.officerNick).toBeNull();
+  });
+
+  it("falls back to the installer's names, and to the ship's own without a captain", () => {
+    const fleet = fleetChannels(
+      {
+        ...exampleFleet,
+        starbaseChannel: null,
+        commandChannel: null,
+        ships: [
+          { id: ships.harbour, name: "Harbour", channel: null },
+          { id: "ship-new", name: "Lantern", channel: null },
+        ],
+      },
+      true,
+    );
 
     expect(
       [fleet.starbase, fleet.command, ...fleet.ships].map(({ name }) => name),
@@ -67,7 +93,7 @@ describe("requestChannel", () => {
   ])("is %s", (_case, fields, label) => {
     expect(
       requestChannel(
-        fleetChannels(exampleFleet),
+        fleetChannels(exampleFleet, true),
         [starbase, statusOf(fields)],
         request,
       ).label,
@@ -81,7 +107,7 @@ describe("requestChannel", () => {
       requests.map(
         (own) =>
           requestChannel(
-            fleetChannels(exampleFleet),
+            fleetChannels(exampleFleet, true),
             [statusOf({ actions: requests })],
             own,
           ).label,

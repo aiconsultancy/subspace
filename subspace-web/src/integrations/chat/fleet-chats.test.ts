@@ -40,7 +40,7 @@ async function openChat() {
   const chats = new FleetChats(services);
 
   stops.push(chats.start());
-  chats.follow([fleet]);
+  chats.follow([fleet], Date.now());
 
   const client = chats.get(fleet.id);
 
@@ -106,7 +106,7 @@ describe("the fleets' chats", () => {
     [
       "the fleet is no longer theirs",
       ({ chats }: Awaited<ReturnType<typeof openChat>>) => {
-        chats.follow([]);
+        chats.follow([], Date.now());
       },
     ],
   ])("closes and forgets when %s", async (_, happens) => {
@@ -122,10 +122,16 @@ describe("the fleets' chats", () => {
   it("keeps a chat that stays, and replaces one whose server moved", async () => {
     const { chats, client } = await openChat();
 
-    chats.follow([{ ...fleet, channels: [channel, "#example-beacon"] }]);
+    chats.follow(
+      [{ ...fleet, channels: [channel, "#example-beacon"] }],
+      Date.now(),
+    );
     expect(chats.get(fleet.id)).toBe(client);
     expect(client.getChannel("#example-beacon")).not.toBeNull();
-    chats.follow([{ ...fleet, address: "wss://elsewhere.example.test/irc" }]);
+    chats.follow(
+      [{ ...fleet, address: "wss://elsewhere.example.test/irc" }],
+      Date.now(),
+    );
     expect(chats.get(fleet.id)).not.toBe(client);
     expect(client.getStatus()).toStrictEqual({ state: "closed" });
   });

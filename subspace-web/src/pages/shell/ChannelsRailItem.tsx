@@ -26,16 +26,19 @@ export function ChannelsRailItem({
   const { api } = useServices();
 
   // A page that watches no projects gets no event when a role changes.
-  const { data: fleetIds = [] } = useQuery({
+  const { data: fleets = [] } = useQuery({
     ...operatedFleetsQuery(api),
     refetchInterval: refreshMs,
   });
 
-  const statuses = useChannelStatuses(fleetIds, refreshMs);
+  const statuses = useChannelStatuses(
+    fleets.map(({ id }) => id),
+    refreshMs,
+  );
 
   useActivityRefresh(channelKeys.allStatuses);
 
-  if (fleetIds.length === 0) return null;
+  if (fleets.length === 0) return null;
 
   let requests = 0;
 

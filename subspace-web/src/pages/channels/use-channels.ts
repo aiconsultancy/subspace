@@ -24,14 +24,20 @@ export function useChannels() {
   const { initiative: selected } = route.useSearch();
   const directory = useQuery(fleetDirectoryQuery(api));
   const operated = useQuery(operatedFleetsQuery(api));
-  const statuses = useChannelStatuses(operated.data ?? [], refreshMs);
+
+  const statuses = useChannelStatuses(
+    operated.data?.map(({ id }) => id) ?? [],
+    refreshMs,
+  );
 
   // Undefined until both the roles and the directory are known.
   const fleets =
     operated.data &&
-    directory.data
-      ?.filter(({ id }) => operated.data.includes(id))
-      .map((fleet) => fleetChannels(fleet));
+    directory.data?.flatMap((fleet) => {
+      const own = operated.data.find(({ id }) => id === fleet.id);
+
+      return own === undefined ? [] : [fleetChannels(fleet, own.canMessage)];
+    });
 
   // An initiative names fleets, not ships, so it can narrow the list only by fleet.
   const filters =
@@ -56,6 +62,8 @@ export function useChannels() {
     failure: operated.error ?? directory.error,
     retry: async () => Promise.all([operated.refetch(), directory.refetch()]),
     fleets,
+    /** When the person's roles were last read, which an access change repeats. */
+    readAt: operated.dataUpdatedAt,
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */

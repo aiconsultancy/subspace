@@ -27,20 +27,23 @@ const serverOf = ({ address, host, port }: ChatFleet) =>
 /**
  * The chat of each fleet on screen, one connection for each. All of them
  * close, and what was said is forgotten, when the session ends or the
- * person's access changes. The page then opens them again with `follow`,
- * once it has read which fleets the person can still see.
+ * person's access changes. They open again with `follow`, once the page has
+ * read anew which fleets the person can still see.
  */
 export class FleetChats {
   private readonly services: Pick<Services, "accessResets" | "api">;
   private readonly listeners = new Set<() => void>();
   private chats: ReadonlyMap<string, OpenChat> = new Map();
   private started = false;
+  /** When the person's access last changed; a fleet read before is not opened. */
+  private changedAt = 0;
+  private version = 0;
 
   public constructor(services: Pick<Services, "accessResets" | "api">) {
     this.services = services;
   }
 
-  /** Listens for chats that open or close. */
+  /** Listens for chats that open or close, and for anything new in them. */
   public readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);
 
@@ -49,19 +52,21 @@ export class FleetChats {
     };
   };
 
+  /** A number that changes whenever anything in the chats does. */
+  public readonly getVersion = () => this.version;
+
   /** Lets chats open, until the returned function closes them all. */
   public start() {
-    const close = () => {
-      this.follow([]);
-    };
-
-    const unregister = this.services.accessResets.register(close);
+    const unregister = this.services.accessResets.register(() => {
+      this.changedAt = Date.now();
+      this.closeAll();
+    });
 
     this.started = true;
 
     return () => {
       unregister();
-      close();
+      this.closeAll();
       this.started = false;
     };
   }
@@ -70,10 +75,19 @@ export class FleetChats {
     return this.chats.get(fleetId)?.client ?? null;
   }
 
-  /** Has a chat open for each of these fleets, and for no other. */
-  public follow(fleets: readonly ChatFleet[]) {
-    if (!this.started) return;
+  /**
+   * Has a chat open for each of these fleets, and for no other. `readAt` is
+   * when the server said that the person can see them.
+   */
+  public follow(fleets: readonly ChatFleet[], readAt: number) {
+    if (this.started && readAt >= this.changedAt) this.show(fleets);
+  }
 
+  private closeAll() {
+    this.show([]);
+  }
+
+  private show(fleets: readonly ChatFleet[]) {
     const previous = this.chats;
 
     this.chats = new Map(
@@ -90,12 +104,18 @@ export class FleetChats {
     );
 
     const kept = new Set(this.chats.values());
+    const closed = [...previous.values()].filter((chat) => !kept.has(chat));
 
-    for (const chat of previous.values())
-      if (!kept.has(chat)) chat.client.close();
+    for (const { client } of closed) client.close();
+
+    if (closed.length > 0 || kept.size > previous.size) this.notify();
+  }
+
+  private readonly notify = () => {
+    this.version += 1;
 
     for (const listener of this.listeners) listener();
-  }
+  };
 
   private openChat(fleet: ChatFleet): OpenChat {
     const { address, host, port, channels } = fleet;
@@ -108,6 +128,7 @@ export class FleetChats {
         issueChatCredential(this.services.api, { host, port }),
     });
 
+    client.subscribe(this.notify);
     client.start();
 
     return { server: serverOf(fleet), client };

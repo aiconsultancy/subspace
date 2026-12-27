@@ -3,8 +3,19 @@ import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
+import type { ReactNode } from "react";
+
+export interface ChannelHeadingProps {
+  readonly name: string;
+  readonly topic?: string | null | undefined;
+  /** Buttons at the end of the row. */
+  readonly children?: ReactNode;
+}
+
 /** What is open beside the list; on a phone, with the way back to the list. */
-export function ChannelHeading({ name }: { readonly name: string }) {
+export function ChannelHeading({ name, topic, children }: ChannelHeadingProps) {
+  const hasTopic = (topic ?? "") !== "";
+
   return (
     <div className="flex min-h-12 shrink-0 items-center gap-2 px-2 md:px-5">
       <Link
@@ -21,6 +32,12 @@ export function ChannelHeading({ name }: { readonly name: string }) {
       <h2 className="min-w-0 truncate text-[15px] font-semibold text-strong">
         {name}
       </h2>
+      {hasTopic ? (
+        <p className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground max-md:hidden">
+          {topic}
+        </p>
+      ) : null}
+      <div className="ml-auto flex shrink-0 empty:hidden">{children}</div>
     </div>
   );
 }

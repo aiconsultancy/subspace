@@ -112,8 +112,11 @@ export class ChatClient {
       (channel) => !this.logs.has(foldName(channel)),
     );
 
-    for (const key of this.logs.keys())
-      if (!wanted.has(key)) this.logs.delete(key);
+    const removed = [...this.logs.keys()].filter((key) => !wanted.has(key));
+
+    if (added.length + removed.length === 0) return;
+
+    for (const key of removed) this.logs.delete(key);
 
     for (const channel of added)
       this.logs.set(foldName(channel), new ChannelLog(channel));

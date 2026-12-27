@@ -2,6 +2,7 @@ import type {
   ChannelRequest,
   ChannelStatus,
 } from "@/integrations/channels/types.ts";
+import type { ChatFleet } from "@/integrations/chat/fleet-chats.ts";
 import type { Fleet } from "@/integrations/fleets/types.ts";
 
 /** One channel of a fleet, as the list and the channel's page show it. */
@@ -17,6 +18,19 @@ export interface Channel {
   readonly label: string;
   /** The officer who writes its status, when the fleet has one. */
   readonly officer: string | null;
+  /** The nick by which messages address that officer. */
+  readonly officerNick: string | null;
+}
+
+export type Rank = "Captain" | "Crew" | "Rear admiral";
+
+/** One of a fleet's agents, as the fleet's record has it. */
+export interface Officer {
+  readonly nick: string;
+  readonly name: string;
+  readonly rank: Rank;
+  /** False once it left the fleet, while its messages stay. */
+  readonly available: boolean;
 }
 
 export interface FleetChannels {
@@ -25,6 +39,11 @@ export interface FleetChannels {
   readonly starbase: Channel;
   readonly command: Channel;
   readonly ships: readonly Channel[];
+  readonly officers: readonly Officer[];
+  /** Whether the officers take messages from the person. */
+  readonly canMessage: boolean;
+  /** Its IRC server and channels; null when no browser can reach it. */
+  readonly chat: ChatFleet | null;
 }
 
 function shipChannel(fleet: Fleet, ship: Fleet["ships"][number]): Channel {
@@ -42,35 +61,92 @@ function shipChannel(fleet: Fleet, ship: Fleet["ships"][number]): Channel {
     name: ship.channel ?? (nick ? `#${nick}` : ship.name),
     label: ship.name,
     officer: captain?.name ?? null,
+    officerNick: nick ?? null,
   };
 }
 
-/**
- * A fleet's channels from its directory entry. A channel the fleet does
- * not record goes by the installer's standard name, as in Subspace Desktop:
- * `#<slug>-starbase`, `#<slug>-command` and `#<the captain's nick>`.
- */
-export function fleetChannels(fleet: Fleet): FleetChannels {
+function chatOf(
+  { id, irc }: Fleet,
+  channels: readonly Channel[],
+): ChatFleet | null {
+  const { host, port, websocketUrl: address } = irc;
+
+  if (host === null || port === null || address === null) return null;
+
+  return {
+    id,
+    address,
+    host,
+    port,
+    // A ship without a channel goes by its name, which is no channel.
+    channels: channels.flatMap(({ name }) =>
+      name.startsWith("#") ? [name] : [],
+    ),
+  };
+}
+
+const ranks: Readonly<Record<Fleet["agents"][number]["rank"], Rank>> = {
+  rearAdmiral: "Rear admiral",
+  captain: "Captain",
+  crew: "Crew",
+};
+
+/** The agents who have a nick, the rear admiral first. */
+function officersOf({ agents }: Fleet): Officer[] {
+  const order = Object.values(ranks);
+
+  return agents
+    .flatMap(({ available, ircNick, name, rank }): Officer[] =>
+      ircNick === null
+        ? []
+        : [{ nick: ircNick, name, rank: ranks[rank], available }],
+    )
+    .toSorted(
+      (left, right) => order.indexOf(left.rank) - order.indexOf(right.rank),
+    );
+}
+
+export function fleetChannels(
+  fleet: Fleet,
+  canMessage: boolean,
+): FleetChannels {
+  const officers = officersOf(fleet);
+
+  const officerNick =
+    officers.find(({ available, rank }) => available && rank === "Rear admiral")
+      ?.nick ?? null;
+
+  const starbase: Channel = {
+    id: "starbase",
+    kind: "starbase",
+    shipId: null,
+    name: fleet.starbaseChannel ?? `#${fleet.slug}-starbase`,
+    label: "starbase",
+    officer: fleet.rearAdmiralName,
+    officerNick,
+  };
+
+  const command: Channel = {
+    id: "command",
+    kind: "command",
+    shipId: null,
+    name: fleet.commandChannel ?? `#${fleet.slug}-command`,
+    label: "command",
+    officer: fleet.rearAdmiralName,
+    officerNick,
+  };
+
+  const ships = fleet.ships.map((ship) => shipChannel(fleet, ship));
+
   return {
     id: fleet.id,
     name: fleet.name,
-    starbase: {
-      id: "starbase",
-      kind: "starbase",
-      shipId: null,
-      name: fleet.starbaseChannel ?? `#${fleet.slug}-starbase`,
-      label: "starbase",
-      officer: fleet.rearAdmiralName,
-    },
-    command: {
-      id: "command",
-      kind: "command",
-      shipId: null,
-      name: fleet.commandChannel ?? `#${fleet.slug}-command`,
-      label: "command",
-      officer: fleet.rearAdmiralName,
-    },
-    ships: fleet.ships.map((ship) => shipChannel(fleet, ship)),
+    starbase,
+    command,
+    ships,
+    officers,
+    canMessage,
+    chat: chatOf(fleet, [starbase, command, ...ships]),
   };
 }
 
