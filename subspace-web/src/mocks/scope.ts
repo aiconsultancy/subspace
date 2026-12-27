@@ -44,6 +44,8 @@ export const features = [
   "projectEvidence",
   "globalSearch",
   "fleetAccess",
+  "documents",
+  "documentHomes",
 ];
 
 /** True when the persona is not an admin and has no initiative or project access. */
@@ -153,6 +155,8 @@ export function memberInitiatives(): MemberInitiative[] {
         access,
         fleetId: null,
         fleet: null,
+        fleetIds: [...initiative.fleetIds],
+        effectiveFleetIds: [...initiative.fleetIds],
       },
     ];
   });

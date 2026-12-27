@@ -58,7 +58,10 @@ export function RefCardBody({
         </p>
       )}
       {content.line === null ? null : (
-        <p id={lineId} className="mt-1 line-clamp-3 text-muted-foreground">
+        <p
+          id={lineId}
+          className="mt-1 line-clamp-3 break-words text-muted-foreground"
+        >
           {content.line}
         </p>
       )}

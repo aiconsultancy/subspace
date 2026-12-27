@@ -5,6 +5,7 @@ import { activeRailItem } from "./rail-active.ts";
 describe("activeRailItem", () => {
   it.each([
     ["/issues/mine", {}, "myIssues"],
+    ["/channels/comms", {}, "channels"],
     ["/issues", { project: "PLAT" }, "issues"],
     ["/issues/PLAT-4", {}, "issues"],
     ["/trackers", { project: "PLAT" }, "trackers"],

@@ -13,6 +13,8 @@ export function activeRailItem(
 
   if (under("/inbox")) return "inbox";
 
+  if (under("/channels")) return "channels";
+
   if (under(homePath)) return "myIssues";
 
   if (under("/issues")) return "issues";

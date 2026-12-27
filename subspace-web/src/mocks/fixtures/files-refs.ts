@@ -71,6 +71,18 @@ export const sampleRefs: readonly ResolvedRef[] = [
     type: "Design",
     revision: 3,
   },
+  {
+    kind: "pullRequest",
+    key: "marsh/tracker#43",
+    title: "Back off before reconnecting the update stream",
+    authorLogin: "perseus",
+    state: "open",
+    isDraft: false,
+    headBranch: "stream-reconnect-backoff",
+    baseBranch: "main",
+    review: "approved",
+    githubUpdatedAt: "2026-12-02T16:45:00Z",
+  },
 ];
 
 /** Resolves the sample keys; any other key stays plain text. */

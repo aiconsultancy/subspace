@@ -14,8 +14,8 @@ import { postgresInitiativeAuthorisation } from "./stores/initiative-access/post
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
 import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
 import { documentWritesSqlite } from "./stores/issue-document-writes/sqlite";
-import { projectDocumentReadsPostgres } from "./stores/project-document-references/postgres";
-import { projectDocumentReadsSqlite } from "./stores/project-document-references/sqlite";
+import { projectDocumentEditsPostgres } from "./stores/project-document-references/postgres";
+import { projectDocumentEditsSqlite } from "./stores/project-document-references/sqlite";
 import { DocumentContent, Line, Ref, Uuid } from "./validation";
 
 const body = { baseRevision: Version, title: Line(200), content: DocumentContent };
@@ -47,7 +47,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
                   target,
                 ),
                 issues: documentWritesPostgres(tx, actor),
-                projects: projectDocumentReadsPostgres(tx, actor),
+                projects: yield* projectDocumentEditsPostgres(tx, actor),
               },
               actor,
               target,
@@ -64,7 +64,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
             {
               drafts: draftQueries((statement) => tx.all(statement), actor, target),
               issues: documentWritesSqlite(tx, actor, append, activity.publishAfterCommit),
-              projects: projectDocumentReadsSqlite(tx, actor),
+              projects: yield* projectDocumentEditsSqlite(tx, actor),
             },
             actor,
             target,

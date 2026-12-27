@@ -67,7 +67,7 @@ fn documents(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyEl
     let Some(list) = &docs.list else {
         return actions.into_any_element();
     };
-    if list.can_create.unwrap_or(list.can_change_references) {
+    if list.can_change_references {
         actions = actions.child(
             action_button(
                 "project-document-add",

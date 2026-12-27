@@ -6,8 +6,7 @@ import {
   useProjectRevision,
   useProjectRevisions,
 } from "@/integrations/documents/queries.ts";
-import { useAssignable } from "@/integrations/people/queries.ts";
-import { authorName, parseRevision } from "@/pages/documents/document-view.ts";
+import { parseRevision } from "@/pages/documents/document-view.ts";
 import { accessForProject } from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
@@ -49,14 +48,6 @@ export function useProjectDocumentPage(
   const revisions = unlessGone(history.data, history.error);
   const snapshot = unlessGone(selected.data, selected.error);
 
-  const authors = useAssignable(
-    projectKey,
-    record !== undefined &&
-      ((snapshot !== undefined && snapshot.authorUserId !== null) ||
-        revisions?.some((entry) => entry.authorUserId !== null) === true),
-  );
-
-  const people = unlessGone(authors.data, authors.error);
   const directory = useProjectDirectory();
 
   const found = projectByKey(directory.data ?? [], projectKey);
@@ -80,11 +71,6 @@ export function useProjectDocumentPage(
     selected,
     revisions,
     snapshot,
-    author: (id: string | null) => {
-      const person = people?.find((item) => item.id === id);
-
-      return person === undefined ? "Author unavailable" : authorName(person);
-    },
     /** The document to show: undefined while it loads or once it is gone. */
     record,
     project,

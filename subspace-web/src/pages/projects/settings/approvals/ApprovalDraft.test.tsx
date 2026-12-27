@@ -58,9 +58,7 @@ describe("approval drafts", () => {
   it("keeps typing through a catalogue refresh error and blocks saving until recovery", async () => {
     const { user, refresh } = await openDraft();
     server.use(
-      http.get("*/api/v1/project-document-types", () =>
-        problem(500, "Try again."),
-      ),
+      http.get("*/api/v1/document-types", () => problem(500, "Try again.")),
     );
     await refresh(projectKeys.documentTypes);
 

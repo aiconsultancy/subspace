@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+
+import { exampleFleet, ships } from "@/mocks/fixtures/fleets.ts";
+import { requestOf, statusOf } from "@/test/channels.ts";
+
+import { fleetChannels, requestChannel } from "./channels.ts";
+
+describe("fleetChannels", () => {
+  it("names Starbase, command and each ship with its captain", () => {
+    const fleet = fleetChannels(exampleFleet);
+
+    expect(fleet.starbase).toMatchObject({
+      name: "#example-starbase",
+      officer: "Rowan",
+    });
+    expect(fleet.command.name).toBe("#example-command");
+    expect(fleet.ships).toContainEqual({
+      id: ships.harbour,
+      kind: "ship",
+      shipId: ships.harbour,
+      name: "#example-harbour",
+      label: "Harbour",
+      officer: "Sable",
+    });
+  });
+
+  it("falls back to the installer's names, and to the ship's own without a captain", () => {
+    const fleet = fleetChannels({
+      ...exampleFleet,
+      starbaseChannel: null,
+      commandChannel: null,
+      ships: [
+        { id: ships.harbour, name: "Harbour", channel: null },
+        { id: "ship-new", name: "Lantern", channel: null },
+      ],
+    });
+
+    expect(
+      [fleet.starbase, fleet.command, ...fleet.ships].map(({ name }) => name),
+    ).toStrictEqual([
+      "#example-starbase",
+      "#example-command",
+      "#example-sable",
+      "Lantern",
+    ]);
+    expect(fleet.ships[1]?.officer).toBeNull();
+  });
+});
+
+describe("requestChannel", () => {
+  const request = requestOf({ shipId: ships.beacon });
+  const starbase = statusOf({ actions: [request] });
+  const ship = { shipId: ships.beacon, actions: [request] };
+
+  it.each([
+    ["the asking ship", ship, "Beacon"],
+    [
+      "Starbase while the ship's status is off",
+      { ...ship, enabled: false },
+      "starbase",
+    ],
+    [
+      "Starbase when the ship's status leaves it out",
+      { ...ship, actions: [] },
+      "starbase",
+    ],
+  ])("is %s", (_case, fields, label) => {
+    expect(
+      requestChannel(
+        fleetChannels(exampleFleet),
+        [starbase, statusOf(fields)],
+        request,
+      ).label,
+    ).toBe(label);
+  });
+
+  it("is Starbase for a request of its own, or of a ship that is gone", () => {
+    const requests = [requestOf(), requestOf({ shipId: "ship-gone" })];
+
+    expect(
+      requests.map(
+        (own) =>
+          requestChannel(
+            fleetChannels(exampleFleet),
+            [statusOf({ actions: requests })],
+            own,
+          ).label,
+      ),
+    ).toStrictEqual(["starbase", "starbase"]);
+  });
+});

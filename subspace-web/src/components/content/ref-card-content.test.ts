@@ -29,6 +29,40 @@ const tracker: ResolvedIssue = sample("issue", "PLAT-2");
 const decision: ResolvedDecision = sample("decision", "D-00001-PLAT");
 const document: ResolvedDocument = sample("document", "PLAT-DOC-1");
 
+const pull = sample("pullRequest", "marsh/tracker#43");
+
+describe("pull request cards", () => {
+  it("shows the branches, the review and the last update", () => {
+    const card = refCardContent(pull, null, now);
+
+    expect(card).toMatchObject({
+      meta: "marsh/tracker#43",
+      badge: "Open",
+      line: "stream-reconnect-backoff into main",
+      footer: { byline: "perseus · Approved", time: { text: "19h ago" } },
+    });
+  });
+
+  it.each([
+    [{ isDraft: true }, "Draft"],
+    [{ state: "merged" }, "Merged"],
+    // GitHub keeps the draft flag of a closed pull request.
+    [{ state: "closed", isDraft: true }, "Closed"],
+  ] as const)("names the state of %j", (fields, badge) => {
+    expect(refCardContent({ ...pull, ...fields }, null, now).badge).toBe(badge);
+  });
+
+  it.each([
+    [{ review: null }, "perseus"],
+    [{ authorLogin: null }, "Approved"],
+    [{ authorLogin: null, review: null }, ""],
+  ] as const)("leaves out what %j does not know", (fields, byline) => {
+    expect(
+      refCardContent({ ...pull, ...fields }, null, now).footer?.byline,
+    ).toBe(byline);
+  });
+});
+
 describe("issue cards", () => {
   it("shows the key, state, title and summary", () => {
     const card = refCardContent(issue, null, now);

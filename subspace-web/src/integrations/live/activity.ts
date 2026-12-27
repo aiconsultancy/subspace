@@ -3,10 +3,13 @@ import { useEffect } from "react";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { useServices } from "@/app/services-context.ts";
 
-import { notificationKeys } from "./keys.ts";
+import type { QueryKey } from "@tanstack/react-query";
 
-/** Refresh the inbox and rail count together on activity and reconnection. */
-export function useLiveInbox() {
+/**
+ * Refreshes the reads under `queryKey` when an issue or a decision changes
+ * and after a reconnection. Pass a constant key: a new array subscribes again.
+ */
+export function useActivityRefresh(queryKey: QueryKey) {
   const { live, queryClient } = useServices();
 
   useEffect(
@@ -18,16 +21,16 @@ export function useLiveInbox() {
           (event.type === "ready" && event.reconnected)
         )
           void queryClient.invalidateQueries(
-            { queryKey: notificationKeys.all },
+            { queryKey },
             { cancelRefetch: false },
           );
       }),
-    [live, queryClient],
+    [live, queryClient, queryKey],
   );
 }
 
-/** The Inbox spans all projects; the shared stream runs its normal scope and size checks. */
-export function useWatchInboxProjects() {
+/** For pages that span all projects; the shared stream runs its normal scope and size checks. */
+export function useWatchAllProjects() {
   const { live } = useServices();
   const { data: projects } = useProjectDirectory();
 

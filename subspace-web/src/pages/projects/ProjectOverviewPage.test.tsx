@@ -300,7 +300,10 @@ describe("a project's overview", () => {
   it("says when the documents did not load, and tries again", async () => {
     const user = userEvent.setup();
     server.use(
-      http.get("*/api/v1/projects/:project/documents", failingTimes(3, 500)),
+      http.get(
+        "*/api/v1/document-references/project/:project",
+        failingTimes(3, 500),
+      ),
     );
     await renderApp("/projects/PLAT");
 

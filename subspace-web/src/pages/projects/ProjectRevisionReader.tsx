@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
 import { Markdown } from "@/components/content/index.ts";
-import { DateText } from "@/components/patterns/DateText.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import {
@@ -12,6 +11,7 @@ import {
 import { isApiError, toApiError } from "@/lib/api/errors.ts";
 import { revisionSearch } from "@/lib/document-search.ts";
 
+import { ProjectRevisionLine } from "./ProjectRevisionLine.tsx";
 import { ProjectRevisionList } from "./ProjectRevisionList.tsx";
 
 import type { ProjectDocumentState } from "./use-project-document-page.ts";
@@ -31,11 +31,13 @@ export function ProjectRevisionReader({
   const { requested } = page;
   const latest = document.revisionNumber;
   const params = { projectKey, documentId: document.id };
-  const shown = page.snapshot?.revisionNumber ?? latest;
+  const shown = page.snapshot?.number ?? latest;
   const record = page.snapshot ?? document;
 
-  const entry =
-    page.snapshot ?? page.revisions?.find((item) => item.number === shown);
+  const { savedAt, savedBy } = page.snapshot ?? {
+    savedAt: document.lastSavedAt,
+    savedBy: document.lastSavedBy,
+  };
 
   const missingRevision =
     page.older !== null && isApiError(page.selected.error, "notFound")
@@ -80,17 +82,12 @@ export function ProjectRevisionReader({
   return (
     <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
       <div className="flex min-w-0 flex-col gap-4">
-        <p className="text-[13px] text-muted-foreground">
-          Revision {shown}
-          {shown === latest ? ", the latest" : ` of ${latest}`}
-          {entry === undefined ? null : (
-            <>
-              {" "}
-              · {page.author(entry.authorUserId)} ·{" "}
-              <DateText value={entry.createdAt} />
-            </>
-          )}
-        </p>
+        <ProjectRevisionLine
+          shown={shown}
+          latest={latest}
+          savedAt={savedAt}
+          savedBy={savedBy}
+        />
         {shown === latest ? null : <p>{latestLink}</p>}
         <article aria-label={record.title} className={panelClass}>
           <h2 className="sr-only">{record.title}</h2>

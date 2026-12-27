@@ -30,7 +30,7 @@ export function useDocumentTypes(enabled = true) {
     queryFn: async () => {
       const { items, more, last } = await collectPages(async (page) =>
         api.unwrap(
-          api.client.GET("/api/v1/project-document-types", {
+          api.client.GET("/api/v1/document-types", {
             params: { query: { ...page, includeRetired: "true" } },
           }),
         ),
@@ -50,13 +50,13 @@ export function useDocumentTypeChange() {
     mutationFn: async (change: Change) =>
       "typeId" in change
         ? api.unwrap(
-            api.client.PUT("/api/v1/project-document-types/{typeId}", {
+            api.client.PUT("/api/v1/document-types/{typeId}", {
               params: { path: { typeId: change.typeId } },
               body: change.body,
             }),
           )
         : api.unwrap(
-            api.client.POST("/api/v1/project-document-types", { body: change }),
+            api.client.POST("/api/v1/document-types", { body: change }),
           ),
     onSuccess: async () => {
       await Promise.all(

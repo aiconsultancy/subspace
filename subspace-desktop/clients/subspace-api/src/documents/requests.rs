@@ -1,0 +1,145 @@
+//! How a core document request is sent, and what its refusal says.
+
+use std::{collections::BTreeMap, fmt};
+
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+use ureq::http::StatusCode;
+
+use super::older;
+use crate::{Backend, Client, Error, projects::PlanningWriteError, transport};
+
+/// A core document request, as NETT and a Subspace API with the `documents`
+/// feature take it.
+#[derive(Default)]
+pub(super) struct Request<'a> {
+    pub path: Vec<&'a str>,
+    pub query: Vec<(String, String)>,
+    pub body: Value,
+    /// The project the document is used in, for `older` alone.
+    pub project: Option<&'a str>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DocumentWriteError {
+    #[error(transparent)]
+    Read(#[from] Error),
+    #[error("The project changed. Reload the documents and try again.")]
+    ProjectChanged,
+    #[error(transparent)]
+    Refused(#[from] DocumentRefusal),
+    #[error("The save could not be confirmed. Reload and check the record before trying again.")]
+    Unconfirmed,
+}
+
+impl DocumentWriteError {
+    pub fn is_conflict(&self) -> bool {
+        match self {
+            Self::ProjectChanged => true,
+            Self::Refused(refusal) => refusal.status == StatusCode::CONFLICT,
+            _ => false,
+        }
+    }
+}
+
+/// Why the server refused a write, in its own words.
+#[derive(Debug, thiserror::Error)]
+pub struct DocumentRefusal {
+    pub status: StatusCode,
+    pub detail: Option<String>,
+    pub errors: BTreeMap<String, Vec<String>>,
+}
+
+impl fmt::Display for DocumentRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.detail, self.status) {
+            (Some(detail), _) => formatter.write_str(detail)?,
+            (_, StatusCode::FORBIDDEN) => PlanningWriteError::Forbidden.fmt(formatter)?,
+            (_, StatusCode::NOT_FOUND) => Error::NotFound.fmt(formatter)?,
+            (_, StatusCode::CONFLICT) => PlanningWriteError::Conflict.fmt(formatter)?,
+            _ => PlanningWriteError::Invalid.fmt(formatter)?,
+        }
+        for message in self.errors.values().flatten() {
+            write!(formatter, " {message}")?;
+        }
+        Ok(())
+    }
+}
+
+fn refusal(response: ureq::http::Response<ureq::Body>) -> DocumentWriteError {
+    /// A handler explains itself in `detail`, a request validator in `message`.
+    #[derive(Default, Deserialize)]
+    struct Problem {
+        #[serde(alias = "message")]
+        detail: Option<String>,
+        #[serde(default)]
+        errors: BTreeMap<String, Vec<String>>,
+    }
+
+    let status = response.status();
+    if transport::is_access_challenge(&response) || status == StatusCode::UNAUTHORIZED {
+        return Error::SignInNeeded.into();
+    }
+    if !matches!(status.as_u16(), 400 | 403 | 404 | 409 | 422) {
+        return DocumentWriteError::Unconfirmed;
+    }
+    let problem: Problem = transport::read_json(response).unwrap_or_default();
+    DocumentRefusal {
+        status,
+        detail: problem.detail.filter(|text| !text.trim().is_empty()),
+        errors: problem.errors,
+    }
+    .into()
+}
+
+// qual:allow(coupling, oi) reason: "Document requests share the Client's account lease and authenticated transport."
+impl Client {
+    /// The one place that tells the two kinds of server apart.
+    fn document_request<'a>(&self, request: Request<'a>) -> Result<Request<'a>, Error> {
+        self.current()?;
+        let shared = self.service() == Backend::Nett
+            || self.me()?.features.iter().any(|name| name == "documents");
+        self.current()?;
+        if shared {
+            Ok(request)
+        } else {
+            older::translate(request)
+        }
+    }
+
+    pub(super) fn read_documents<T: DeserializeOwned>(
+        &self,
+        request: Request<'_>,
+    ) -> Result<T, Error> {
+        let request = self.document_request(request)?;
+        let result = self.get(&request.path, &request.query)?;
+        self.current()?;
+        Ok(result)
+    }
+
+    /// Sends one write. A 201 confirms a new record, a 200 a changed one.
+    pub(super) fn write_documents<T: DeserializeOwned>(
+        &self,
+        request: Request<'_>,
+        success: StatusCode,
+        update: bool,
+    ) -> Result<T, DocumentWriteError> {
+        let request = self.document_request(request)?;
+        let url = self.endpoint(&request.path, &[])?;
+        let send = if update {
+            transport::put_json
+        } else {
+            transport::post_json
+        };
+        let response = send(self, &url, &request.body, transport::READ_TIMEOUT)
+            .map_err(|_| DocumentWriteError::Unconfirmed)?;
+        self.current()?;
+        let result = if response.status() == success {
+            transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
+        } else {
+            Err(refusal(response))
+        };
+        self.current()?;
+        result
+    }
+}

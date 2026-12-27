@@ -10,6 +10,8 @@ import {
 } from "@/components/patterns/classes.ts";
 import { revisionSearch } from "@/lib/document-search.ts";
 
+import { savedByName } from "./project-documents.ts";
+
 import type { ProjectDocumentState } from "./use-project-document-page.ts";
 
 /** The project document reader's list of published revisions. */
@@ -22,7 +24,7 @@ export function ProjectRevisionList({
   readonly params: { readonly projectKey: string; readonly documentId: string };
   readonly shown: number;
   readonly latest: number;
-  readonly page: Pick<ProjectDocumentState, "history" | "revisions" | "author">;
+  readonly page: Pick<ProjectDocumentState, "history" | "revisions">;
 }) {
   return (
     <aside
@@ -62,9 +64,9 @@ export function ProjectRevisionList({
                 >
                   Revision {revision.number}
                 </Link>
-                <span>{page.author(revision.authorUserId)}</span>
+                <span>{savedByName(revision.savedBy)}</span>
                 <span className="ml-auto text-muted-foreground">
-                  <DateText value={revision.createdAt} />
+                  <DateText value={revision.savedAt} />
                 </span>
               </li>
             ))}

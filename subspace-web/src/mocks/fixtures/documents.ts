@@ -4,10 +4,12 @@
  * revision kept, the required reviews of each revision and the approval
  * decision of the latest one.
  */
+import { architectureHistory } from "./document-revisions.ts";
 import { designScreenshots } from "./files.ts";
 import { issueIdOf } from "./issues.ts";
-import { people } from "./people.ts";
+import { organisationId, people, personOf } from "./people.ts";
 
+import type { SavedRevision } from "./document-revisions.ts";
 import type { FixturePerson } from "./people.ts";
 import type {
   DocumentReviewStatus,
@@ -15,8 +17,11 @@ import type {
   ProjectDocument,
 } from "@/integrations/documents/types.ts";
 
-export interface FixtureProjectDocument extends ProjectDocument {
+/** The mock adds a document's home, which is its project. */
+export interface FixtureProjectDocument extends Omit<ProjectDocument, "home"> {
   readonly projectKey: string;
+  /** The revisions before the latest, newest first. */
+  readonly earlier: readonly SavedRevision[];
 }
 
 const architecture = [
@@ -39,49 +44,66 @@ const architecture = [
 
 export const architectureId = "00000000-0000-4000-8000-000000000901";
 
+const saved = "2026-11-15T10:00:00Z";
+
+/** The fields of a document saved once, whose author was not recorded. */
+const savedOnce = {
+  orgId: organisationId,
+  version: 1,
+  revisionNumber: 1,
+  createdAt: saved,
+  createdBy: personOf(people.ada),
+  lastSavedAt: saved,
+  lastSavedBy: null,
+  archivedAt: null,
+  archivedBy: null,
+  documentType: null,
+  mentions: [],
+  media: [],
+  earlier: [],
+};
+
 export const projectDocuments: readonly FixtureProjectDocument[] = [
   {
+    ...savedOnce,
     projectKey: "PLAT",
     id: architectureId,
     title: "Platform API architecture",
     version: 3,
     revisionNumber: 3,
-    archivedAt: null,
+    lastSavedAt: "2026-11-30T12:00:00Z",
+    lastSavedBy: personOf(people.ada),
     documentType: {
       id: "00000000-0000-4000-8000-000000000951",
       name: "Architecture",
       isActive: true,
     },
     content: architecture,
+    earlier: architectureHistory,
   },
   {
+    ...savedOnce,
     projectKey: "PLAT",
     id: "00000000-0000-4000-8000-000000000902",
     title: "Release checklist",
-    version: 1,
-    revisionNumber: 1,
-    archivedAt: null,
-    documentType: null,
     content: "- [ ] Load test the session store\n- [x] Agree the support rota",
   },
   {
+    ...savedOnce,
     projectKey: "PLAT",
     id: "00000000-0000-4000-8000-000000000903",
     title: "Old onboarding notes",
     version: 2,
     revisionNumber: 2,
-    archivedAt: "2026-11-15T10:00:00Z",
-    documentType: null,
+    archivedAt: saved,
+    archivedBy: personOf(people.ada),
     content: "Replaced by the release checklist.",
   },
   {
+    ...savedOnce,
     projectKey: "MOB",
     id: "00000000-0000-4000-8000-000000000904",
     title: "Mobile release plan",
-    version: 1,
-    revisionNumber: 1,
-    archivedAt: null,
-    documentType: null,
     content: "",
   },
 ];

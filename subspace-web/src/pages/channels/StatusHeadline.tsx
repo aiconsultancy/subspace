@@ -1,0 +1,8 @@
+/** The one large line of a status: its first request, else its headline. */
+export function StatusHeadline({ text }: { readonly text: string }) {
+  return (
+    <h3 className="text-[21px] leading-[27px] font-semibold text-balance break-words text-strong md:text-[24px] md:leading-[30px]">
+      {text}
+    </h3>
+  );
+}

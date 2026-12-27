@@ -32,6 +32,9 @@ export function liveTestTransport() {
     reconnect: () => {
       streams.at(-1)?.onEvent({ event: "ready", data: "{}", id: null });
     },
+    accessChanged: () => {
+      streams.at(-1)?.onEvent({ event: "accessChanged", data: "{}", id: null });
+    },
     decisionChanged: (decisionId?: string) => {
       streams.at(-1)?.onEvent({
         event: "decisionChanged",

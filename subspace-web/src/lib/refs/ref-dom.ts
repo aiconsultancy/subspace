@@ -94,8 +94,12 @@ function replaceKeys(
   for (const token of tokens) {
     if (token.type === "text") {
       fragment.append(token.text);
-    } else if (token.before === "" && token.after === "") {
-      fragment.append(createTile(token.ref));
+    } else if (
+      token.ref.kind === "pullRequest" ||
+      (token.before === "" && token.after === "")
+    ) {
+      // A pull request can be wider than a phone, so it must be free to wrap.
+      fragment.append(token.before, createTile(token.ref), token.after);
     } else {
       const group = document.createElement("span");
 
@@ -111,7 +115,8 @@ function replaceKeys(
 
 /**
  * Replaces the keys in the text under `root` with the nodes `createTile`
- * makes, grouping touching punctuation in a `REF_GROUP_CLASS` span. Mark a
+ * makes, grouping punctuation that touches a tile in a `REF_GROUP_CLASS`
+ * span, except for a pull request's. Mark a
  * tile with `REF_KIND_ATTRIBUTE` so another pass skips it; `skip` leaves
  * out more elements. Returns how many tiles it placed.
  */

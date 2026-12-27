@@ -22,6 +22,17 @@ describe("mock fleet access", () => {
     expect(invalid.status).toBe(400);
   });
 
+  it.each([
+    ["admin", ["fleetAdmin", "fleetAdmin"]],
+    ["contributor", ["fleetAdmin"]],
+    ["viewer", ["observer"]],
+  ] as const)("lists the %s's own fleets and roles", async (persona, roles) => {
+    setPersona(persona);
+
+    const { body } = await call<{ items: { role: string }[] }>("/me/fleets");
+    expect(body.items.map(({ role }) => role)).toStrictEqual(roles);
+  });
+
   it("returns only effective access to an observer and refuses their writes", async () => {
     setPersona("viewer");
     const result = await call<FleetAccess>(base);

@@ -43,13 +43,13 @@ export type ApprovalCandidate =
   operations["projects.approvalCandidates"]["responses"][200]["content"]["application/json"]["items"][number];
 
 export type DocumentType =
-  operations["projectDocuments.types"]["responses"][200]["content"]["application/json"]["items"][number];
+  operations["coreDocuments.types"]["responses"][200]["content"]["application/json"]["items"][number];
 
 export type EditDocumentType =
-  operations["projectDocuments.editType"]["requestBody"]["content"]["application/json"];
+  operations["coreDocuments.editType"]["requestBody"]["content"]["application/json"];
 
 export type CreateDocumentType =
-  operations["projectDocuments.createType"]["requestBody"]["content"]["application/json"];
+  operations["coreDocuments.createType"]["requestBody"]["content"]["application/json"];
 
 export type CycleUpdate = Omit<
   operations["cycles.settings"]["requestBody"]["content"]["application/json"],

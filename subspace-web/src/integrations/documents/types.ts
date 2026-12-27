@@ -1,5 +1,5 @@
 /** Document limits and types from the API contract. */
-import type { operations } from "@/lib/api/generated/schema.d.ts";
+import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 
 /** The API counts UTF-16 code units in the Markdown source, as String.length does. */
 export const documentContentLimit = 200_000;
@@ -14,31 +14,41 @@ type Json<Operation extends keyof operations> = operations[Operation] extends {
   ? Body
   : never;
 
-/** `GET /projects/{project}/documents`. */
-export type ProjectDocumentPage = Json<"projectDocuments.list">;
-
+/** What either tab of the documents catalogue asks for. */
 export type CataloguePageQuery = NonNullable<
-  operations["projectDocuments.list"]["parameters"]["query"]
+  operations["documents.projectIssues"]["parameters"]["query"]
 >;
 
-/** One project document in the list (no content). */
-export type ProjectDocumentSummary = ProjectDocumentPage["items"][number];
+/** The parts of `GET /document-references/project/{project}`'s rows the app shows. */
+export type ProjectDocumentSummary = Pick<
+  components["schemas"]["DocumentListItem"],
+  "id" | "title" | "documentType" | "revisionNumber" | "archivedAt"
+>;
 
-/** `GET /projects/{project}/documents/{documentId}`, with its Markdown. */
-export type ProjectDocument = Json<"projectDocuments.read">;
+/** `GET /documents/{id}` for a project document, with its Markdown. */
+export type ProjectDocument = components["schemas"]["CoreDocument"];
 
 /** One issue document in a project catalogue page. */
 export type ProjectIssueDocumentSummary =
   Json<"documents.projectIssues">["items"][number];
 
 /** `GET /documents/{reference}`: an issue document at its latest revision. */
-export type IssueDocument = Json<"documents.document">;
+export type IssueDocument = Exclude<
+  Json<"documents.document">,
+  { readonly lastSavedAt: string }
+>;
 
-/** One entry of `GET /documents/{reference}/revisions`. */
-export type DocumentRevision = Json<"documents.revisions">["items"][number];
+/** One entry of `GET /documents/{reference}/revisions`, for an issue document. */
+export type DocumentRevision = Exclude<
+  Json<"documents.revisions">["items"][number],
+  { readonly savedAt: string }
+>;
 
 /** `GET /documents/{reference}/revisions/{number}`, with its Markdown. */
-export type DocumentRevisionDetail = Json<"documents.revision">;
+export type DocumentRevisionDetail = Exclude<
+  Json<"documents.revision">,
+  { readonly savedAt: string }
+>;
 
 /** `GET /documents/{reference}/review-status`. */
 export type DocumentReviewStatus = Json<"reviews.documentStatus">;
@@ -60,10 +70,12 @@ export type DocumentIssue = Pick<
   "id" | "identifier" | "projectKey" | "title" | "state"
 >;
 
-export type ProjectRevision =
-  Json<"projectDocuments.revisions">["items"][number];
+/** One entry of `GET /documents/{id}/revisions`, for a project document. */
+export type ProjectRevision = components["schemas"]["DocumentRevisionSummary"];
 
-export type ProjectRevisionDetail = Json<"projectDocuments.revision">;
+/** `GET /documents/{id}/revisions/{number}`, with its Markdown. */
+export type ProjectRevisionDetail =
+  components["schemas"]["CoreDocumentRevision"];
 
 export type RevisionApprovalEvidence =
   Json<"documents.revisionApprovalEvidence">["items"][number];

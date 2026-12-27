@@ -1,0 +1,124 @@
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useQueries,
+} from "@tanstack/react-query";
+
+import { useServices } from "@/app/services-context.ts";
+import { isApiError } from "@/lib/api/errors.ts";
+
+import { channelKeys } from "./keys.ts";
+
+import type { UseQueryResult } from "@tanstack/react-query";
+import type { ApiClient } from "@/lib/api/client.ts";
+import type { ChannelStatus } from "./types.ts";
+
+/** How long the last good statuses stay on screen while refreshes fail. */
+const retentionMs = 10 * 60_000;
+
+function channelStatusesQuery(api: ApiClient, fleetId: string) {
+  return queryOptions({
+    queryKey: channelKeys.statuses(fleetId),
+    // Offline, a read must fail and not wait: old statuses may not pass as current.
+    networkMode: "always",
+    queryFn: async ({ signal }) => {
+      const { items } = await api.unwrap(
+        api.client.GET("/api/v1/fleets/{fleetId}/channel-statuses", {
+          params: { path: { fleetId } },
+          signal,
+        }),
+      );
+
+      return items;
+    },
+  });
+}
+
+/** A fleet's statuses as last read. */
+export interface FleetStatuses {
+  /** Undefined while loading, after a refusal, and once they are too old. */
+  readonly items: readonly ChannelStatus[] | undefined;
+  /** Why the last read failed; the items are then from an earlier one. */
+  readonly error: Error | null;
+  readonly refetch: () => unknown;
+}
+
+/** A failure that says nothing about the statuses themselves. */
+function passes(error: Error) {
+  return (
+    isApiError(error, "network") ||
+    isApiError(error, "unavailable") ||
+    isApiError(error, "server")
+  );
+}
+
+function fleetStatuses({
+  data,
+  dataUpdatedAt,
+  error,
+  errorUpdatedAt,
+  refetch,
+}: UseQueryResult<ChannelStatus[]>): FleetStatuses {
+  const kept =
+    error === null ||
+    (passes(error) && errorUpdatedAt - dataUpdatedAt < retentionMs);
+
+  return { items: kept ? data : undefined, error, refetch };
+}
+
+/**
+ * The statuses of every channel in these fleets, by fleet. Callers share one
+ * read per fleet: the shortest `refreshMs` on screen sets the pace, and
+ * nothing is read while the page is hidden.
+ */
+export function useChannelStatuses(
+  fleetIds: readonly string[],
+  refreshMs: number,
+): ReadonlyMap<string, FleetStatuses> {
+  const { api } = useServices();
+
+  return useQueries({
+    queries: fleetIds.map((fleetId) => ({
+      ...channelStatusesQuery(api, fleetId),
+      refetchInterval: refreshMs,
+    })),
+    combine: (results) =>
+      new Map(
+        fleetIds.flatMap((fleetId, index) => {
+          const result = results[index];
+
+          return result === undefined ? [] : [[fleetId, fleetStatuses(result)]];
+        }),
+      ),
+  });
+}
+
+/**
+ * The revisions before `revision`, the channel's current one, newest first.
+ * A new current revision is a new history, so pages of two never mix.
+ */
+export function channelHistoryQuery(
+  api: ApiClient,
+  fleetId: string,
+  shipId: string | null,
+  revision: number | null,
+) {
+  return infiniteQueryOptions({
+    queryKey: channelKeys.history(fleetId, shipId, revision),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) =>
+      api.unwrap(
+        api.client.GET("/api/v1/fleets/{fleetId}/channel-status", {
+          params: {
+            path: { fleetId },
+            query: {
+              ...(shipId !== null && { shipId }),
+              ...(pageParam !== undefined && { before: pageParam }),
+            },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: ({ nextBefore }) => nextBefore?.toString(),
+  });
+}

@@ -29,17 +29,5 @@ export function draftQueries(execute: Execute, member: Member, target: DraftTarg
       set token = excluded.token, title = excluded.title, content = excluded.content
     `),
     discard: () => execute(sql`delete from document_drafts where ${scope}`),
-    advanceProjectDocument: (base: number, version: number) =>
-      execute<{ revisionNumber: number }>(sql`
-      update project_documents set revision_number = ${base + 1}, version = ${version + 1}
-      where organisation_id = ${organisation} and id = ${document} and archived_at is null
-        and revision_number = ${base} and version = ${version}
-      returning revision_number as "revisionNumber"
-    `).pipe(Effect.map(([row]) => row?.revisionNumber)),
-    appendProjectRevision: (number: number, draft: Draft) =>
-      execute(sql`
-      insert into project_document_revisions (organisation_id, document_id, number, title, content, author_id)
-      values (${organisation}, ${document}, ${number}, ${draft.title}, ${draft.content}, ${author})
-    `),
   };
 }

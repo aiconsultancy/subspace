@@ -4,6 +4,7 @@ import { Suspense, lazy } from "react";
 
 import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 
+import { RailBadge } from "./RailBadge.tsx";
 import { RailBrand } from "./RailBrand.tsx";
 import { RailFoot } from "./RailFoot.tsx";
 import { RailItem } from "./RailItem.tsx";
@@ -14,6 +15,12 @@ import type { Ref } from "react";
 
 const InboxRailItem = lazy(async () => {
   const { InboxRailItem: Item } = await import("./InboxRailItem.tsx");
+
+  return { default: Item };
+});
+
+const ChannelsRailItem = lazy(async () => {
+  const { ChannelsRailItem: Item } = await import("./ChannelsRailItem.tsx");
 
   return { default: Item };
 });
@@ -66,10 +73,9 @@ export function Rail({
 
   const badge =
     pending && pending.count > 0 ? (
-      <span className="ml-auto rounded-full bg-primary px-1.5 text-xs leading-5 font-semibold text-primary-foreground">
+      <RailBadge label="awaiting access">
         {pending.more ? `${pending.count}+` : pending.count}
-        <span className="sr-only"> awaiting access</span>
-      </span>
+      </RailBadge>
     ) : undefined;
 
   return (
@@ -102,6 +108,11 @@ export function Rail({
           <InboxRailItem
             collapsed={collapsed}
             active={active === "inbox"}
+            onNavigate={onNavigate}
+          />
+          <ChannelsRailItem
+            collapsed={collapsed}
+            active={active === "channels"}
             onNavigate={onNavigate}
           />
         </Suspense>
