@@ -11,7 +11,7 @@ import {
   type FleetRole,
   type FleetServicesSpec,
   type InitialFleetGrants,
-  officerMessagingRoles,
+  hasAdmiralAccess,
   roleOrder,
   validGrant,
 } from "../fleet-access-schema";
@@ -214,9 +214,7 @@ export function readMyFleets(read: Rows, member: Member) {
     const items = rows.flatMap((row) => {
       const { id, name, fleet_role: grant } = row;
       const role = effectiveFleetRole(member, mapFleetRole(row));
-      return role
-        ? [{ id, name, role, canMessage: grant !== null && officerMessagingRoles.includes(grant) }]
-        : [];
+      return role ? [{ id, name, role, canMessage: hasAdmiralAccess({ role: grant }) }] : [];
     });
     return { items };
   });
@@ -378,8 +376,7 @@ export const withFleetAccessLock = <A, E, R>(fleetId: string, work: Effect.Effec
 // Preserve an omitted opt-in for older clients only while the person stays eligible.
 function resolveOfficerCode(rows: Rows, fleetId: string, subject: string, input: GrantUpdate) {
   if (input.officerCode !== undefined) return Effect.succeed(input.officerCode);
-  if (subject === "all" || (input.role !== "admiral" && input.role !== "fleetAdmin"))
-    return Effect.succeed(false);
+  if (subject === "all" || !hasAdmiralAccess(input)) return Effect.succeed(false);
   return Effect.map(
     rows<{ officer_code: DbBoolean }>(sql`
     SELECT officer_code FROM fleet_access_grants WHERE fleet_id = ${fleetId} AND user_id = ${subject}

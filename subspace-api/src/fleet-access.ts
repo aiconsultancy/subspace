@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { FleetRole, FleetSubject } from "./fleet-access-schema";
+import { commandRoles, FleetRole, FleetSubject } from "./fleet-access-schema";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
@@ -72,7 +72,7 @@ export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
             Schema.Struct({
               ...identity,
               authority: Schema.Literal("human"),
-              role: Schema.Literals(["admiral", "fleetAdmin"]),
+              role: Schema.Literals(commandRoles),
             }),
             Schema.Struct({
               ...identity,
