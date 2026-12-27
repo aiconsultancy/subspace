@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Textarea } from "@/components/ui/input.tsx";
 import { useAssignable } from "@/integrations/people/queries.ts";
@@ -19,6 +19,7 @@ import {
   readMentionText,
   replaceMentionText,
 } from "./text.ts";
+import { useSuggestions } from "./use-suggestions.ts";
 
 import "./editor.css";
 
@@ -54,8 +55,6 @@ export function CommentMentionEditor({
   const expected = useRef(value);
   const selected = useRef<Selection>({ from: 0, to: 0 });
   const [caret, setCaret] = useState<number | null>(null);
-  const [active, setActive] = useState(0);
-  const listId = useId();
   const model = readMentionText(value);
   const query = caret === null ? null : mentionQuery(model, caret);
   const assignable = useAssignable(project, caret !== null);
@@ -69,7 +68,13 @@ export function CommentMentionEditor({
           )
           .slice(0, 8);
 
-  const highlighted = Math.min(active, Math.max(0, people.length - 1));
+  const suggestions = useSuggestions({
+    choices: people,
+    onPick: choose,
+    onClose: () => {
+      setCaret(null);
+    },
+  });
 
   useLayoutEffect(() => {
     if (expected.current !== value) {
@@ -108,7 +113,7 @@ export function CommentMentionEditor({
   function updateSelection(selection: Selection) {
     selected.current = selection;
     setCaret(selection.from === selection.to ? selection.to : null);
-    setActive(0);
+    suggestions.reset();
   }
 
   function publish(next: string, selection: Selection) {
@@ -254,25 +259,7 @@ export function CommentMentionEditor({
       }
     }
 
-    if (people.length === 0 || command || event.defaultPrevented) return;
-
-    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-      event.preventDefault();
-      setActive(
-        (highlighted + (event.key === "ArrowDown" ? 1 : -1) + people.length) %
-          people.length,
-      );
-    } else if (event.key === "Enter") {
-      const person = people[highlighted];
-
-      if (person) {
-        event.preventDefault();
-        choose(person);
-      }
-    } else if (event.key === "Escape") {
-      event.stopPropagation();
-      setCaret(null);
-    }
+    suggestions.onKeyDown(event);
   }
 
   return (
@@ -287,10 +274,8 @@ export function CommentMentionEditor({
         value={model.text}
         maxLength={commentLimit}
         aria-autocomplete="list"
-        aria-controls={people.length > 0 ? listId : undefined}
-        aria-activedescendant={
-          people.length > 0 ? `${listId}-${String(highlighted)}` : undefined
-        }
+        aria-controls={people.length > 0 ? suggestions.id : undefined}
+        aria-activedescendant={suggestions.activeId}
         className={cn(
           "mention-editor__input",
           model.mentions.length > 0 && "mention-editor__input--painted",
@@ -327,9 +312,9 @@ export function CommentMentionEditor({
       />
       {people.length > 0 ? (
         <MentionSuggestions
-          id={listId}
+          id={suggestions.id}
           people={people}
-          active={highlighted}
+          active={suggestions.active}
           onPick={choose}
         />
       ) : null}
