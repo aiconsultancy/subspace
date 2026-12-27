@@ -56,7 +56,7 @@ pub(super) const NAVIGATOR: Item = Item {
 pub(super) const TOOLBAR: Item = Item {
     name: "workspace::Toolbar",
     source: PANE_SOURCE,
-    used_in: "Every Space's pane toolbar: search and filters on the leading side, actions on the trailing side. Toolbar::strip makes it the pane's strip where there is no tab strip, as in Projects and Channels.",
+    used_in: "Every Space's pane toolbar: search and filters on the leading side, actions on the trailing side. Toolbar::one_line keeps it to one line, as in Projects, and Toolbar::strip makes it the pane's strip where there is no tab strip, as in Channels.",
     samples: toolbars,
     kit: None,
 };
@@ -315,6 +315,10 @@ pub(in crate::samples) fn toolbars(
             "Toolbar::strip: heads a pane with no tab strip, exactly the strip height",
             sized(TOOLBAR_WIDTH, strip_toolbar()),
         ),
+        sample(
+            "One line under a tab strip: a fixed view menu, then both sides yield",
+            sized(NARROW_TOOLBAR_WIDTH, one_line_toolbar()),
+        ),
     ]
 }
 
@@ -381,6 +385,15 @@ fn navigator_hidden_toolbar() -> Toolbar {
 fn strip_toolbar() -> Toolbar {
     Toolbar::new("gallery-sample:toolbar-strip")
         .strip()
+        .leading(filter("gallery-sample:toolbar-status", "Status"))
+        .trailing(new_issue())
+}
+
+/// A toolbar whose actions may not fit, under a tab strip, as in Projects.
+fn one_line_toolbar() -> Toolbar {
+    Toolbar::new("gallery-sample:toolbar-one-line")
+        .one_line()
+        .fixed(view_menu())
         .leading(filter("gallery-sample:toolbar-status", "Status"))
         .trailing(new_issue())
 }

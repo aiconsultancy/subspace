@@ -1,4 +1,4 @@
-//! A strip toolbar too narrow for both its sides keeps each side's overflow
+//! A one-line toolbar too narrow for both its sides keeps each side's overflow
 //! menu button in view: the leading side keeps room for its button and the
 //! trailing side yields the rest of the line.
 
@@ -10,18 +10,20 @@ use gpui_kit::{
     VisualTestContext, Window, div, px,
 };
 
-use super::{FOCUS_RING_PX, Toolbar, text_edge};
+use super::{FOCUS_RING_PX, Toolbar, strip_height, text_edge};
 use crate::icon_button::Metrics;
 use crate::overflow_toolbar::{OverflowToolbar, OverflowUnit, PopupEntry};
 
 /// A strip toolbar whose two sides are overflow toolbars, in a pane only
 /// `width` wide; with `heading`, a heading that takes what the leading
-/// overflow toolbar leaves follows it, as in Channels.
+/// overflow toolbar leaves follows it, as in Channels. With `fixed`, it is
+/// the one-line toolbar under a tab strip, led by a fixed item that wide.
 struct Crowded {
     leading: Entity<OverflowToolbar>,
     trailing: Entity<OverflowToolbar>,
     width: f32,
     heading: bool,
+    fixed: Option<f32>,
 }
 
 /// `count` 60 px buttons named after `side`.
@@ -48,9 +50,15 @@ fn crowd(side: &'static str, count: usize) -> Vec<OverflowUnit> {
 
 impl Render for Crowded {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut toolbar = Toolbar::new("crowded-toolbar")
-            .strip()
-            .leading(div().min_w_0().max_w_full().child(self.leading.clone()));
+        let toolbar = Toolbar::new("crowded-toolbar");
+        let toolbar = match self.fixed {
+            Some(width) => {
+                let view = div().id("fixed-view").w(px(width)).h(px(20.));
+                toolbar.one_line().fixed(view.test_support())
+            }
+            None => toolbar.strip(),
+        };
+        let mut toolbar = toolbar.leading(div().min_w_0().max_w_full().child(self.leading.clone()));
         if self.heading {
             toolbar = toolbar.leading(div().flex_1().min_w_0().child("A heading that truncates"));
         }
@@ -72,6 +80,7 @@ fn crowded(
         trailing: cx.new(|_| OverflowToolbar::new(crowd("trailing", 5))),
         width,
         heading,
+        fixed: None,
     });
     settle(cx);
     (root, cx)
@@ -218,5 +227,62 @@ fn a_strip_with_room_for_one_menu_button_clips_the_trailing_side_at_its_edge(
             !trailing.visible(),
             "the strip clips the trailing side at its edge"
         );
+    });
+}
+
+/// Makes it the one-line toolbar led by a fixed item `width` wide.
+fn led_by(width: f32, root: &Entity<Crowded>, cx: &mut VisualTestContext) {
+    root.update(cx, |root, cx| {
+        root.fixed = Some(width);
+        cx.notify();
+    });
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_one_line_toolbar_keeps_its_fixed_item_while_both_sides_yield(cx: &mut TestAppContext) {
+    let (root, cx) = crowded(240., false, cx);
+    led_by(90., &root, cx);
+    cx.update(|window, cx| {
+        let toolbar = window.find("crowded-toolbar").bounds();
+        let least = crate::Tokens::current(cx).toolbar_height;
+        assert_eq!(
+            toolbar.size.height,
+            least.max(strip_height(window, cx)),
+            "one line, a toolbar's height"
+        );
+        let fixed = window.find("fixed-view").bounds();
+        assert_eq!(fixed.size.width, px(90.));
+        let buttons = window.find_all("overflow-toolbar-button");
+        assert_eq!(buttons.len(), 2, "both sides yield to it");
+        for button in buttons {
+            let bounds = button.bounds();
+            assert!(
+                bounds.left() >= fixed.right() && bounds.right() <= toolbar.right(),
+                "{bounds:?} after {fixed:?} in {toolbar:?}"
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn a_fixed_item_that_leaves_no_room_for_both_sides_has_a_line_of_its_own(cx: &mut TestAppContext) {
+    let (root, cx) = crowded(240., false, cx);
+    led_by(200., &root, cx);
+    cx.update(|window, _| {
+        let toolbar = window.find("crowded-toolbar").bounds();
+        let fixed = window.find("fixed-view").bounds();
+        let buttons = window.find_all("overflow-toolbar-button");
+        assert_eq!(buttons.len(), 2, "each side has its menu button");
+        for button in buttons {
+            let bounds = button.bounds();
+            assert!(
+                bounds.top() >= fixed.bottom()
+                    && bounds.left() >= toolbar.left()
+                    && bounds.right() <= toolbar.right()
+                    && bounds.bottom() <= toolbar.bottom(),
+                "{bounds:?} under {fixed:?} in {toolbar:?}"
+            );
+        }
     });
 }

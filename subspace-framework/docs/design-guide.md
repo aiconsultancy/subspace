@@ -31,7 +31,7 @@ app imports it as `subspace_framework::dashboard::workspace`.
 | --- | --- | --- | --- |
 | Navigator, the leading dock | The Space's name in its header (unless Settings › Layout hides it), then where you are looking: views, projects, networks, repositories, groups. The signed-in account may sit in its footer. | Filters, actions on the selection, the detail of an item. | `--nav-w` wide; header exactly the strip height; rows `--row-h` high. At the top (Settings › Layout), one strip exactly the strip height across the panes |
 | Tab strip, the top of the pane | What is open: the list or view on show, and an opened item beside it. | The Space's views; those are navigator rows. | exactly the strip height |
-| Toolbar, under the tab strip | Search and filters on the leading side, actions for what is open on the trailing side. | A Space title, a line of context, selection actions outside the [Decisions exception](#contextual-action-in-decisions), the dock switches. | at least `--toolbar-h` high; exactly the strip height when it heads a pane with no tab strip (`Toolbar::strip`) |
+| Toolbar, under the tab strip | Search and filters on the leading side, actions for what is open on the trailing side. | A Space title, a line of context, selection actions outside the [Decisions exception](#contextual-action-in-decisions), the dock switches. | at least `--toolbar-h` high, each side on one line with `Toolbar::one_line`; exactly the strip height when it heads a pane with no tab strip (`Toolbar::strip`) |
 | Content | The list, the page, the conversation or the graph. | A heading for the Space, its own outer padding. | the rest of the pane |
 | Inspector or detail panel, the trailing dock | The detail of the selection, with the actions that act on it in its footer. Tabs only under [Inspector tabs](#inspector-tabs). | Views, filters, the Space's own state. | `--inspector-w` wide, or the detail panel's own width; header exactly the strip height |
 | Status bar, the shell's | Account, connection, counts and sync time, from `Dashboard::status`; the navigator's switch at its leading end and the inspector's at its trailing end, from `Dashboard::docks`. | Any other control of the Space's. Besides the dock switches, it holds only the shell's own commands, such as About and Help. | the shell's |
@@ -93,7 +93,11 @@ controls, including the gap after **Add a Space**.
    its menu; never let a control be cut off. Each side keeps room for its
    menu's button, and the gaps between its items, while it holds anything;
    beyond that the trailing side yields the rest of the line, and a strip
-   too narrow for both menu buttons clips the trailing one. A pane tab
+   too narrow for both menu buttons clips the trailing one. A toolbar under
+   a tab strip follows the same rule with `Toolbar::one_line`. Back and the
+   view menu go in with `Toolbar::fixed`, before both sides, and keep their
+   width. Where they leave no room for both sides' menu buttons, as with the
+   largest icon buttons, the sides move to a line below them. A pane tab
    bar's tabs are exactly the strip's height whatever the bar's size. A
    navigator at the top (Settings › Layout › Navigator position, saved as
    `layout.navigator-position`) is one such strip across the list and

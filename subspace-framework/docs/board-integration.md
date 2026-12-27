@@ -238,7 +238,9 @@ line ([Strips line up, exactly](design-guide.md#the-rules)).
 
 Check the Space at the normal window size and in a narrow window, with both
 docks shown. The toolbar's leading items wrap onto another line and its
-trailing items stay on the first. The Component gallery shows each part in
+trailing items stay on the first. Where the trailing items need the whole
+line, use `Toolbar::one_line` with an `OverflowToolbar` on each side, and
+`Toolbar::fixed` for Back and the view menu. The Component gallery shows each part in
 its states: `workspace::Navigator`, `workspace::Toolbar`,
 `workspace::dock_switch`, `workspace::Pane` and `workspace::Inspector`.
 
