@@ -14,6 +14,8 @@ const initiative = "00000000-0000-4000-8000-000000000101";
 const pages = [
   ["/inbox?as=contributor&latency=0", "Inbox"],
   [`/issues/mine?${asAdmin}`, "My issues"],
+  [`/channels?${asAdmin}`, "Channels"],
+  [`/channels/comms?${asAdmin}`, "Channels"],
   [`/issues?project=PLAT&${asAdmin}`, "Issues"],
   [`/issues?project=PLAT&layout=board&${asAdmin}`, "Issues"],
   [`/issues/PLAT-31?${asAdmin}`, "PLAT-31"],
