@@ -13,9 +13,9 @@ bar). See the rule in [Working rules](AGENTS.md#working-rules).
 
 ## Pull request reviews from Claude Code
 
-Before merging, run an independent
+Every change to code needs an independent
 [thermo-nuclear code quality review](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
-on the PR's final diff as described in
+of the PR's final diff, with every finding resolved, before it merges. See
 [Pull request reviews](AGENTS.md#pull-request-reviews). The independent
 reviewer may be a different GitHub identity, or a fresh ephemeral sub-session
 or separate agent session operating under the same GitHub identity. Record an

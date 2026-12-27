@@ -339,11 +339,7 @@ describe("the comment order", () => {
   it("offers the order with no comments", async () => {
     await renderApp("/issues/PLAT-1");
 
-    const panel = await screen.findByRole(
-      "region",
-      { name: "Activity" },
-      { timeout: 4000 },
-    );
+    const panel = await screen.findByRole("region", { name: "Activity" });
 
     await expect(
       within(panel).findByText("No comments yet."),

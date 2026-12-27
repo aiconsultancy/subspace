@@ -7,7 +7,8 @@ sideways.
   title. Two or more take a row of their own under it, where they can wrap.
   Before, they pushed the title out, and on the project overview they made
   the whole page 466 px wide. A long title beside one action is still cut
-  short on the narrowest phones.
+  short on the narrowest phones. The Tab key and screen readers go through
+  the rows in the order they show, in browsers that support `reading-flow`.
 - **Projects and People.** Each table row stacks into a block where the
   columns do not fit. Before, more than half of each table was out of sight
   to the right on a phone. The stacked project row does not show the start

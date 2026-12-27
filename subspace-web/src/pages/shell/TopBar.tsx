@@ -29,7 +29,9 @@ function menuButtonLabel(phone: boolean, expanded: boolean) {
  * Where the bar is narrow, the actions take a row of their own below the
  * title, where they can wrap, so they never squeeze the title out, move the
  * account button or push the page wider than the screen. One action takes
- * its own row only in the narrowest bars (`own-row` in `app.css`).
+ * its own row only in the narrowest bars (`own-row` in `app.css`). The Tab key
+ * and screen readers follow the rows as shown, in browsers that support
+ * `reading-flow`.
  */
 export function TopBar({
   title,
@@ -44,7 +46,7 @@ export function TopBar({
   const menuLabel = menuButtonLabel(phone, menuExpanded);
 
   return (
-    <header className="@container sticky top-0 z-20 flex min-h-13 flex-wrap items-center gap-2 border-b border-line bg-background px-4 py-2 sm:gap-3 sm:px-6">
+    <header className="@container sticky top-0 z-20 flex min-h-13 flex-wrap [reading-flow:flex-visual] items-center gap-2 border-b border-line bg-background px-4 py-2 sm:gap-3 sm:px-6">
       <button
         ref={menuRef}
         type="button"

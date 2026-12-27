@@ -20,7 +20,7 @@ function attachMedia(media: typeof issueEvidenceEntry.media, revision: number) {
   return { ...issueEvidenceEntry, media, mediaRevision: revision };
 }
 
-describe("evidence upload and removal", { timeout: 15_000 }, () => {
+describe("evidence upload and removal", () => {
   it("keeps a locally removed tile gone when its upload response arrives late and refresh fails", async () => {
     const listRoute = `*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`;
     const imageRoute = `${listRoute}/${issueEvidenceEntry.id}/images`;
@@ -53,11 +53,7 @@ describe("evidence upload and removal", { timeout: 15_000 }, () => {
     const { services, live } = await renderLive(`/issues/${key}`);
 
     const entry = within(
-      await screen.findByRole(
-        "article",
-        { name: issueEvidenceEntry.title },
-        { timeout: 4000 },
-      ),
+      await screen.findByRole("article", { name: issueEvidenceEntry.title }),
     );
 
     const user = userEvent.setup();
