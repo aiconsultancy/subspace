@@ -321,13 +321,13 @@ Stale document edits return 409 with `currentRevision` and the existing
 
 ## Global search
 
-`GET /api/v1/search?q=<text>` searches the issues, decisions and projects the
+`GET /api/v1/search?q=<text>` searches the issues, decisions, projects and documents the
 caller can list. `q` takes 1 to 200 characters after trimming. The optional
-`types` parameter is a comma-separated selection of `issues`, `decisions`
-and `projects`. The per-type `limit` defaults to 6 and accepts 1 to 20.
+`types` parameter is a comma-separated selection of `issues`, `decisions`,
+`projects` and `documents`. The per-type `limit` defaults to 6 and accepts 1 to 20.
 
-A project key or UUID in `project` narrows issues and decisions. An unknown
-or inaccessible project gives empty issue and decision groups. Each group
+A project key or UUID in `project` narrows issues, decisions and documents. An
+unknown or inaccessible project gives empty results in those groups. Each group
 contains `items` and `hasMore`, including groups left out of `types`.
 
 - Issues match exact keys, former keys, UUIDs, titles and summaries. Exact
@@ -337,6 +337,11 @@ contains `items` and `hasMore`, including groups left out of `types`.
   Exact matches lead, followed by newest first.
 - Projects match keys and names. Exact keys lead, followed by name. Archived
   projects are excluded.
+- Documents match the title or text of the current published revision, with
+  title matches first and then most recent saves. The group excludes archived
+  documents and documents authored on issues. With `project`, a document must
+  have its home in that project or be linked to it. Each hit has an `id` and
+  `title`.
 
 Issue and decision hits contain an ID, identifier, title and project key.
 Issue hits include `type`, `stateName` and `stateType`. Decision hits include
@@ -640,9 +645,9 @@ attribution, including absent authors.
 ## Documents of projects and initiatives
 
 A document has one home, a project or an initiative, which decides who can read
-and change it. Any number of projects can link to it. `GET /api/v1/me` lists
+and change it. Projects and issues can link to it. `GET /api/v1/me` lists
 `documents` in `features` when these routes are served, and `documentHomes`
-when documents have a `home`.
+when documents have a `home`. `documentIssueLinks` enables issue reference targets.
 
 | Route under `/api/v1`                                     | What it does                                                                                                                 |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -655,25 +660,33 @@ when documents have a `home`.
 | `GET /documents/{id}/revisions/{revisionId}`              | Reads one revision by its UUID or its number.                                                                                |
 | `POST /documents/{id}/revisions/{revisionId}/restore`     | Copies an earlier title and text into a new revision. Send `version`.                                                        |
 | `PUT /documents/{id}/home`                                | Moves a document. Send `home` and `version`.                                                                                 |
-| `GET /documents/{id}/references`                          | Lists the projects that link to a document and that you can open.                                                            |
-| `GET /document-references/project/{project}`              | Lists a project's linked documents, with the project's `version` and `canChangeReferences`. `query` searches titles.         |
-| `GET /document-references/project/{project}/candidates`   | Lists active documents to link. `group` is `available` or `attached`. Needs the right to change the project's links.         |
-| `POST /document-references/project/{project}/add`         | Links 1 to 50 `documentIds`. Send the project's `version`. `/remove` unlinks them.                                           |
+| `GET /documents/{id}/references`                          | Lists the projects and issues that link to a document and that you can open.                                                 |
+| `GET /document-references/{kind}/{target}`                | Lists linked documents, with the target's `version` and `canChangeReferences`. `query` searches titles.                      |
+| `GET /document-references/{kind}/{target}/candidates`     | Lists active documents to link. `group` is `available` or `attached`. Needs the right to change the target's links.          |
+| `POST /document-references/{kind}/{target}/add`           | Links 1 to 50 `documentIds`. Send the target's `version`. `/remove` unlinks them.                                            |
 | `GET`, `POST /document-types`, `PUT /document-types/{id}` | Lists, creates and edits document types. Writing needs an organisation admin.                                                |
 
 `home` is `{"kind": "project", "projectId": "…"}` or
 `{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
 `{"target": {"kind": "project", "id": "…"}, "version": 7}` with the project's
 version: it links the new document to that project, which also becomes the home
-when no `home` is given. Creating a document in a project, or moving it there,
+when no `home` is given. For `"kind": "issue"`, use the issue's UUID and
+version and also send an explicit `home`. You need creation rights in the home
+and the right to edit the issue. Creating a document in a project, or moving it there,
 also links it. That link can be removed later without changing the home. A move
 keeps the existing links and gives the document the new home's readers.
+
+Reference targets are `project` and `issue`. The path accepts either the
+target's key or its UUID and returns its UUID. Changing issue links requires
+issue edit access and read access to each document. Linking does not grant
+access to a document. A changed batch raises the target version once. An
+unchanged batch keeps it.
 
 `GET /documents` takes `q` (literal text in the current title or content),
 `updatedBy`, `includeArchived`, `sort` (`updatedAt` or `title`), `direction`,
 and `homeKind` with `homeId`. `totalCount` counts every match. Each row's
-`usedIn` holds the first three projects that link to the document, and its
-`nextCursor` continues on `GET /documents/{id}/references`. A project's linked
+`usedIn` holds the first three visible backlinks, ordered by target kind and ID,
+and its `nextCursor` continues on `GET /documents/{id}/references`. Linked
 documents and candidates take `sort` and `direction` too. A cursor works only
 with the filters and sort it came from.
 
@@ -682,11 +695,14 @@ with the filters and sort it came from.
 | Save, restore                    | A contributor to the home. Without a home, a contributor to every source project.                                   |
 | Create, archive, unarchive, move | The project's lead or the initiative's owner, or an organisation admin. Without a home, an organisation admin only. |
 | Change a project's links         | The project's lead or an organisation admin, for documents they can read.                                           |
+| Change an issue's links          | Anyone who can edit the issue, for documents they can read.                                                         |
 
-A move needs the right in both homes. While a home is archived, changes answer
-409 and reading still works. With scoped initiative access, an archived
-initiative also stops changes to the documents of its projects. An archived
-document can only be unarchived, moved or unlinked.
+A move needs the right in both homes. While a home is archived, changes to its
+documents answer 409 and reading still works. With scoped initiative access, an
+archived initiative also stops changes to the documents of its projects. A link
+belongs to its project or issue, so adding or removing one depends on whether
+that target is archived, not on the document's home. An archived document can
+only be unarchived, moved or unlinked.
 [Private drafts](#private-document-drafts) need a project that links to the
 document, so save a document that only an initiative holds directly.
 

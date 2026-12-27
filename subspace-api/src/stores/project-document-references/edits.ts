@@ -16,16 +16,22 @@ import {
   changeStoredDocument,
   createStoredDocument,
   linkToProject,
-  requireProjectVersion,
 } from "./changes";
 import type {
   DocumentHome,
   DocumentRow,
   ProjectDocumentEdits,
   ProjectDocumentStore,
+  ReferenceKind,
 } from "./contract";
 import { currentRevision, documentDetail, requireDocument } from "./documents";
-import { requireDocumentEditor, requireHomeManager } from "./rights";
+import {
+  referenceHost,
+  requireCreationRights,
+  requireDocumentEditor,
+  requireHomeManager,
+  requireHostVersion,
+} from "./rights";
 import { requireRevision } from "./summaries";
 
 const requireVersion = (document: DocumentRow, version: number) =>
@@ -66,27 +72,26 @@ export function createDocumentWith(
   member: Member,
   { title, content, documentTypeId, home: named, referenceContext }: typeof NewCoreDocument.Type,
 ) {
-  const host: DocumentHome | undefined = referenceContext && {
-    kind: "project",
-    id: referenceContext.target.id.toLowerCase(),
-  };
-  const home = named ? homeNamed(named) : host;
+  const target = referenceContext?.target;
+  const home = named
+    ? homeNamed(named)
+    : target?.kind === "project"
+      ? { kind: "project" as const, id: target.id.toLowerCase() }
+      : undefined;
   if (!home) return Effect.fail(documentFieldProblem("home"));
   return store.transaction(member, (tx) =>
     Effect.gen(function* () {
-      yield* requireHomeManager(tx, named && host ? [home, host] : [home]);
-      if (referenceContext) {
-        const { project } = yield* tx.project(referenceContext.target.id);
-        yield* requireProjectVersion(project, referenceContext.version);
-      }
+      const host = target && (yield* referenceHost(tx, target.kind, target.id));
+      yield* requireCreationRights(tx, home, host);
+      if (host && referenceContext) yield* requireHostVersion(host, referenceContext.version);
       const typeId = documentTypeId ? yield* requireActiveType(tx, documentTypeId) : null;
-      const projectIds = new Set(
-        [home, host].flatMap((place) => (place?.kind === "project" ? [place.id] : [])),
-      );
+      const hosts = host ? [host] : [];
+      if (home.kind === "project" && !(host?.kind === "project" && host.row.id === home.id))
+        hosts.push(yield* referenceHost(tx, "project", home.id));
       const id = yield* createStoredDocument(tx, {
         home,
         typeId,
-        projectIds,
+        hosts,
         title,
         content: content ?? "",
       });
@@ -193,21 +198,22 @@ export function moveDocumentWith(
   );
 }
 
-export function changeProjectReferencesWith(
+export function changeDocumentReferencesWith(
   store: ProjectDocumentStore,
   member: Member,
+  kind: ReferenceKind,
   reference: string,
   input: typeof ChangeReferences.Type,
   attach: boolean,
 ) {
   return store.transaction(member, (tx) =>
     Effect.map(
-      changeReferences(tx, reference, input, attach, () =>
+      changeReferences(tx, kind, reference, input, attach, () =>
         documentFieldProblem("documentIds", "Unarchive a document before linking it."),
       ),
-      ({ projectId, version, changed }) => ({
+      ({ target, version, changed }) => ({
         orgId: tx.actor.organisationId,
-        target: { kind: "project" as const, id: projectId },
+        target,
         version,
         outcome: changed ? ("updated" as const) : ("unchanged" as const),
       }),

@@ -10,7 +10,7 @@ import { Line, Paragraph, Uuid } from "./validation";
 const Types = Schema.String.check(
   Schema.makeFilter(
     (value) => value.split(",").every((kind) => searchKinds.has(kind.trim().toLowerCase())),
-    { expected: "a comma-separated list of issues, decisions or projects" },
+    { expected: "a comma-separated list of issues, decisions, projects or documents" },
   ),
 );
 
@@ -49,6 +49,7 @@ export const searchGroup = HttpApiGroup.make("search")
             decidedOn: Schema.String,
           }),
         ),
+        documents: group(Schema.Struct({ id: Uuid, title: Schema.String })),
         projects: group(
           Schema.Struct({
             id: Uuid,
@@ -61,7 +62,7 @@ export const searchGroup = HttpApiGroup.make("search")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Search visible issues, decisions and projects. The project filter narrows issues and decisions. Each group returns up to six matches by default, with exact references first.",
+      "Search visible issues, decisions, projects and documents. The project filter narrows issues, decisions and documents. Each group returns up to six matches by default.",
     ),
   )
   .prefix(versionedApi)

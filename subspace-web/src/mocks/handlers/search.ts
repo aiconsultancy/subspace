@@ -9,6 +9,7 @@ import {
 } from "@/mocks/scope.ts";
 
 import { allRecords, canReadKey } from "./decisions-store.ts";
+import { projectDocuments, published } from "./documents-store.ts";
 import {
   canRead,
   issueStore,
@@ -44,7 +45,8 @@ export const handlers = [
         limit < 1 ||
         limit > 20 ||
         names?.some(
-          (name) => !["issues", "decisions", "projects"].includes(name),
+          (name) =>
+            !["issues", "decisions", "projects", "documents"].includes(name),
         )
       )
         return problem(400, "The search contains invalid fields.");
@@ -144,10 +146,31 @@ export const handlers = [
             .map(({ id, key, name, archived }) => ({ id, key, name, archived }))
         : [];
 
+      const documents = wants("documents")
+        ? projectDocuments
+            .filter(
+              (document) =>
+                !document.archivedAt &&
+                readableProject(document.projectKey) &&
+                scoped(document.projectKey) &&
+                (matches(document.title) || matches(document.content)),
+            )
+            .toSorted(
+              (left, right) =>
+                Number(matches(right.title)) - Number(matches(left.title)) ||
+                (published.get(right.id)?.[0]?.createdAt ?? "").localeCompare(
+                  published.get(left.id)?.[0]?.createdAt ?? "",
+                ) ||
+                left.id.localeCompare(right.id),
+            )
+            .map(({ id, title }) => ({ id, title }))
+        : [];
+
       return HttpResponse.json({
         issues: group(issues),
         decisions: group(decisions),
         projects: group(projects),
+        documents: group(documents),
       } satisfies SearchResults);
     }),
   ),

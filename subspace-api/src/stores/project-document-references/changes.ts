@@ -1,8 +1,15 @@
 import { Effect } from "effect";
 import { problem } from "../../problems";
 import { newDocumentHome } from "./access";
-import type { DocumentHome, DocumentRow, ProjectDocumentEdits, ProjectRow } from "./contract";
-import { requireProjectManager } from "./rights";
+import { updateVersionedIssue } from "../issue-edits/versioned";
+import type {
+  DocumentHome,
+  DocumentRow,
+  ProjectDocumentEdits,
+  ReferenceHost,
+  ReferenceKind,
+} from "./contract";
+import { referenceHost, requireHostVersion, requireReferenceWrite } from "./rights";
 
 const maxVersion = 2147483647;
 export const revisionLimit = () => problem(409, "The document revision limit has been reached.");
@@ -38,77 +45,85 @@ export function changeStoredDocument(
   });
 }
 
-/** Adds or removes links, raising the project's version once when any of them changed. */
+/** Changes the host once, after a batch changed at least one link. */
+function updateHost(tx: ProjectDocumentEdits, host: ReferenceHost) {
+  switch (host.kind) {
+    case "project":
+      return tx.bumpProject(host.row.id, host.row.version + 1);
+    case "issue":
+      return Effect.gen(function* () {
+        yield* updateVersionedIssue(tx.issueEdits, host.row, {});
+        yield* tx.issueEdits.recordActivity(tx.actor, host.row.id, "issue.changed", {
+          fields: ["documentReferences"],
+        });
+      });
+  }
+}
+
+/** Adds or removes links, raising the host's version once when any of them changed. */
 export function changeLinks(
   tx: ProjectDocumentEdits,
-  project: ProjectRow,
+  host: ReferenceHost,
   ids: readonly string[],
   attach: boolean,
 ) {
   return Effect.gen(function* () {
-    const changed = yield* attach
-      ? tx.attachDocuments(project.id, ids)
-      : tx.detachDocuments(project.id, ids);
-    if (!changed) return { version: project.version, changed: false };
-    yield* tx.bumpProject(project.id, project.version + 1);
-    return { version: project.version + 1, changed: true };
+    const target = { kind: host.kind, id: host.row.id };
+    const changed = (yield* tx.changeLinks(target, ids, attach)) > 0;
+    if (changed) yield* updateHost(tx, host);
+    return { target, version: host.row.version + Number(changed), changed };
   });
 }
 
 /** Project pages and private drafts find a document through its link, so a new project home adds one. */
 export const linkToProject = (tx: ProjectDocumentEdits, projectId: string, documentId: string) =>
-  Effect.flatMap(tx.project(projectId), ({ project }) =>
-    changeLinks(tx, project, [documentId], true),
+  Effect.flatMap(referenceHost(tx, "project", projectId), (host) =>
+    changeLinks(tx, host, [documentId], true),
   );
 
-/** Creates the document with its first revision and links it to the projects. Returns its ID. */
+/** Creates the document with its first revision and links it to each specified host. */
 export function createStoredDocument(
   tx: ProjectDocumentEdits,
   {
     home,
     typeId,
-    projectIds,
+    hosts,
     title,
     content,
   }: NewText & {
     readonly home: DocumentHome;
     readonly typeId: string | null;
-    readonly projectIds: ReadonlySet<string>;
+    readonly hosts: readonly ReferenceHost[];
   },
 ) {
   return Effect.gen(function* () {
     const id = crypto.randomUUID();
     yield* tx.insertDocument({ id, typeId, ...newDocumentHome(home) });
     yield* tx.insertRevision({ documentId: id, number: 1, title, content });
-    yield* Effect.forEach(projectIds, (projectId) => linkToProject(tx, projectId, id), {
-      discard: true,
-    });
+    yield* Effect.forEach(hosts, (host) => changeLinks(tx, host, [id], true), { discard: true });
     return id;
   });
 }
 
-export const requireProjectVersion = (project: ProjectRow, version: number) =>
-  project.version === version
-    ? Effect.void
-    : Effect.fail(problem(409, "The project version is stale.", project.version));
-
-/** Changes a project's links to documents the caller can read. */
+/** Changes a host's links to documents the caller can read. */
 export function changeReferences<E>(
   tx: ProjectDocumentEdits,
+  kind: ReferenceKind,
   reference: string,
   input: { readonly version: number; readonly documentIds: readonly string[] },
   attach: boolean,
   refuseArchived: () => E,
 ) {
   return Effect.gen(function* () {
-    const project = yield* requireProjectManager(tx, reference);
-    yield* requireProjectVersion(project, input.version);
+    const host = yield* referenceHost(tx, kind, reference);
+    yield* requireReferenceWrite(tx, host);
+    yield* requireHostVersion(host, input.version);
     const ids = input.documentIds.map((id) => id.toLowerCase());
     const rows = yield* tx.documents({ ids });
     if (rows.length !== ids.length)
       return yield* Effect.fail(problem(404, "A document was not found."));
     if (attach && rows.some(({ document }) => document.archivedAt))
       return yield* Effect.fail(refuseArchived());
-    return { projectId: project.id, ...(yield* changeLinks(tx, project, ids, attach)) };
+    return yield* changeLinks(tx, host, ids, attach);
   });
 }

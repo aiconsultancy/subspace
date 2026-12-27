@@ -1,3 +1,4 @@
+import { requireIssueActive, requireIssueVersion } from "../issue-edits/versioned";
 import { Effect } from "effect";
 import { isAdministrator } from "../../identity";
 import { isProblem, problem } from "../../problems";
@@ -9,6 +10,8 @@ import type {
   ProjectDocumentReads,
   ProjectProblem,
   ProjectRow,
+  ReferenceHost,
+  ReferenceKind,
   Query,
 } from "./contract";
 
@@ -57,12 +60,57 @@ export const requireProjectManager = (reads: ProjectDocumentReads, reference: st
     Effect.as(requireManager(reads, project), project),
   );
 
-/** Whether the caller may create documents in the project and change its links. */
-export const managesProject = (reads: ProjectDocumentReads, project: ProjectRow) =>
-  requireManager(reads, project).pipe(
+export function referenceHost(
+  reads: ProjectDocumentReads,
+  kind: ReferenceKind,
+  reference: string,
+): Query<ReferenceHost> {
+  switch (kind) {
+    case "project":
+      return Effect.map(reads.project(reference), ({ project }) => ({ kind, row: project }));
+    case "issue":
+      return Effect.map(reads.issue(reference), ({ issue, project }) => ({
+        kind,
+        row: issue,
+        project,
+      }));
+  }
+}
+
+export function requireReferenceWrite(reads: ProjectDocumentReads, host: ReferenceHost) {
+  switch (host.kind) {
+    case "project":
+      return requireManager(reads, host.row);
+    case "issue":
+      return Effect.andThen(
+        reads.requireProjectWrite(host.project),
+        requireIssueActive(host.row, host.project),
+      );
+  }
+}
+
+export const canChangeReferences = (reads: ProjectDocumentReads, host: ReferenceHost) =>
+  requireReferenceWrite(reads, host).pipe(
     Effect.as(true),
     Effect.catchIf(refusedWith(403, 404, 409), () => Effect.succeed(false)),
   );
+
+export const managesProject = (reads: ProjectDocumentReads, project: ProjectRow) =>
+  canChangeReferences(reads, { kind: "project", row: project });
+
+export const requireProjectVersion = (project: ProjectRow, version: number) =>
+  project.version === version
+    ? Effect.void
+    : Effect.fail(problem(409, "The project version is stale.", project.version));
+
+export function requireHostVersion(host: ReferenceHost, version: number) {
+  switch (host.kind) {
+    case "project":
+      return requireProjectVersion(host.row, version);
+    case "issue":
+      return requireIssueVersion(host.row, version);
+  }
+}
 
 const requireOwner = (tx: ProjectDocumentEdits, initiativeId: string) =>
   Effect.gen(function* () {
@@ -78,6 +126,19 @@ function managesHome(tx: ProjectDocumentEdits, home: DocumentHome | null): Query
   return isAdministrator(tx.actor)
     ? Effect.void
     : Effect.fail(problem(403, "Documents without a home require an organisation admin."));
+}
+
+/** Creating with a context needs permission in both places. */
+export function requireCreationRights(
+  tx: ProjectDocumentEdits,
+  home: DocumentHome,
+  host?: ReferenceHost,
+) {
+  if (!host) return managesHome(tx, home);
+  const targetRight = requireReferenceWrite(tx, host);
+  return host.kind === home.kind && host.row.id === home.id
+    ? targetRight
+    : requireAll([managesHome(tx, home), targetRight]);
 }
 
 /** Creating, archiving and moving documents. Null is the place of a document without a home. */

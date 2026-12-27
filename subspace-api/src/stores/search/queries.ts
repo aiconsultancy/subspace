@@ -1,4 +1,4 @@
-import { and, eq, exists, isNull, or, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import {
   postgresLiteralSearch,
   sqliteLiteralSearch,
@@ -6,19 +6,23 @@ import {
 } from "../../db/literal-search";
 import * as sqlite from "../../db/sqlite-schema";
 import * as postgres from "../../schema";
+import type { Member } from "../../identity";
 import { isUuid } from "../../validation";
 import { decisionQueries } from "../decision-reads/queries";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { issueJoins } from "../issue-list/query";
 import { projectLeadJoin, projectScope } from "../project-lookup/query";
+import { documentVisibility } from "../project-document-references/access";
+import { currentDocumentRevision } from "../project-document-references/query";
 
 export function searchQueries(
   backend: "postgres" | "sqlite",
-  organisationId: string,
+  member: Member,
   policy: InitiativePolicy | null,
   query: { q: string; project?: string | undefined; limit: number },
 ) {
+  const { organisationId } = member;
   const tables = backend === "postgres" ? postgres : sqlite;
   const { issues, issueAliases, projects, states, decisions, users } = tables;
   const { q, project, limit } = query;
@@ -47,6 +51,26 @@ export function searchQueries(
   const decision = decisionQueries(tables, { organisationId });
   const decisionExact = eq(decisions.identifier, first);
   const projectExact = eq(projects.key, first);
+
+  const {
+    projectDocuments: documents,
+    projectDocumentRevisions: revisions,
+    projectDocumentReferences: links,
+  } = tables;
+  const documentTitle = textMatch(revisions.title);
+  const projectId = sql`(select ${projects.id} from ${projects} where ${and(visible, projectFilter)})`;
+  const scopedDocuments = project
+    ? inArray(
+        documents.id,
+        sql`(
+    select ${documents.id} from ${documents}
+    where ${and(eq(documents.organisationId, organisationId), eq(documents.homeProjectId, projectId))}
+    union
+    select ${links.documentId} from ${links}
+    where ${and(eq(links.organisationId, organisationId), eq(links.projectId, projectId))}
+  )`,
+      )
+    : undefined;
 
   return {
     issues: sql`select ${issues.id} as id, ${issues.identifier} as identifier,
@@ -94,6 +118,18 @@ export function searchQueries(
         ),
       )}
       order by (${decisionExact}) desc, ${decisions.createdAt} desc, ${decisions.id}
+      limit ${limit + 1}`,
+    documents: sql`select ${documents.id} as id, ${revisions.title} as title
+      from ${documents}
+      inner join ${revisions} on ${currentDocumentRevision(tables)}
+      where ${and(
+        eq(documents.organisationId, organisationId),
+        isNull(documents.archivedAt),
+        documentVisibility[backend](member, policy),
+        scopedDocuments,
+        or(documentTitle, textMatch(revisions.content)),
+      )}
+      order by (${documentTitle}) desc, ${revisions.createdAt} desc, ${documents.id}
       limit ${limit + 1}`,
     projects: sql`select ${projects.id} as id, ${projects.key} as key, ${projects.name} as name
       from ${projects}

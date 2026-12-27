@@ -1,14 +1,16 @@
 import { inArray, sql, type SQL } from "drizzle-orm";
-import type * as sqlite from "../../db/sqlite-schema";
+import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import type * as postgres from "../../schema";
+import * as postgres from "../../schema";
+import { readableProjectIds } from "../../initiative-policy";
+import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { DocumentHome, DocumentRow } from "./contract";
 
 type Documents = typeof postgres.projectDocuments | typeof sqlite.projectDocuments;
 
 /** `legacySources` selects one `project_id` for each recorded source of the document. */
-export function projectDocumentVisibility(
+function projectDocumentVisibility(
   documents: Documents,
   legacySources: SQL,
   readableProjects: (member: Member, policy: InitiativePolicy) => SQL,
@@ -32,6 +34,19 @@ export function projectDocumentVisibility(
     `;
   };
 }
+
+export const documentVisibility = {
+  postgres: projectDocumentVisibility(
+    postgres.projectDocuments,
+    sql`select project_id from unnest(${postgres.projectDocuments.sourceProjectIds}) as legacy(project_id)`,
+    readableProjectIds,
+  ),
+  sqlite: projectDocumentVisibility(
+    sqlite.projectDocuments,
+    sql`select value as project_id from json_each(${sqlite.projectDocuments.sourceProjectIds})`,
+    readableProjectIdsSqlite,
+  ),
+};
 
 export function documentHome(
   document: Pick<DocumentRow, "homeProjectId" | "homeInitiativeId">,

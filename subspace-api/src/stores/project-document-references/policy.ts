@@ -5,14 +5,14 @@ import type { ChangeReferences, ListQuery, NewDocument } from "../../project-doc
 import { readTypeWith } from "../../project-documents/types";
 import { problem } from "../../problems";
 import { dateTime } from "../../validation";
-import { changeReferences, createStoredDocument, requireProjectVersion } from "./changes";
+import { changeReferences, createStoredDocument } from "./changes";
 import type {
   DocumentSummary,
   ProjectDocumentReads,
   ProjectDocumentStore,
   RevisionRow,
 } from "./contract";
-import { managesProject, requireProjectManager } from "./rights";
+import { managesProject, requireProjectManager, requireProjectVersion } from "./rights";
 import { documentSummary, requireRevision, revisionPage } from "./summaries";
 
 const missing = () => problem(404, "Document not found on this project.");
@@ -23,7 +23,7 @@ function linkedDocument(reads: ProjectDocumentReads, reference: string, id: stri
     const { project } = yield* reads.project(reference);
     const [row] = yield* reads.documents({
       ids: [id],
-      host: { projectId: project.id, linked: true },
+      host: { kind: "project", id: project.id, linked: true },
     });
     return row ? { project, row } : yield* Effect.fail(missing());
   });
@@ -47,7 +47,7 @@ export function listProjectDocumentsWith(
       const { project } = yield* reads.project(reference);
       const rows = yield* reads.documents({
         activeOnly: candidates,
-        host: { projectId: project.id, linked: candidates ? undefined : true },
+        host: { kind: "project", id: project.id, linked: candidates ? undefined : true },
         search: query.q ? { text: query.q, in: "title" } : undefined,
       });
       const key = (row: DocumentSummary) => `${row.title.toLowerCase()}:${row.document.id}`;
@@ -131,7 +131,7 @@ export function recentProjectDocumentsWith(
     Effect.gen(function* () {
       const { project } = yield* reads.project(reference);
       const rows = yield* reads.documents(
-        { host: { projectId: project.id, linked: true } },
+        { host: { kind: "project", id: project.id, linked: true } },
         { sort: "updatedAt", direction: "desc" },
         10,
       );
@@ -161,7 +161,7 @@ export function createProjectDocumentWith(
       const id = yield* createStoredDocument(tx, {
         home: { kind: "project", id: project.id },
         typeId: documentType?.id ?? null,
-        projectIds: new Set([project.id]),
+        hosts: [{ kind: "project", row: project }],
         title: input.title,
         content: input.content,
       });
@@ -180,7 +180,7 @@ export function changeReferencesWith(
 ) {
   return store.transaction(member, (tx) =>
     Effect.map(
-      changeReferences(tx, reference, input, attach, () =>
+      changeReferences(tx, "project", reference, input, attach, () =>
         problem(404, "A document was not found."),
       ),
       ({ version }) => ({ version }),
