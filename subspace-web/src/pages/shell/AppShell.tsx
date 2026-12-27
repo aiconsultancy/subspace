@@ -11,8 +11,6 @@ import { useRailLayout } from "./use-rail-layout.ts";
 import { useShellSync } from "./use-shell-sync.ts";
 import { useSignOut } from "./use-sign-out.ts";
 
-const mockBuild = import.meta.env.MODE === "mock";
-
 const padded = "px-4 pt-4 pb-8 sm:px-6";
 
 const widths = {
@@ -85,7 +83,7 @@ export function AppShell() {
           className={cn("flex min-w-0 flex-col", width === "fill" && "h-dvh")}
           inert={open}
         >
-          {mockBuild ? <MockBanner /> : null}
+          {import.meta.env.MOCK_API ? <MockBanner /> : null}
           <TopBar
             title={chrome?.title ?? ""}
             description={chrome?.description ?? null}
