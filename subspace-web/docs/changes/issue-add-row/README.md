@@ -10,9 +10,13 @@ an editor's Activity section starts this far down the page:
 | 393 px       | 980 px | 602 px |
 | 1440 px      | 869 px | 472 px |
 
-- The row appears once, when both reads finish, and `#issue-evidence` scrolls
-  then. A failed read keeps its section, with the button to try again.
-- While Attachments is closed, files dropped anywhere on the page are added.
+- A button appears once its own part was read and is empty. Until then, the
+  row says what is loading. **Add description** waits for nothing.
+- A failed refresh keeps the row and adds one notice under it. A failed first
+  read keeps its section, with the button to try again.
+- The row takes dropped files while it has **Add files**.
+- `#issue-evidence` scrolls there again as each part arrives, until the reader
+  scrolls, clicks or types.
 - To add an action, add an entry to `actions` in `IssueAddRow.tsx`.
 
 Mock mode captures in Chromium: a phone at 393 × 852
