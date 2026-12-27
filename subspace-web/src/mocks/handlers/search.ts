@@ -9,7 +9,7 @@ import {
 } from "@/mocks/scope.ts";
 
 import { allRecords, canReadKey } from "./decisions-store.ts";
-import { projectDocuments, published } from "./documents-store.ts";
+import { projectDocuments } from "./documents-store.ts";
 import {
   canRead,
   issueStore,
@@ -158,9 +158,7 @@ export const handlers = [
             .toSorted(
               (left, right) =>
                 Number(matches(right.title)) - Number(matches(left.title)) ||
-                (published.get(right.id)?.[0]?.createdAt ?? "").localeCompare(
-                  published.get(left.id)?.[0]?.createdAt ?? "",
-                ) ||
+                right.lastSavedAt.localeCompare(left.lastSavedAt) ||
                 left.id.localeCompare(right.id),
             )
             .map(({ id, title }) => ({ id, title }))
