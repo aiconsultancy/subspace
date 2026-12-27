@@ -714,10 +714,68 @@ can. A document that you can't read answers 404, as a missing one does.
 
 `/documents/{reference}` also serves issue documents, by key or UUID, with their
 own fields and requests. Only an issue document has a `reference` field. Their
-revisions are addressed by number.
+revisions are addressed by number. New clients should use the routes in
+[Issue documents](#issue-documents).
 
 Agents reach the same documents through the
 [MCP document tools](#project-and-issue-documents-over-mcp).
+
+## Issue documents
+
+An issue holds its own documents, such as its specification. `GET /api/v1/me`
+lists `issueDocuments` in `features` when these routes are served. Use them in a
+new client.
+
+| Route under `/api/v1/issues/{issue}/issue-documents` | What it does                                                                                                          |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `GET`                                                | Lists the issue's documents, in the order of their IDs.                                                               |
+| `POST`                                               | Creates a document from `title`, `body` and `systemTypeId`, with an optional `customSubtypeId`, `subtype` and `note`. |
+| `GET /{id}`                                          | Reads a document with its Markdown in `body`.                                                                         |
+| `PUT /{id}`                                          | Makes one change. Send the `version` you read.                                                                        |
+| `GET /{id}/revisions`                                | Lists revisions, newest first.                                                                                        |
+| `GET /{id}/revisions/{revisionId}`                   | Reads one revision by its UUID.                                                                                       |
+| `GET /{id}/reviews`                                  | Lists the document's model reviews, newest first, with `totalCount`. `revisionId` keeps those of one revision.        |
+
+`{issue}` is the issue's key or UUID, and `{id}` is the document's UUID. A
+document of another issue answers 404.
+
+The list takes `q` (literal text in the current title or body), `systemTypeId`,
+`customSubtypeId` and `includeArchived`. On the list routes, an unknown or
+repeated parameter answers 400 on `query`, and a page holds 20 items unless
+`limit` says otherwise. Reviews are still recorded with `POST /issues/{issue}/reviews`.
+
+A `PUT` sends exactly one of these beside `version`:
+
+- `title`, `body` or both, with an optional `note` for the revision. A missing one
+  keeps its value.
+- `archived`, as `true` or `false`.
+- `systemTypeId` with `customSubtypeId`. A document keeps the type it was created
+  with, so another type answers 400.
+
+The answer has the `document` and an `outcome`, as for project documents. A stale
+`version` returns 409 with `currentVersion`, before any other conflict. A change
+to a document leaves the issue's own `version` as it is.
+
+Every document has one of four built-in types, which have the same `systemTypeId`
+in every organisation. Compare `systemTypeKey`: `system:specification`,
+`system:requirements`, `system:design` or `system:general`. An organisation's own
+[document type](#documents-of-projects-and-initiatives) is a `customSubtypeId` of
+a general document. `subtype` is free text and names no type.
+
+The older routes, `/issues/{issue}/documents` and `/documents/{reference}`, remain
+for existing clients and serve the same documents under the same rules. They
+differ in these ways:
+
+| Older routes                                | These routes                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| `content`, `revision`                       | `body`, `revisionNumber`                                           |
+| `type`, `documentTypeId`                    | `systemTypeId` and `systemTypeKey`, `customSubtypeId`              |
+| `author`, who created the document          | `lastSavedBy`, who saved the current revision                      |
+| A save sends `baseRevision`                 | A save sends `version`, which an archive also raises               |
+| `/archive` and `/unarchive` take no version | `archived` in a `PUT` with `version`, so an old copy can't archive |
+| A revision by its number                    | A revision by its UUID                                             |
+
+A save through either family makes a copy from before it stale in the other.
 
 ## Issue evidence
 
