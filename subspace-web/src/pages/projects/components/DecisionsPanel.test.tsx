@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { failNext } from "@/mocks/state.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -13,7 +12,7 @@ import type { DecisionPage } from "@/integrations/decisions/types.ts";
 const endpoint = "*/api/v1/decisions";
 const heading = /^Open decisions/u;
 
-const panel = async () => screen.findByRole("region", { name: heading });
+const panel = () => screen.getByRole("region", { name: heading });
 
 const identifiers = (region: HTMLElement) =>
   within(region)
@@ -28,16 +27,44 @@ async function proposed() {
   return body;
 }
 
+/** Every read of the decisions fails until `server.resetHandlers()`. */
 function failReads() {
-  for (let attempt = 0; attempt < 3; attempt += 1)
-    failNext({ method: "GET", path: "/decisions", status: 503 });
+  server.use(
+    http.get(endpoint, () =>
+      HttpResponse.json({ detail: "Failed." }, { status: 503 }),
+    ),
+  );
 }
 
-describe("a project's open decisions", () => {
-  it("lists what is still proposed in the project, with a link to all of it", async () => {
-    await renderLive("/projects/PLAT");
+/**
+ * Opens the overview and waits for the refresh that follows once the live
+ * stream has opened again to watch the project. After that, only the
+ * test's own event or click reads the decisions again.
+ */
+async function openSettled() {
+  const { live, services } = await renderLive("/projects/PLAT");
+  let reopened = false;
 
-    const region = await panel();
+  services.live.subscribe((event) => {
+    reopened ||= event.type === "ready" && event.reconnected;
+  });
+  await waitFor(
+    () => {
+      expect(reopened).toBe(true);
+      expect(live.watched()).toContain("PLAT");
+      expect(services.queryClient.isFetching()).toBe(0);
+    },
+    { timeout: 10_000 },
+  );
+
+  return live;
+}
+
+describe("a project's open decisions", { timeout: 15_000 }, () => {
+  it("lists what is still proposed in the project, with a link to all of it", async () => {
+    await openSettled();
+
+    const region = panel();
 
     expect(within(region).getByRole("heading")).toHaveTextContent(
       "Open decisions 4",
@@ -67,9 +94,9 @@ describe("a project's open decisions", () => {
         }),
       ),
     );
-    await renderLive("/projects/PLAT");
+    await openSettled();
 
-    const region = await panel();
+    const region = panel();
 
     expect(within(region).getByRole("heading")).toHaveTextContent(
       "Open decisions 8+",
@@ -83,19 +110,16 @@ describe("a project's open decisions", () => {
         HttpResponse.json({ items: [], nextCursor: null }),
       ),
     );
-    const { services } = await renderLive("/projects/PLAT");
+    await openSettled();
 
-    await screen.findByRole("region", { name: "Trackers" });
-    await waitFor(() => {
-      expect(services.queryClient.isFetching()).toBe(0);
-    });
+    expect(screen.getByRole("region", { name: "Trackers" })).toBeVisible();
     expect(screen.queryByRole("region", { name: heading })).toBeNull();
   });
 
   it("drops a decision answered elsewhere, without a placeholder", async () => {
     const { items } = await proposed();
-    const { live } = await renderLive("/projects/PLAT");
-    const region = await panel();
+    const live = await openSettled();
+    const region = panel();
 
     server.use(
       http.get(endpoint, () =>
@@ -114,8 +138,8 @@ describe("a project's open decisions", () => {
 
   it("keeps the last list through a failed refresh and retries on its own", async () => {
     const user = userEvent.setup();
-    const { live } = await renderLive("/projects/PLAT");
-    const region = await panel();
+    const live = await openSettled();
+    const region = panel();
 
     failReads();
     act(() => {
@@ -127,6 +151,7 @@ describe("a project's open decisions", () => {
     });
 
     expect(identifiers(region)).toHaveLength(4);
+    server.resetHandlers();
     await user.click(retry);
     await waitFor(() => {
       expect(retry).not.toBeInTheDocument();
@@ -134,15 +159,16 @@ describe("a project's open decisions", () => {
     expect(identifiers(region)).toHaveLength(4);
   });
 
-  it("says when the decisions did not load, and tries again", async () => {
+  it("says when the decisions did not load, and shows them after a retry", async () => {
     const user = userEvent.setup();
 
     failReads();
-    await renderLive("/projects/PLAT");
+    await openSettled();
 
-    const region = await panel();
+    const region = panel();
 
     expect(region).toHaveTextContent("The decisions did not load.");
+    server.resetHandlers();
     await user.click(
       within(region).getByRole("button", { name: "Retry decisions" }),
     );
