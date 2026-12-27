@@ -1,3 +1,4 @@
+import { apiErrorFor } from "@/lib/api/errors.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -62,13 +63,24 @@ export async function fetchProjectDocument(
   );
 }
 
+/**
+ * `/documents/{reference}` also serves the documents of projects and
+ * initiatives, by UUID and in another shape. The reads below are for issue
+ * documents, so to them a document of the other kind does not exist.
+ */
+const notAnIssueDocument = () => apiErrorFor(404, null);
+
 /** An issue document at its latest revision, with that revision's Markdown. */
 export async function fetchDocument(api: ApiClient, reference: string) {
-  return api.unwrap(
+  const document = await api.unwrap(
     api.client.GET("/api/v1/documents/{reference}", {
       params: { path: { reference } },
     }),
   );
+
+  if (!("reference" in document)) throw notAnIssueDocument();
+
+  return document;
 }
 
 /** Every revision's metadata, newest first, every page up to the cap. */
@@ -87,7 +99,7 @@ export async function fetchRevisions(
     ),
   );
 
-  return items;
+  return items.flatMap((revision) => ("savedAt" in revision ? [] : [revision]));
 }
 
 /** One revision's snapshot; 404 when the revision does not exist. */
@@ -96,11 +108,15 @@ export async function fetchRevision(
   reference: string,
   number: number,
 ) {
-  return api.unwrap(
+  const revision = await api.unwrap(
     api.client.GET("/api/v1/documents/{reference}/revisions/{number}", {
       params: { path: { reference, number: String(number) } },
     }),
   );
+
+  if ("savedAt" in revision) throw notAnIssueDocument();
+
+  return revision;
 }
 
 /** The required model reviews of one revision. */

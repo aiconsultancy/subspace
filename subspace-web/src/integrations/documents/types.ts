@@ -32,13 +32,22 @@ export type ProjectIssueDocumentSummary =
   Json<"documents.projectIssues">["items"][number];
 
 /** `GET /documents/{reference}`: an issue document at its latest revision. */
-export type IssueDocument = Json<"documents.document">;
+export type IssueDocument = Extract<
+  Json<"documents.document">,
+  { readonly reference: string }
+>;
 
-/** One entry of `GET /documents/{reference}/revisions`. */
-export type DocumentRevision = Json<"documents.revisions">["items"][number];
+/** One entry of `GET /documents/{reference}/revisions`, for an issue document. */
+export type DocumentRevision = Exclude<
+  Json<"documents.revisions">["items"][number],
+  { readonly savedAt: string }
+>;
 
 /** `GET /documents/{reference}/revisions/{number}`, with its Markdown. */
-export type DocumentRevisionDetail = Json<"documents.revision">;
+export type DocumentRevisionDetail = Exclude<
+  Json<"documents.revision">,
+  { readonly savedAt: string }
+>;
 
 /** `GET /documents/{reference}/review-status`. */
 export type DocumentReviewStatus = Json<"reviews.documentStatus">;
