@@ -10,7 +10,6 @@ import { organisationId, personOf } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
-import { projectRevisions } from "./document-revisions.ts";
 import {
   issueDocuments,
   projectDocuments,
@@ -18,7 +17,12 @@ import {
 } from "./documents-store.ts";
 import { findIssue, keyOf } from "./issues-store.ts";
 
-import type { ProjectRevisionDetail } from "@/integrations/documents/types.ts";
+import type {
+  ProjectDocument,
+  ProjectRevision,
+  ProjectRevisionDetail,
+} from "@/integrations/documents/types.ts";
+import type { components } from "@/lib/api/generated/schema.d.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type {
   FixtureIssueDocument,
@@ -26,7 +30,7 @@ import type {
   FixtureRevision,
 } from "@/mocks/fixtures/documents.ts";
 
-function readableDocument(reference: string) {
+function readableIssueDocument(reference: string) {
   const wanted = reference.toUpperCase();
 
   const document = issueDocuments.find(
@@ -78,13 +82,14 @@ function detail(document: FixtureIssueDocument) {
   };
 }
 
-function homeOf({ id, name }: Project) {
+function homeOf({ id, name }: Project): ProjectDocument["home"] {
   return { kind: "project", id, name };
 }
 
-function listItem(document: FixtureProjectDocument, project: Project) {
-  const target = { kind: "project", id: project.id };
-
+function listItem(
+  document: FixtureProjectDocument,
+  project: Project,
+): components["schemas"]["DocumentListItem"] {
   return {
     id: document.id,
     title: document.title,
@@ -98,7 +103,7 @@ function listItem(document: FixtureProjectDocument, project: Project) {
     usedIn: {
       items: [
         {
-          target,
+          target: { kind: "project", id: project.id },
           label: project.name,
           archived: project.archived,
           project: null,
@@ -110,7 +115,40 @@ function listItem(document: FixtureProjectDocument, project: Project) {
   };
 }
 
-function savedMetadata(revision: ProjectRevisionDetail) {
+/** Every revision of a project's document, newest first. */
+function projectRevisions(
+  document: FixtureProjectDocument,
+): readonly ProjectRevisionDetail[] {
+  const documentId = document.id;
+  const saves = [document, ...document.earlier];
+
+  const revisionId = (number: number) =>
+    String(number).padStart(8, "0") + documentId.slice(8);
+
+  const ids = saves.map((save) => revisionId(save.revisionNumber));
+
+  return saves.map((save, index) => ({
+    id: revisionId(save.revisionNumber),
+    number: save.revisionNumber,
+    savedAt: save.lastSavedAt,
+    savedBy: save.lastSavedBy,
+    isCurrent: index === 0,
+    restoredFromRevisionId: null,
+    restoredFromRevisionNumber: null,
+    title: save.title,
+    content: save.content,
+    mentions: [],
+    media: [],
+    documentId,
+    documentVersion: document.version,
+    currentRevisionNumber: document.revisionNumber,
+    isArchived: document.archivedAt !== null,
+    olderRevisionId: ids[index + 1] ?? null,
+    newerRevisionId: ids[index - 1] ?? null,
+  }));
+}
+
+function savedMetadata(revision: ProjectRevisionDetail): ProjectRevision {
   return {
     id: revision.id,
     number: revision.number,
@@ -234,7 +272,7 @@ export const handlers = [
   http.get<{ reference: string }>(
     "*/api/v1/documents/:reference",
     mockRoute(({ params }) => {
-      const document = readableDocument(params.reference);
+      const document = readableIssueDocument(params.reference);
 
       if (document) return HttpResponse.json(detail(document));
 
@@ -242,22 +280,26 @@ export const handlers = [
 
       if (!found) return problem(404, "Document not found.");
 
-      const { projectKey: _key, ...body } = found.document;
+      const { projectKey: _key, earlier: _earlier, ...body } = found.document;
 
-      return HttpResponse.json({ ...body, home: homeOf(found.project) });
+      return HttpResponse.json({
+        ...body,
+        home: homeOf(found.project),
+      } satisfies ProjectDocument);
     }),
   ),
 
   http.get<{ reference: string }>(
     "*/api/v1/documents/:reference/revisions",
     mockRoute(({ params, request }) => {
+      const saved = readableProjectDocument(params.reference);
+
       const items =
-        readableDocument(params.reference)
+        readableIssueDocument(params.reference)
           ?.revisions.toReversed()
           .map((revision) => revisionMetadata(revision)) ??
-        projectRevisions(params.reference)?.map((revision) =>
-          savedMetadata(revision),
-        );
+        (saved &&
+          projectRevisions(saved.document).map((item) => savedMetadata(item)));
 
       return items
         ? pageResponse(items, new URL(request.url))
@@ -268,7 +310,7 @@ export const handlers = [
   http.get<{ reference: string; number: string }>(
     "*/api/v1/documents/:reference/revisions/:number",
     mockRoute(({ params }) => {
-      const document = readableDocument(params.reference);
+      const document = readableIssueDocument(params.reference);
       const asked = Number(params.number);
 
       const revision = document?.revisions.find(
@@ -281,9 +323,11 @@ export const handlers = [
           content: revision.content,
         });
 
-      const saved = projectRevisions(params.reference)?.find(
-        ({ number }) => number === asked,
-      );
+      const found = readableProjectDocument(params.reference);
+
+      const saved =
+        found &&
+        projectRevisions(found.document).find(({ number }) => number === asked);
 
       return saved
         ? HttpResponse.json(saved)
@@ -294,7 +338,7 @@ export const handlers = [
   http.get<{ reference: string }>(
     "*/api/v1/documents/:reference/review-status",
     mockRoute(({ params, request }) => {
-      const document = readableDocument(params.reference);
+      const document = readableIssueDocument(params.reference);
 
       if (!document) return problem(404, "Document not found.");
 

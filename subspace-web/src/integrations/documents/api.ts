@@ -106,7 +106,7 @@ async function readRevision(
 export async function fetchDocument(api: ApiClient, reference: string) {
   const document = await readDocument(api, reference);
 
-  if (!("reference" in document)) throw otherKind();
+  if ("lastSavedAt" in document) throw otherKind();
 
   return document;
 }
@@ -165,7 +165,7 @@ export async function fetchApprovalStatus(
 export async function fetchProjectDocument(api: ApiClient, documentId: string) {
   const document = await readDocument(api, documentId);
 
-  if ("reference" in document) throw otherKind();
+  if (!("lastSavedAt" in document)) throw otherKind();
 
   return document;
 }

@@ -33,9 +33,9 @@ export type ProjectIssueDocumentSummary =
   Json<"documents.projectIssues">["items"][number];
 
 /** `GET /documents/{reference}`: an issue document at its latest revision. */
-export type IssueDocument = Extract<
+export type IssueDocument = Exclude<
   Json<"documents.document">,
-  { readonly reference: string }
+  { readonly lastSavedAt: string }
 >;
 
 /** One entry of `GET /documents/{reference}/revisions`, for an issue document. */

@@ -4,26 +4,21 @@ import { savedByName } from "./project-documents.ts";
 
 import type { ProjectRevision } from "@/integrations/documents/types.ts";
 
-/** The revision on screen, with who saved it and when once that is known. */
+/** The revision on screen, with who saved it and when. */
 export function ProjectRevisionLine({
   shown,
   latest,
-  entry,
-}: {
+  savedAt,
+  savedBy,
+}: Pick<ProjectRevision, "savedAt" | "savedBy"> & {
   readonly shown: number;
   readonly latest: number;
-  readonly entry: Pick<ProjectRevision, "savedAt" | "savedBy"> | undefined;
 }) {
   return (
     <p className="text-[13px] text-muted-foreground">
       Revision {shown}
-      {shown === latest ? ", the latest" : ` of ${latest}`}
-      {entry === undefined ? null : (
-        <>
-          {" "}
-          · {savedByName(entry.savedBy)} · <DateText value={entry.savedAt} />
-        </>
-      )}
+      {shown === latest ? ", the latest" : ` of ${latest}`} ·{" "}
+      {savedByName(savedBy)} · <DateText value={savedAt} />
     </p>
   );
 }

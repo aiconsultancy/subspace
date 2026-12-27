@@ -34,8 +34,10 @@ export function ProjectRevisionReader({
   const shown = page.snapshot?.number ?? latest;
   const record = page.snapshot ?? document;
 
-  const entry =
-    page.snapshot ?? page.revisions?.find((item) => item.number === shown);
+  const { savedAt, savedBy } = page.snapshot ?? {
+    savedAt: document.lastSavedAt,
+    savedBy: document.lastSavedBy,
+  };
 
   const missingRevision =
     page.older !== null && isApiError(page.selected.error, "notFound")
@@ -80,7 +82,12 @@ export function ProjectRevisionReader({
   return (
     <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
       <div className="flex min-w-0 flex-col gap-4">
-        <ProjectRevisionLine shown={shown} latest={latest} entry={entry} />
+        <ProjectRevisionLine
+          shown={shown}
+          latest={latest}
+          savedAt={savedAt}
+          savedBy={savedBy}
+        />
         {shown === latest ? null : <p>{latestLink}</p>}
         <article aria-label={record.title} className={panelClass}>
           <h2 className="sr-only">{record.title}</h2>

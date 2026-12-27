@@ -4,10 +4,12 @@
  * revision kept, the required reviews of each revision and the approval
  * decision of the latest one.
  */
+import { architectureHistory } from "./document-revisions.ts";
 import { designScreenshots } from "./files.ts";
 import { issueIdOf } from "./issues.ts";
 import { organisationId, people, personOf } from "./people.ts";
 
+import type { SavedRevision } from "./document-revisions.ts";
 import type { FixturePerson } from "./people.ts";
 import type {
   DocumentReviewStatus,
@@ -18,6 +20,8 @@ import type {
 /** The mock adds a document's home, which is its project. */
 export interface FixtureProjectDocument extends Omit<ProjectDocument, "home"> {
   readonly projectKey: string;
+  /** The revisions before the latest, newest first. */
+  readonly earlier: readonly SavedRevision[];
 }
 
 const architecture = [
@@ -56,6 +60,7 @@ const savedOnce = {
   documentType: null,
   mentions: [],
   media: [],
+  earlier: [],
 };
 
 export const projectDocuments: readonly FixtureProjectDocument[] = [
@@ -74,6 +79,7 @@ export const projectDocuments: readonly FixtureProjectDocument[] = [
       isActive: true,
     },
     content: architecture,
+    earlier: architectureHistory,
   },
   {
     ...savedOnce,

@@ -1,6 +1,4 @@
-import { architectureHistory } from "@/mocks/fixtures/document-revisions.ts";
 import {
-  architectureId,
   issueDocuments as issues,
   projectDocuments as projects,
 } from "@/mocks/fixtures/documents.ts";
@@ -16,25 +14,17 @@ import { liveChange } from "./issues-rules.ts";
 import { findIssue } from "./issues-store.ts";
 
 import type { DraftState } from "@/integrations/documents/types.ts";
-import type { SavedRevision } from "@/mocks/fixtures/document-revisions.ts";
 
 export type Draft = NonNullable<DraftState["draft"]>;
 
 export const issueDocuments = [...issues];
 export const projectDocuments = [...projects];
 
-/** A project document's revisions before its latest, newest first. */
-export const earlierRevisions = new Map<string, readonly SavedRevision[]>([
-  [architectureId, architectureHistory],
-]);
-
 export const drafts = new Map<string, Draft>();
 
 onMockReset(() => {
   issueDocuments.splice(0, issueDocuments.length, ...issues);
   projectDocuments.splice(0, projectDocuments.length, ...projects);
-  earlierRevisions.clear();
-  earlierRevisions.set(architectureId, architectureHistory);
   drafts.clear();
 });
 
@@ -107,12 +97,9 @@ export function appendRevision(target: Target, { title, content }: Draft) {
   } else {
     const doc = target.current;
 
-    earlierRevisions.set(doc.id, [
-      doc,
-      ...(earlierRevisions.get(doc.id) ?? []),
-    ]);
     projectDocuments[projectDocuments.indexOf(doc)] = {
       ...doc,
+      earlier: [doc, ...doc.earlier],
       title,
       content,
       revisionNumber: number,
