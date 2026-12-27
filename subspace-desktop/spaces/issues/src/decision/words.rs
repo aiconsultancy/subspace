@@ -175,7 +175,8 @@ pub(crate) fn retry(
 
 #[cfg(test)]
 mod tests {
-    use super::{DecisionListItem, maker, maker_mark, maker_short};
+    use super::{DecisionListItem, date, maker, maker_mark, maker_short};
+    use chrono::{Local, TimeZone as _};
     use serde_json::json;
     use subspace_framework::dashboard::avatar::{AgentRank as AvatarRank, FleetUniverse};
 
@@ -208,6 +209,22 @@ mod tests {
             maker_mark(&agent("crew"), FleetUniverse::Movies).map(|(rank, _)| rank),
             Some(AvatarRank::Crew)
         );
+    }
+
+    #[test]
+    fn an_answered_decision_shows_the_day_it_was_answered() {
+        let mut item: DecisionListItem = serde_json::from_value(json!({
+            "id":"fixture","title":"Review","status":"accepted","decidedOn":"2026-12-01",
+            "projectId":"project","projectKey":"SUB","issues":{"items":[],"count":0},
+            "tags":[],"madeByType":"human","recordedByUserId":"recorder","revisionNumber":2,
+            "createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-27T10:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(date(&item, false), "Decided 1 Dec 2026");
+        let answered = Local.with_ymd_and_hms(2026, 12, 27, 12, 0, 0).unwrap();
+        item.answered_at = Some(answered.to_rfc3339());
+        assert_eq!(date(&item, false), "Decided 27 Dec 2026");
+        assert_eq!(date(&item, true), "decided 27 December 2026");
     }
 
     #[test]

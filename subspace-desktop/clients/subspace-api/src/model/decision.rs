@@ -1,5 +1,5 @@
 //! Read-only decision projections from the API's Decisions/Shared contract.
-use chrono::NaiveDate;
+use chrono::{DateTime, Local, NaiveDate};
 use serde::Deserialize;
 use std::ops::Deref;
 
@@ -37,7 +37,12 @@ pub struct DecisionListItem {
     pub required_approvers: Option<Vec<DecisionMember>>,
     pub required_approver: Option<DecisionMember>,
     pub primary_issue_id: Option<String>,
+    /// The date given when the decision was logged; answering keeps it.
     pub decided_on: String,
+    /// When the proposal was answered. Empty for a decision logged as
+    /// already decided, and from an API that does not send it.
+    #[serde(default)]
+    pub answered_at: Option<String>,
     pub project_id: String,
     pub project_key: String,
     #[serde(default)]
@@ -87,12 +92,27 @@ pub struct ApprovalProgress {
 }
 
 impl DecisionListItem {
-    /// An unset API DateOnly is not a real decision date.
+    /// The day the decision was made: when its proposal was answered, or
+    /// else the date it was logged with. An unset API DateOnly is not a real
+    /// decision date.
     pub fn decided_on(&self) -> Option<NaiveDate> {
-        NaiveDate::parse_from_str(&self.decided_on, "%Y-%m-%d")
-            .ok()
-            .filter(|date| Some(*date) != NaiveDate::from_ymd_opt(1, 1, 1))
+        self.answered_at.as_deref().and_then(local_day).or_else(|| {
+            NaiveDate::parse_from_str(&self.decided_on, "%Y-%m-%d")
+                .ok()
+                .filter(|date| Some(*date) != NaiveDate::from_ymd_opt(1, 1, 1))
+        })
     }
+
+    /// The day the decision was logged.
+    pub fn created_on(&self) -> Option<NaiveDate> {
+        local_day(&self.created_at)
+    }
+}
+
+/// An API timestamp's day in the viewer's time zone.
+fn local_day(stamp: &str) -> Option<NaiveDate> {
+    let stamp = DateTime::parse_from_rfc3339(stamp).ok()?;
+    Some(stamp.with_timezone(&Local).date_naive())
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]

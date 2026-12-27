@@ -195,17 +195,12 @@ pub(crate) fn maker_icon(item: &DecisionListItem, universe: FleetUniverse) -> Sv
 /// A pending proposal has no outcome date. Keep the date and its label
 /// together and use the same local calendar as the list.
 fn dated(item: &DecisionListItem) -> (&'static str, Option<NaiveDate>) {
-    let created = || {
-        chrono::DateTime::parse_from_rfc3339(&item.created_at)
-            .ok()
-            .map(|stamp| stamp.with_timezone(&chrono::Local).date_naive())
-    };
     match item.status {
-        DecisionStatus::Proposed => ("Proposed on", created()),
+        DecisionStatus::Proposed => ("Proposed on", item.created_on()),
         DecisionStatus::Accepted | DecisionStatus::Rejected | DecisionStatus::Superseded => {
             ("Decided on", item.decided_on())
         }
-        _ => ("Recorded on", created()),
+        _ => ("Recorded on", item.created_on()),
     }
 }
 

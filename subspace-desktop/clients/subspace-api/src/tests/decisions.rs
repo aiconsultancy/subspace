@@ -8,7 +8,7 @@ use crate::{
         DecisionStatus, Page,
     },
 };
-use chrono::NaiveDate;
+use chrono::{Local, NaiveDate, TimeZone as _};
 use serde_json::{Value, json};
 use subspace_framework::client_test_support::Mock;
 
@@ -164,6 +164,26 @@ fn unset_and_invalid_dates_are_not_shown_as_real_dates() {
         let decoded: DecisionListItem = serde_json::from_value(value).unwrap();
         assert_eq!(decoded.decided_on(), None);
     }
+}
+
+#[test]
+fn an_answer_dates_the_decision_and_one_logged_afterwards_keeps_its_date() {
+    let dated = |answered: Value| {
+        let mut value = detail();
+        value["answeredAt"] = answered;
+        let decoded: DecisionDetail = serde_json::from_value(value).unwrap();
+        decoded.decided_on()
+    };
+    let answered = Local.with_ymd_and_hms(2026, 12, 27, 0, 30, 0).unwrap();
+    assert_eq!(
+        dated(json!(answered.to_utc().to_rfc3339())),
+        NaiveDate::from_ymd_opt(2026, 12, 27)
+    );
+    assert_eq!(dated(Value::Null), NaiveDate::from_ymd_opt(2026, 11, 17));
+    assert_eq!(
+        dated(json!("not-a-time")),
+        NaiveDate::from_ymd_opt(2026, 11, 17)
+    );
 }
 
 #[test]
