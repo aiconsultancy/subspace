@@ -1,13 +1,23 @@
 /** Opening and reading the Channels pages in tests. */
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
-import { http } from "msw";
+import { HttpResponse, http } from "msw";
 
+import { channelKeys } from "@/integrations/channels/keys.ts";
 import { problem } from "@/mocks/http.ts";
-import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
+import { exampleFleet, ships } from "@/mocks/fixtures/fleets.ts";
 
+import { call } from "./mock-requests.ts";
 import { server } from "./msw-server.ts";
 import { renderApp } from "./render.tsx";
+
+import type { Services } from "@/app/services.ts";
+import type {
+  ChannelBriefing,
+  ChannelStatus,
+} from "@/integrations/channels/types.ts";
+
+const fleetPath = `/api/v1/fleets/${exampleFleet.id}`;
 
 /** The address of a channel of the example fleet. */
 export function channelPath(channel: string) {
@@ -37,5 +47,63 @@ export function failReads(endpoint: "channel-status" | "channel-statuses") {
     http.get(`*/api/v1/fleets/:fleetId/${endpoint}`, () =>
       problem(503, "Try again later."),
     ),
+  );
+}
+
+/** Reads every fleet's statuses again, as the page does on its own. */
+export async function refreshStatuses({ queryClient }: Services) {
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: channelKeys.allStatuses });
+  });
+}
+
+/** Whether a read of a channel's history asks for a page after the first. */
+function asksOlder(request: Request) {
+  return new URL(request.url).searchParams.has("before");
+}
+
+/** Reads of older revisions wait until `ready` settles. */
+export function holdOlderRevisions(ready: Promise<void>) {
+  server.use(
+    http.get(`*${fleetPath}/channel-status`, async ({ request }) => {
+      if (asksOlder(request)) await ready;
+    }),
+  );
+}
+
+/** Harbour's captain posts a status. Reads of its history then wait until `ready` settles. */
+export async function postStatus(ready: Promise<void>) {
+  const { body: statuses } = await call<{ items: ChannelStatus[] }>(
+    `${fleetPath}/channel-statuses`,
+  );
+
+  const { body: page } = await call<
+    ChannelStatus & { history: ChannelBriefing[] }
+  >(`${fleetPath}/channel-status?shipId=${ships.harbour}`);
+
+  if (page.current === null) throw new Error("Harbour has no status.");
+
+  const current = { ...page.current, revision: page.current.revision + 1 };
+
+  server.use(
+    http.get(`*${fleetPath}/channel-statuses`, () =>
+      HttpResponse.json({
+        items: statuses.items.map((status) =>
+          status.shipId === ships.harbour ? { ...status, current } : status,
+        ),
+      }),
+    ),
+    http.get(`*${fleetPath}/channel-status`, async ({ request }) => {
+      await ready;
+
+      // The older pages stay as the mock API has them.
+      return asksOlder(request)
+        ? undefined
+        : HttpResponse.json({
+            ...page,
+            current,
+            history: [page.current, ...page.history],
+          });
+    }),
   );
 }

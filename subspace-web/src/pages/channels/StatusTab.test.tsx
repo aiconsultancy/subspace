@@ -10,19 +10,12 @@ import {
   findHeadline,
   main,
   openChannels,
+  refreshStatuses,
 } from "@/test/channels-page.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
-import type { Services } from "@/app/services.ts";
-
 const statusesPath = `/api/v1/fleets/${exampleFleet.id}/channel-statuses`;
-
-async function refreshStatuses({ queryClient }: Services) {
-  await act(async () => {
-    await queryClient.refetchQueries({ queryKey: channelKeys.allStatuses });
-  });
-}
 
 describe("Status", () => {
   it("leads with the request, then the officer's words", async () => {

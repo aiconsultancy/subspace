@@ -1,12 +1,9 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-
-import { useServices } from "@/app/services-context.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { RefText } from "@/components/content/RefText.tsx";
-import { channelHistoryQuery } from "@/integrations/channels/queries.ts";
+import { useChannelHistory } from "@/integrations/channels/queries.ts";
 
 import { officerRank } from "./channels.ts";
 import { StatusText } from "./StatusText.tsx";
@@ -26,11 +23,7 @@ export function StatusHistory({
   channel,
   revision,
 }: StatusHistoryProps) {
-  const { api } = useServices();
-
-  const history = useInfiniteQuery(
-    channelHistoryQuery(api, fleetId, channel.shipId, revision),
-  );
+  const history = useChannelHistory(fleetId, channel.shipId, revision);
 
   if (history.isPending)
     return <Skeleton count={5} label="Loading status history…" />;
@@ -85,9 +78,9 @@ export function StatusHistory({
         <Button
           variant="ghost"
           className="mt-3 -ml-3 text-muted-foreground max-md:h-11"
-          disabled={history.isFetchingNextPage}
+          disabled={history.isFetching}
           onClick={() => {
-            void history.fetchNextPage();
+            void history.fetchNextPage({ cancelRefetch: false });
           }}
         >
           Older revisions

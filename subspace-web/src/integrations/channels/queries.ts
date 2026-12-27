@@ -1,8 +1,10 @@
 import {
   infiniteQueryOptions,
   queryOptions,
+  useInfiniteQuery,
   useQueries,
 } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -93,18 +95,13 @@ export function useChannelStatuses(
   });
 }
 
-/**
- * The revisions before `revision`, the channel's current one, newest first.
- * A new current revision is a new history, so pages of two never mix.
- */
-export function channelHistoryQuery(
+function channelHistoryQuery(
   api: ApiClient,
   fleetId: string,
   shipId: string | null,
-  revision: number | null,
 ) {
   return infiniteQueryOptions({
-    queryKey: channelKeys.history(fleetId, shipId, revision),
+    queryKey: channelKeys.history(fleetId, shipId),
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) =>
       api.unwrap(
@@ -121,4 +118,29 @@ export function channelHistoryQuery(
       ),
     getNextPageParam: ({ nextBefore }) => nextBefore?.toString(),
   });
+}
+
+/**
+ * The revisions before `revision`, the channel's current one, newest first.
+ * A new current revision puts the last one into the history, so every loaded
+ * page is read again. The old pages stay until all the new ones are in, so
+ * nobody loses their place and pages of two histories never mix.
+ */
+export function useChannelHistory(
+  fleetId: string,
+  shipId: string | null,
+  revision: number | null,
+) {
+  const { api } = useServices();
+  const history = useInfiniteQuery(channelHistoryQuery(api, fleetId, shipId));
+  const { data, refetch } = history;
+  // The channel's current revision when its history was read.
+  const known = data?.pages[0]?.current?.revision ?? null;
+
+  useEffect(() => {
+    // Restarts a read already under way, which may be older than `revision`.
+    if (known !== revision) void refetch();
+  }, [known, revision, refetch]);
+
+  return history;
 }
