@@ -492,5 +492,46 @@ class FleetFixtureTests(unittest.TestCase):
             self.assertEqual(ship['crew']['busy'], sum(m['activity'] == 'running' for m in detail['crewMembers']))
 
 
+class SampleFleetTests(unittest.TestCase):
+    """The Example fleet of --sample-data; test-sample-data.py compares what it says with the web app's data."""
+
+    def setUp(self):
+        self.story = FIXTURE.sample_story()
+        self.fleet = FIXTURE.Fleet(now=FIXTURE_AT * 1000, story=self.story)
+
+    def test_it_has_the_shapes_and_nothing_of_the_default_fleet(self):
+        overview = self.fleet.overview()
+        self.assertEqual(set(overview), FLEET_FIELDS)
+        self.assertEqual({ship['name']: ship['captain']['name'] for ship in overview['ships']},
+                         {'Beacon': 'Perseus', 'Anvil': 'Moss', 'Compass': 'Juno', 'Harbour': 'Sable'})
+        for ship in overview['ships']:
+            self.assertEqual(ship['id'], ship['captain']['id'], 'Channels finds a ship by its captain')
+            for member in self.fleet.ship(ship['id'])['crewMembers']:
+                self.assertEqual(set(member), MEMBER_FIELDS)
+        activity = FIXTURE.officer_activity('example-perseus', 'opencode', 0, {}, self.story.activity)
+        said = json.dumps([self.fleet.snapshot(), activity, self.story.pool])
+        self.assertIsNone(re.search(r'(?i)aurora|acme|waypoint|\b(NAV|MAP|RELAY|WARP)-', said))
+
+    def test_the_crew_checkout_has_text_and_binary_changes_in_every_mode(self):
+        for mode, total in (('branch', 6), ('committed', 2), ('working', 4)):
+            status, value = FIXTURE.crew_diff(self.fleet, 'example-perseus', 'lynx', False, f'project=portal&mode={mode}')
+            self.assertEqual((status, value['total'], value['branch']), (200, total, 'plan-change-charge'))
+        for metadata, patches, _ in self.story.checkouts['example-perseus', 'lynx'][1]['branch']:
+            lines = [line for patch in patches for line in patch.splitlines() if not line.startswith('@@')]
+            if patches:
+                self.assertEqual((metadata['additions'], metadata['deletions']),
+                                 tuple(sum(line.startswith(sign) for line in lines) for sign in '+-'), metadata['path'])
+
+    def test_the_server_keeps_it_still_unless_a_tick_is_asked_for(self):
+        for given, tick in ((None, 0), (0.5, 0.5)):
+            server = FIXTURE.FleetServer(0, TOKEN, tick=given, story=self.story)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.closing.set)
+            self.assertEqual(server.tick, tick)
+        for step in range(200):
+            self.fleet.set_now(FIXTURE_AT * 1000 + step * 5000)
+            self.fleet.tick()
+
+
 if __name__ == '__main__':
     unittest.main()

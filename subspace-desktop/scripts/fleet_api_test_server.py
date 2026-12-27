@@ -18,6 +18,10 @@ ordinary fleet, ship and crew reads and --snapshot keep their old shapes.
   python3 scripts/fleet_api_test_server.py --port 0 --log-requests   # one line per request
   python3 scripts/fleet_api_test_server.py --snapshot   # one JSON document
   python3 scripts/fleet_api_test_server.py --port 0 --engineer halted  # with a fictional Engineer status
+  python3 scripts/fleet_api_test_server.py --port 0 --sample-data    # the Example fleet
+
+--sample-data serves the Example fleet of the web app's sample data
+(scripts/fleet_sample_data.py) in place of `aurora`, and keeps it still.
 
 --engineer adds the fleet document's optional `engineer` field, a fictional
 version 1 Engineer status (healthy, canary, halted or deferred), to
@@ -45,6 +49,7 @@ import threading
 import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 M = 60_000
@@ -68,8 +73,6 @@ REHEARSAL = 'acme/api'
 # Deliberately short pages make continuation controls reachable in captures.
 DIFF_LIST_LIMIT = 3
 DIFF_BYTES_LIMIT = 96
-DIFF_PROJECTS = {('aurora-lark', 'wren'): 'navigation-console',
-                 ('aurora-lark', 'talon'): 'navigation-console'}
 DIFF_BASE = 'e19c4f0' + '0' * 33
 
 
@@ -113,8 +116,12 @@ WORKING_DIFF = (
     text_change('src/chart/waypoints.ts', 'added', 1, 0,
                 '@@ -0,0 +1 @@\n+\texport const corridor = "' + 'AuroraFallowReachWaypoint' * 24 + '";\r\n'),
 )
-DIFF_MODES = {'branch': sorted(COMMITTED_DIFF + WORKING_DIFF, key=lambda entry: entry[0]['path']),
-              'committed': COMMITTED_DIFF, 'working': WORKING_DIFF}
+
+
+def checkout(project, committed=(), working=()):
+    """A crew member's checkout: its project and the changed files of each diff mode."""
+    return project, {'branch': sorted(committed + working, key=lambda entry: entry[0]['path']),
+                     'committed': committed, 'working': working}
 
 
 def diff_fingerprint(ship_id, member_id, git_state):
@@ -123,15 +130,15 @@ def diff_fingerprint(ship_id, member_id, git_state):
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
 
-def ship_event(detail):
+def ship_event(detail, checkouts):
     """Add the checkout fingerprint to SSE only, not to legacy HTTP reads."""
     detail = copy.deepcopy(detail)
     for who in detail['crewMembers']:
         key = (detail['id'], who['id'])
-        if key not in DIFF_PROJECTS:
+        if key not in checkouts:
             continue
         for row in who['contexts']:
-            if row['git'] and row['project'] == DIFF_PROJECTS[key]:
+            if row['git'] and row['project'] == checkouts[key][0]:
                 row['git']['fingerprint'] = diff_fingerprint(*key, row['git'])
     return 'ship', detail
 
@@ -203,18 +210,18 @@ def crew_diff(fleet, ship_id, member_id, file_route, query):
     args = {key: values[0] for key, values in params.items()}
     mode = args.get('mode', 'branch')
     project = args.get('project')
-    if mode not in DIFF_MODES or args.get('side') not in (None, 'old', 'new'):
+    if mode not in ('branch', 'committed', 'working') or args.get('side') not in (None, 'old', 'new'):
         return 400, None
     path = args.get('path', '')
     if file_route and ('at' not in args or not valid_diff_path(path)):
         return 400, None
-    fixture_project = DIFF_PROJECTS.get((ship_id, member_id))
+    fixture_project, modes = fleet.story.checkouts.get((ship_id, member_id), (None, None))
     if fixture_project is None or project not in (None, fixture_project):
         return 404, None
     member = fleet.crew(ship_id, member_id)['member']
     git_state = next(row['git'] for row in member['contexts'] if row['project'] == fixture_project)
     fingerprint = diff_fingerprint(ship_id, member_id, git_state)
-    entries = DIFF_MODES[mode] if member_id == 'wren' else ()
+    entries = modes[mode]
     if file_route:
         if args['at'] != fingerprint:
             return 409, None
@@ -361,10 +368,11 @@ def request_progress(clock, first, stages):
             for index, (stage, minutes, status) in enumerate(stages)]
 
 
-def captain(clock, captain_id, name, transport, backend, queue_counts, since_minutes, requests=None):
+def captain(clock, captain_id, name, transport, backend, queue_counts, since_minutes, requests=None,
+            model='claude-opus-5-5'):
     # derive_ship sets the activity from the crew; `since` is when it last changed.
     row = dict(id=captain_id, name=name, role='captain', transport=transport, backend=backend,
-               model='claude-opus-5-5', reasoningEffort='high', queue=queue_counts,
+               model=model, reasoningEffort='high', queue=queue_counts,
                activity=None, since=clock.ago(since_minutes))
     if requests is not None:
         row['requests'] = requests
@@ -564,7 +572,24 @@ def gateway_features():
             feature('maintenance.stargate.requireTreeCheck', 'Release archive tree check', True, True)]
 
 
-def officer_activity(agent, backend, started, query):
+class Activity(NamedTuple):
+    """What an officer's running turn reads, checks and says."""
+    model: str
+    suite: str
+    check: str
+    thought: str
+    path: str
+    read: str
+    text: str
+
+
+CHART_ACTIVITY = Activity(
+    'navigation-model', 'navigation', 'Navigation check passed.',
+    'Check the chart fixture before changing how waypoints are drawn.', 'fixtures/chart.json',
+    '12 waypoints loaded.', 'The chart fixture is loaded. I am checking its waypoint labels.')
+
+
+def officer_activity(agent, backend, started, query, activity=CHART_ACTIVITY):
     """A stable running turn and a tool log too large for one item page."""
     def item(identifier, seq, kind, status, **fields):
         return dict(id=identifier, seq=seq, kind=kind, status=status,
@@ -572,8 +597,8 @@ def officer_activity(agent, backend, started, query):
 
     turn_id = 'turn-chart-preview'
     large = item('i4', 4, 'tool', 'completed', callId='call-check', name='run_checks',
-                 input={'suite': 'navigation'}, executed=True,
-                 content=[{'type': 'text', 'text': 'Navigation check passed.\n' * 2800}])
+                 input={'suite': activity.suite}, executed=True,
+                 content=[{'type': 'text', 'text': f'{activity.check}\n' * 2800}])
     raw = json.dumps(large, separators=(',', ':'), ensure_ascii=True)
     page_size = 64 * 1024
     pages = (len(raw) + page_size - 1) // page_size
@@ -595,15 +620,15 @@ def officer_activity(agent, backend, started, query):
                          page=page, pages=pages, bytes=len(raw), data=raw[start:start + page_size])
 
     items = [
-        item('i1', 1, 'step', 'running', model=dict(provider='example', id='navigation-model')),
-        item('i2', 2, 'reasoning', 'completed', text='Check the chart fixture before changing how waypoints are drawn.'),
+        item('i1', 1, 'step', 'running', model=dict(provider='example', id=activity.model)),
+        item('i2', 2, 'reasoning', 'completed', text=activity.thought),
         item('i3', 3, 'tool', 'completed', callId='call-read', name='read_file',
-             input={'path': 'fixtures/chart.json'}, executed=True,
-             content=[{'type': 'text', 'text': '12 waypoints loaded.'}]),
+             input={'path': activity.path}, executed=True,
+             content=[{'type': 'text', 'text': activity.read}]),
         {key: large[key] for key in
          ('id', 'seq', 'kind', 'status', 'startedAt', 'updatedAt', 'callId', 'name')}
         | {'paged': {'bytes': len(raw), 'pages': pages}},
-        item('i5', 5, 'text', 'streaming', text='The chart fixture is loaded. I am checking its waypoint labels.'),
+        item('i5', 5, 'text', 'streaming', text=activity.text),
     ]
     turn = dict(id=turn_id, seq=5, status='running', startedAt=started,
                 updatedAt=started + 5000, items=items)
@@ -649,23 +674,57 @@ def engineer_status(state, fleet, now_ms):
     return document
 
 
-class Fleet:
-    """The aurora fleet and a small simulation that keeps it working."""
+# Work the captains hand out when the queues run low, so a long-running
+# fixture keeps a busy fleet.
+POOL = (
+    'Retry telemetry uploads with backoff (NAV-5)',
+    'Add waypoint search to the console (NAV-3)',
+    'Detect outdated sector packs at startup (MAP-4)',
+    'Cache the last viewed sector (MAP-5)',
+    'Cap the retry queue on slow relays (RELAY-4)',
+    'Write an operator checklist for clean rollback (RELAY-10)',
+)
 
-    def __init__(self, now=None, seed=7, crew_detail_mode='full', overview_stale=False, engineer='omitted'):
+
+class Story(NamedTuple):
+    """Who is in a fictional fleet and what they do: all that one fleet says and another does not."""
+    name: str
+    hostname: str
+    admiral: tuple  # its registration id, name, backend and model
+    ships: tuple  # one builder for each ship, given the fleet's Clock
+    checkouts: dict  # `checkout` by ship and member id, for the crew whose diff can be read
+    activity: Activity
+    pool: tuple
+    pr_number: int  # the simulation opens the next one
+    tick: float  # seconds between simulated changes, unless --tick says otherwise
+
+
+AURORA = Story(
+    name='aurora', hostname='aurora-vm-01', admiral=('aurora-admiral', 'aurora-admiral', 'claude', 'claude-opus-5-5'),
+    ships=(lark, ouzel, vireo, castor),
+    checkouts={('aurora-lark', 'wren'): checkout('navigation-console', COMMITTED_DIFF, WORKING_DIFF),
+               ('aurora-lark', 'talon'): checkout('navigation-console')},
+    activity=CHART_ACTIVITY, pool=POOL, pr_number=420, tick=5.0)
+
+
+class Fleet:
+    """One story's fleet and a small simulation that keeps it working."""
+
+    def __init__(self, now=None, seed=7, crew_detail_mode='full', overview_stale=False, engineer='omitted', story=AURORA):
         if engineer not in ENGINEER_STATES:
             raise ValueError(f'engineer must be one of {", ".join(ENGINEER_STATES)}')
+        self.story = story
         self.engineer = engineer
         self.overview_stale = overview_stale
         now = int(now if now is not None else time.time() * 1000)
         self.clock = Clock(now)
         self.activity_started = now - 60_000
         self.random = random.Random(seed)
-        self.pr_number = 420
+        self.pr_number = story.pr_number
         self.crew_detail_mode = crew_detail_mode
         c = self.clock
-        self.name = 'aurora'
-        self.host = dict(hostname='aurora-vm-01', platform='linux', arch='x64',
+        self.name = story.name
+        self.host = dict(hostname=story.hostname, platform='linux', arch='x64',
                          uptimeSec=23 * 86400 + 7 * 3600 + 41 * 60,
                          cpu=dict(cores=16, usage=0.47, load=[6.12, 5.48, 4.91]),
                          memory=dict(totalBytes=64 * GiB, availableBytes=round(23.6 * GiB)),
@@ -674,12 +733,13 @@ class Fleet:
                          sampledAt=now)
         self.gateway = dict(version='0.43.0', opencodeVersion='2.3.2', bunVersion='1.4.4',
                             startedAt=c.ago(3 * 24 * 60 + 5 * 60 + 12), features=gateway_features())
-        self.admiral = dict(id='aurora-admiral', name='aurora-admiral', role='rear_admiral', transport='irc',
-                            backend='claude', model='claude-opus-5-5',
+        admiral_id, admiral_name, backend, model = story.admiral
+        self.admiral = dict(id=admiral_id, name=admiral_name, role='rear_admiral', transport='irc',
+                            backend=backend, model=model,
                             queue=queue_counts(2, 1, 57, 1), activity='running', since=c.ago(6),
                             requests=request_progress(c, 5120, [('completed', 38, 'done'), ('completed', 17, 'done'),
                                                                  ('reasoning', 1, 'running')]))
-        self.ships = [derive_ship(build(c), now) for build in (lark, ouzel, vireo, castor)]
+        self.ships = [derive_ship(build(c), now) for build in story.ships]
         for detail in self.ships:
             detail['detailUpdatedAt'] = now
         self.quill_read = False
@@ -788,7 +848,7 @@ class Fleet:
                           for entry in self.ships})
 
     def initial(self):
-        return [('fleet', self.overview())] + [ship_event(detail) for detail in self.ships]
+        return [('fleet', self.overview())] + [ship_event(detail, self.story.checkouts) for detail in self.ships]
 
     def host_sample(self):
         cpu = self.host['cpu']
@@ -827,7 +887,7 @@ class Fleet:
         derive_member(who)
         derive_ship(detail, self.now)
         detail['detailUpdatedAt'] = self.now
-        return [ship_event(detail), ('fleet', self.overview())]
+        return [ship_event(detail, self.story.checkouts), ('fleet', self.overview())]
 
     def start(self, detail, who):
         row = next(row for row in who['contexts'] if row['queued'])
@@ -886,23 +946,11 @@ class Fleet:
         if queued >= 4 or not idle:
             return []
         detail, who = self.random.choice(idle)
-        summary = self.random.choice(POOL)
+        summary = self.random.choice(self.story.pool)
         row = who['contexts'][0]
         row['queued'].append(task(self.clock, 'queued', summary, 'Waiting for a worker slot', created=self.now))
         row['queuedCount'] = len(row['queued'])
         return [self.activity(detail, who, 'queued', f'{detail["captain"]["name"]} queued “{summary}” for {who["name"]}')] + self.changed(detail, who)
-
-
-# Work the captains hand out when the queues run low, so a long-running
-# fixture keeps a busy fleet.
-POOL = (
-    'Retry telemetry uploads with backoff (NAV-5)',
-    'Add waypoint search to the console (NAV-3)',
-    'Detect outdated sector packs at startup (MAP-4)',
-    'Cache the last viewed sector (MAP-5)',
-    'Cap the retry queue on slow relays (RELAY-4)',
-    'Write an operator checklist for clean rollback (RELAY-10)',
-)
 
 
 def auth_fingerprint(header):
@@ -1014,7 +1062,8 @@ class Handler(BaseHTTPRequestHandler):
                 if ship is None:
                     return self.reply(404, dict(error='Unknown captain.'), head)
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                status, value = officer_activity(route[1], ship['captain']['backend'], fleet.activity_started, query)
+                status, value = officer_activity(route[1], ship['captain']['backend'], fleet.activity_started, query,
+                                                 fleet.story.activity)
                 return self.reply(status, value, head)
             if len(route) == 2 and route[0] == 'ships':
                 value = fleet.ship(route[1])
@@ -1096,17 +1145,19 @@ class FleetServer(ThreadingHTTPServer):
     # connection past it. Hold a burst instead (capped at somaxconn).
     request_queue_size = 128
 
-    def __init__(self, port, token, tick=5.0, now=None, refuse_events=False, log_requests=False,
-                 crew_detail_mode='full', *, refuse_diff_pages=False, overview_stale=False, engineer='omitted'):
+    def __init__(self, port, token, tick=None, now=None, refuse_events=False, log_requests=False,
+                 crew_detail_mode='full', *, refuse_diff_pages=False, overview_stale=False, engineer='omitted',
+                 story=AURORA):
         if not token:
             raise ValueError('A non-empty fixture token is required.')
         self.token = token
         self.log_requests = log_requests
-        self.fleet = Fleet(now, crew_detail_mode=crew_detail_mode, overview_stale=overview_stale, engineer=engineer)
+        self.fleet = Fleet(now, crew_detail_mode=crew_detail_mode, overview_stale=overview_stale, engineer=engineer,
+                           story=story)
         self.lock = threading.RLock()
         self.subscribers = set()
         self.closing = threading.Event()
-        self.tick = tick
+        self.tick = story.tick if tick is None else tick
         self.refuse_events = refuse_events
         self.refuse_diff_pages = refuse_diff_pages
         super().__init__(('127.0.0.1', port), Handler)
@@ -1156,12 +1207,21 @@ class FleetServer(ThreadingHTTPServer):
         super().shutdown()
 
 
+def sample_story():
+    """The Example fleet; imported only when asked for, as it is made with the builders above."""
+    from fleet_sample_data import EXAMPLE
+    return EXAMPLE
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--port', type=int, default=18484)
     parser.add_argument('--token', default='fixture-fleet', help='The fictional bearer token every request needs.')
-    parser.add_argument('--tick', type=float, default=5.0, metavar='SECONDS',
-                        help='Seconds between simulated crew changes; 0 keeps the fleet still.')
+    parser.add_argument('--sample-data', action='store_true',
+                        help="Serve the web app's sample data: the Example fleet of subspace-web/src/mocks.")
+    parser.add_argument('--tick', type=float, metavar='SECONDS',
+                        help='Seconds between simulated crew changes; 0 keeps the fleet still. The default is 5, or '
+                        '0 with --sample-data, whose pull requests are the web app\'s.')
     parser.add_argument('--stale-overview', action='store_true',
                         help='Mark the overview as a previous sample kept after a failed read.')
     parser.add_argument('--refuse-events', action='store_true',
@@ -1179,14 +1239,17 @@ def main():
     parser.add_argument('--snapshot', action='store_true',
                         help='Print the fleet, every ship and every crew member as one JSON document and exit.')
     options = parser.parse_args()
+    if options.sample_data and options.crew_detail_mode in ('over-cap', 'checkout-update'):
+        parser.error(f'--crew-detail-mode {options.crew_detail_mode} is scripted for the aurora fleet.')
+    story = sample_story() if options.sample_data else AURORA
     if options.snapshot:
         print(json.dumps(Fleet(crew_detail_mode=options.crew_detail_mode, overview_stale=options.stale_overview,
-                               engineer=options.engineer).snapshot(), indent=2))
+                               engineer=options.engineer, story=story).snapshot(), indent=2))
         return
     server = FleetServer(options.port, options.token, options.tick, refuse_events=options.refuse_events,
                          log_requests=options.log_requests, crew_detail_mode=options.crew_detail_mode,
                          refuse_diff_pages=options.refuse_diff_pages, overview_stale=options.stale_overview,
-                         engineer=options.engineer)
+                         engineer=options.engineer, story=story)
     try:
         print(f'Stargate Fleet API fixture on {server.origin}', flush=True)
         server.serve_forever()
