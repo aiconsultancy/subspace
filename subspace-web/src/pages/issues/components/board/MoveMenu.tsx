@@ -3,6 +3,7 @@ import { DropdownMenu } from "radix-ui";
 import { useRef, useState } from "react";
 
 import { StateIcon } from "@/components/patterns/StateIcon.tsx";
+import { menuClass, menuItemClass } from "@/components/patterns/classes.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { usePreviewHold } from "@/pages/issues/components/preview/use-preview-hold.ts";
 
@@ -72,7 +73,7 @@ export function MoveMenu({
 
             picked.current = false;
           }}
-          className="z-50 min-w-[8rem] rounded-md border border-line bg-popover p-1 text-[13px] text-popover-foreground shadow-lg"
+          className={menuClass}
         >
           <DropdownMenu.Label className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
             Move to
@@ -84,7 +85,7 @@ export function MoveMenu({
                 picked.current = true;
                 onMove(state);
               }}
-              className="flex items-center gap-2 rounded-sm px-2 py-1.5 outline-none hover:bg-select data-[highlighted]:bg-select"
+              className={menuItemClass}
             >
               <span aria-hidden="true" className="flex">
                 <StateIcon type={state.type} name={state.name} />

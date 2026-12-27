@@ -47,6 +47,7 @@ export const features = [
   "fleetAccess",
   "documents",
   "documentHomes",
+  "documentNesting",
   "documentIssueLinks",
   "issueDocuments",
   "documentComments",

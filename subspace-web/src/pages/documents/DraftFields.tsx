@@ -1,4 +1,11 @@
-import { Suspense, lazy, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { Callout } from "@/components/patterns/Callout.tsx";
@@ -37,6 +44,17 @@ export function DraftFields({
   const [mode, setMode] = useState<"Markdown" | "Formatted">("Markdown");
 
   const [warning, setWarning] = useState<{ source: string; reason: string }>();
+  const text = useRef<HTMLTextAreaElement>(null);
+
+  const start = useEffectEvent(() => {
+    if (content === "") text.current?.focus();
+  });
+
+  // A document without text opens ready to write.
+  useEffect(() => {
+    start();
+  }, []);
+
   // A reload can replace the source while the warning is visible.
   const reason = warning?.source === content ? warning.reason : null;
 
@@ -86,6 +104,7 @@ export function DraftFields({
       ) : null}
       {mode === "Markdown" ? (
         <Textarea
+          ref={text}
           aria-label="Markdown content"
           className="min-h-70 font-mono"
           rows={18}

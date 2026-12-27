@@ -6,10 +6,14 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
+  fetchDocumentPage,
   fetchLinkedDocumentPage,
   fetchProjectIssueDocumentPage,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
+import { treeRefreshMs } from "./tree.ts";
+
+import type { Project } from "@/integrations/projects/types.ts";
 
 export type CatalogueTab = "project" | "issue";
 
@@ -29,25 +33,32 @@ export function catalogueReadDenied(error: unknown) {
   );
 }
 
-/** One accessible project and one server-paged result for the active tab. */
+/**
+ * One accessible project and one server-paged result for the active tab:
+ * the top of the project's page tree, the project documents that match a
+ * search, or its issue documents.
+ */
 export function useDocumentCatalogue(
-  projectKey: string | null,
+  project: Pick<Project, "id" | "key"> | null,
   { tab, q, cursor }: CatalogueFilters,
 ) {
   const { api, queryClient } = useServices();
-  const key = projectKey ?? "";
+  const { id, key } = project ?? { id: "", key: "" };
   const catalogueKey = documentKeys.catalogue(key);
 
-  useLiveRefresh(projectKey === null ? [] : [projectKey], () => {
-    void queryClient.invalidateQueries({ queryKey: catalogueKey });
-    void queryClient.invalidateQueries({
-      queryKey: projectKeys.attachments(key),
-    });
+  useLiveRefresh(project === null ? [] : [key], () => {
+    for (const queryKey of [
+      catalogueKey,
+      documentKeys.projectList(key),
+      projectKeys.attachments(key),
+    ])
+      void queryClient.invalidateQueries({ queryKey });
   });
 
   return useQuery({
     queryKey: [...catalogueKey, tab, q, cursor],
-    enabled: projectKey !== null,
+    enabled: project !== null,
+    refetchInterval: tab === "project" && treeRefreshMs,
     queryFn: async ({ client, queryKey, signal }) => {
       const query = {
         limit: "20",
@@ -62,6 +73,22 @@ export function useDocumentCatalogue(
             ...(await fetchProjectIssueDocumentPage(api, key, query, signal)),
           } as const;
 
+        if (q === undefined)
+          return {
+            tab: "tree",
+            ...(await fetchDocumentPage(
+              api,
+              {
+                homeKind: "project",
+                homeId: id,
+                parentId: "none",
+                sort: "position",
+                ...query,
+              },
+              signal,
+            )),
+          } as const;
+
         return {
           tab,
           ...(await fetchLinkedDocumentPage(
@@ -74,12 +101,16 @@ export function useDocumentCatalogue(
       } catch (error) {
         if (!signal.aborted && catalogueReadDenied(error)) {
           // Keep the denied query mounted to publish its error, but discard its
-          // old rows and cached pages that could reappear through Back.
+          // old rows, their child pages and cached pages that could reappear
+          // through Back.
           client.getQueryCache().find({ queryKey })?.setState({
             data: undefined,
             dataUpdatedAt: 0,
           });
-          client.removeQueries({ queryKey: catalogueKey, type: "inactive" });
+          client.removeQueries({
+            queryKey: catalogueKey,
+            predicate: (cached) => cached.queryKey !== queryKey,
+          });
           void client.resetQueries({ queryKey: projectKeys.attachments(key) });
         }
 

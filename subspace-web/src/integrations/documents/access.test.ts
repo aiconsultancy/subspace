@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+
+import { fetchIdentity } from "@/integrations/identity/api.ts";
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { projects } from "@/mocks/fixtures/projects.ts";
+import { createTestServices, signInAs } from "@/test/services.ts";
+
+import { canAddChildPage, canManageProjectPages } from "./access.ts";
+
+import type { DocumentHome } from "./types.ts";
+import type { Persona } from "@/mocks/state.ts";
+
+async function identityOf(persona: Persona) {
+  const services = createTestServices();
+
+  await signInAs(services, persona);
+
+  return fetchIdentity(services.api);
+}
+
+const project = (key: string) => projects.find((item) => item.key === key);
+
+const mobile: DocumentHome = {
+  kind: "project",
+  id: project("MOB")?.id ?? "",
+  name: "Mobile app",
+};
+
+const client: DocumentHome = {
+  kind: "initiative",
+  id: initiativeIds.mobile,
+  name: "Mobile client",
+};
+
+const above = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: String(index),
+    title: "Above",
+  }));
+
+const page = { home: mobile, archivedAt: null, path: above(1) };
+
+describe("who may create and archive a project's pages", () => {
+  it("is an administrator or the project's lead, while the project is active", async () => {
+    const admin = await identityOf("admin");
+    const lead = await identityOf("contributor");
+
+    expect(canManageProjectPages(admin, project("MOB"))).toBe(true);
+    expect(canManageProjectPages(lead, project("MOB"))).toBe(true);
+    expect(canManageProjectPages(lead, project("PLAT"))).toBe(false);
+    expect(canManageProjectPages(admin, project("LEG"))).toBe(false);
+    expect(canManageProjectPages(admin, undefined)).toBe(false);
+  });
+});
+
+describe("who may add a page below a document", () => {
+  it("follows the document's own home, not the project it is read in", async () => {
+    const lead = await identityOf("contributor");
+    const owner = await identityOf("owner");
+
+    expect(canAddChildPage(lead, page, project("MOB"))).toBe(true);
+    expect(canAddChildPage(lead, page, project("PLAT"))).toBe(false);
+    expect(canAddChildPage(lead, { ...page, home: client }, undefined)).toBe(
+      false,
+    );
+    expect(canAddChildPage(owner, { ...page, home: client }, undefined)).toBe(
+      true,
+    );
+  });
+
+  it("is nobody for a document at level five, archived or without a home", async () => {
+    const admin = await identityOf("admin");
+
+    const add = (change: Partial<Parameters<typeof canAddChildPage>[1]>) =>
+      canAddChildPage(admin, { ...page, ...change }, project("MOB"));
+
+    expect(add({ path: above(3) })).toBe(true);
+    expect(add({ path: above(4) })).toBe(false);
+    expect(add({ archivedAt: "2026-12-01T09:00:00Z" })).toBe(false);
+    expect(add({ home: null })).toBe(false);
+  });
+});

@@ -1,0 +1,161 @@
+/**
+ * Changes to a project's tree of pages: creating a page, changing its parent
+ * or place, and archiving it. As in the API, none of these sends a live event.
+ */
+import { HttpResponse, http } from "msw";
+
+import { isRecord } from "@/lib/is-record.ts";
+import { personOf } from "@/mocks/fixtures/people.ts";
+import { mockRoute, problem } from "@/mocks/http.ts";
+import { canEditProject, signedInPerson } from "@/mocks/scope.ts";
+
+import { createPage } from "./document-pages-create.ts";
+import {
+  archivedProject,
+  fieldProblem,
+  missing,
+  pagesBelow,
+  placeAmong,
+  putAt,
+  refuseManaging,
+  refuseParent,
+  replace,
+  saved,
+} from "./document-pages-store.ts";
+import {
+  activeChildren,
+  projectDocuments,
+  readableProjectDocument,
+} from "./documents-store.ts";
+import { savedDocumentDetail } from "./documents.ts";
+
+import type { ReadableProjectDocument } from "./documents-store.ts";
+
+function setParent(
+  { document, project }: ReadableProjectDocument,
+  input: Record<string, unknown>,
+) {
+  if (!canEditProject(project))
+    return problem(403, "You do not have permission to do that.");
+
+  if (project.archived) return archivedProject();
+
+  if (input["version"] !== document.version)
+    return problem(409, "The document version is stale.", {
+      currentVersion: document.version,
+    });
+
+  if (document.archivedAt !== null)
+    return problem(409, "Unarchive the document before editing.");
+
+  const { parentId, position } = input;
+
+  if (parentId !== null && typeof parentId !== "string")
+    return fieldProblem("parentId", "Use a document UUID.");
+
+  const refusal =
+    parentId === null ? null : refuseParent(parentId, project.key, document);
+
+  if (refusal) return refusal;
+
+  if (parentId === document.parentId && position === undefined)
+    return saved(document.id, "unchanged");
+
+  const siblings = projectDocuments.filter(
+    (item) =>
+      item.projectKey === project.key &&
+      item.parentId === parentId &&
+      item.id !== document.id,
+  );
+
+  const index = placeAmong(siblings, position);
+
+  if (index === null)
+    return fieldProblem(
+      "position",
+      "Choose another document in this sibling list.",
+    );
+
+  putAt(document.id, parentId, index);
+
+  return saved(document.id, "updated");
+}
+
+function archive(
+  { document, project }: ReadableProjectDocument,
+  choice: string | null,
+) {
+  const refusal = refuseManaging(project);
+
+  if (refusal) return refusal;
+
+  const children = activeChildren(document.id);
+
+  if (document.archivedAt === null) {
+    if (children.length > 0 && choice === null) {
+      const detail =
+        "This document has active children. Send children=archive or children=moveUp.";
+
+      return problem(409, detail, { errors: { children: [detail] } });
+    }
+
+    if (choice === "moveUp")
+      for (const { id } of children)
+        putAt(
+          id,
+          document.parentId,
+          projectDocuments.findIndex((item) => item.id === document.id),
+        );
+
+    const below = choice === "archive" ? pagesBelow(document.id) : [];
+
+    for (const { id, archivedAt } of [document, ...below])
+      if (archivedAt === null)
+        replace(id, {
+          archivedAt: new Date().toISOString(),
+          archivedBy: personOf(signedInPerson()),
+        });
+  }
+
+  const archived = savedDocumentDetail(document.id);
+
+  return archived ? HttpResponse.json(archived) : missing("reference");
+}
+
+export const handlers = [
+  http.post(
+    "*/api/v1/documents",
+    mockRoute(async ({ request }) => {
+      const input: unknown = await request.json().catch(() => null);
+
+      return isRecord(input)
+        ? createPage(input)
+        : problem(400, "Send a document.");
+    }),
+  ),
+
+  http.put<{ reference: string }>(
+    "*/api/v1/documents/:reference/parent",
+    mockRoute(async ({ params, request }) => {
+      const input: unknown = await request.json().catch(() => null);
+      const found = readableProjectDocument(params.reference);
+
+      if (!found) return missing("reference");
+
+      return isRecord(input)
+        ? setParent(found, input)
+        : problem(400, "Send a parent change.");
+    }),
+  ),
+
+  http.post<{ reference: string }>(
+    "*/api/v1/documents/:reference/archive",
+    mockRoute(({ params, request }) => {
+      const found = readableProjectDocument(params.reference);
+
+      return found
+        ? archive(found, new URL(request.url).searchParams.get("children"))
+        : problem(404, "Document not found.");
+    }),
+  ),
+];

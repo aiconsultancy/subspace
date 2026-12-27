@@ -1,0 +1,46 @@
+import { Link } from "@tanstack/react-router";
+
+import { documentCaption } from "@/components/content/index.ts";
+import { useDocumentHome } from "@/pages/documents/use-document-home.ts";
+
+import { CatalogueRowContents } from "./CatalogueRowContents.tsx";
+import { catalogueRowClass } from "./catalogue-classes.ts";
+
+import type { ProjectDocumentSummary } from "@/integrations/documents/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+import type { DocumentSearch } from "@/lib/document-search.ts";
+
+interface DocumentRowProps {
+  readonly project: Project;
+  readonly document: ProjectDocumentSummary;
+  readonly search: DocumentSearch;
+}
+
+/** A document that opens in the project; one with another home names it. */
+export function DocumentRow({ project, document, search }: DocumentRowProps) {
+  const { id, title, home, documentType, revisionNumber } = document;
+  const { label } = useDocumentHome(home);
+  const elsewhere = home !== null && home.id !== project.id;
+
+  const caption = documentCaption({
+    typeName: documentType?.name ?? null,
+    revision: revisionNumber,
+  });
+
+  return (
+    <li>
+      <Link
+        to="/projects/$projectKey/documents/$documentId"
+        params={{ projectKey: project.key, documentId: id }}
+        search={{ ...search, revision: revisionNumber }}
+        className={catalogueRowClass}
+      >
+        <CatalogueRowContents
+          title={title}
+          details={elsewhere ? `${caption} · ${label}` : caption}
+          archived={document.archivedAt !== null}
+        />
+      </Link>
+    </li>
+  );
+}

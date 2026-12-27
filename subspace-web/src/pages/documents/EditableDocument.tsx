@@ -31,6 +31,8 @@ interface EditableDocumentProps {
   readonly older: Text | undefined;
   readonly available: boolean;
   readonly ready: boolean;
+  /** Opens in the editor: the document was only just created. */
+  readonly startEditing?: boolean;
   readonly onRefresh: () => void;
   readonly onPublished: () => void;
   readonly children: ReactNode;
@@ -48,6 +50,7 @@ export function EditableDocument({
   older,
   available,
   ready,
+  startEditing = false,
   onRefresh,
   onPublished,
   children,
@@ -59,7 +62,7 @@ export function EditableDocument({
     available,
   );
 
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(startEditing);
   const [restoreToken, setRestoreToken] = useState<string>();
   const state = enabled && !denied ? query.data : undefined;
   const restoring = older !== undefined;

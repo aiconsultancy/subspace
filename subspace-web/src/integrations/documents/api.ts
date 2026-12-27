@@ -4,13 +4,17 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { PageQuery } from "@/lib/api/pages.ts";
 import type {
+  ArchivedChildren,
   CataloguePageQuery,
+  DocumentListItem,
   DocumentListQuery,
+  DocumentMove,
   DocumentPlace,
   DraftTarget,
   DraftWrite,
   LinkChange,
   LinkTarget,
+  NewDocument,
   ProjectDocumentSummary,
 } from "./types.ts";
 
@@ -18,10 +22,59 @@ import type {
 export async function fetchDocumentPage(
   api: ApiClient,
   query: DocumentListQuery,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ) {
   return api.unwrap(
-    api.client.GET("/api/v1/documents", { params: { query }, signal }),
+    api.client.GET("/api/v1/documents", {
+      params: { query },
+      ...(signal && { signal }),
+    }),
+  );
+}
+
+/** A home's or a parent's documents in their set order, every page up to the cap. */
+export async function fetchDocuments(
+  api: ApiClient,
+  filter: DocumentListQuery,
+): Promise<readonly DocumentListItem[]> {
+  const { items } = await collectPages(async (page) =>
+    fetchDocumentPage(api, { ...filter, ...page, sort: "position" }),
+  );
+
+  return items;
+}
+
+export async function createDocument(api: ApiClient, body: NewDocument) {
+  return api.unwrap(api.client.POST("/api/v1/documents", { body }));
+}
+
+/** Puts a page under another, or changes its place among its siblings. */
+export async function moveDocument(
+  api: ApiClient,
+  documentId: string,
+  body: DocumentMove,
+) {
+  return api.unwrap(
+    api.client.PUT("/api/v1/documents/{reference}/parent", {
+      params: { path: { reference: documentId } },
+      body,
+    }),
+  );
+}
+
+/** Archives a page. One with child pages is refused without `children`. */
+export async function archiveDocument(
+  api: ApiClient,
+  documentId: string,
+  children?: ArchivedChildren,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/documents/{reference}/archive", {
+      params: {
+        path: { reference: documentId },
+        query: { ...(children && { children }) },
+      },
+    }),
   );
 }
 

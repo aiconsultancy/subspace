@@ -13,6 +13,8 @@ import type { CatalogueTab } from "@/integrations/documents/catalogue.ts";
 
 const route = getRouteApi("/_shell/documents/");
 
+export type CataloguePage = ReturnType<typeof useCataloguePage>;
+
 export function useCataloguePage() {
   const { catalogueTrail } = useServices();
   const params = route.useSearch();
@@ -30,7 +32,7 @@ export function useCataloguePage() {
     params.cursor ? catalogueTrail.previous(pageKey(params.cursor)) : undefined,
   );
 
-  const list = useDocumentCatalogue(projectKey, {
+  const list = useDocumentCatalogue(project, {
     tab,
     cursor: params.cursor,
     q: params.q,

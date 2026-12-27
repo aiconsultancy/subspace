@@ -3,12 +3,17 @@ import { describe, expect, it } from "vitest";
 
 import { architectureId } from "@/mocks/fixtures/documents.ts";
 import { people } from "@/mocks/fixtures/people.ts";
+import { supportPageIds, webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
 import {
   fetchDocument,
+  archiveDocument,
+  createDocument,
+  fetchDocuments,
   fetchLinkedDocumentPage,
+  moveDocument,
   fetchProjectDocument,
   fetchProjectDocuments,
   fetchProjectRevision,
@@ -20,6 +25,7 @@ import {
 const issueDocument = "PLAT-DOC-4";
 const notFound = { kind: "notFound", status: 404 };
 const { signal } = new AbortController();
+const { refunds, creditNotes } = supportPageIds;
 
 async function client() {
   const services = createTestServices();
@@ -126,5 +132,84 @@ describe("documents of the other kind", () => {
     await expect(
       fetchProjectRevision(api, issueDocument, 5, signal),
     ).rejects.toMatchObject(notFound);
+  });
+});
+
+describe("a tree of pages", () => {
+  it("reads every page of a list, in its set order", async () => {
+    const asked: Record<string, string>[] = [];
+
+    const page = (id: string, nextCursor: string | null, once: boolean) =>
+      http.get(
+        "*/api/v1/documents",
+        ({ request }) => {
+          asked.push(Object.fromEntries(new URL(request.url).searchParams));
+
+          return HttpResponse.json({ items: [{ id }], nextCursor });
+        },
+        { once },
+      );
+
+    server.use(page("first", "second", true), page("second", null, false));
+
+    await expect(
+      fetchDocuments(await client(), { parentId: refunds }),
+    ).resolves.toStrictEqual([{ id: "first" }, { id: "second" }]);
+    expect(asked).toStrictEqual([
+      { parentId: refunds, limit: "200", sort: "position" },
+      {
+        parentId: refunds,
+        limit: "200",
+        sort: "position",
+        cursor: "second",
+      },
+    ]);
+  });
+
+  it("creates, moves and archives a page", async () => {
+    const api = await client();
+
+    const { document } = await createDocument(api, {
+      title: "Late fees",
+      parentId: refunds,
+    });
+
+    await moveDocument(api, document.id, {
+      version: document.version,
+      parentId: webDocumentIds.supportGuide,
+      position: { at: "first" },
+    });
+
+    const [first] = await fetchDocuments(api, {
+      parentId: webDocumentIds.supportGuide,
+    });
+
+    expect(first).toMatchObject({ id: document.id, title: "Late fees" });
+
+    await archiveDocument(api, refunds, "moveUp");
+
+    const titles = (
+      await fetchDocuments(api, { parentId: webDocumentIds.supportGuide })
+    ).map(({ title }) => title);
+
+    expect(titles).toStrictEqual([
+      "Late fees",
+      "Part-month charges",
+      "When to give a credit note",
+      "Who can approve a refund",
+      "Receipts that do not arrive",
+    ]);
+  });
+
+  it("refuses to archive a page with child pages unless told what to do with them", async () => {
+    const api = await client();
+
+    await expect(archiveDocument(api, refunds)).rejects.toMatchObject({
+      kind: "refused",
+      fieldErrors: { children: [expect.any(String)] },
+    });
+    await expect(archiveDocument(api, creditNotes)).resolves.toMatchObject({
+      id: creditNotes,
+    });
   });
 });

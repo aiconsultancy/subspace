@@ -1,0 +1,73 @@
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { treeRefreshMs } from "@/integrations/documents/tree.ts";
+import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
+import { projectDocuments } from "@/mocks/handlers/documents-store.ts";
+import { renderLive } from "@/test/live-transport.ts";
+import { showChildPages } from "@/test/page-tree.ts";
+import { renderApp } from "@/test/render.tsx";
+
+describe("a tree that someone else changes", () => {
+  /** Adds a page as someone else does, without a live event. */
+  function addElsewhere(title: string) {
+    const [example] = projectDocuments.filter(
+      (item) => item.id === webDocumentIds.supportGuide,
+    );
+
+    if (!example) throw new Error("Missing page.");
+
+    projectDocuments.push({
+      ...example,
+      id: "00000000-0000-4000-8000-0000000009ff",
+      title,
+      parentId: webDocumentIds.supportGuide,
+    });
+  }
+
+  it("shows a page added elsewhere, open child pages included, without a reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    try {
+      await renderApp("/documents?project=WEB");
+
+      const user = userEvent.setup({
+        advanceTimers: vi.advanceTimersByTime.bind(vi),
+      });
+
+      await screen.findByRole("list", { name: "Documents" });
+      await showChildPages(user, "Billing questions: a guide for support");
+      addElsewhere("Late fees");
+      expect(screen.queryByRole("link", { name: "Late fees" })).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(treeRefreshMs);
+      });
+      await expect(
+        screen.findByRole("link", { name: "Late fees" }),
+      ).resolves.toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the open pages again when the project changes live", async () => {
+    const { live } = await renderLive("/documents?project=WEB");
+
+    const user = userEvent.setup();
+
+    await screen.findByRole("list", { name: "Documents" });
+    await showChildPages(user, "Billing questions: a guide for support");
+    await waitFor(() => {
+      expect(live.watched()).toContain("WEB");
+    });
+    addElsewhere("Late fees");
+    act(() => {
+      live.change("WEB", "issueUpdated", "WEB-1");
+    });
+
+    await expect(
+      screen.findByRole("link", { name: "Late fees" }),
+    ).resolves.toBeVisible();
+  });
+});

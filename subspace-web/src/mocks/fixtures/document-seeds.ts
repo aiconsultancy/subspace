@@ -8,8 +8,14 @@ import type {
   ProjectDocument,
 } from "@/integrations/documents/types.ts";
 
-/** A project's or an initiative's document. The mock adds its home. */
-export interface FixtureSavedDocument extends Omit<ProjectDocument, "home"> {
+/**
+ * A project's or an initiative's document. The mock adds its home, and its
+ * place among the pages there.
+ */
+export interface FixtureSavedDocument extends Omit<
+  ProjectDocument,
+  "home" | "path" | "childCount"
+> {
   /** The projects that link to it, besides its home. */
   readonly linkedProjectKeys?: readonly string[];
   /** The revisions before the latest, newest first. */
@@ -46,8 +52,6 @@ export const savedOnce = {
   archivedBy: null,
   documentType: null,
   parentId: null,
-  childCount: 0,
-  path: [],
   mentions: [],
   media: [],
   subscription: { subscribed: false, explicitChoice: false },

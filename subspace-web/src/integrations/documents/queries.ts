@@ -18,6 +18,7 @@ import {
   fetchRevisions,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
+import { treeRefreshMs } from "./tree.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { DraftTarget, ProjectDocument } from "./types.ts";
@@ -64,6 +65,7 @@ export function useProjectDocument(
 
   return useQuery({
     ...projectDocumentQuery(api, projectKey, documentId),
+    refetchInterval: treeRefreshMs,
     enabled,
   });
 }

@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -10,8 +10,16 @@ import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-const endpoint = "*/api/v1/document-references/project/PLAT";
+const endpoint = "*/api/v1/documents";
 const architecture = /^Platform API architecture/u;
+const rows = projectDocuments.map((item) => ({ ...item, childCount: 0 }));
+
+/** A row of the page tree, apart from the lists around it. */
+const findRow = async (name: RegExp) =>
+  within(await screen.findByRole("list", { name: "Documents" })).findByRole(
+    "link",
+    { name },
+  );
 
 describe("Documents", () => {
   it("searches issue documents and opens the revision from the result", async () => {
@@ -54,7 +62,7 @@ describe("Documents", () => {
         endpoint,
         () =>
           HttpResponse.json({
-            items: [projectDocuments[0]],
+            items: [rows[0]],
             nextCursor: "1",
           }),
         { once: true },
@@ -94,13 +102,11 @@ describe("Documents", () => {
     await user.click(await next());
     await screen.findByRole("link", { name: /^Release checklist/u });
     await user.click(await next());
-    await user.click(
-      await screen.findByRole("link", { name: /^Old onboarding notes/u }),
-    );
+    await user.click(await findRow(/^Old onboarding notes/u));
     await user.click(
       await screen.findByRole("link", { name: "Back to Documents" }),
     );
-    await screen.findByRole("link", { name: /^Old onboarding notes/u });
+    await findRow(/^Old onboarding notes/u);
 
     const pager = screen.getByRole("navigation", { name: "Document pages" });
 
@@ -247,7 +253,7 @@ function mockDocumentPages() {
       const index = [null, "middle", "last"].indexOf(cursor);
 
       return HttpResponse.json({
-        items: [projectDocuments[index]],
+        items: [rows[index]],
         nextCursor: ["middle", "last", null][index],
       });
     }),

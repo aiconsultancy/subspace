@@ -1,4 +1,4 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, useLocation } from "@tanstack/react-router";
 
 import { revisionSearch } from "@/lib/document-search.ts";
 import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
@@ -25,6 +25,10 @@ export function ProjectDocumentPage() {
   const page = useProjectDocumentPage(key, params.documentId, search.revision);
   const document = page.record;
 
+  const created = useLocation({
+    select: (location) => location.state.documentCreated === true,
+  });
+
   useTabTitle(
     routeId,
     title,
@@ -45,6 +49,7 @@ export function ProjectDocumentPage() {
     <EditableDocument
       key={JSON.stringify([key, document.id, search.revision])}
       kind="project"
+      startEditing={created && document.content === ""}
       documentId={document.id}
       project={page.project}
       latest={document}

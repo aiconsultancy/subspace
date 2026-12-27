@@ -36,6 +36,21 @@ export type DocumentListQuery = NonNullable<
   operations["coreDocuments.list"]["parameters"]["query"]
 >;
 
+/** What `POST /documents` takes. */
+export type NewDocument =
+  operations["coreDocuments.create"]["requestBody"]["content"]["application/json"];
+
+/** What `PUT /documents/{reference}/parent` takes. */
+export type DocumentMove =
+  operations["coreDocuments.setParent"]["requestBody"]["content"]["application/json"];
+
+/** What becomes of a page's child pages when it is archived. */
+export type ArchivedChildren = NonNullable<
+  NonNullable<
+    operations["documents.archive"]["parameters"]["query"]
+  >["children"]
+>;
+
 /** The project or issue whose linked documents are read or changed. */
 export type LinkTarget =
   operations["coreDocuments.references"]["parameters"]["path"];
@@ -50,7 +65,7 @@ export type DocumentUse =
 /** The parts of a project's list rows the app shows. */
 export type ProjectDocumentSummary = Pick<
   DocumentListItem,
-  "id" | "title" | "documentType" | "revisionNumber" | "archivedAt"
+  "id" | "title" | "documentType" | "revisionNumber" | "archivedAt" | "home"
 >;
 
 /** `GET /documents/{id}` for a project document, with its Markdown. */

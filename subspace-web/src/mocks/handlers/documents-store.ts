@@ -20,7 +20,10 @@ import type {
   DocumentHome,
   DraftState,
 } from "@/integrations/documents/types.ts";
-import type { FixtureHeldDocument } from "@/mocks/fixtures/document-seeds.ts";
+import type {
+  FixtureHeldDocument,
+  FixtureProjectDocument,
+} from "@/mocks/fixtures/document-seeds.ts";
 
 export type Draft = NonNullable<DraftState["draft"]>;
 
@@ -39,6 +42,34 @@ onMockReset(() => {
 export function revisionId(documentId: string, number: number) {
   return String(number).padStart(8, "0") + documentId.slice(8);
 }
+
+/** The active pages directly below a document, in their set order. */
+export function activeChildren(parentId: string) {
+  return projectDocuments.filter(
+    (item) => item.parentId === parentId && item.archivedAt === null,
+  );
+}
+
+/** The pages above a document, from the top. */
+export function ancestorsOf({
+  parentId,
+}: Pick<FixtureProjectDocument, "parentId">): FixtureProjectDocument[] {
+  const parent = projectDocuments.find((item) => item.id === parentId);
+
+  return parent ? [...ancestorsOf(parent), parent] : [];
+}
+
+/** A project's document by its ID, if the persona can open the project. */
+export function readableProjectDocument(id: string) {
+  const document = projectDocuments.find((item) => item.id === id);
+  const project = document && readableProject(document.projectKey);
+
+  return project && { document, project };
+}
+
+export type ReadableProjectDocument = NonNullable<
+  ReturnType<typeof readableProjectDocument>
+>;
 
 /** Every project's and initiative's document. */
 export function savedDocuments(): readonly FixtureHeldDocument[] {

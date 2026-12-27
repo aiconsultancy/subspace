@@ -16,4 +16,19 @@ describe("catalogue trail", () => {
     expect(trail.previous("2")).toBeUndefined();
     expect(trail.previous("101")).toBe("100");
   });
+
+  it("remembers the open pages until access changes", () => {
+    const trail = createCatalogueTrail();
+
+    trail.setOpen("handbook", true);
+    trail.setOpen("offline", true);
+    trail.setOpen("offline", false);
+
+    expect(trail.isOpen("handbook")).toBe(true);
+    expect(trail.isOpen("offline")).toBe(false);
+
+    trail.clear();
+
+    expect(trail.isOpen("handbook")).toBe(false);
+  });
 });
