@@ -7,8 +7,9 @@ import { usePendingAccess } from "@/integrations/people/queries.ts";
 import { awaitingAccess } from "@/pages/admin/roster.ts";
 import { useDismissedAccess } from "@/pages/admin/use-dismissed-access.ts";
 
-import { accessNeed, decisionNeed, mentionNeed } from "./needs.ts";
+import { accessNeed, decisionNeed, mentionNeed, requestNeed } from "./needs.ts";
 import { useAssignedDecisions } from "./use-assigned-decisions.ts";
+import { useFleetRequests } from "./use-fleet-requests.ts";
 
 import type { NotificationFilters } from "@/integrations/notifications/types.ts";
 import type { NeedSource } from "./needs.ts";
@@ -20,16 +21,20 @@ export function useNeedsYou() {
   const identity = useIdentity();
   const decisions = useAssignedDecisions();
   const inbox = useInbox(mentions, true);
+  const { closed, requests, read } = useFleetRequests();
   const pending = usePendingAccess(identity);
   const { dismissed } = useDismissedAccess();
+
+  const assigned = decisions.data?.pages.flatMap(({ items }) => items) ?? [];
+  const assignedIds = new Set(assigned.map(({ id }) => id));
+  const asked = new Map(requests.map(({ request }) => [request.id, request]));
 
   const sources: NeedSource[] = [
     {
       kind: "decision",
-      needs:
-        decisions.data?.pages.flatMap(({ items }) =>
-          items.map((item) => decisionNeed(item)),
-        ) ?? [],
+      needs: assigned.map((item) =>
+        decisionNeed(item, asked.get(item.id)?.urgent ?? false),
+      ),
       more: decisions.hasNextPage,
       read: decisions,
     },
@@ -44,6 +49,17 @@ export function useNeedsYou() {
         ) ?? [],
       more: inbox.hasNextPage,
       read: inbox,
+    });
+
+  if (!closed)
+    sources.push({
+      kind: "request",
+      // A decision assigned to the person is already in the list.
+      needs: requests.flatMap((item) =>
+        assignedIds.has(item.request.id) ? [] : [requestNeed(item)],
+      ),
+      more: false,
+      read,
     });
 
   if (identity.me.isAdmin) {

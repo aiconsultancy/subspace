@@ -92,7 +92,7 @@ describe("Needs you", () => {
       http.get(notificationsPath, empty),
     );
 
-    const { container } = await renderApp("/", { persona: "contributor" });
+    const { container } = await renderApp("/", { persona: "viewer" });
 
     await expect(
       screen.findByRole("heading", { name: "Nothing needs you" }),
@@ -158,7 +158,7 @@ describe("Needs you", () => {
       ),
       http.get(decisionsPath, empty),
     );
-    await renderApp("/", { persona: "contributor" });
+    await renderApp("/", { persona: "viewer" });
 
     await expect(
       screen.findByText("New decisions appear here."),

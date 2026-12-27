@@ -1,4 +1,5 @@
 import { formatDate, readDate } from "@/lib/format/dates.ts";
+import { requestKicker } from "@/pages/channels/requests.ts";
 import { proposerOf } from "@/pages/decisions/wording.ts";
 
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -7,6 +8,7 @@ import type { IconName } from "@/components/patterns/Icon.tsx";
 import type { Decision } from "@/integrations/decisions/types.ts";
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 import type { UserChoice } from "@/integrations/people/types.ts";
+import type { FleetRequest } from "@/pages/channels/use-channels.ts";
 
 interface NeedLink {
   readonly to: NonNullable<LinkProps["to"]>;
@@ -15,7 +17,7 @@ interface NeedLink {
   readonly hash?: string;
 }
 
-export type NeedKind = "access" | "decision" | "mention";
+export type NeedKind = "access" | "decision" | "mention" | "request";
 
 interface KindWording {
   readonly icon: IconName;
@@ -38,6 +40,12 @@ export const needKinds: Readonly<Record<NeedKind, KindWording>> = {
     many: "mentions",
     all: { to: "/inbox", search: { types: "mentioned" } },
   },
+  request: {
+    icon: "channels",
+    label: "Fleet request",
+    many: "fleet requests",
+    all: { to: "/channels/comms" },
+  },
   access: {
     icon: "people",
     label: "Awaiting access",
@@ -50,25 +58,28 @@ export const needKinds: Readonly<Record<NeedKind, KindWording>> = {
 export interface Need {
   readonly key: string;
   readonly kind: NeedKind;
-  /** After the kind: the record's key. */
+  /** After the kind: what is asked, or the record's key. */
   readonly about?: string | undefined;
   readonly title: string;
   readonly detail: string;
   /** When it was asked; for a person awaiting access, when they were last active. */
   readonly at: string | null;
+  readonly urgent?: boolean;
   /** Where it is dealt with. */
   readonly link: NeedLink;
   /** What a mention came in; opening the row marks it as read. */
   readonly notification?: NotificationItem;
 }
 
-export function decisionNeed(decision: Decision): Need {
+/** A decision assigned to the person. A fleet may also ask for it, and call it urgent. */
+export function decisionNeed(decision: Decision, urgent: boolean): Need {
   const { id: key, identifier: about, title, createdAt: at } = decision;
 
   return {
     key,
     kind: "decision",
-    about,
+    about: urgent ? `Urgent · ${about}` : about,
+    urgent,
     title,
     detail: proposerOf(decision),
     at,
@@ -106,6 +117,25 @@ export function mentionNeed(item: NotificationItem, key?: string): Need {
   };
 }
 
+/** Opens the channel that asks, as in Comms. */
+export function requestNeed({ fleet, channel, request }: FleetRequest): Need {
+  const { name, officer } = channel;
+
+  return {
+    key: `${fleet.id}:${request.id}`,
+    kind: "request",
+    about: requestKicker(request),
+    urgent: request.urgent,
+    title: request.title,
+    detail: officer === null ? name : `${name} · ${officer}`,
+    at: request.createdAt,
+    link: {
+      to: "/channels/$fleet/$channel",
+      params: { fleet: fleet.id, channel: channel.id },
+    },
+  };
+}
+
 export function accessNeed(person: UserChoice): Need {
   const at = person.lastActiveAt ?? null;
 
@@ -122,11 +152,15 @@ export function accessNeed(person: UserChoice): Need {
   };
 }
 
-/** Newest first. */
+/** Urgent first, then the newest. */
 function compareNeeds(left: Need, right: Need) {
   const time = ({ at }: Need) => readDate(at)?.getTime() ?? 0;
 
-  return time(right) - time(left) || left.key.localeCompare(right.key);
+  return (
+    Number(right.urgent ?? false) - Number(left.urgent ?? false) ||
+    time(right) - time(left) ||
+    left.key.localeCompare(right.key)
+  );
 }
 
 /** One kind of need, and the read it comes from. */
@@ -137,8 +171,8 @@ export interface NeedSource {
   readonly more: boolean;
   readonly read: Pick<
     UseQueryResult,
-    "data" | "isFetchedAfterMount" | "isRefetchError" | "refetch"
-  >;
+    "data" | "isFetchedAfterMount" | "isRefetchError"
+  > & { readonly refetch: () => unknown };
 }
 
 /** More of one kind than this are left to the page that lists them all. */

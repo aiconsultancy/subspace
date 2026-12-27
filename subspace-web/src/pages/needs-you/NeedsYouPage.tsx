@@ -25,7 +25,7 @@ export function NeedsYouPage() {
     <>
       <PageHeader
         title="Needs you"
-        description="What waits for you, newest first."
+        description="What waits for you: urgent first, then the newest."
         width="narrow"
         actions={
           <Link
