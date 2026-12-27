@@ -236,12 +236,18 @@ export class ChannelLog {
     // Since it was asked for, what is held began again from another page.
     if (wanted.place === "older" && wanted.before !== this.before) return;
 
-    // More was said than one page holds. Keep only what goes with the page,
-    // so that what lies between is not left out unnoticed but loads as older.
-    const kept =
-      wanted.place === "latest" && before !== null
-        ? this.lines.filter(({ line }) => line.time >= before.time)
-        : this.lines;
+    const gapTime =
+      wanted.place === "latest" ? (this.gap?.after?.time ?? 0) : 0;
+
+    // More was said since the gap than one page holds.
+    const startsAnew =
+      wanted.place === "latest" && before !== null && before.time >= gapTime;
+
+    // Keep only what goes with the page then, so that what lies between is
+    // not left out unnoticed but loads as older.
+    const kept = startsAnew
+      ? this.lines.filter(({ line }) => line.time >= before.time)
+      : this.lines;
 
     const known = new Map(kept.map((held) => [lineKey(held.line), held]));
 
@@ -257,9 +263,6 @@ export class ChannelLog {
 
     // Of the same millisecond, the page came after what was held at the gap,
     // and before anything else.
-    const gapTime =
-      wanted.place === "latest" ? (this.gap?.after?.time ?? 0) : 0;
-
     this.hold(
       [
         ...rest.filter(({ line }) => line.time <= gapTime),
@@ -268,7 +271,7 @@ export class ChannelLog {
       ].toSorted((a, b) => a.line.time - b.line.time),
     );
 
-    if (wanted.place === "older" || before !== null)
+    if (wanted.place === "older" || startsAnew)
       this.before = this.lines.length < mostLines ? before : null;
 
     if (wanted.place === "latest") this.gap = null;

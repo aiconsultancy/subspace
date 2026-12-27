@@ -207,6 +207,37 @@ describe("the chat client", () => {
     expect(texts(client)).toStrictEqual(["Nearly", "Now"]);
   });
 
+  it("keeps what it held when the newest page goes back that far", async () => {
+    const { client, network } = await connected([
+      said("m1", "Good morning", 1),
+      said("m2", "See you", 2),
+      said("m3", "Bye", 3),
+    ]);
+
+    vi.setSystemTime(Date.UTC(2026, 11, 20));
+    network.latest.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    network.latest.signIn();
+    network.latest.receive(
+      welcome,
+      ":irc.test 005 mira CHATHISTORY=3 :are supported",
+      joined,
+      ...history(
+        said("m2", "See you", 2),
+        said("m3", "Bye", 3),
+        said("m9", "Back", 8),
+      ),
+    );
+
+    expect(client.getChannel(channel)).toMatchObject({ older: "none" });
+    expect(texts(client)).toStrictEqual([
+      "Good morning",
+      "See you",
+      "Bye",
+      "Back",
+    ]);
+  });
+
   it("asks for the newest page when its last message may be gone from the server", async () => {
     const { client, network } = await connected();
 
