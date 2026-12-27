@@ -149,12 +149,13 @@ entry for the model pair could look like this.
 
 Use the reviewed range from the evidence. A `source` points to the PR
 description or a fragment on that PR. Record unresolved severity labels
-(P0 to P3) in `openFindings`. A `blocked` verdict or remaining P0/P1 blocks
-coverage. A new revision does not retire a blocker. Set `superseded` to true
-on a replaced receipt only after verifying the
-replacement and any resolutions. Set `complete` to true only after checking
-the entire review history. A `covered` result concerns review evidence alone.
-The ability never approves, merges, posts comments or checks CI.
+(P0 to P3) in `openFindings`. A `blocked` verdict, a remaining P0/P1, or
+any finding a `thermo` review leaves open blocks coverage. A new revision
+does not retire a blocker. Set `superseded` to true on a replaced receipt
+only after verifying the replacement and any resolutions. Set `complete`
+to true only after checking the entire review history. A `covered` result
+concerns review evidence alone. The ability never approves, merges, posts
+comments or checks CI.
 
 ## Check delivery readiness
 

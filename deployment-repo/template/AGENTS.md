@@ -24,20 +24,24 @@ Read `README.md` first.
 ## Pull request reviews
 
 Never commit directly to `main`. Branch from the latest `main` and keep
-branches short-lived. Run an independent
+branches short-lived. Every change needs an independent
 [thermo-nuclear code quality review](https://github.com/aiconsultancy/subspace/blob/main/.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
-on each PR's final diff before merging. The independent reviewer may be a
-different GitHub identity, or a fresh ephemeral sub-session or separate agent
-session operating under the same GitHub identity. Record an explicit review
-attestation in the PR discussion that names the reviewed head commit, the
-independent reviewer or ephemeral session (including agent/model when
-applicable), the findings, and how the PR resolved them. Reviews (including
-`CHANGES_REQUESTED`) from other agents or reviewers are advisory and never
-block merging on GitHub. If `main` moves, rebase onto `origin/main` and re-run
-checks; if the diff changed, rerun the independent quality review and post a
-fresh attestation for the new head before merging, or if the diff did not
-change, record a short confirmation on the PR that the prior attestation still
-applies to the new head.
+of the PR's final diff before it merges, whatever its size, urgency or author.
+Only a PR that changes nothing but prose documentation is exempt: record
+`N/A (documentation only)`. Changes to agent settings or skill front matter are
+not documentation. Fix every finding, or record the reason and the evidence
+when one is wrong or its fix would make things worse.
+The independent reviewer may be a different GitHub identity, or a fresh
+ephemeral sub-session or separate agent session operating under the same GitHub
+identity. Record an explicit review attestation in the PR discussion that names
+the reviewed head commit (full SHA), the independent reviewer or ephemeral
+session (including agent/model when applicable), the findings, and how the PR
+resolved them. Any further reviews (including `CHANGES_REQUESTED`) from other
+agents or reviewers are advisory and never block merging on GitHub. If `main`
+moves, rebase onto `origin/main` and re-run checks; if the diff changed, rerun
+the independent quality review and post a fresh attestation for the new head
+before merging, or if the diff did not change, record a short confirmation on
+the PR that the prior attestation still applies to the new head.
 
 ## The tracker and the fleet
 
