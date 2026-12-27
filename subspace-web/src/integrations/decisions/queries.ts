@@ -52,7 +52,10 @@ export function openDecisions(project: string): DecisionFilters {
   };
 }
 
-/** A project's open decisions, newest first, from the log's first page. */
+/**
+ * A project's open decisions, newest first: the pages its Proposed tab has
+ * read, as the two share one cached list. `hasNextPage` says there are more.
+ */
 export function useOpenDecisions(projectKey: string) {
   const { api } = useServices();
 

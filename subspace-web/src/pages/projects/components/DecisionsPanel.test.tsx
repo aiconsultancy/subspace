@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
@@ -175,5 +175,38 @@ describe("a project's open decisions", { timeout: 15_000 }, () => {
     await waitFor(() => {
       expect(identifiers(region)).toHaveLength(4);
     });
+  });
+
+  it("keeps its place while a retry loads and when it finds none", async () => {
+    const user = userEvent.setup();
+    const held = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      held.resolve();
+    });
+
+    failReads();
+    await openSettled();
+
+    const region = panel();
+
+    server.use(
+      http.get(endpoint, async () => {
+        await held.promise;
+
+        return HttpResponse.json({ items: [], nextCursor: null });
+      }),
+    );
+    await user.click(
+      within(region).getByRole("button", { name: "Retry decisions" }),
+    );
+    await expect(
+      within(region).findByText("Loading decisions"),
+    ).resolves.toBeInTheDocument();
+    held.resolve();
+    await expect(
+      within(region).findByText("No open decisions."),
+    ).resolves.toBeVisible();
+    expect(within(region).getByRole("heading")).toHaveFocus();
   });
 });

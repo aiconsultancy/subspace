@@ -5,6 +5,7 @@ import {
   panelFrameClass,
   textLinkClass,
 } from "@/components/patterns/classes.ts";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useOpenDecisions } from "@/integrations/decisions/queries.ts";
 import { DecisionRow } from "@/pages/decisions/components/DecisionRow.tsx";
 
@@ -18,7 +19,8 @@ export interface DecisionsPanelProps {
 
 /**
  * The project's open decisions, newest first, with a link to all of them.
- * Like the trackers, it shows only when there are some or a read failed.
+ * Like the trackers, it shows only when there are some or a read failed,
+ * and then stays, even when a retry finds none.
  */
 export function DecisionsPanel({ projectKey }: DecisionsPanelProps) {
   const query = useOpenDecisions(projectKey);
@@ -33,30 +35,38 @@ export function DecisionsPanel({ projectKey }: DecisionsPanelProps) {
     >
       <OverviewRetry query={query} subject="decisions">
         Open decisions
-        {query.data === undefined ? null : (
+        {open.length === 0 ? null : (
           <span className="font-normal text-muted-foreground">
             {` ${open.length}${query.hasNextPage ? "+" : ""}`}
           </span>
         )}
       </OverviewRetry>
+      {query.isPending ? (
+        <Skeleton label="Loading decisions" variant="block" height={96} />
+      ) : null}
+      {query.data?.length === 0 && !query.isError ? (
+        <p className="text-[13px] text-muted-foreground">No open decisions.</p>
+      ) : null}
       {open.length === 0 ? null : (
-        <ul className={`${panelFrameClass} mb-3 overflow-hidden`}>
-          {open.slice(0, rowLimit).map((decision) => (
-            <DecisionRow
-              key={decision.id}
-              decision={decision}
-              showProject={false}
-            />
-          ))}
-        </ul>
+        <>
+          <ul className={`${panelFrameClass} mb-3 overflow-hidden`}>
+            {open.slice(0, rowLimit).map((decision) => (
+              <DecisionRow
+                key={decision.id}
+                decision={decision}
+                showProject={false}
+              />
+            ))}
+          </ul>
+          <Link
+            to="/decisions"
+            search={{ project: projectKey }}
+            className={`${textLinkClass} text-[13px]`}
+          >
+            View all open decisions
+          </Link>
+        </>
       )}
-      <Link
-        to="/decisions"
-        search={{ project: projectKey }}
-        className={`${textLinkClass} text-[13px]`}
-      >
-        View all open decisions
-      </Link>
     </section>
   );
 }

@@ -20,7 +20,8 @@ A project's pages now share one row of tabs under the top bar: **Overview**,
 - **Open decisions.** The overview lists the project's five newest open
   decisions, with a link to all of them. The list follows live changes and
   keeps the last one read if a refresh fails. With none open, the panel is
-  left out.
+  left out. If the first read fails, the panel stays to offer a retry and says
+  when that finds none.
 - **Repositories** are only in **Settings**. The overview had a second copy of
   the same controls. People who cannot change them see a read-only list
   there.
