@@ -8,7 +8,7 @@ import {
   savedFavourites,
   shownFavourites,
 } from "@/test/favourites.ts";
-import { holdNextRequest } from "@/test/hold-request.ts";
+import { holdNextRequest, holdReads } from "@/test/hold-request.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { goOffline } from "@/test/offline.ts";
@@ -116,6 +116,25 @@ describe("the star of a document", () => {
     });
     await expect(savedFavourites()).resolves.not.toContain(brief);
     expect(button).not.toBePressed();
+  });
+
+  it("keeps its new state while the favourites are read again", async () => {
+    const { user } = await openPages();
+    const button = await star(brief);
+    const release = holdReads(`*${path}`);
+
+    const reads = countRequests(
+      server.events,
+      "/api/v1/me/document-favourites",
+    );
+
+    await user.click(button);
+    await waitFor(() => {
+      expect(reads()).toBe(1);
+    });
+    expect(button).toBePressed();
+    release();
+    await expect(savedFavourites()).resolves.toContain(brief);
   });
 
   it("is on an archived document too", async () => {
