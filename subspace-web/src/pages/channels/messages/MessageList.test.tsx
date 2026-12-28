@@ -9,6 +9,7 @@ import {
   listEnd,
   scrollList,
   sizeLists,
+  tellListHeight,
   tellRowHeight,
 } from "@/test/list-size.ts";
 import {
@@ -254,6 +255,24 @@ describe("MessageList", () => {
 
     await hear(opened, "First");
     expect(list.scrollTop).toBe(listEnd(list));
+    opened.chat.close();
+  });
+
+  it("keeps the reader as near to the end while the box below changes its size", async () => {
+    tellRowHeight(60);
+
+    const opened = await openConversation(messages(90));
+    const list = await showMessageList(opened);
+    const fromEnd = () => listEnd(list) - list.scrollTop;
+
+    tellListHeight(500);
+    expect(fromEnd()).toBe(0);
+
+    scrollList(list, listEnd(list) - 45);
+    tellListHeight(400);
+    expect(fromEnd()).toBe(45);
+    tellListHeight(420);
+    expect(fromEnd()).toBe(45);
     opened.chat.close();
   });
 

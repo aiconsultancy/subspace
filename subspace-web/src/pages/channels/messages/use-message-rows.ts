@@ -75,6 +75,15 @@ export function useMessageRows(
     setAtNewest(fromEnd.current <= endPx);
   }, [list]);
 
+  /** Keeps who is near the end as near to it when the list changes its size. */
+  const keepPlace = (instance: RowVirtualizer) => {
+    const area = list.current;
+
+    if (fromEnd.current <= veryEndPx) instance.scrollToEnd();
+    else if (fromEnd.current <= endPx && area !== null)
+      area.scrollTop = area.scrollHeight - area.clientHeight - fromEnd.current;
+  };
+
   const getItemKey = useCallback(
     (index: number) => rows[index]?.key ?? index,
     [rows],
@@ -106,7 +115,7 @@ export function useMessageRows(
         report(rect);
 
         // The box below grows, or a panel opens or closes.
-        if (fromEnd.current <= endPx) instance.scrollToEnd();
+        keepPlace(instance);
       }),
     observeElementOffset: (instance, report) =>
       observeElementOffset(instance, (offset, isScrolling) => {

@@ -13,17 +13,28 @@ export function tellRowHeight(height: number) {
       return this instanceof HTMLLIElement ? height : 0;
     },
   );
-  vi.stubGlobal("ResizeObserver", RowObserver);
+  vi.stubGlobal("ResizeObserver", SizeObserver);
   onTestFinished(() => {
     vi.unstubAllGlobals();
   });
 }
 
-/** Tells of each row once, right after it is drawn; jsdom has none. */
-class RowObserver {
+/** Who wants to hear that a list, and not a row in it, has another size. */
+const listObservers = new Map<Element, SizeObserver["tell"]>();
+
+/** Has the browser find that lists are now this high, after `tellRowHeight`. */
+export function tellListHeight(height: number) {
+  setListHeight(height);
+  act(() => {
+    for (const [target, tellOf] of listObservers) tellOf([{ target }]);
+  });
+}
+
+/** Tells of each row once, right after it is drawn, and of lists by `tellListHeight`; jsdom has none. */
+class SizeObserver {
   private readonly tell: (entries: readonly { target: Element }[]) => void;
 
-  public constructor(tell: RowObserver["tell"]) {
+  public constructor(tell: SizeObserver["tell"]) {
     this.tell = tell;
   }
 
@@ -34,14 +45,15 @@ class RowObserver {
           this.tell([{ target }]);
         });
       });
+    else listObservers.set(target, this.tell);
   }
 
-  public readonly unobserve = () => {
-    // Each row was told of once.
+  public readonly unobserve = (target: Element) => {
+    listObservers.delete(target);
   };
 
   public readonly disconnect = () => {
-    // The same.
+    // Each row was told of once.
   };
 }
 
