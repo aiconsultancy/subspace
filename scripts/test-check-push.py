@@ -12,6 +12,7 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).with_name("check-push.py")
 HOOK = runpy.run_path(str(SCRIPT))
 DOCS = ("mise", "run", "--skip-tools", "board-docs", ":::", "docs-index")
+SAMPLE_DATA = ("subspace-desktop", ("python3", "-I", "scripts/test-sample-data.py"))
 
 
 class CheckPush(unittest.TestCase):
@@ -75,6 +76,34 @@ class CheckPush(unittest.TestCase):
         self.assertEqual(self.checks("subspace-web/pnpm-lock.yaml"), web)
         self.assertEqual(self.checks("subspace-web/README.md", "subspace-web/docs/guide.MD"), [])
         self.assertEqual(self.checks("subspace-web/prek.toml"), [])
+
+    def test_sample_data_change_compares_the_desktop_captures(self):
+        checks = [
+            ("subspace-web", ("mise", "run", "deps")),
+            SAMPLE_DATA,
+            ("subspace-web", ("mise", "run", "check")),
+        ]
+        for path in ("subspace-web/src/mocks/fixtures/fleets.ts", "subspace-web/scripts/serve-mock-api.ts"):
+            with self.subTest(path=path):
+                self.assertEqual(self.checks(path), checks)
+        # The desktop's documentation checks do not compare the two.
+        self.assertEqual(self.checks("subspace-web/src/mocks/clock.ts", "subspace-desktop/docs/capture.md"),
+                         [("subspace-desktop", DOCS), *checks])
+        self.assertTrue((HOOK["ROOT"] / SAMPLE_DATA[0] / SAMPLE_DATA[1][-1]).is_file())
+
+    def test_other_web_changes_do_not_compare_the_desktop_captures(self):
+        for path in ("subspace-web/src/main.tsx", "subspace-web/scripts/serve-mock-api.test.ts",
+                     "subspace-web/src/mocks/README.md", "subspace-api/openapi.json"):
+            with self.subTest(path=path):
+                self.assertNotIn(SAMPLE_DATA, self.checks(path))
+
+    def test_desktop_check_already_compares_the_sample_data(self):
+        self.assertEqual(self.checks("subspace-web/src/mocks/clock.ts", "subspace-desktop/scripts/capture.sh"), [
+            ("subspace-desktop", ("mise", "run", "check")),
+            ("subspace-desktop", ("mise", "run", "tear")),
+            ("subspace-web", ("mise", "run", "deps")),
+            ("subspace-web", ("mise", "run", "check")),
+        ])
 
     def test_openapi_change_checks_the_web_app_types(self):
         result = self.checks("subspace-api/openapi.json")
