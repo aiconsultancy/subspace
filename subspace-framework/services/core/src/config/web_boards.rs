@@ -67,7 +67,8 @@ pub fn web_board_url_allowed(url: &url::Url) -> bool {
     plain && secure
 }
 
-fn is_loopback(url: &url::Url) -> bool {
+/// Whether the URL's host is localhost or a loopback IP address.
+pub fn is_loopback(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(address)) => IpAddr::V4(address).is_loopback(),

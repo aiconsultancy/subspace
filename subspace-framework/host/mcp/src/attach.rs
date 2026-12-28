@@ -11,10 +11,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt};
 use std::sync::Arc;
-
-/// The hosts where the app's chat endpoint can be: this machine only, so the
-/// token never leaves it.
-const LOOPBACK: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
+use subspace_core::config::web_boards::is_loopback;
 
 /// Relays stdio until standard input closes.
 pub(crate) async fn serve(url: &str, token: &str) -> Result<(), String> {
@@ -66,9 +63,9 @@ fn loopback_client() -> Result<reqwest::Client, String> {
 
 /// Whether the client would connect to this machine with plain HTTP. A URL with
 /// a user name is refused, as the app never makes one.
-fn is_loopback(url: &reqwest::Url) -> bool {
+fn is_app_endpoint(url: &reqwest::Url) -> bool {
     url.scheme() == "http"
-        && url.host_str().is_some_and(|host| LOOPBACK.contains(&host))
+        && is_loopback(url)
         && url.port().is_some()
         && url.username().is_empty()
         && url.password().is_none()
@@ -76,7 +73,7 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 
 /// `--attach` takes only a loopback `http://` URL.
 pub(crate) fn check_url(url: &str) -> Result<(), String> {
-    if reqwest::Url::parse(url).is_ok_and(|url| is_loopback(&url)) {
+    if reqwest::Url::parse(url).is_ok_and(|url| is_app_endpoint(&url)) {
         Ok(())
     } else {
         Err(format!(
