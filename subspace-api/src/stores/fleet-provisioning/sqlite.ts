@@ -26,7 +26,7 @@ export function fleetProvisioningEditsSqlite(
   tx: SqliteTransaction,
   accessChanged: (organisationId: string) => Effect.Effect<void>,
 ): FleetProvisioningEdits {
-  const fleets = fleetWritesSqlite(tx);
+  const fleets = fleetWritesSqlite(tx, accessChanged);
   const placement = provisioningPlacementSqlite(tx, accessChanged);
   return {
     organisation: (externalId) => ensureOrganisationSqlite(tx, externalId),

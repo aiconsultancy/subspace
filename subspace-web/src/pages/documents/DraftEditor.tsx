@@ -208,13 +208,17 @@ export function DraftEditor({
           onTitle={setTitle}
           onContent={setContent}
         />
+        {/* These two wait for a save but keep focus. A draft closed or
+            discarded meanwhile would come back as another tab's change. */}
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             size="sm"
             variant="ghost"
-            disabled={busy || changed || (!draft && !dirty)}
+            className="aria-disabled:opacity-50"
+            disabled={locked || (!saving && (changed || (!draft && !dirty)))}
+            aria-disabled={saving}
             onClick={() => {
-              setConfirm({ action: "discard", state });
+              if (!saving) setConfirm({ action: "discard", state });
             }}
           >
             Discard draft
@@ -222,8 +226,12 @@ export function DraftEditor({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy}
-            onClick={guard.handleClose}
+            className="aria-disabled:opacity-50"
+            disabled={locked}
+            aria-disabled={saving}
+            onClick={() => {
+              if (!saving) guard.handleClose();
+            }}
           >
             Close editor
           </Button>

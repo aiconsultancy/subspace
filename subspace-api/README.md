@@ -702,8 +702,9 @@ the templates you can read. Send `homeKind` and `homeId` to see the templates
 for a new document in that project or initiative. Organisation templates
 apply to both homes. Project templates apply only to their own project.
 The list is paged by title, and `includeArchived=true` includes archived
-templates you can manage. A row leaves out the text and says whether you can
-manage the template.
+templates you can manage. Rows and individual responses include `updatedAt`,
+the UTC time of the last change to the template. A row leaves out the text
+and says whether you can manage the template.
 
 Read one with `GET /document-templates/{id}`. To create one, send `title`,
 `content`, an optional `documentTypeId` and `home` to `POST /document-templates`.
@@ -2800,9 +2801,7 @@ are deferred to PR B.
     can answer in the project.
   - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
-    comment or its replies);
-  - list its fleet roles (`GET /api/v1/me/fleets`), which always returns an
-    empty list for a service identity.
+    comment or its replies).
 
   Every other endpoint, including the decision counts, issues, fleets and
   ships, enrolment, `/me`, the administrator routes and MCP, answers 403
@@ -4254,7 +4253,7 @@ earlier database in this order.
 Suppress live notifications during the import and use an isolated target for
 verification. File storage supports local disk and private S3-compatible storage.
 
-## Images and files in IRC
+## Looking up references
 
 Call `POST /api/v1/resolve` or `subspace_resolve` with `references` to look up
 1–50 references at once, each up to 160 characters. The result echoes each
@@ -4274,6 +4273,8 @@ input in order, including duplicates.
   null `pullRequest`.
 
 Inaccessible references have the same status as unknown references.
+
+## Images and files in IRC
 
 Use `subspace_read_chat_upload` with a visible `UPL-…` reference to read a
 shared file as the signed-in member or officer. It returns text for a small

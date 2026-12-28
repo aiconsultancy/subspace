@@ -136,9 +136,10 @@ describe("awaiting access", () => {
     setPersona("contributor");
     await user.click(screen.getByRole("button", { name: "Check again" }));
 
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/issues/mine");
-    });
+    await expect(
+      screen.findByRole("heading", { level: 1, name: "Needs you" }),
+    ).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/");
   });
 });
 

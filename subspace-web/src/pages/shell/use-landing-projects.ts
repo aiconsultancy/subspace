@@ -39,15 +39,24 @@ export function useLandingProjects() {
   const { api, accessResets } = useServices();
   const router = useRouter();
 
+  // The saved project is read once: a choice in another tab must not take this
+  // page away when the projects are read again.
+  const [arrival, setArrival] = useState(() => ({
+    saved: readLastProject(),
+    hasConfirmed: false,
+  }));
+
+  const { saved, hasConfirmed } = arrival;
+
+  // All projects leads to Needs you, whatever the projects are.
   const enabled =
+    saved !== allProjects &&
     !waiting &&
     me.kind === "human" &&
     !me.isAdmin &&
     me.initiativeAccessMode === "scoped" &&
     me.features.includes("projectMembershipRoles") &&
     initiatives.length === 0;
-
-  const [hasConfirmed, setHasConfirmed] = useState(false);
 
   const directory = useQuery({
     ...projectDirectoryQuery(api),
@@ -57,7 +66,8 @@ export function useLandingProjects() {
 
   if (waiting) return { status: "waiting" } as const;
 
-  if (!enabled) return { status: "mine" } as const;
+  if (!enabled)
+    return { status: me.kind === "human" ? "needsYou" : "mine" } as const;
 
   const unconfirmed =
     directory.isError && !directory.isFetching
@@ -75,23 +85,22 @@ export function useLandingProjects() {
     directory.isSuccess &&
     directory.fetchStatus === "idle";
 
-  if (confirmed && !hasConfirmed) setHasConfirmed(true);
+  if (confirmed && !hasConfirmed) setArrival({ saved, hasConfirmed: true });
 
   if (directory.data === undefined || (!confirmed && !hasConfirmed))
     return unconfirmed;
 
   const active = landingProjects(directory.data);
-  const saved = readLastProject();
   const preferred = saved === null ? undefined : projectByKey(active, saved);
   const automatic = preferred ?? (active.length === 1 ? active[0] : undefined);
 
-  if (saved === allProjects || active.length === 0 || automatic) {
-    if (!confirmed) return unconfirmed;
+  // Like the chooser, it stays while the projects are read again.
+  if (active.length === 0) return { status: "needsYou" } as const;
 
-    return saved === allProjects || automatic === undefined
-      ? ({ status: "mine" } as const)
-      : ({ status: "project", key: automatic.key } as const);
-  }
+  if (automatic)
+    return confirmed
+      ? ({ status: "project", key: automatic.key } as const)
+      : unconfirmed;
 
   const choose = async ({ id, key }: Project) => {
     const scope = accessResets.scope();
