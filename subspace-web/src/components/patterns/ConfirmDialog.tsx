@@ -14,8 +14,16 @@ interface ConfirmDialogProps {
   readonly onCancel: () => void;
   readonly onConfirm: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly busy?: boolean;
-  /** Sends focus elsewhere; by default it goes back to what had it. */
+  /** Sends focus elsewhere; by default it goes back to what had it, else to the page. */
   readonly onCloseAutoFocus?: (event: Event) => void;
+}
+
+/** As after a change of page, but not when a drawer or the menu covers it. */
+function focusPage() {
+  const page = document.querySelector<HTMLElement>("#main");
+
+  if (page?.closest("[aria-hidden='true'], [inert]") === null)
+    page.focus({ preventScroll: true });
 }
 
 /** Asks before an action that cannot be undone. */
@@ -59,6 +67,9 @@ export function ConfirmDialog({
             event.preventDefault();
 
             if (opener.current instanceof HTMLElement) opener.current.focus();
+
+            // What asked can be off or gone once the action is confirmed.
+            if (document.activeElement === document.body) focusPage();
           }}
         >
           <AlertDialog.Title className="text-heading font-semibold text-strong">

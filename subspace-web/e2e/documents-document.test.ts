@@ -103,3 +103,36 @@ test("opens a project's document from its ID alone", async ({ page }) => {
   await page.goBack();
   await expect(page).toHaveURL("about:blank");
 });
+
+test("the question about a draft gives focus back, and then to the page", async ({
+  page,
+}) => {
+  await page.goto(`/documents/PLAT-DOC-4?${asAdmin}`);
+  await page.getByRole("button", { name: "Edit document" }).click();
+
+  const discard = page.getByRole("button", { name: "Discard draft" });
+  const question = page.getByRole("alertdialog");
+
+  // The button waits while a save runs.
+  const ask = async () =>
+    expect(async () => {
+      await discard.press("Enter");
+      await expect(question).toBeVisible({ timeout: 1000 });
+    }).toPass();
+
+  await page
+    .getByRole("textbox", { name: "Markdown content" })
+    .fill("Half a thought.");
+  await ask();
+  await page.keyboard.press("Escape");
+  await expect(question).toBeHidden();
+  await expect(page.getByText("Saved privately")).toBeVisible();
+  await expect(discard).toBeFocused();
+
+  await ask();
+  await question.getByRole("button", { name: "Discard" }).press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Edit document" }),
+  ).toBeVisible();
+  await expect(page.getByRole("main")).toBeFocused();
+});
