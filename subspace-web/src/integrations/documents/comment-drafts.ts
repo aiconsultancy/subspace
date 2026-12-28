@@ -11,6 +11,7 @@ import { toApiError } from "@/lib/api/errors.ts";
 import { commentProblem } from "@/lib/comment-problem.ts";
 import { externalStore } from "@/lib/external-store.ts";
 import { oncePer } from "@/lib/once-per.ts";
+import { createUnloadWarning } from "@/lib/unload-warning.ts";
 
 import type { Services } from "@/app/services.ts";
 import type { DocumentComment } from "./comments.ts";
@@ -52,19 +53,13 @@ export function commentDraftKey(documentId: string, target: CommentTarget) {
 const isUnsaved = ({ text, original, sending }: CommentDraft) =>
   sending || (text !== original && text.trim() !== "");
 
-function warnOnUnload(event: BeforeUnloadEvent) {
-  event.preventDefault();
-}
-
 export function createCommentDrafts() {
   const drafts = externalStore<ReadonlyMap<string, CommentDraft>>(new Map());
+  const warnOnUnload = createUnloadWarning();
 
   const put = (next: ReadonlyMap<string, CommentDraft>) => {
     drafts.set(next);
-
-    if ([...next.values()].some((draft) => isUnsaved(draft)))
-      globalThis.addEventListener("beforeunload", warnOnUnload);
-    else globalThis.removeEventListener("beforeunload", warnOnUnload);
+    warnOnUnload([...next.values()].some((draft) => isUnsaved(draft)));
   };
 
   const set = (key: string, draft: CommentDraft) => {
