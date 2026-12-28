@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button.tsx";
+import { FollowControl } from "@/components/patterns/FollowControl.tsx";
 import { useSetFollowing } from "@/integrations/issues/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
@@ -13,34 +13,28 @@ export interface FollowBlockProps {
 /** Follow or Stop following, for everyone, viewers included. */
 export function FollowBlock({ issue, onNotice }: FollowBlockProps) {
   const change = useSetFollowing(issue.identifier);
-  const what = issue.type === "tracker" ? "tracker" : "issue";
-  const on = issue.subscription.subscribed;
 
-  const toggle = async () => {
+  const follow = async (following: boolean) => {
     onNotice(null);
 
     try {
-      await change.mutateAsync(!on);
+      await change.mutateAsync(following);
     } catch (error) {
       onNotice(writeProblem(toApiError(error), "issue"));
     }
   };
 
   return (
-    <div className="mt-5 flex flex-col items-start gap-2">
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={change.isPending}
-        onClick={() => {
-          void toggle();
+    <div className="mt-5">
+      <FollowControl
+        following={issue.subscription.subscribed}
+        what={issue.type === "tracker" ? "tracker" : "issue"}
+        reason="Follow to see it under My issues."
+        busy={change.isPending}
+        onChange={(following) => {
+          void follow(following);
         }}
-      >
-        {on ? "Stop following" : "Follow"}
-      </Button>
-      <p className="text-xs text-muted-foreground">
-        {on ? `You follow this ${what}.` : "Follow to see it under My issues."}
-      </p>
+      />
     </div>
   );
 }
