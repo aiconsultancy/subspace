@@ -40,6 +40,8 @@ interface EditableDocumentProps {
   readonly archived: boolean;
   /** Its source takes changes and the revision on screen exists; undefined while that is read. */
   readonly available: boolean | undefined;
+  /** The page can't tell, because a read failed. `onRefresh` reads again. */
+  readonly failed?: boolean;
   readonly ready: boolean;
   /** Opens in the editor: the document was only just created. */
   readonly startEditing?: boolean;
@@ -65,6 +67,7 @@ export function EditableDocument({
   older,
   archived,
   available,
+  failed = false,
   ready,
   startEditing = false,
   action,
@@ -109,12 +112,14 @@ export function EditableDocument({
           refreshing={
             hidden ||
             query.isFetching ||
-            (state === undefined && !query.isError)
+            (state === undefined && !failed && !query.isError)
           }
-          failed={query.isError}
+          failed={failed || query.isError}
           onRetry={() => {
             onRefresh();
-            void query.refetch();
+
+            // Before the page can tell, there is no draft to ask for.
+            if (enabled) void query.refetch();
           }}
           write={write}
           onClose={() => {

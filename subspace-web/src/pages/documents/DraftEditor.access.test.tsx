@@ -122,6 +122,8 @@ describe("an open editor when the person's access changes", () => {
     server.use(
       http.get("*/api/v1/issues/:reference", () => HttpResponse.error()),
     );
+    // As the API answers when it is asked without the issue's project.
+    refuse(draft, 404);
     changeAccess();
     await waitFor(() => {
       expect(editor()).toBeNull();
@@ -129,14 +131,13 @@ describe("an open editor when the person's access changes", () => {
     await waitFor(() => {
       expect(editor()).toHaveValue(text);
     });
+    await click("Refresh");
     await waitFor(() => {
       expect(services.queryClient.isFetching()).toBe(0);
     });
     expect(screen.queryByText(/no longer/u)).toBeNull();
     server.resetHandlers();
-    await act(async () => {
-      await services.queryClient.invalidateQueries();
-    });
+    await click("Refresh");
     await screen.findByText("Saved privately");
     expect(field()).toHaveValue(text);
   });
