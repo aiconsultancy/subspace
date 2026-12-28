@@ -110,7 +110,7 @@ export function Drawer({
         )}
       >
         <header className="flex items-start gap-3 border-b border-line px-4 pt-4 pb-4 sm:px-[22px] sm:pt-[18px]">
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
             {caption === undefined ? null : (
               <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                 {caption}

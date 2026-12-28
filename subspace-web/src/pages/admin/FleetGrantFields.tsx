@@ -1,3 +1,5 @@
+import { useId } from "react";
+
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { NativeSelect } from "@/components/ui/input.tsx";
@@ -18,6 +20,9 @@ const options = [
 ] as const;
 
 interface FleetGrantFieldsProps {
+  readonly roleLabel?: string;
+  /** What having no grant reads as, where choosing it takes the grant away. */
+  readonly none?: string;
   readonly value: GrantDraft;
   readonly maximum: GrantDraft;
   readonly disabled: boolean;
@@ -29,6 +34,8 @@ interface FleetGrantFieldsProps {
 
 /** Role and optional capabilities, within what the administrator can grant. */
 export function FleetGrantFields({
+  roleLabel = "Role",
+  none,
   value,
   maximum,
   disabled,
@@ -36,6 +43,7 @@ export function FleetGrantFields({
   onChange,
 }: FleetGrantFieldsProps) {
   const { role, pairing, providers } = value;
+  const roleId = useId();
 
   const roles = Object.keys(fleetRoleLabels)
     .map((option) => readFleetRole(option))
@@ -46,18 +54,18 @@ export function FleetGrantFields({
   return (
     <>
       <FormField
-        id="fleet-access-role"
-        label="Role"
+        id={roleId}
+        label={roleLabel}
         className="max-w-sm"
         help={role === null ? undefined : fleetRoleHelp[role]}
         error={errors.role}
       >
         <NativeSelect
-          id="fleet-access-role"
+          id={roleId}
           aria-invalid={invalidWith(errors.role)}
           aria-describedby={describedBy(
-            role !== null && "fleet-access-role-help",
-            errors.role && "fleet-access-role-error",
+            role !== null && `${roleId}-help`,
+            errors.role && `${roleId}-error`,
           )}
           disabled={disabled}
           value={role ?? ""}
@@ -72,8 +80,8 @@ export function FleetGrantFields({
             });
           }}
         >
-          <option value="" disabled>
-            No direct grant
+          <option value="" disabled={none === undefined}>
+            {none ?? "No direct grant"}
           </option>
           {roles
             .filter((option) => fleetRoleOrder[option] <= maxRole)
@@ -87,7 +95,7 @@ export function FleetGrantFields({
       {eligibleForOptions(role) ? (
         <div className="flex flex-wrap gap-4">
           {options.map(({ key, label }) => {
-            const id = `fleet-access-${key}`;
+            const id = `${roleId}-${key}`;
             const error = errors[key];
 
             return (
