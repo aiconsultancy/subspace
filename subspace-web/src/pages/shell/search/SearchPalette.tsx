@@ -106,6 +106,15 @@ export function SearchPalette({
     };
   }, [input]);
 
+  // Rows that arrive above the chosen one push it down.
+  useEffect(() => {
+    if (chosen === undefined) return;
+
+    document
+      .querySelector(`#${CSS.escape(`${id}-${String(active)}`)}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [active, chosen, id]);
+
   function choose(row: SearchRow) {
     onClose();
 
@@ -164,10 +173,6 @@ export function SearchPalette({
       const row = rows[next];
 
       if (row) setChosen(rowKey(row));
-
-      document
-        .querySelector(`#${CSS.escape(`${id}-${String(next)}`)}`)
-        ?.scrollIntoView({ block: "nearest" });
     }
   }
 

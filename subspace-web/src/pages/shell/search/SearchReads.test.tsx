@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { holdRefusal } from "@/test/held-refusal.ts";
 import { server } from "@/test/msw-server.ts";
@@ -100,11 +100,12 @@ describe("what search takes from the reads of the menu", () => {
     expect(chosenRow()).toHaveTextContent(/^Issues$/u);
   });
 
-  it("keeps the chosen document when the results are read again", async () => {
+  it("keeps the chosen document, and keeps it in view, when the results are read again", async () => {
     const none = { items: [], hasMore: false };
     const titles = ["Release checklist", "Launch guide"];
+    const scroll = vi.fn<() => void>();
 
-    Element.prototype.scrollIntoView = () => undefined;
+    Element.prototype.scrollIntoView = scroll;
     server.use(
       http.get("*/api/v1/search", () =>
         HttpResponse.json({
@@ -127,11 +128,13 @@ describe("what search takes from the reads of the menu", () => {
     await user.keyboard("{ArrowDown}");
     expect(chosenRow()).toHaveTextContent(/^Launch guide$/u);
 
+    scroll.mockClear();
     titles.unshift("Access guide");
     await services.queryClient.invalidateQueries({
       queryKey: ["global-search"],
     });
     await screen.findByRole("option", { name: "Access guide" });
     expect(chosenRow()).toHaveTextContent(/^Launch guide$/u);
+    expect(scroll.mock.contexts).toStrictEqual([chosenRow()]);
   });
 });
