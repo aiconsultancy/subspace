@@ -39,7 +39,7 @@ function milestone(seed: MilestoneSeed): Milestone {
     issueProgress: null,
     completedAt: done ? `${seed.targetDate ?? "2026-10-20"}T17:00:00Z` : null,
     completedBy: done ? personOf(people.ada) : null,
-    contentIncluded: false,
+    contentIncluded: true,
   };
 }
 

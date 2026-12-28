@@ -169,9 +169,16 @@ The dark mode switch, live status and **Sign out** are in the account menu,
 at the top right. If live updates fail, the account button is marked until
 they are back. See the [change record](docs/changes/account-menu/README.md).
 
+## Administration
+
+**Admin** in the main menu opens four tabs: **People**, **Initiatives**,
+**Fleets** and **Organisation**, which holds the document types. Without
+being an administrator you see only **Fleets**. See the
+[change record](docs/changes/admin-entry/README.md).
+
 ## Fleet access
 
-In **People → Fleet access**, choose a person with the Admiral or Fleet
+In **Admin → Fleets**, choose a person with the Admiral or Fleet
 administrator role. Select **Allow OfficerCode** to grant access. Pairing
 and provider management have their own controls. See the [grant editor](docs/changes/officer-code-grant/README.md).
 
@@ -181,7 +188,8 @@ before saving or removing a grant.
 
 ## Fleet activity
 
-[Shared activity links](docs/changes/fleet-activity-links/README.md) accept
+Administrators open **Fleet activity** beside **Fleet access** under
+**Admin → Fleets**. [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
 `subject` as an alias for `repository`. Choose **Load older activity** to
 move focus to the first event on the next page.
 
@@ -215,7 +223,9 @@ to a project. If the lists fail to load, choose **Retry** to keep your draft.
 Use **Issue cycles** to set the start day, length, number of upcoming cycles
 and how to handle unfinished issues. See [cycle settings](docs/changes/cycle-settings/README.md).
 
-Choose **Document types** in **Projects** to see the organisation catalogue.
+Administrators manage the organisation’s document types in
+**Admin → Organisation**. Everyone else can read them in **Projects**, under
+**Document types**.
 Use **Document approvals** in the project settings to manage human approval
 and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
 
@@ -319,6 +329,21 @@ SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
 - **Host headers.** The demo works under the policy the API serves the app
   with (`subspace-api/src/web.ts`). Diagrams render in a frame of the same
   site, so `X-Frame-Options` must be `SAMEORIGIN` or absent, not `DENY`.
+
+### The mock API over HTTP
+
+```sh
+node scripts/serve-mock-api.ts --port 3000 [--read-only]
+```
+
+This serves the same sample data over HTTP, on this machine only, for clients
+other than the web app. Any request with `Authorization: Bearer mock-admin` is
+Ada Kim's; `POST /api/v1/auth/dev/token` hands that token out. Writes last
+until the server stops, and with `--read-only` they are refused as in the
+demo. `--port 0` takes any free port, and the line it prints gives the
+address. `--fleet-irc-port` puts the Example fleet's channels on an IRC
+server on this machine, and `--fleet-api-url` says where its Stargate Fleet
+API is.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
