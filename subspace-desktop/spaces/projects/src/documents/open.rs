@@ -1,0 +1,290 @@
+//! The documents open in the pane's tab strip, each with its own read and
+//! scroll position.
+
+use chrono::{DateTime, Utc};
+use gpui_kit::{Context, ScrollHandle, Task};
+use subspace_api_client::{
+    Error,
+    documents::{DocumentContent, DocumentTarget, ProjectDocument},
+};
+use subspace_framework::dashboard::ReturnLocation;
+
+use super::Documents;
+use crate::{
+    Projects,
+    requests::{ProjectScope, transient_read},
+};
+
+/// In the order they were opened.
+#[derive(Default)]
+pub(crate) struct OpenDocuments {
+    tabs: Vec<OpenDocument>,
+    /// The ID of the one the pane shows, or `None` while it shows a section.
+    active: Option<String>,
+}
+
+pub(crate) struct OpenDocument {
+    /// The row it was last opened from.
+    pub(crate) row: ProjectDocument,
+    pub(crate) content: Option<DocumentContent>,
+    pub(crate) error: Option<String>,
+    pub(crate) scroll: ScrollHandle,
+    task: Option<Task<()>>,
+}
+
+impl OpenDocument {
+    fn new(row: ProjectDocument) -> Self {
+        Self {
+            row,
+            content: None,
+            error: None,
+            scroll: ScrollHandle::new(),
+            task: None,
+        }
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        self.content
+            .as_ref()
+            .map_or(&self.row.title, |content| &content.title)
+    }
+
+    pub(crate) fn revision(&self) -> u32 {
+        self.content
+            .as_ref()
+            .map_or(self.row.revision_number, |content| content.revision)
+    }
+
+    /// Takes the row it is opened from again. A read that began before `row`
+    /// named a newer revision may bring the older one, so it is dropped.
+    fn reopen(&mut self, row: ProjectDocument) {
+        if row.revision_number > self.row.revision_number {
+            self.task = None;
+        }
+        self.row = row;
+    }
+
+    /// A failed read keeps the content, unless the service refused it.
+    fn finish(&mut self, result: Result<DocumentContent, Error>) {
+        self.task = None;
+        match result {
+            Ok(content) => {
+                self.content = Some(content);
+                self.error = None;
+            }
+            Err(error) => {
+                if !transient_read(error) {
+                    self.content = None;
+                }
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+}
+
+impl OpenDocuments {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &OpenDocument> {
+        self.tabs.iter()
+    }
+
+    pub(crate) fn active(&self) -> Option<&OpenDocument> {
+        let active = self.active.as_ref()?;
+        self.tabs.iter().find(|tab| tab.row.id == *active)
+    }
+
+    fn get_mut(&mut self, id: &str) -> Option<&mut OpenDocument> {
+        self.tabs.iter_mut().find(|tab| tab.row.id == id)
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.tabs.iter().any(|tab| tab.row.id == id)
+    }
+
+    /// Opens `row`'s document in a tab of its own, or goes to the tab it has.
+    fn open(&mut self, row: ProjectDocument) {
+        self.active = Some(row.id.clone());
+        match self.get_mut(&row.id) {
+            Some(tab) => tab.reopen(row),
+            None => self.tabs.push(OpenDocument::new(row)),
+        }
+    }
+
+    /// Shows the section again. The documents keep their tabs.
+    pub(crate) fn leave(&mut self) {
+        self.active = None;
+    }
+
+    fn close(&mut self, id: &str) {
+        self.tabs.retain(|tab| tab.row.id != id);
+        if self.active.as_deref() == Some(id) {
+            self.leave();
+        }
+    }
+
+    /// The tabs as another project opens: none shows, and no read is left
+    /// running, as its reply would come to the wrong project.
+    pub(crate) fn set_aside(mut self) -> Self {
+        self.leave();
+        for tab in &mut self.tabs {
+            tab.task = None;
+        }
+        self
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.task.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_for_test(&mut self, row: ProjectDocument, content: DocumentContent) {
+        self.open(row.clone());
+        if let Some(tab) = self.get_mut(&row.id) {
+            tab.finish(Ok(content));
+        }
+    }
+}
+
+impl Documents {
+    /// When the revision `document` shows was made, if a read has said. Only
+    /// the overview's recent documents carry it.
+    pub(crate) fn edited(&self, document: &OpenDocument) -> Option<DateTime<Utc>> {
+        let recent = self.recent.result.iter().flatten().flatten();
+        std::iter::once(&document.row)
+            .chain(recent)
+            .filter(|row| row.id == document.row.id && row.revision_number == document.revision())
+            .find_map(|row| row.last_edited_at)
+    }
+}
+
+// qual:allow(coupling, oi) reason: "The Space binds each document's read to its account and project, and shows the document over the open section."
+impl Projects {
+    /// Opens a document of the project beside the section on show.
+    pub(crate) fn open_project_document(&mut self, row: ProjectDocument, cx: &mut Context<Self>) {
+        if !self.editing_held() {
+            self.documents.open.open(row);
+            self.show_open_document(cx);
+        }
+    }
+
+    /// Goes to the tab of the open document `id`.
+    pub(crate) fn show_document(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.editing_held() && self.documents.open.contains(id) {
+            self.documents.open.active = Some(id.to_owned());
+            self.show_open_document(cx);
+        }
+    }
+
+    /// Reads it each time, so a tab does not keep text the service has replaced
+    /// or now refuses. What is on show stays until the reply.
+    fn show_open_document(&mut self, cx: &mut Context<Self>) {
+        self.milestone_pages.detail = None;
+        self.milestone_pages.preview = None;
+        self.read_open_document(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_document(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.documents.open.close(id);
+        cx.notify();
+    }
+
+    /// Reads the document the pane shows, unless it is being read.
+    pub(crate) fn read_open_document(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = ProjectScope::selected(self) else {
+            return;
+        };
+        let open = &mut self.documents.open;
+        let Some(tab) = open
+            .active
+            .clone()
+            .and_then(|id| open.get_mut(&id))
+            .filter(|tab| tab.task.is_none())
+        else {
+            return;
+        };
+        let id = tab.row.id.clone();
+        let document = id.clone();
+        tab.task = Some(scope.spawn(
+            move |client, project| {
+                client.read_document(&DocumentTarget::Project { project, document })
+            },
+            move |this, result, cx| {
+                if let Some(tab) = this.documents.open.get_mut(&id) {
+                    tab.finish(result);
+                    cx.notify();
+                }
+            },
+            cx,
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn document_place(&self, document: &OpenDocument) -> Option<ReturnLocation> {
+        let project = self.selected.as_ref()?;
+        Some(ReturnLocation {
+            label: document.title().to_owned().into(),
+            key: format!("document:{project}:{}", document.row.id).into(),
+        })
+    }
+
+    /// Goes back to a document while it still has its tab. A change of
+    /// account or access closes them all.
+    pub(crate) fn return_to_document(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.follow_account(cx);
+        let Some((project, id)) = key
+            .strip_prefix("document:")
+            .and_then(|place| place.split_once(':'))
+        else {
+            return false;
+        };
+        let open = if self.selected.as_deref() == Some(project) {
+            Some(&self.documents.open)
+        } else {
+            self.resumes.get(project).map(|resume| &resume.documents)
+        };
+        if self.editing_held()
+            || !open.is_some_and(|open| open.contains(id))
+            || !self.visible_projects().any(|row| row.id == project)
+        {
+            return false;
+        }
+        self.select(project, cx);
+        self.show_document(id, cx);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Task;
+
+    use super::{Error, OpenDocument, OpenDocuments, ProjectDocument};
+    use crate::documents::tests::{content, row};
+
+    #[test]
+    fn a_passing_fault_keeps_the_text_and_a_refusal_removes_it() {
+        let mut document = OpenDocument::new(row("notes", "Fixture notes"));
+        document.finish(Ok(content("Fixture notes")));
+        document.finish(Err(Error::Network));
+        assert!(document.content.is_some() && document.error.is_some());
+        document.finish(Err(Error::Forbidden));
+        assert!(document.content.is_none() && document.error.is_some());
+    }
+
+    #[test]
+    fn a_row_with_a_newer_revision_drops_the_read_that_is_running() {
+        let revision = |revision_number| ProjectDocument {
+            revision_number,
+            ..row("notes", "Fixture notes")
+        };
+        let mut open = OpenDocuments::default();
+        open.open(revision(1));
+        open.tabs[0].task = Some(Task::ready(()));
+        open.leave();
+        open.open(revision(1));
+        assert!(open.busy(), "the same revision is on its way");
+        open.leave();
+        open.open(revision(2));
+        assert!(!open.busy(), "revision 2 is read at once");
+    }
+}

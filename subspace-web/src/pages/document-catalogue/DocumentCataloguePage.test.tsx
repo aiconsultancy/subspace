@@ -151,6 +151,14 @@ describe("Documents", () => {
     expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
   });
 
+  it("puts the project's files one heading level below the page", async () => {
+    await renderApp("/documents?project=PLAT");
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: /^Files/u }),
+    ).resolves.toBeVisible();
+  });
+
   it("reads a shared issue tab and allows switching back to project documents", async () => {
     await renderApp("/documents?project=PLAT&scope=issue");
     const user = userEvent.setup();

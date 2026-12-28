@@ -115,6 +115,9 @@ describe("a project document", () => {
     const { services } = await renderApp(architecture);
 
     await screen.findByRole("article", { name: "Platform API architecture" });
+    await waitFor(() => {
+      expect(document.title).toBe("Platform API architecture · Subspace");
+    });
     server.use(
       http.get("*/api/v1/documents/:documentId", () =>
         HttpResponse.json({ detail: "No." }, { status: 404 }),
@@ -128,6 +131,9 @@ describe("a project document", () => {
     expect(
       screen.queryByRole("article", { name: "Platform API architecture" }),
     ).toBeNull();
+    await waitFor(() => {
+      expect(document.title).toBe("Document · Subspace");
+    });
   });
 
   it("says when the document did not load, and tries again", async () => {

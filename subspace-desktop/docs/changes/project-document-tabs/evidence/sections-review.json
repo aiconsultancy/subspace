@@ -1,0 +1,13 @@
+{
+  "title": "Project sections move to the navigator",
+  "description": "Before, Overview, Milestones, Documents and Project evidence were buttons in the toolbar. After, the open project lists them, and the pane has a tab strip.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "sections-before.png"
+    },
+    {
+      "image": "sections-after.png"
+    }
+  ]
+}

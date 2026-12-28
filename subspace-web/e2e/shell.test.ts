@@ -311,6 +311,22 @@ test.describe("on a phone", () => {
 });
 
 test.describe("opening Subspace", () => {
+  test("loads the fonts beyond basic Latin after the app", async ({ page }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+
+    await expect
+      .poll(async () =>
+        page
+          .locator("html")
+          .evaluate((root) =>
+            [...root.ownerDocument.fonts].map(({ family }) =>
+              family.replaceAll('"', ""),
+            ),
+          ),
+      )
+      .toContain("Inter Variable");
+  });
+
   test("shows the opening page while the account loads slowly", async ({
     page,
   }) => {

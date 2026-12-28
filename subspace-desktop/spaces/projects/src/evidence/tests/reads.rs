@@ -8,8 +8,8 @@ use super::{
     row,
 };
 use crate::{
-    Tab,
-    view::tests::{Page, narrow, settle},
+    ProjectSection,
+    view::tests::{Page, settle, wide, writable_record},
 };
 
 #[test]
@@ -29,13 +29,15 @@ fn project_evidence_requests_ten_issues_per_page() {
 
 #[gpui_kit::test]
 fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.projects = Some(Ok(vec![writable_record().project]));
+        board.section = ProjectSection::Evidence;
         board.evidence.pages = None;
         cx.notify();
     });
     assert_visible("project-evidence-loading", view);
+    assert_visible("project-section:evidence", view);
     board.update(view, |board, cx| {
         complete(
             board,
@@ -62,9 +64,10 @@ fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut T
     });
     settle(view);
     view.update(|window, cx| {
-        assert!(board.read(cx).tab == Tab::Overview);
+        assert!(board.read(cx).section == ProjectSection::Overview);
         assert!(board.read(cx).evidence.availability == Availability::Unsupported);
-        assert!(window.try_find("Project evidence").is_none());
+        assert!(window.try_find("project-section:overview").is_some());
+        assert!(window.try_find("project-section:evidence").is_none());
         assert!(window.try_find("inspector-fact:With evidence").is_none());
         assert!(window.try_find("project-evidence-error").is_none());
     });
@@ -72,12 +75,12 @@ fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut T
 
 #[gpui_kit::test]
 fn a_failed_continuation_keeps_rows_and_retries_the_same_cursor(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("first", Value::Null), vec![row(2, "first", 0)]);
     first.next_cursor = Some("second".into());
     let read = Read::More("second".into());
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(first);
         complete(
             board,
@@ -112,14 +115,14 @@ fn a_failed_continuation_keeps_rows_and_retries_the_same_cursor(cx: &mut TestApp
 fn a_stale_continuation_restarts_without_hiding_rows_and_replaces_the_report(
     cx: &mut TestAppContext,
 ) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
     first.next_cursor = Some("second".into());
     let mut reloaded = page(group("new", Value::Null), vec![row(3, "new", 0)]);
     reloaded.summary.entries += 2;
     reloaded.next_cursor = Some("new-second".into());
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(first);
         complete(
             board,
@@ -164,13 +167,13 @@ fn a_stale_continuation_restarts_without_hiding_rows_and_replaces_the_report(
 fn a_continuation_that_drops_a_group_keeps_the_visible_report_until_rebuilt(
     cx: &mut TestAppContext,
 ) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
     first.next_cursor = Some("second".into());
     let second = page(group("new", Value::Null), vec![row(3, "new", 0)]);
     assert!(first.valid_rows() && second.valid_rows());
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(first);
         complete(
             board,
@@ -198,12 +201,12 @@ fn a_continuation_that_drops_a_group_keeps_the_visible_report_until_rebuilt(
 
 #[gpui_kit::test]
 fn an_issue_crossing_the_cursor_renders_once_in_its_latest_group(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
     first.next_cursor = Some("second".into());
     let second = page(group("new", Value::Null), vec![row(2, "new", 0)]);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(first);
         complete(
             board,
@@ -224,9 +227,9 @@ fn an_issue_crossing_the_cursor_renders_once_in_its_latest_group(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_missing_project_shows_the_error_and_keeps_project_evidence_available(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         complete(
             board,
             Read::Refresh(1),
@@ -236,7 +239,7 @@ fn a_missing_project_shows_the_error_and_keeps_project_evidence_available(cx: &m
     });
     assert_visible("project-evidence-error", view);
     view.update(|window, cx| {
-        assert!(board.read(cx).tab == Tab::Evidence);
+        assert!(board.read(cx).section == ProjectSection::Evidence);
         assert!(board.read(cx).evidence.visible());
         window.click("project-evidence-retry", cx);
         assert!(board.read(cx).evidence.pending.is_some());

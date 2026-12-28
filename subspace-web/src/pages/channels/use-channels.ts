@@ -22,6 +22,16 @@ export interface FleetRequest {
   readonly request: ChannelRequest;
 }
 
+/** What needs the person in these fleets, fleet by fleet. */
+export const fleetRequests = (fleets: readonly FleetChannels[]) =>
+  fleets.flatMap((fleet) =>
+    openRequests(fleet.statuses?.items ?? []).map((request): FleetRequest => ({
+      fleet,
+      channel: requestChannel(fleet, request),
+      request,
+    })),
+  );
+
 const route = getRouteApi("/_shell/channels");
 
 /** While Channels is open, its statuses are read this often. */
@@ -74,15 +84,7 @@ export function useChannels() {
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
-    requests: (listed ?? []).flatMap((fleet) =>
-      openRequests(fleet.statuses?.items ?? []).map(
-        (request): FleetRequest => ({
-          fleet,
-          channel: requestChannel(fleet, request),
-          request,
-        }),
-      ),
-    ),
+    requests: fleetRequests(listed ?? []),
     filters,
     filter,
   };
