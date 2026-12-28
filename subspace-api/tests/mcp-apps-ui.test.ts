@@ -516,6 +516,7 @@ describe("decision card", () => {
     expect(formatDate(decidedAt(decision), clock)).toBe("9 Dec");
     expect(formatDate(decidedAt({ ...decision, answeredAt: null }), clock)).toBe("1 Dec");
     expect(decidedAt(fixtureDecision("D-00044-EXA"))).toBeNull();
+    expect(decidedAt({ ...decision, status: "withdrawn", answeredAt: null })).toBeNull();
   });
 
   test("names who recorded it and the linked issue", () => {
