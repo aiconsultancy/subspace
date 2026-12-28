@@ -28,8 +28,11 @@ import type { Finding } from "./shared.ts";
  * Raised to 122,000 on 27 December 2026: the rules that stack wide tables and
  * wrap the top bar on a phone brought it to 121,063 bytes. All styles load
  * with the entry.
+ * Raised to 123,000 on 28 December 2026: the styles of Messages, and those of
+ * the grants tables before it, brought it to 122,125 bytes. The scripts of
+ * both load on demand.
  */
-export const entryBudgetBytes = 122_000;
+export const entryBudgetBytes = 123_000;
 
 /** Strings that exist only in mock code (see src/mocks/markers.ts). */
 export const mockMarkers = ["subspace-web-mock-api", "example.test"];
