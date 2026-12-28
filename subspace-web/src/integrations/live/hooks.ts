@@ -93,3 +93,22 @@ export function useOnDecisionChange(listener: (id: string | null) => void) {
     [live],
   );
 }
+
+/**
+ * Runs `listener` with the project or initiative document that changed, or
+ * with null when that is unknown: after a reconnection changes may have been
+ * missed.
+ */
+export function useOnDocumentChange(listener: (id: string | null) => void) {
+  const { live } = useServices();
+  const onChange = useEffectEvent(listener);
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        if (event.type === "documentChanged") onChange(event.documentId);
+        else if (event.type === "ready" && event.reconnected) onChange(null);
+      }),
+    [live],
+  );
+}

@@ -21,6 +21,10 @@ export const documentKeys = {
   catalogue: (projectKey: string) =>
     [...projectKeys.project(projectKey), "document-catalogue"] as const,
   projectDocument: projectDocumentKey,
+  /** The documents the person can read, by the text searched for. */
+  search: (q: string) => [...documentReads, "search", q] as const,
+  allUses: [...documentReads, "uses"] as const,
+  uses: (documentId: string) => [...documentKeys.allUses, documentId] as const,
   document: (reference: string) =>
     ["document", reference.toUpperCase()] as const,
   place: documentPlaceKey,

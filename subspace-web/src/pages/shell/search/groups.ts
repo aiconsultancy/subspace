@@ -15,6 +15,7 @@ export type SearchFilter = "all" | SearchKind;
 export const filters = [
   { id: "all", label: "All" },
   { id: "issue", label: "Issues" },
+  { id: "document", label: "Documents" },
   { id: "decision", label: "Decisions" },
   { id: "project", label: "Projects" },
 ] as const;
@@ -24,6 +25,8 @@ export type SearchRow =
       readonly type: "record" | "open";
       readonly record: SearchPick;
       readonly context?: string;
+      /** The text around the match in a document. */
+      readonly snippet?: string | null;
     }
   | ({ readonly type: "page" } & PageOffer);
 
@@ -158,6 +161,17 @@ export function resultGroups(
       "Issues",
       issues.filter((row) => !isExact(row)),
       data?.issues.hasMore,
+    );
+
+  if (wants("document"))
+    append(
+      "Documents",
+      data?.documents?.items.map(({ id, title, snippet }) => ({
+        type: "record",
+        snippet,
+        record: { kind: "document", key: id, title, projectKey: null },
+      })) ?? [],
+      data?.documents?.hasMore,
     );
 
   if (wants("decision"))

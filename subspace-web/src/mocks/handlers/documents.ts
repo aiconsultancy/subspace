@@ -1,19 +1,16 @@
 /**
  * Documents (`/documents/{reference}…`), of issues by key and of projects and
- * initiatives by ID, and a project's lists of its own and its issues':
- * readable when their project or initiative is, revisions newest first, review
- * status by revision.
+ * initiatives by ID, and a project's list of its issues': readable when their
+ * project or initiative is, revisions newest first, review status by revision.
  */
 import { HttpResponse, http } from "msw";
 
-import { organisationId, personOf } from "@/mocks/fixtures/people.ts";
-import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
+import { personOf } from "@/mocks/fixtures/people.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
 import {
-  homeOf,
   issueDocuments,
-  projectDocuments,
   readableSavedDocument,
   revisionId,
 } from "./documents-store.ts";
@@ -24,11 +21,8 @@ import type {
   ProjectRevision,
   ProjectRevisionDetail,
 } from "@/integrations/documents/types.ts";
-import type { components } from "@/lib/api/generated/schema.d.ts";
-import type { Project } from "@/integrations/projects/types.ts";
 import type {
   FixtureIssueDocument,
-  FixtureProjectDocument,
   FixtureRevision,
   FixtureSavedDocument,
 } from "@/mocks/fixtures/document-seeds.ts";
@@ -82,40 +76,6 @@ function detail(document: FixtureIssueDocument) {
     archived: document.archivedAt !== null,
     archivedAt: document.archivedAt,
     content: latest.content,
-  };
-}
-
-/** The projects that use a document, which here is its own at most. */
-function usesOf(project: Project | null) {
-  return project
-    ? [
-        {
-          target: { kind: "project", id: project.id },
-          label: project.name,
-          archived: project.archived,
-          project: null,
-        } as const,
-      ]
-    : [];
-}
-
-function listItem(
-  document: FixtureProjectDocument,
-  project: Project,
-): components["schemas"]["DocumentListItem"] {
-  return {
-    id: document.id,
-    title: document.title,
-    version: document.version,
-    revisionNumber: document.revisionNumber,
-    lastSavedAt: document.lastSavedAt,
-    lastSavedBy: document.lastSavedBy,
-    archivedAt: document.archivedAt,
-    documentType: document.documentType,
-    parentId: document.parentId,
-    childCount: document.childCount,
-    home: homeOf(project),
-    usedIn: { items: usesOf(project), nextCursor: null, totalCount: 1 },
   };
 }
 
@@ -231,45 +191,6 @@ export const handlers = [
       return pageResponse(items, url);
     }),
   ),
-  http.get<{ project: string }>(
-    "*/api/v1/document-references/project/:project",
-    mockRoute(({ params, request }) => {
-      const project = readableProject(params.project);
-
-      if (!project) return problem(404, "Project not found.");
-
-      const url = new URL(request.url);
-      const query = url.searchParams.get("query")?.trim().toLowerCase() ?? "";
-      const byTitle = url.searchParams.get("sort") === "title";
-
-      const items = projectDocuments
-        .filter(
-          (document) =>
-            document.projectKey === project.key &&
-            includesSearch(query, [document.title]),
-        )
-        .toSorted((left, right) =>
-          byTitle
-            ? left.title.localeCompare(right.title)
-            : right.lastSavedAt.localeCompare(left.lastSavedAt),
-        )
-        .map((document) => listItem(document, project));
-
-      const page = paginate(items, url, { defaultLimit: 20 });
-
-      if (page instanceof Response) return page;
-
-      return HttpResponse.json({
-        orgId: organisationId,
-        target: { kind: "project", id: project.id },
-        version: 1,
-        canChangeReferences: false,
-        totalCount: items.length,
-        ...page,
-      });
-    }),
-  ),
-
   http.get<{ reference: string }>(
     "*/api/v1/documents/:reference",
     mockRoute(({ params }) => {
@@ -281,28 +202,18 @@ export const handlers = [
 
       if (!found) return problem(404, "Document not found.");
 
-      const { earlier: _earlier, ...body } = found.document;
+      const {
+        projectKey: _key,
+        initiativeId: _initiative,
+        linkedProjectKeys: _linked,
+        earlier: _earlier,
+        ...body
+      } = found.document;
 
       return HttpResponse.json({
         ...body,
         home: found.home,
       } satisfies ProjectDocument);
-    }),
-  ),
-
-  http.get<{ reference: string }>(
-    "*/api/v1/documents/:reference/references",
-    mockRoute(({ params, request }) => {
-      const found = readableSavedDocument(params.reference);
-
-      if (!found) return problem(404, "Document not found.");
-
-      const items = usesOf(found.project);
-      const page = paginate(items, new URL(request.url));
-
-      return page instanceof Response
-        ? page
-        : HttpResponse.json({ totalCount: items.length, ...page });
     }),
   ),
 

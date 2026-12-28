@@ -71,6 +71,13 @@ export async function checklist() {
   return body;
 }
 
+/** The launch principles, as the initiative holds them. */
+export async function principles() {
+  const { body } = await call<ProjectDocument>(`/documents/${principlesId}`);
+
+  return body;
+}
+
 /** Counts the reads of a document from now on. */
 export function countReads(id: string) {
   const counts = references(id).map((reference) =>

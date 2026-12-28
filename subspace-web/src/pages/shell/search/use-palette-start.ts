@@ -21,8 +21,10 @@ export function usePaletteStart(identity: Identity) {
   return {
     projects,
     pages,
-    recent: recentSearches(user).filter((row) =>
-      projects.some(({ key }) => key === row.projectKey),
+    recent: recentSearches(user).filter(
+      (row) =>
+        row.projectKey === null ||
+        projects.some(({ key }) => key === row.projectKey),
     ),
     /** Keeps a record for the next time. */
     remember: (record: SearchPick) => {

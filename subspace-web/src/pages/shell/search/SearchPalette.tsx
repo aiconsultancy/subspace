@@ -23,6 +23,7 @@ interface SearchPaletteProps {
 const types = {
   all: undefined,
   issue: "issues",
+  document: "documents",
   decision: "decisions",
   project: "projects",
 };
@@ -122,6 +123,12 @@ export function SearchPalette({
       void navigate({
         to: "/issues/$issueKey",
         params: { issueKey: record.key },
+      });
+
+    if (record.kind === "document")
+      void navigate({
+        to: "/documents/$reference",
+        params: { reference: record.key },
       });
 
     if (record.kind === "decision")

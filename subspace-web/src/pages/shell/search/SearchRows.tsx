@@ -1,28 +1,13 @@
 import { cn } from "cn";
 
+import { MatchedText } from "@/components/patterns/MatchedText.tsx";
+
 import { rowKey } from "./groups.ts";
 
 import type { ResultGroup, SearchRow } from "./groups.ts";
 
 function rowTitle(row: SearchRow) {
   return row.type === "page" ? row.title : row.record.title;
-}
-
-function highlightedText(text: string, term: string) {
-  const match =
-    term === "" ? -1 : text.toLowerCase().indexOf(term.toLowerCase());
-
-  if (match < 0) return text;
-
-  return (
-    <>
-      {text.slice(0, match)}
-      <mark className="rounded-xs bg-primary/15 text-strong">
-        {text.slice(match, match + term.length)}
-      </mark>
-      {text.slice(match + term.length)}
-    </>
-  );
 }
 
 interface SearchRowsProps {
@@ -84,15 +69,20 @@ export function SearchRows({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">
-                    {highlightedText(rowTitle(row), text)}
+                    <MatchedText text={rowTitle(row)} term={text} />
                   </span>
                   {row.type !== "open" && row.context ? (
                     <span className="block text-xs text-foreground">
                       {row.context}
                     </span>
                   ) : null}
+                  {row.type === "record" && row.snippet ? (
+                    <span className="block text-xs wrap-anywhere text-foreground">
+                      “<MatchedText text={row.snippet} term={text} />”
+                    </span>
+                  ) : null}
                 </span>
-                {row.type === "record" ? (
+                {row.type === "record" && row.record.kind !== "document" ? (
                   <span className="shrink-0 font-mono text-xs text-foreground">
                     {row.record.key}
                   </span>
