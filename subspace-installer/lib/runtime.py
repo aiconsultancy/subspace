@@ -4808,6 +4808,29 @@ def report_restore(cfg, roots, rear_directory, homes, missing):
                       f"{', '.join(absent)}: no worktree on disk.")
 
 
+def restart_record():
+    """The planned restart still to finish (lib/fleet_restart.py). No gateway starts while this file exists, unless
+    restart_permit() does too."""
+    return STATE / "restart.json"
+
+
+def restart_permit():
+    """Lets the gateways start while a planned restart checks them. A boot clears it, but not the record."""
+    return fleet_sections.RUN_ROOT / "restart-permit"
+
+
+def resume_unit():
+    """After a boot, finish the planned reboot or restart that left a record. systemd skips the unit without one."""
+    write(SYSTEMD / fleet_sections.RESUME_UNIT, "\n".join([
+        "[Unit]", "Description=Finish a planned fleet restart", "After=network-online.target",
+        "Wants=network-online.target", f"ConditionPathExists={restart_record()}", "",
+        "[Service]", "Type=oneshot", "UMask=0077", "TimeoutStartSec=45min",
+        f"ExecStart={APP}/lib/fleetctl.py resume --wait 30", "",
+        "[Install]", "WantedBy=multi-user.target", "",
+    ]), 0o644)
+    return fleet_sections.RESUME_UNIT
+
+
 def auxiliary_ships(cfg):
     """The ships the Fleet API may report besides the captains': the stakeholder and officers' chat bots."""
     return {*(f"fleet-stakeholder-{transport}" for transport in ("slack", "teams") if cfg["integrations"][transport]),
@@ -4824,6 +4847,9 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         return
     if (STATE / "pending").exists():
         print("Fleet checkout waits for the current installer changes to be applied.")
+        return
+    if restart_record().exists():
+        print("Fleet checkout waits for the unfinished fleet restart.")
         return
     receipt = STATE / "pending-fleet-checkouts"
     rejected = ETC / "fleet-checkouts-rejected.json"
@@ -6002,7 +6028,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         units.append(serve_unit(
             group, "Stargate fleet gateway", " ".join(gateway_unit_argv(APP, runtime_path)), user, after,
             pre_start=" ".join(launch_record_command(APP, checkout)),
-            user_paths=writable, unit_options=[f"ConditionPathExists={path}" for path in options["ready"]],
+            user_paths=writable, unit_options=[*(f"ConditionPathExists={path}" for path in options["ready"]),
+                                               f"ConditionPathExists=|!{restart_record()}",
+                                               f"ConditionPathExists=|{restart_permit()}"],
             toolchain=not options["native"], service_options=options["service"],
         ))
         require(units[-1] == check.unit, "The rendered gateway unit does not match its settings.")
@@ -6048,6 +6076,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes, restore=restore)
     units.extend(maintenance_units(cfg))
+    units.append(resume_unit())
     units.extend(engineer_units(cfg, service_passwords, units, checkout, status_group=status_group))
     if status_group is not None:
         engineer_install.grant_status(STATE / "engineer-status", status_group)

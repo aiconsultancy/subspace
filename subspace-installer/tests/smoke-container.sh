@@ -89,6 +89,7 @@ fi
 python3 -B /installer/tests/agentsview_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py
+python3 -B /installer/tests/fleet_restart_test.py
 python3 -B /installer/tests/engineer_inventory_test.py
 python3 -B /installer/tests/engineer_inventory_gateway_test.py
 python3 -B /installer/tests/engineer_inventory_docker_payload_test.py

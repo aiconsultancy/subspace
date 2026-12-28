@@ -475,6 +475,8 @@ GATEWAY_UNIT = re.compile(rf"subspace-fleet-gateway(?:-opencode|-agent-{MEMBER_I
 # together.
 UNITS = ETC / "units"
 RETIRED_UNITS = ETC / "retired-units"
+# Finishes a planned restart after a boot (runtime.resume_unit).
+RESUME_UNIT = "subspace-fleet-resume.service"
 INSTALLER_UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer|socket)")
 
 

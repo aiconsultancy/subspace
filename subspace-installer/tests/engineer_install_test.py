@@ -1163,7 +1163,7 @@ systemctl() {
                 links.mkdir(parents=True)
                 (root / "pid1").write_text("systemd\n" if live else "init\n")
                 for name, content in (("units", active), ("retired-units", "ssh.service" if failure == "invalid" else retired),
-                                      ("engineer.json", "{}"),
+                                      ("engineer.json", "{}"), ("restart.json", "[]"),
                                       ("sudo-rule", "fixture")):
                     (root / name).write_text(content)  # Deliberately omit the final newline in each list.
                 for unit in (active, retired, engineer):
@@ -1224,8 +1224,8 @@ systemctl() {
                     for unit in (active, retired, engineer):
                         (systemd / unit).write_text("[Install]\n")
                         self.assertTrue((links / unit).exists(), "enabled again with its file")
-                self.assertFalse((root / "units").exists())
-                self.assertFalse((root / "retired-units").exists())
+                for name in ("units", "retired-units", "restart.json"):
+                    self.assertFalse((root / name).exists(), name)
                 if live:
                     stopped = {unit for line in final.stdout.splitlines() if line.startswith("stop -- ")
                                for unit in line.split()[2:]}
