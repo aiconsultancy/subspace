@@ -105,9 +105,13 @@ fn a_conflict_says_whether_the_project_changed_and_never_retries() {
 #[test]
 fn lost_or_unreadable_write_responses_stay_unconfirmed() {
     for service in SHARED {
-        let exchanges = vec![type_exchange(0, Value::Null), type_exchange(201, json!({}))];
+        let exchanges = vec![
+            type_exchange(0, Value::Null),
+            type_exchange(201, json!({})),
+            type_exchange(503, json!({})),
+        ];
         run(service, exchanges, |client| {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let error = client
                     .change_document_type(TypeChange::Add("Runbook".into()))
                     .unwrap_err();
