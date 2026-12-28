@@ -1,4 +1,4 @@
-/** A request the API refuses only when the test says, to see what shows meanwhile. */
+/** Requests the API answers only when the test says, to see what shows meanwhile. */
 import { HttpResponse, http } from "msw";
 import { onTestFinished } from "vitest";
 
@@ -30,4 +30,20 @@ export function holdRefusal(
   );
 
   return { started, release };
+}
+
+/** Holds every PUT of `path` until the returned function runs, then lets it through. */
+export function holdWrites(path: string) {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+  onTestFinished(() => {
+    release();
+  });
+  server.use(
+    http.put(path, async () => {
+      await held;
+    }),
+  );
+
+  return release;
 }

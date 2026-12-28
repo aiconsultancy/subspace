@@ -60,6 +60,7 @@ export function useWaitingChange<Value>(
   const [draft, setDraft] = useState<Value | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [done, setDone] = useState<Value | null>(null);
   const list = useRef<HTMLSelectElement>(null);
   const moveFocus = useRef(false);
   const refusal = useRef<string | null>(null);
@@ -107,6 +108,7 @@ export function useWaitingChange<Value>(
   function choose(next: Value | null) {
     refusal.current = null;
     setProblem(null);
+    setDone(null);
     setDraft(next);
   }
 
@@ -130,6 +132,9 @@ export function useWaitingChange<Value>(
     if (error === null) {
       setDraft(null);
 
+      // Without a panel over it, the page says so.
+      if (onWaiting !== undefined) setDone(draft);
+
       return;
     }
 
@@ -152,6 +157,8 @@ export function useWaitingChange<Value>(
     draft,
     saving,
     problem,
+    // Someone else may have changed it again since.
+    done: done !== null && isOver(done) ? done : null,
     choose,
     cancel,
     save,

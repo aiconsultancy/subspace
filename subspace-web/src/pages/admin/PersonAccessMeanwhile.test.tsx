@@ -289,7 +289,7 @@ describe("closing a person's panel", () => {
     });
     await user.click(await drawer.findByRole("button", { name: "Discard" }));
     await waitFor(() => {
-      expect(drawer.queryByRole("group")).toBeNull();
+      expect(drawer.queryByRole("group", { name: /^Change/u })).toBeNull();
     });
     release();
     await expect(

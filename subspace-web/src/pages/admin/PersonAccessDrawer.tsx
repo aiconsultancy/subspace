@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { PeopleFleetLink } from "./PeopleFleetLink.tsx";
 import { PersonAccessLines } from "./PersonAccessLines.tsx";
+import { PersonFleetAccess } from "./PersonFleetAccess.tsx";
 import { ProjectAccessEditor } from "./ProjectAccessEditor.tsx";
-import { StatusNotice } from "./StatusNotice.tsx";
 
 import type { AccessPerson } from "./PersonAccessLines.tsx";
 import type { AdminInitiative } from "@/integrations/admin/types.ts";
@@ -41,7 +41,6 @@ export function PersonAccessDrawer({
   onChanged,
   onCloseAutoFocus,
 }: PersonAccessDrawerProps) {
-  const [status, setStatus] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(0);
   const [round, setRound] = useState(0);
   const shown = useRef(open);
@@ -72,13 +71,8 @@ export function PersonAccessDrawer({
   }, [asking, waiting, handleKeep]);
 
   const panel = {
-    // The next choice, and saving it, ends what was said of the last one.
-    onWaiting: useCallback((count: (waiting: number) => number) => {
-      setStatus(null);
-      setWaiting(count);
-    }, []),
+    onWaiting: setWaiting,
     onSaved: (message: string) => {
-      setStatus(message);
       onChanged(person.id, message);
     },
     isOpen: () => shown.current && dropped.current !== round,
@@ -108,16 +102,15 @@ export function PersonAccessDrawer({
         )
       }
     >
-      <div key={round} className="flex flex-col gap-4">
+      <div key={round} className="flex flex-col gap-4 wrap-anywhere">
+        <p>Confirm each change to save it.</p>
+        <h3 className="font-semibold">Initiative access</h3>
         <p className="text-muted-foreground">
-          Confirm each change to save it. Viewers read; contributors also change
+          The roles in an initiative: viewers read; contributors also change
           issues, comment and answer decisions put to them. A role covers
           sub-initiatives, and the nearest one wins. An owner is a contributor
           across their initiative, whatever its memberships say.
         </p>
-        {status === null ? null : (
-          <StatusNotice notice={{ tone: "success", text: status }} />
-        )}
         <PersonAccessLines
           person={person}
           initiatives={initiatives}
@@ -129,6 +122,7 @@ export function PersonAccessDrawer({
           personName={person.displayName}
           panel={panel}
         />
+        <PersonFleetAccess person={person} panel={panel} />
       </div>
     </Drawer>
   );

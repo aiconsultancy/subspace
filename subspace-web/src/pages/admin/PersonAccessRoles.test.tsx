@@ -50,9 +50,7 @@ describe("an initiative role chosen in a person's panel", () => {
     ).toBeVisible();
     expect(write).not.toHaveBeenCalled();
     await user.click(drawer.getByRole("button", change));
-    await drawer.findByText(
-      "Noor Haddad is now a viewer in Payments, from Platform launch.",
-    );
+    await drawer.findByText("Saved as “Viewer from Platform launch”.");
     expect(write).toHaveBeenCalledExactlyOnceWith("DELETE");
   });
 
@@ -61,14 +59,14 @@ describe("an initiative role chosen in a person's panel", () => {
     const { user, drawer, role } = opened;
     stepRole(role, "viewer");
     await user.click(drawer.getByRole("button", change));
-    await drawer.findByText("Noor Haddad is now a viewer in Payments.");
+    await drawer.findByText("Saved as “Viewer”.");
     await waitFor(() => {
       expect(role).toHaveFocus();
     });
     expect(drawer.queryByRole("button", change)).toBeNull();
     // What was said of this change goes with the next one.
     stepRole(role, "contributor");
-    expect(drawer.queryByText(/^Noor Haddad is now/u)).toBeNull();
+    expect(drawer.queryByText(/^Saved/u)).toBeNull();
   });
 
   it("goes back to the saved role on Cancel", async () => {
@@ -175,9 +173,7 @@ describe("an initiative role that is refused", () => {
     expect(write).toHaveBeenCalledTimes(1);
     await user.click(drawer.getByRole("button", change));
     await expect(
-      drawer.findByText(
-        "Noor Haddad is now a viewer in Payments, from Platform launch.",
-      ),
+      drawer.findByText("Saved as “Viewer from Platform launch”."),
     ).resolves.toBeVisible();
   });
 });
@@ -197,7 +193,7 @@ describe("a project role chosen in a person's panel", () => {
     ).toBeVisible();
     expect(write).not.toHaveBeenCalled();
     await user.click(drawer.getByRole("button", change));
-    await drawer.findByText("Project access updated for Platform API.");
+    await drawer.findByText("Saved as “Viewer”.");
     expect(write).toHaveBeenCalledExactlyOnceWith("PUT");
     await waitFor(() => {
       expect(role).toHaveFocus();

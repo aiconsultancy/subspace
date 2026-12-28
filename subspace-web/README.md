@@ -227,6 +227,10 @@ row, or **Add** someone who has none. Admirals and fleet administrators can
 also be allowed [OfficerCode](docs/changes/officer-code-grant/README.md),
 pairing and provider management. See the [change record](docs/changes/fleet-grants-table/README.md).
 
+To set one person's initiative, project and fleet roles together, choose
+**Change** beside them in **Admin → People**. See the
+[change record](docs/changes/person-fleet-access/README.md).
+
 Choose **All members** explicitly for an organisation-wide Observer grant.
 If another administrator changes access while you edit, [review your draft](docs/changes/fleet-grant-review/README.md)
 before saving or removing a grant.

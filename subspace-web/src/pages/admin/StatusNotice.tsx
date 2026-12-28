@@ -46,7 +46,7 @@ export function StatusNotice({ notice, ref, className }: StatusNoticeProps) {
         name={notice.tone === "success" ? "check" : "alert"}
         className={cn("mt-0.5 shrink-0", iconTones[notice.tone])}
       />
-      <p>{notice.text}</p>
+      <p className="wrap-anywhere">{notice.text}</p>
     </output>
   );
 }

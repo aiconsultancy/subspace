@@ -138,9 +138,9 @@ test.describe("People by keyboard", () => {
     await page.keyboard.press("Tab");
     await expect(drawer.getByRole("button", { name: "Change" })).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(
-      drawer.getByText("Rui Barros can now view Research."),
-    ).toBeVisible();
+    await expect(drawer.getByText("Saved as “Viewer”.")).toBeInViewport({
+      ratio: 1,
+    });
     await expect(role).toBeFocused();
     expect(writes).toStrictEqual(["PUT"]);
   });
@@ -165,3 +165,87 @@ test.describe("People by keyboard", () => {
     ).toBeVisible();
   });
 });
+
+for (const [name, theme, width, height] of [
+  ["a small phone", "dark", 320, 660],
+  ["a phone", "light", 393, 852],
+  ["a phone on its side", "light", 852, 393],
+] as const) {
+  test(`changes a fleet role by keyboard on ${name}`, async ({ page }) => {
+    const writes: string[] = [];
+
+    page.on("request", (request) => {
+      if (request.method() === "PUT") writes.push(request.postData() ?? "");
+    });
+    await page.setViewportSize({ width, height });
+    await page.addInitScript((stored) => {
+      globalThis.localStorage.setItem("subspace.theme", stored);
+    }, theme);
+    await page.goto(people);
+    await page
+      .getByRole("button", { name: "Change access for Rui Barros" })
+      .press("Enter");
+
+    const drawer = page.getByRole("dialog", { name: /Rui Barros/u });
+    const role = drawer.getByRole("combobox", { name: "Example fleet" });
+
+    await expect(role).toHaveValue("fleetAdmin");
+    // Each arrow key changes a closed list; none of them may write.
+    await role.press("ArrowUp");
+    await role.press("ArrowUp");
+    await expect(role).toHaveValue("observer");
+    await expect(
+      drawer.getByText(/^Change Rui Barros’s access to Example fleet from /u),
+    ).toBeInViewport({ ratio: 1 });
+    await expectNoViolations(page);
+    expect(writes).toStrictEqual([]);
+
+    await page.keyboard.press("Tab");
+    await expect(drawer.getByRole("button", { name: "Change" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(drawer.getByText("Saved as “Observer”.")).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(role).toBeFocused();
+    expect(writes).toHaveLength(1);
+    await expect
+      .poll(async () =>
+        drawer.evaluate((panel) => panel.scrollWidth - panel.clientWidth),
+      )
+      .toBe(0);
+  });
+}
+
+for (const [width, height] of [
+  [320, 660],
+  [393, 852],
+  [852, 393],
+  [1280, 800],
+] as const) {
+  test(`keeps Change in view as permissions are ticked at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(people);
+    await page
+      .getByRole("button", { name: "Change access for Rui Barros" })
+      .click();
+
+    const drawer = page.getByRole("dialog", { name: /Rui Barros/u });
+
+    const fleet = drawer.getByRole("group", {
+      name: "Training fleet",
+      exact: true,
+    });
+
+    await fleet.getByRole("combobox").selectOption("admiral");
+
+    for (const name of ["OfficerCode", "pairing", "provider management"]) {
+      await fleet.getByRole("checkbox", { name: `Allow ${name}` }).check();
+      // Scrolling stops at a whole pixel, which the button may not start at.
+      await expect(
+        fleet.getByRole("button", { name: "Change" }),
+      ).toBeInViewport({ ratio: 0.9 });
+    }
+  });
+}

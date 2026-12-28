@@ -71,6 +71,14 @@ describe("changes to an initiative's members", () => {
     expect(jane).toHaveValue("viewer");
   });
 
+  it("are said to be saved on the page, not in the row as well", async () => {
+    const { table, choose } = await openMembers();
+
+    await choose("Rui Barros", "Viewer");
+    await screen.findByText("Rui Barros is now a viewer in Platform launch.");
+    expect(table.queryByText(/^Saved/u)).toBeNull();
+  });
+
   it("are refused in the row alone when the open initiative is chosen", async () => {
     const { started, release } = holdRefusal(membership, 403, "put");
     // The address does not say which one is open.
