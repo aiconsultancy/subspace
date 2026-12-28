@@ -1,8 +1,6 @@
 import { cn } from "cn";
 import { useLayoutEffect, useRef } from "react";
 
-import { staysInPlace } from "@/lib/focus-in-view.ts";
-
 import { suggestionId } from "./use-suggestions.ts";
 
 import type { Suggestions } from "./use-suggestions.ts";
@@ -20,6 +18,13 @@ export interface MentionSuggestionsProps<Choice extends Suggestion> {
   readonly above?: boolean;
 }
 
+/** Scrolls as little as shows all of an element, and not at all when it shows. */
+function show(element: Element | null | undefined) {
+  // Jsdom cannot scroll.
+  if (element && "scrollIntoView" in element)
+    element.scrollIntoView({ block: "nearest" });
+}
+
 /**
  * The people a textarea suggests; nothing while there are none. Its key is
  * what is typed of a name, so that the list for more of it starts at its top.
@@ -31,27 +36,15 @@ export function MentionSuggestions<Choice extends Suggestion>({
   const list = useRef<HTMLDivElement>(null);
   const open = choices.length > 0;
 
-  // The text keeps the focus, so nothing else brings the choice into view.
-  // Only this list scrolls, and not the page around the text.
+  // The text keeps the focus, so nothing else brings these into view: a column
+  // or a short window can cut the list, and the keys can choose what is cut.
   useLayoutEffect(() => {
-    const area = list.current;
-    const option = area?.querySelectorAll("button")[active ?? -1];
-
-    if (!area || !option) return;
-
-    const { offsetTop, offsetHeight } = option;
-
-    area.scrollTop = Math.min(
-      offsetTop,
-      Math.max(area.scrollTop, offsetTop + offsetHeight - area.clientHeight),
-    );
-  }, [active]);
-
-  // A column that scrolls by itself would cut the list at its end.
-  useLayoutEffect(() => {
-    if (open && list.current && staysInPlace(list.current))
-      list.current.scrollIntoView({ block: "nearest" });
+    if (open) show(list.current);
   }, [open]);
+
+  useLayoutEffect(() => {
+    show(list.current?.querySelectorAll("button")[active ?? -1]);
+  }, [active]);
 
   if (!open) return null;
 
