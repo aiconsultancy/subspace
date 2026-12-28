@@ -8,6 +8,10 @@ type Decision = {
   version: number;
   canChangeAnswer: boolean;
   status: string;
+  decidedOn: string;
+  answeredAt: string | null;
+  acceptedAt: string | null;
+  rejectedAt: string | null;
 };
 type Comment = { id: string; body: string; version: number; replyCount: number };
 type Notice = {
@@ -212,6 +216,61 @@ for (const engine of ["sqlite", "postgres"] as const) {
             expect.objectContaining({ action: "decision.answer-changed" }),
           ]),
         });
+      });
+
+      test("dates an answer apart from the date given when the decision was logged", async () => {
+        const { admin, lead, json, run } = fixture;
+        /** The decision's dates, which its detail, list item and search hit must agree on. */
+        const dates = async (decision: Decision) => {
+          const [detail, list, found] = await Promise.all([
+            json<Decision>(200, admin, path(decision)),
+            json<Page<Decision>>(200, admin, "/decisions?project=ACME"),
+            json<{ decisions: Page<Decision> }>(200, admin, `/search?q=${decision.identifier}`),
+          ]);
+          const [expected, ...others] = [
+            detail,
+            list.items.find(({ id }) => id === decision.id),
+            found.decisions.items[0],
+          ].map((read) => ({ decidedOn: read?.decidedOn, answeredAt: read?.answeredAt }));
+          for (const other of others) expect(other).toEqual(expected!);
+          return expected!;
+        };
+        const given = "2026-01-01";
+
+        const proposal = await create();
+        expect(await dates(proposal)).toEqual({ decidedOn: given, answeredAt: null });
+        const answer = await accepted(proposal);
+        expect(answer.acceptedAt).toEqual(expect.any(String));
+        expect(await dates(answer)).toEqual({ decidedOn: given, answeredAt: answer.acceptedAt });
+        // An answer saved before provenances were still answered a proposal.
+        await run("update project_decisions set answer_provenance = null where id = $1", [
+          answer.id,
+        ]);
+        expect(await dates(answer)).toEqual({ decidedOn: given, answeredAt: answer.acceptedAt });
+
+        const rejected = await change(answer, { status: "rejected", reason: "Reconsider" });
+        expect(await dates(rejected)).toEqual({
+          decidedOn: given,
+          answeredAt: rejected.rejectedAt,
+        });
+        const reopened = await change(rejected, { status: "proposed", reason: "Ask again" });
+        expect(await dates(reopened)).toEqual({ decidedOn: given, answeredAt: null });
+
+        for (const status of ["accepted", "rejected"]) {
+          const logged = await create({ status });
+          expect(logged[status === "accepted" ? "acceptedAt" : "rejectedAt"]).not.toBeNull();
+          expect(await dates(logged)).toEqual({ decidedOn: given, answeredAt: null });
+        }
+
+        const predecessor = await create({ status: "accepted" });
+        const changed = await change(
+          predecessor,
+          { status: "accepted", reason: "Confirmed" },
+          lead,
+        );
+        expect(await dates(changed)).toEqual({ decidedOn: given, answeredAt: changed.acceptedAt });
+        await create({ status: "accepted", supersedesId: predecessor.id });
+        expect(await dates(changed)).toEqual({ decidedOn: given, answeredAt: changed.acceptedAt });
       });
 
       test("requeues outcomes with the new version and notifies the other decision participants", async () => {

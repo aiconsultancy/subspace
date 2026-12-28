@@ -203,7 +203,7 @@ fn dated(item: &DecisionListItem) -> (&'static str, Option<NaiveDate>) {
     match item.status {
         DecisionStatus::Proposed => ("Proposed on", created()),
         DecisionStatus::Accepted | DecisionStatus::Rejected | DecisionStatus::Superseded => {
-            ("Decided on", item.decided_on())
+            ("Decided on", item.decision_day())
         }
         _ => ("Recorded on", created()),
     }

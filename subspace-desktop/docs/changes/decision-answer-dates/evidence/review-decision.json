@@ -1,0 +1,7 @@
+{
+  "title": "An answered decision's date · Decisions",
+  "description": "The date given was 23 December and the answer came on 27 December. The page and Properties now agree with the Accepted time.",
+  "layout": "stacked",
+  "crop": [240, 39, 1440, 420],
+  "panels": [{ "image": "decision-before.png" }, { "image": "decision-after.png" }]
+}

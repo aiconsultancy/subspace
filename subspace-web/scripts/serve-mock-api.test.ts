@@ -95,6 +95,17 @@ describe("the served mock API", () => {
     expect(items).toContainEqual(expect.objectContaining(unlocated));
   });
 
+  it("answers search as mock mode does in the browser", async () => {
+    const response = await send(
+      readOnly,
+      "/search?q=principles&types=documents",
+    );
+
+    await expect(response.json()).resolves.toMatchObject({
+      documents: { items: [{ title: "Launch principles" }] },
+    });
+  });
+
   it("refuses writes with --read-only", async () => {
     const response = await send(readOnly, "/issues", { method: "POST" });
 
