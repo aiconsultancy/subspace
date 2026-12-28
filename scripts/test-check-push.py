@@ -89,6 +89,8 @@ class CheckPush(unittest.TestCase):
         # The desktop's documentation checks do not compare the two.
         self.assertEqual(self.checks("subspace-web/src/mocks/clock.ts", "subspace-desktop/docs/capture.md"),
                          [("subspace-desktop", DOCS), *checks])
+        # Nor does the Framework's full check.
+        self.assertIn(SAMPLE_DATA, self.checks("subspace-web/src/mocks/clock.ts", "subspace-framework/Cargo.toml"))
         self.assertTrue((HOOK["ROOT"] / SAMPLE_DATA[0] / SAMPLE_DATA[1][-1]).is_file())
 
     def test_other_web_changes_do_not_compare_the_desktop_captures(self):

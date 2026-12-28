@@ -173,8 +173,10 @@ def project_checks(paths):
     ]
     if web:
         yield "subspace-web", ("mise", "run", "deps")
-        # The desktop's captures retell the web app's sample data. Its full check compares the
-        # two; without that, a change to the data runs the comparison alone. It needs the deps.
+        # The desktop's captures retell the web app's sample data, so a change to the data
+        # compares the two, unless this push runs the desktop's full check, which includes the
+        # comparison. Both skip it while the web app's packages are missing, so it follows deps
+        # here; the full check has already run by now and relies on an earlier install.
         if "subspace-desktop" not in fully_checked and any(
             file.parts[:3] == ("subspace-web", "src", "mocks")
             or file == PurePosixPath("subspace-web", "scripts", "serve-mock-api.ts")
