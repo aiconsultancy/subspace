@@ -13,12 +13,20 @@ export interface Finding {
   readonly message: string;
 }
 
-/** The project's files (tracked and new, not ignored), relative paths. */
+/**
+ * The project's files (tracked and new, not ignored), relative paths. A push from a linked
+ * worktree runs its hooks with `GIT_DIR`, which makes Git take this folder for the top of the
+ * repository.
+ */
 export function projectFiles() {
   return execFileSync(
     "git",
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "."],
-    { cwd: projectRoot, encoding: "utf8" },
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: { ...process.env, GIT_DIR: undefined },
+    },
   )
     .split("\0")
     .filter((path) => path !== "");
