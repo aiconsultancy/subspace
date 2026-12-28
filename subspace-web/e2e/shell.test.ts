@@ -155,6 +155,42 @@ test.describe("keyboard paths", () => {
   });
 });
 
+/* At 1000 px the bar has one row. At 800 px it has two and a description. */
+for (const [width, path, ready, role, last, name] of [
+  [1000, "/admin/people", /^Dismiss Mei/u, "button", /^Account:/u, "People"],
+  [800, "/projects/PLAT", "Add files", "link", "Project settings", /PLAT-12/u],
+] as const)
+  test(`the top bar does not cover a control of ${path} reached by keyboard`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 500 });
+    await page.goto(`${path}${asAdmin}`);
+    await expect(page.getByRole("button", { name: ready })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    const bar = page.getByRole("banner");
+    const control = page.getByRole("link", { name }).first();
+
+    const covered = async () => {
+      const top = await bar.boundingBox();
+      const box = await control.boundingBox();
+
+      return box !== null && top !== null && box.y < top.y + top.height;
+    };
+
+    const { y } = (await control.boundingBox()) ?? { y: 0 };
+
+    // Down until the bar covers the control, then on from the bar's last one.
+    await page.mouse.move(width / 2, 300);
+    await page.mouse.wheel(0, y - 40);
+    await expect.poll(covered).toBe(true);
+    await bar.getByRole(role, { name: last }).focus();
+    await page.keyboard.press("Tab");
+    await expect(control).toBeFocused();
+    await expect(covered()).resolves.toBe(false);
+  });
+
 test("the account button is marked until live updates are back", async ({
   page,
 }) => {
