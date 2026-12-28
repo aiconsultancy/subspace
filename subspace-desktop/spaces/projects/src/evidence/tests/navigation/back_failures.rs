@@ -5,12 +5,12 @@ use subspace_framework::dashboard::icon_button::IconButtonSize;
 use super::{first_page, open_second_page_issue};
 use crate::{
     evidence::tests::{Filters, Read, assert_visible, finish_read},
-    view::tests::{Page, narrow},
+    view::tests::{Page, wide},
 };
 
 #[gpui_kit::test]
 fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     let cursor: String = "second".into();
     board.update(view, |board, cx| {
@@ -50,7 +50,7 @@ fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn back_shares_one_stale_cursor_restart_between_refresh_and_continuation(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
         assert!(board.return_to_evidence(&key, cx));

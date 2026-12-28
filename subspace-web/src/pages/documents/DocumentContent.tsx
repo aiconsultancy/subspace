@@ -32,7 +32,7 @@ export function DocumentContent({
           ...(issue === undefined
             ? []
             : [{ label: issue.identifier, to: `/issues/${issue.identifier}` }]),
-          { label: reference },
+          { label: document.reference },
         ]}
       />
       {page.readOnly && page.project ? (

@@ -44,17 +44,17 @@ export function projectTitle(queryClient: QueryClient, projectKey: string) {
   return project?.name ?? projectKey.trim().toUpperCase();
 }
 
-/** The project document's title, or "Document". */
+/** The project document's title, or "Document": also once it is gone. */
 export function projectDocumentTitle(
   queryClient: QueryClient,
   projectKey: string,
   documentId: string,
 ) {
-  const document = queryClient.getQueryData<ProjectDocument>(
+  const state = queryClient.getQueryState<ProjectDocument>(
     projectDocumentKey(projectKey.trim(), documentId),
   );
 
-  return document?.title ?? "Document";
+  return unlessGone(state?.data, state?.error)?.title ?? "Document";
 }
 
 /** What the tab calls a document opened by its ID: an issue's goes by its key. */

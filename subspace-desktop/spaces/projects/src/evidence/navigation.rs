@@ -7,7 +7,7 @@ use gpui_kit::{
 use subspace_framework::dashboard::ReturnLocation;
 
 use super::{Availability, Evidence, Filters};
-use crate::{Projects, Tab, navigation::Destination};
+use crate::{ProjectSection, Projects, navigation::Destination};
 
 pub(crate) struct EvidenceReturn {
     filters: Filters,
@@ -105,7 +105,7 @@ impl Projects {
         let Some(report) = evidence.report() else {
             return;
         };
-        if self.tab != Tab::Evidence
+        if self.section != ProjectSection::Evidence
             || !anchor.pending.get()
             || report.items.iter().any(|row| row.id == anchor.issue)
         {

@@ -1,0 +1,12 @@
+{
+  "title": "A revision that is not there, on a phone · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "phone-light-before.png"
+    },
+    {
+      "image": "phone-light-after.png"
+    }
+  ]
+}

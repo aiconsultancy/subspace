@@ -7,14 +7,13 @@ mod several;
 mod single;
 
 use gpui_kit::{App, Context, ParentElement as _, Styled as _, div};
-use subspace_framework::dashboard::workspace::Inspector;
+use subspace_framework::dashboard::workspace::{Inspector, SpaceDock};
 use subspace_framework::dashboard::{Tokens, feedback};
 
 use crate::Issues;
-use crate::docks::Dock;
 
 pub(in crate::view) fn inspector(issues: &Issues, cx: &mut Context<Issues>) -> Inspector {
-    let close = cx.listener(|this, _, _, cx| this.toggle_dock(Dock::Inspector, cx));
+    let close = cx.listener(|this, _, _, cx| this.toggle_dock(SpaceDock::Inspector, cx));
     let chosen = issues.chosen_inbox_ids();
     let shown = match chosen.as_slice() {
         [] => None,

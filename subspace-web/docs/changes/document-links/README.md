@@ -6,7 +6,8 @@ read it. A result or link that holds nothing but an ID had nowhere to go.
 
 The address now finds where the document is read:
 
-- **An issue's document** opens as before. The tab names it by its key.
+- **An issue's document** opens as before. The page and the tab name it by its
+  key, whichever address opened it.
 - **A project's document** opens in its home project, at the revision that the
   address asks for. The address by ID leaves no step of its own in the history.
 - **An initiative's document** opens in a project that links to it, preferably
@@ -18,7 +19,7 @@ The address now finds where the document is read:
 
 A document that the person may not read is still reported as not found, whether
 or not it exists. One that is gone when the page refreshes closes, and its
-title leaves the tab. If the document or the project list does not load, the
+title leaves the tab, on a project's own page too. If the document or the project list does not load, the
 page offers to try again.
 
 Finding the place reads the document, so the page it opens on starts with that
@@ -31,4 +32,8 @@ The captures are from mock mode in Chromium: a project's document by its ID
 [light](evidence/card-project-light.png)), and a document that only an
 initiative holds, asked for at revision 7
 ([dark](evidence/card-alone-dark.png), [light](evidence/card-alone-light.png)).
+Two more show an issue's document by its ID
+([dark](evidence/card-issue-dark.png), [light](evidence/card-issue-light.png)),
+and a revision that is not there, which wraps on a phone 320 px wide
+([dark](evidence/card-phone-dark.png), [light](evidence/card-phone-light.png)).
 The [sample data](../../sample-data.md) has one of each.
