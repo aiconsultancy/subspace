@@ -1,6 +1,7 @@
 /**
- * Whether an element is in a column that stays on the screen, and scrolls by
- * itself, while the page scrolls.
+ * Whether an element is in a column that stays on the screen while the page
+ * scrolls. The column's own scrolling would not tell: a box around a wide
+ * table, which scrolls sideways, computes to the same `overflow-y`.
  */
 export function staysInPlace({ parentElement }: Element): boolean {
   return (
