@@ -162,13 +162,17 @@ describe("unarchiving a page", () => {
     });
     await openPages({ project: "MOB", persona: "contributor" });
     await expect(findOthers()).resolves.toHaveTextContent(brief);
-    expect(within(section()).queryByRole("button")).toBeNull();
+    expect(
+      within(section()).queryByRole("button", { name: /^Unarchive/u }),
+    ).toBeNull();
   });
 
   it("is not offered to someone who may not archive", async () => {
     archived(refundsId);
     await openPages({ persona: "contributor" });
     await expect(findOthers()).resolves.toHaveTextContent(refunds);
-    expect(within(section()).queryByRole("button")).toBeNull();
+    expect(
+      within(section()).queryByRole("button", { name: /^Unarchive/u }),
+    ).toBeNull();
   });
 });

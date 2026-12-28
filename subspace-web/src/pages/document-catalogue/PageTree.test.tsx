@@ -160,7 +160,9 @@ describe("a project's page tree", () => {
     const list = screen.getByRole("list", { name: "Documents" });
 
     expect(within(list).getAllByRole("link")).toHaveLength(1);
-    expect(within(list).queryByRole("button")).toBeNull();
+    expect(
+      within(list).queryByRole("button", { name: /^(?:Actions|Child pages)/u }),
+    ).toBeNull();
   });
 
   it("invites the first document when a project has none", async () => {

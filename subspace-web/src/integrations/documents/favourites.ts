@@ -118,8 +118,8 @@ export function useFavourites() {
 
   return {
     items,
-    /** The first answer is still to come, and nothing has gone wrong so far. */
-    waiting: query.isPending && query.failureCount === 0,
+    /** The first answer is on its way, and nothing has gone wrong so far. */
+    waiting: query.isLoading && query.failureCount === 0,
   };
 }
 
@@ -175,7 +175,7 @@ async function writeFavourite(api: ApiClient, change: FavouriteChange) {
  * runs when the view that asked has gone.
  */
 export function useChangeFavourites(
-  onRefused: (error: Error, change: FavouriteChange) => void,
+  onRefused: (change: FavouriteChange, error: Error) => void,
 ) {
   const { api, queryClient, sessionResets } = useServices();
   const queryKey = documentKeys.favourites;
@@ -194,7 +194,7 @@ export function useChangeFavourites(
     },
     onError: (error, change) => {
       void queryClient.invalidateQueries({ queryKey });
-      onRefused(error, change);
+      onRefused(change, error);
     },
   });
 }
