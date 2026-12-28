@@ -1,12 +1,11 @@
-import { useLayoutEffect, useRef } from "react";
+import { useRef } from "react";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
+import { useRowFocus } from "@/components/patterns/use-row-focus.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { InboxRow } from "./InboxRow.tsx";
 import { InboxSelection } from "./InboxSelection.tsx";
-import type { FocusEvent } from "react";
 import type { useInboxPage } from "./use-inbox-page.ts";
 
-/** Follow a removed row or paging button only if focus has not moved to another control. */
 export function InboxResults({
   page,
 }: {
@@ -14,61 +13,17 @@ export function InboxResults({
 }) {
   const { scope, rows, busy, list, selection, unread } = page;
   const message = emptyMessage(page.filtered, unread);
-  const container = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const empty = useRef<HTMLDivElement>(null);
 
-  const last = useRef<{
-    scope: string;
-    target: Element;
-    index: number | "more";
-  } | null>(null);
+  // Show more can stay focused across several requests. Only the last
+  // response tells us which title starts the final page.
+  const first = rows.length - (page.data?.pages.at(-1)?.items.length ?? 0);
 
-  function handleFocus(event: FocusEvent<HTMLElement>) {
-    if (event.target === more.current) {
-      last.current = { scope, target: event.target, index: "more" };
-
-      return;
-    }
-
-    const row = event.target.closest("li");
-    last.current = row
-      ? {
-          scope,
-          target: row,
-          index: Array.from(event.currentTarget.querySelectorAll("li")).indexOf(
-            row,
-          ),
-        }
-      : null;
-  }
-
-  useLayoutEffect(() => {
-    const prior = last.current;
-    const root = container.current;
-
-    if (!prior || !root || prior.target.isConnected) return;
-
-    last.current = null;
-
-    if (scope !== prior.scope || document.activeElement !== document.body)
-      return;
-
-    // Show more can stay focused across several requests. Only the last
-    // response tells us which title starts the final page.
-    const index =
-      prior.index === "more"
-        ? rows.length - (page.data?.pages.at(-1)?.items.length ?? 0)
-        : prior.index;
-
-    const entries = root.querySelectorAll("li");
-    const next = entries[Math.min(index, entries.length - 1)];
-
-    const destination =
-      next?.querySelector<HTMLElement>("a,span[tabindex='-1']") ??
-      empty.current;
-
-    destination?.focus();
+  const { list: container, handleFocus } = useRowFocus<HTMLDivElement>({
+    scope,
+    more: { button: more, first },
+    empty,
   });
 
   return (

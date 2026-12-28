@@ -1,5 +1,4 @@
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { useServices } from "@/app/services-context.ts";
+import { getRouteApi } from "@tanstack/react-router";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useActivePeople } from "@/integrations/people/queries.ts";
 import { readInboxSearch, rememberImportant } from "./filters.ts";
@@ -9,8 +8,6 @@ import type { InboxSearch } from "./filters.ts";
 const route = getRouteApi("/_shell/inbox");
 
 export function useInboxContext() {
-  const { accessResets } = useServices();
-  const navigate = useNavigate();
   const setSearch = route.useNavigate();
   const { me } = useIdentity();
   const search = readInboxSearch(route.useSearch(), me.userId);
@@ -40,9 +37,7 @@ export function useInboxContext() {
   return {
     search,
     people,
-    navigate,
     changeFilters,
-    session: accessResets.scope(),
     scope: JSON.stringify([me.userId, search]),
   };
 }

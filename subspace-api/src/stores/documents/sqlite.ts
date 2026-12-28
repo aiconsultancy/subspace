@@ -259,7 +259,7 @@ function editsSqlite(
     updateTemplate: (id, changes) =>
       tx
         .update(templates)
-        .set(changes)
+        .set({ ...changes, updatedAt: sqlite.epochMilliseconds })
         .where(and(eq(templates.organisationId, organisationId), eq(templates.id, id)))
         .pipe(Effect.asVoid),
     issueEdits: issueEditsSqlite(tx, member, append, publishAfterCommit),

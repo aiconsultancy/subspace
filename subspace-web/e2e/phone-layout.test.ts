@@ -23,6 +23,7 @@ const pages: readonly (readonly [
   title: string,
   table?: string,
 ])[] = [
+  [`/?${asAdmin}`, "Needs you"],
   ["/inbox?as=contributor&latency=0", "Inbox"],
   [`/issues/mine?${asAdmin}`, "My issues"],
   [`/channels?${asAdmin}`, "Channels"],
