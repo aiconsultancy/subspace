@@ -38,7 +38,7 @@ export function CommentsPanel({
       )}
       {more ? (
         <p className="text-[13px] text-muted-foreground">
-          Only the first 2,000 comments are shown.
+          Only the first 2,000 threads are shown.
         </p>
       ) : null}
       <NewComment comments={comments} />

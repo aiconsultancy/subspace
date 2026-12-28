@@ -10,7 +10,7 @@ import {
   openEditor,
   write,
 } from "@/test/draft-editor.ts";
-import { holdNextRequest } from "@/test/hold-request.ts";
+import { holdNextRequest, holdReads } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 
 const text = "Not saved yet";
@@ -36,21 +36,6 @@ async function startWriting(path?: string) {
   };
 }
 
-/** Holds every GET of `path` until the returned function is called. */
-function hold(path: string) {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-
-  server.use(
-    http.get(path, async () => {
-      await promise;
-    }),
-  );
-
-  return () => {
-    resolve(undefined);
-  };
-}
-
 /** Refuses every GET of `path` from now on. */
 function refuse(path: string, status: number) {
   server.use(http.get(path, () => HttpResponse.json({}, { status })));
@@ -59,7 +44,7 @@ function refuse(path: string, status: number) {
 describe("an open editor when the person's access changes", () => {
   it("shows nothing until the document has been read again, and then its text, which saves", async () => {
     const { changeAccess } = await startWriting();
-    const release = hold(document);
+    const release = holdReads(document);
     const calls = draftCalls();
 
     changeAccess();
@@ -80,7 +65,7 @@ describe("an open editor when the person's access changes", () => {
 
   it("gives the keyboard back to the text when it shows again", async () => {
     const { changeAccess } = await startWriting();
-    const release = hold(document);
+    const release = holdReads(document);
     const text = field();
 
     text.focus();
@@ -99,7 +84,7 @@ describe("an open editor when the person's access changes", () => {
     ["its ID", `/documents/${issueDocumentIds.platDoc4}`],
   ])("keeps the text of an issue's document opened by %s", async (_, path) => {
     const { changeAccess } = await startWriting(path);
-    const release = hold("*/api/v1/issues/:reference");
+    const release = holdReads("*/api/v1/issues/:reference");
 
     changeAccess();
     await waitFor(() => {

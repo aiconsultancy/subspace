@@ -3,11 +3,15 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect } from "vitest";
 
+import { comments } from "@/mocks/handlers/document-comments-store.ts";
+
 import { briefPath } from "./linked-documents.ts";
 import { renderLive } from "./live-transport.ts";
 import { selectWords } from "./select-words.ts";
 
 import type { RenderAppOptions } from "./render.tsx";
+
+export { answerDocument } from "./document-by-id.ts";
 
 export { briefPath };
 
@@ -69,6 +73,25 @@ export async function commentOn(from: string, to = from) {
   await userEvent.click(
     screen.getByRole("button", { name: "Comment on the selected text" }),
   );
+}
+
+/** The comment that says `text`, as the mock API has it. */
+export function commentSaying(text: string) {
+  const comment = comments.find(({ body }) => body.includes(text));
+
+  if (!comment) throw new Error("No comment says that.");
+
+  return comment;
+}
+
+/** Changes a comment as someone else would: an open page has not heard of it. */
+export function changeElsewhere(
+  text: string,
+  changes: Partial<ReturnType<typeof commentSaying>>,
+) {
+  const comment = commentSaying(text);
+
+  Object.assign(comment, changes, { version: comment.version + 1 });
 }
 
 /** The box for a comment, a reply or an edit. */
