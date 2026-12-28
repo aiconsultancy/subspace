@@ -298,8 +298,12 @@ describe("the decisions log", () => {
       expect(project).toHaveDisplayValue("MOB");
       await user.selectOptions(project, "All projects");
       await waitFor(() => {
-        expect(router.state.location.searchStr).toBe("");
+        expect(project).not.toBeInTheDocument();
       });
+      expect(router.state.location.searchStr).toBe("");
+      expect(
+        screen.getByRole("combobox", { name: "Proposed by" }),
+      ).toHaveFocus();
     });
 
     it("shows a failed read with Try again", async () => {

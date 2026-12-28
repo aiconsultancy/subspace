@@ -81,6 +81,17 @@ export function FilterBar({
     };
   }, []);
 
+  const maker = useRef<HTMLSelectElement>(null);
+
+  // Without other projects, the select goes as soon as it leaves the project.
+  const projectSelect = useCallback((select: HTMLSelectElement | null) => {
+    if (!select) return;
+
+    return () => {
+      if (document.activeElement === select) maker.current?.focus();
+    };
+  }, []);
+
   return (
     <FoldingFilters
       count={filterCount(filters)}
@@ -119,6 +130,7 @@ export function FilterBar({
             Project
           </label>
           <NativeSelect
+            ref={projectSelect}
             id="decisions-project"
             className="w-auto max-w-[200px]"
             value={filters.project ?? ""}
@@ -148,6 +160,7 @@ export function FilterBar({
         Proposed by
       </label>
       <NativeSelect
+        ref={maker}
         id="decisions-maker"
         className="w-auto max-w-[200px]"
         value={filters.maker ?? ""}
