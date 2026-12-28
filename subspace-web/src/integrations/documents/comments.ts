@@ -78,6 +78,9 @@ export function useDocumentThreads(documentId: string) {
   const query = useQuery({
     queryKey: documentKeys.comments(documentId),
     queryFn: async ({ signal }) => fetchThreads(api, documentId, signal),
+    // A link can name a comment that was written while the page was closed,
+    // and nothing tells of it while there is no live connection.
+    refetchOnMount: "always",
   });
 
   // An update stream tells of every document, but is open only for projects.

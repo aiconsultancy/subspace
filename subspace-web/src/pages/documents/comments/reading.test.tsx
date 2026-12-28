@@ -17,6 +17,7 @@ import {
 } from "@/test/document-comments.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
 
 const { brief } = webDocumentIds;
 const path = `*/api/v1/documents/${brief}/comments`;
@@ -144,6 +145,26 @@ describe("reading the comments on a document", () => {
     });
     await act(async () => {});
     expect(reads()).toBe(0);
+  });
+
+  it("opens at a comment written while the page was closed, without a live connection", async () => {
+    const { router } = await renderApp(briefPath, { persona: "contributor" });
+
+    await threadOf(said.today);
+    await act(async () => router.navigate({ to: "/projects" }));
+    comments.push(...many(1));
+
+    const { id } = commentSaying("Note 1.");
+
+    await act(async () =>
+      router.navigate({ to: briefPath, hash: `comment-${id}` }),
+    );
+
+    const text = await screen.findByText("Note 1.");
+
+    await waitFor(() => {
+      expect(text.closest(`#comment-${id}`)).toHaveFocus();
+    });
   });
 
   it("opens at the comment that a link names, whatever the column showed", async () => {
