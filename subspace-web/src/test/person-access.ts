@@ -7,6 +7,7 @@ import { get, json, request, send } from "./mock-requests.ts";
 import { renderApp } from "./render.tsx";
 
 import type { RenderAppOptions } from "./render.tsx";
+import type { UserEvent } from "@testing-library/user-event";
 
 /** One step through a closed list with an arrow key, as a browser reports it. */
 export function stepRole(role: HTMLElement, value: string) {
@@ -45,15 +46,18 @@ export async function openPersonAccess(
   const user = userEvent.setup();
   const app = await renderApp("/admin/people", options);
 
+  return { ...app, user, drawer: await reopenPersonAccess(user, name) };
+}
+
+/** The access panel of someone, once the last one is closed. */
+export async function reopenPersonAccess(user: UserEvent, name: string) {
   await user.click(
     await screen.findByRole("button", { name: `Change access for ${name}` }),
   );
 
-  const drawer = within(
+  return within(
     await screen.findByRole("dialog", { name: new RegExp(name, "u") }),
   );
-
-  return { ...app, user, drawer };
 }
 
 /** The panel, with the person's role in an initiative read. */

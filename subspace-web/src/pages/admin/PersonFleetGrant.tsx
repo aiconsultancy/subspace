@@ -1,4 +1,7 @@
-import { useFleetGrantChange } from "@/integrations/fleets/mutations.ts";
+import {
+  useFleetGrantChange,
+  useFleetGrantSaving,
+} from "@/integrations/fleets/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { FleetGrantFields } from "./FleetGrantFields.tsx";
@@ -44,6 +47,7 @@ export function PersonFleetGrant({
   stale,
 }: PersonFleetGrantProps) {
   const write = useFleetGrantChange(fleet.id);
+  const isSaving = useFleetGrantSaving(fleet.id, person.id);
   const subject = `${person.displayName}’s access to ${fleet.name}`;
 
   const saved = savedGrant(
@@ -84,7 +88,8 @@ export function PersonFleetGrant({
   const value = draft ?? saved;
 
   // Someone the fleet does not list cannot be given a role on it.
-  const disabled = stale || access.people.every(({ id }) => id !== person.id);
+  const disabled =
+    stale || isSaving || access.people.every(({ id }) => id !== person.id);
 
   return (
     <>

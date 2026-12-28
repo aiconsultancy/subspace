@@ -1,5 +1,8 @@
 import { Button } from "@/components/ui/button.tsx";
-import { useFleetGrantChange } from "@/integrations/fleets/mutations.ts";
+import {
+  useFleetGrantChange,
+  useFleetGrantSaving,
+} from "@/integrations/fleets/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors } from "@/lib/api/messages.ts";
 
@@ -50,6 +53,7 @@ export function FleetGrantForm({
   onBusy,
 }: FleetGrantFormProps) {
   const mutation = useFleetGrantChange(fleetId);
+  const saving = useFleetGrantSaving(fleetId, subject);
 
   const base = savedGrant(grant, version);
 
@@ -69,7 +73,7 @@ export function FleetGrantForm({
         }).fields;
 
   const needsReview = draft !== null && (draft.version !== version || conflict);
-  const blocked = stale || mutation.isPending || needsReview;
+  const blocked = stale || saving || needsReview;
   const optionalGrants = subject !== allMembers && eligibleForOptions(role);
 
   const maximum = grantLimit(subject, self, base);
