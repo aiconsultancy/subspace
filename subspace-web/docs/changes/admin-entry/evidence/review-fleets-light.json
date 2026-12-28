@@ -1,0 +1,12 @@
+{
+  "title": "Fleet access, under Admin and Fleets · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "fleets-light-before.png"
+    },
+    {
+      "image": "fleets-light-after.png"
+    }
+  ]
+}

@@ -134,7 +134,7 @@ export const handlers = [
   http.get(
     "*/api/v1/fleets",
     mockRoute(({ request }) =>
-      pageResponse(listedFleets, new URL(request.url)),
+      pageResponse(listedFleets(), new URL(request.url)),
     ),
   ),
   http.get(

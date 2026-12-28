@@ -227,7 +227,7 @@ describe("the Initiatives and access page", () => {
       screen.findByRole("heading", { name: "No members yet" }),
     ).resolves.toBeVisible();
     await expect(
-      screen.findByRole("link", { name: /People.*2.*awaiting access/u }),
+      screen.findByRole("link", { name: /Admin.*2.*awaiting access/u }),
     ).resolves.toBeVisible();
     await user.click(screen.getByRole("button", { name: "Add person" }));
 
@@ -246,7 +246,7 @@ describe("the Initiatives and access page", () => {
     ).resolves.toBeVisible();
     await members("Research");
     await expect(
-      screen.findByRole("link", { name: /People.*1.*awaiting access/u }),
+      screen.findByRole("link", { name: /Admin.*1.*awaiting access/u }),
     ).resolves.toBeVisible();
   });
 
