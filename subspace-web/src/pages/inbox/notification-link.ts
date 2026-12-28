@@ -14,6 +14,7 @@ export function notificationRecord({
 
   if (decisionId !== null) return { kind: "decision", id: decisionId } as const;
 
+  // The API always gives one of the three, which its types do not say.
   return { kind: "issue", id: issueId ?? relatedEntityId } as const;
 }
 
