@@ -135,7 +135,7 @@ export default defineConfig(({ mode }) => ({
     rolldownOptions:
       mode === "teams-files"
         ? { input: fileURLToPath(new URL("teams-files.html", import.meta.url)) }
-        : { output: { chunkFileNames: "assets/[hash].js" } },
+        : { output: { chunkFileNames: "assets/[hash:7].js" } },
     copyPublicDir: mode !== "teams-files",
     outDir: "dist",
     emptyOutDir: mode !== "teams-files",
