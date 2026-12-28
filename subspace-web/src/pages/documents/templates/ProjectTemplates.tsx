@@ -47,7 +47,7 @@ export function ProjectTemplates({ project }: { readonly project: Project }) {
                 template={template}
                 caption={labelOf(template.documentTypeId) ?? "No type"}
               >
-                <p className="w-full text-xs text-muted-foreground sm:w-auto">
+                <p className="text-xs text-muted-foreground">
                   Managed by administrators
                 </p>
               </TemplateRow>

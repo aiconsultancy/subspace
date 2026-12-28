@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { StarIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button.tsx";
@@ -23,12 +24,20 @@ export function FavouriteButton({
       aria-label={`Favourite ${document.title}`}
       aria-pressed={favourite === true}
       disabled={favourite === undefined}
-      className="relative z-10 size-7 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring aria-pressed:text-warning pointer-coarse:size-10 aria-pressed:[&_svg]:fill-current"
+      className={cn(
+        "relative z-10 size-7 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:size-10",
+        favourite === true
+          ? "text-warning hover:text-warning"
+          : "text-muted-foreground hover:text-foreground",
+      )}
       onClick={() => {
         change({ document, action: favourite === true ? "remove" : "add" });
       }}
     >
-      <StarIcon aria-hidden="true" />
+      <StarIcon
+        aria-hidden="true"
+        fill={favourite === true ? "currentColor" : "none"}
+      />
     </Button>
   );
 }

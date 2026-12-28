@@ -1,3 +1,5 @@
+import { cn } from "cn";
+
 import { FieldError } from "@/components/patterns/FieldError.tsx";
 import { ListStatus } from "@/components/patterns/ListStatus.tsx";
 import { RadioChoice } from "@/components/patterns/RadioChoice.tsx";
@@ -52,12 +54,15 @@ export function StartFrom({
       <legend className="mb-1.5 text-[13px] leading-snug font-semibold text-strong">
         Start from
       </legend>
-      <div className="max-h-[min(420px,50dvh)] divide-y divide-line overflow-y-auto rounded-lg border border-line">
+      <div className="max-h-[min(60vh,24rem)] divide-y divide-line overflow-y-auto rounded-lg border border-line">
         {[blank, ...offered(start)].map(({ value, label, help, template }) => (
           <div
             key={value}
             // The whole row chooses, not only its title.
-            className="relative px-3 py-2.5 wrap-anywhere hover:bg-pane has-checked:bg-select [&_label]:after:absolute [&_label]:after:inset-0"
+            className={cn(
+              "relative px-3 py-2.5 wrap-anywhere [&_label]:after:absolute [&_label]:after:inset-0",
+              chosen?.id === template?.id ? "bg-select" : "hover:bg-pane",
+            )}
           >
             <RadioChoice
               name="new-document-template"

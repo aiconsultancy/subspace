@@ -13,6 +13,8 @@ import { railLinkClass } from "@/pages/shell/rail-classes.ts";
 import type { Favourite } from "@/integrations/documents/favourites.ts";
 import type { useFavouriteOrder } from "./use-favourite-order.ts";
 
+const dropLineClass = "absolute inset-x-0 h-0.5 bg-primary";
+
 interface RailFavouriteProps {
   readonly favourite: Favourite;
   readonly collapsed: boolean;
@@ -46,24 +48,25 @@ export function RailFavourite({
         className={cn(
           "group relative flex items-center",
           order.dragged === id && "opacity-55",
-          // Where a dragged row would go.
-          "before:absolute before:inset-x-2 before:-top-0.5 before:h-0.5 before:rounded-full after:absolute after:inset-x-2 after:-bottom-0.5 after:h-0.5 after:rounded-full",
-          order.gap === index && "before:bg-primary",
-          order.gap === count && index === count - 1 && "after:bg-primary",
         )}
         onDragStart={(event) => {
           order.handleDragStart(event, favourite);
         }}
         onDragEnd={order.handleDragEnd}
       >
+        {/* Where a dragged row would go. */}
+        {order.gap === index ? (
+          <span aria-hidden="true" className={cn(dropLineClass, "top-0")} />
+        ) : null}
         <Link
           to={pageAddress(id, project, undefined)}
           draggable={false}
           title={collapsed ? title : undefined}
           onClick={onNavigate}
+          activeProps={{ className: "font-semibold text-strong" }}
           className={cn(
             railLinkClass,
-            "min-h-8 min-w-0 flex-1 py-1.5 leading-tight aria-[current=page]:font-semibold aria-[current=page]:text-strong",
+            "min-w-0 flex-1 py-2 leading-tight",
             collapsed && "justify-center",
           )}
         >
@@ -110,6 +113,9 @@ export function RailFavourite({
               </ActionsMenuItem>
             </ActionsMenu>
           </div>
+        ) : null}
+        {order.gap === count && index === count - 1 ? (
+          <span aria-hidden="true" className={cn(dropLineClass, "bottom-0")} />
         ) : null}
       </div>
     </li>
