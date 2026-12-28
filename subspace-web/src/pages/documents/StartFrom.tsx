@@ -6,48 +6,37 @@ import { RadioChoice } from "@/components/patterns/RadioChoice.tsx";
 
 import { projectLabel } from "./use-document-home.ts";
 
+import type { Ref } from "react";
 import type { StartFromState } from "./use-start-from.ts";
 
 const errorId = "new-document-template-error";
 
-const blank = {
-  value: "blank",
-  label: "Blank document",
-  help: "Empty text",
-  template: null,
-};
-
-/** The templates to choose from: the home's first, then the organisation's. */
-function offered({ home, templates: { data } }: StartFromState) {
-  const { project = [], organisation = [] } = data ?? {};
-
-  return [...project, ...organisation].flatMap((template) =>
-    template.archivedAt === null
-      ? {
-          value: template.id,
-          label: template.title,
-          help:
-            template.home.kind === "project"
-              ? `Template of ${projectLabel(home)}`
-              : "Organisation template",
-          template,
-        }
-      : [],
-  );
-}
+const blank = { id: null, label: "Blank document", help: "Empty text" };
 
 /** What a new document copies: nothing, or a template. */
 export function StartFrom({
+  ref,
   start,
   error,
 }: {
+  readonly ref: Ref<HTMLFieldSetElement>;
   readonly start: StartFromState;
   readonly error: string | undefined;
 }) {
-  const { template: chosen, templates } = start;
+  const { home, offers, templateId, templates } = start;
+
+  const choices = offers.map((template) => ({
+    id: template.id,
+    label: template.title,
+    help:
+      template.home.kind === "project"
+        ? `Template of ${projectLabel(home)}`
+        : "Organisation template",
+  }));
 
   return (
     <fieldset
+      ref={ref}
       aria-describedby={error === undefined ? undefined : errorId}
       className="flex min-w-0 flex-col gap-1.5"
     >
@@ -55,23 +44,23 @@ export function StartFrom({
         Start from
       </legend>
       <div className="max-h-[min(60vh,24rem)] divide-y divide-line overflow-y-auto rounded-lg border border-line">
-        {[blank, ...offered(start)].map(({ value, label, help, template }) => (
+        {[blank, ...choices].map(({ id, label, help }) => (
           <div
-            key={value}
+            key={id}
             // The whole row chooses, not only its title.
             className={cn(
               "relative px-3 py-2.5 wrap-anywhere [&_label]:after:absolute [&_label]:after:inset-0",
-              chosen?.id === template?.id ? "bg-select" : "hover:bg-pane",
+              id === templateId ? "bg-select" : "hover:bg-pane",
             )}
           >
             <RadioChoice
               name="new-document-template"
-              value={value}
+              value={id ?? "blank"}
               label={label}
               help={help}
-              checked={chosen?.id === template?.id}
+              checked={id === templateId}
               onChoose={() => {
-                start.handleTemplate(template);
+                start.handleTemplate(id);
               }}
             />
           </div>

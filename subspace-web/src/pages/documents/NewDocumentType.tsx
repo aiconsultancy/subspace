@@ -19,7 +19,7 @@ function copied(type: StartFromState["copiedType"]) {
   );
 }
 
-/** The type of a new document: a choice for a blank one, and else what its template says. */
+/** The type of a new document: a choice for a blank one, and else what its template says, if it has one. */
 export function NewDocumentType({
   start,
   error,
@@ -36,6 +36,8 @@ export function NewDocumentType({
         onChange={start.handleType}
       />
     );
+
+  if (start.template === undefined) return null;
 
   return (
     <div className="flex flex-col gap-1.5">

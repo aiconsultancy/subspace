@@ -38,6 +38,9 @@ const fieldNames = {
   documentTypeId: "type",
 } as const;
 
+const choiceGone =
+  "The template you chose is no longer offered. Choose what to start from.";
+
 /** A new document's fields. Once it is created, `onCreated` runs and its page opens, ready to write. */
 export function useNewDocument(
   target: NewDocumentTarget,
@@ -57,6 +60,12 @@ export function useNewDocument(
     fieldNames,
   );
 
+  // The person may have chosen something else since.
+  const refused =
+    create.variables?.templateId === start.template?.id
+      ? fields.template
+      : undefined;
+
   const name = title.trim();
 
   return {
@@ -64,7 +73,7 @@ export function useNewDocument(
     title,
     start,
     titleError: unnamed ? "Enter a title." : fields.title,
-    templateError: fields.template,
+    templateError: start.body === null ? choiceGone : refused,
     typeError: fields.type,
     /** What went wrong, when no field shows it. */
     summary,
@@ -79,11 +88,11 @@ export function useNewDocument(
       setTitle(next);
       setUnnamed(false);
     },
-    /** Creates the document, unless it still needs a title. */
+    /** Creates the document, unless it still needs a title or something to start from. */
     submit: () => {
       setUnnamed(name === "");
 
-      if (name === "" || create.isPending) return;
+      if (name === "" || start.body === null || create.isPending) return;
 
       const scope = sessionResets.scope();
 

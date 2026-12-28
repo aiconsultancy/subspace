@@ -29,6 +29,7 @@ export function NewDocumentFields({
 }: NewDocumentFieldsProps) {
   const { titleError } = form;
   const titleInput = useRef<HTMLInputElement>(null);
+  const startFrom = useRef<HTMLFieldSetElement>(null);
 
   useEffect(() => {
     titleInput.current?.focus();
@@ -43,6 +44,8 @@ export function NewDocumentFields({
         event.preventDefault();
 
         if (form.title.trim() === "") titleInput.current?.focus();
+        else if (form.start.body === null)
+          startFrom.current?.querySelector("input")?.focus();
 
         form.submit();
       }}
@@ -69,7 +72,11 @@ export function NewDocumentFields({
           </NativeSelect>
         </FormField>
       )}
-      <StartFrom start={form.start} error={form.templateError} />
+      <StartFrom
+        ref={startFrom}
+        start={form.start}
+        error={form.templateError}
+      />
       <FormField id={titleId} label="Title" error={titleError}>
         <Input
           id={titleId}

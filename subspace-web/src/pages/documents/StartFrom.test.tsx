@@ -2,58 +2,20 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
-import {
-  documentTemplates,
-  templateIds,
-} from "@/mocks/fixtures/document-templates.ts";
+import { documentTemplates } from "@/mocks/fixtures/document-templates.ts";
 import { keepTemplate } from "@/mocks/handlers/document-templates-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { holdReads } from "@/test/hold-request.ts";
-import { send } from "@/test/mock-requests.ts";
+import {
+  blank,
+  changeTemplate,
+  copyNote,
+  createFrom,
+  offered,
+  openDrawer,
+  writtenText,
+} from "@/test/new-document.ts";
 import { openPages, pick } from "@/test/page-tree.ts";
-
-import type { FixtureTemplate } from "@/mocks/fixtures/document-templates.ts";
-import type { UserEvent } from "@testing-library/user-event";
-
-const blank = "Blank document";
-
-async function openDrawer(user: UserEvent) {
-  await user.click(screen.getByRole("button", { name: "New document" }));
-
-  return within(await screen.findByRole("dialog", { name: "New document" }));
-}
-
-type Drawer = Awaited<ReturnType<typeof openDrawer>>;
-
-/** The titles on offer, from top to bottom. */
-const offered = (drawer: Drawer) =>
-  within(drawer.getByRole("group", { name: "Start from" }))
-    .getAllByRole<HTMLInputElement>("radio")
-    .map(({ labels }) => labels?.[0]?.textContent);
-
-/** Picks a template and creates the document from it. */
-async function createFrom(
-  user: UserEvent,
-  drawer: Drawer,
-  template: string,
-  title: string,
-) {
-  await user.click(await drawer.findByRole("radio", { name: template }));
-  await user.type(drawer.getByLabelText("Title"), `${title}{Enter}`);
-}
-
-const copyNote = (drawer: Drawer) =>
-  drawer.getByText(/You get an ordinary copy/u);
-
-/** The new document's text, in its editor. */
-const writtenText = async () =>
-  screen.findByRole("textbox", { name: "Markdown content" });
-
-/** Changes a sample template, as someone else does meanwhile. */
-function change(id: string, changes: Partial<FixtureTemplate>) {
-  for (const template of documentTemplates)
-    if (template.id === id) keepTemplate({ ...template, ...changes });
-}
 
 describe("what a new document starts from", () => {
   it("is blank, or a template of the project or of the organisation", async () => {
@@ -167,7 +129,7 @@ describe("what a new document starts from", () => {
 
   it("is only blank where there are no templates", async () => {
     for (const { id } of documentTemplates)
-      change(id, { archivedAt: "2026-12-01T09:00:00Z" });
+      changeTemplate(id, { archivedAt: "2026-12-01T09:00:00Z" });
 
     const { user } = await openPages();
     const drawer = await openDrawer(user);
@@ -193,49 +155,5 @@ describe("what a new document starts from", () => {
     await expect(
       drawer.findByRole("radio", { name: "Release plan" }),
     ).resolves.toBeVisible();
-  });
-});
-
-describe("a template that changed", () => {
-  it("gives the copy no type once its own is retired", async () => {
-    const { user } = await openPages();
-    const drawer = await openDrawer(user);
-
-    await user.click(
-      await drawer.findByRole("radio", { name: "Handover to another team" }),
-    );
-    expect(copyNote(drawer)).toHaveTextContent(
-      "Type: None, as Handover is retired. You get an ordinary copy: later changes to the template leave it alone.",
-    );
-    await user.type(drawer.getByLabelText("Title"), "Late fees{Enter}");
-    await expect(writtenText()).resolves.toHaveDisplayValue(
-      /^# What you are taking over/u,
-    );
-  });
-
-  it("says so when it was archived meanwhile, and keeps the title", async () => {
-    const { user } = await openPages();
-    const drawer = await openDrawer(user);
-
-    await drawer.findByRole("radio", { name: "Release plan" });
-    await send(
-      "POST",
-      `/document-templates/${templateIds.releasePlan}/archive`,
-      {},
-    );
-    await createFrom(user, drawer, "Release plan", "Winter release");
-
-    await expect(
-      drawer.findByText("Choose an active template that applies to this home."),
-    ).resolves.toBeVisible();
-    await waitFor(() => {
-      expect(offered(drawer)).not.toContain("Release plan");
-    });
-    expect(drawer.getByLabelText("Title")).toHaveValue("Winter release");
-
-    await createFrom(user, drawer, "Decision background", "");
-    await expect(writtenText()).resolves.toHaveDisplayValue(
-      /^# What we have to decide/u,
-    );
   });
 });
