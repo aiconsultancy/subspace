@@ -1,11 +1,26 @@
+import { Suspense, lazy } from "react";
+
 import { ArchiveTemplate } from "./ArchiveTemplate.tsx";
-import { EditTemplate } from "./EditTemplate.tsx";
-import { NewTemplate } from "./NewTemplate.tsx";
 
 import type {
   DocumentTemplate,
   DocumentTemplateSummary,
 } from "@/integrations/documents/types.ts";
+
+// The editor for the text is large, so the page loads without it.
+const forms = async () => import("./template-forms.ts");
+
+const EditTemplate = lazy(async () => {
+  const module = await forms();
+
+  return { default: module.EditTemplate };
+});
+
+const NewTemplate = lazy(async () => {
+  const module = await forms();
+
+  return { default: module.NewTemplate };
+});
 
 /** Whose templates they are, and its name. */
 export interface TemplateHome {
@@ -31,17 +46,25 @@ export function TemplateDialog({ owner, task, onClose }: TemplateDialogProps) {
   switch (task.kind) {
     case "new": {
       return (
-        <NewTemplate home={owner.home} caption={owner.name} onClose={onClose} />
+        <Suspense fallback={null}>
+          <NewTemplate
+            home={owner.home}
+            caption={owner.name}
+            onClose={onClose}
+          />
+        </Suspense>
       );
     }
 
     case "edit": {
       return (
-        <EditTemplate
-          id={task.template.id}
-          caption={owner.name}
-          onClose={onClose}
-        />
+        <Suspense fallback={null}>
+          <EditTemplate
+            id={task.template.id}
+            caption={owner.name}
+            onClose={onClose}
+          />
+        </Suspense>
       );
     }
 
