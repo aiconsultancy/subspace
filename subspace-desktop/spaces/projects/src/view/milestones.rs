@@ -2,9 +2,7 @@
 
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
-use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Hsla, IntoElement, ParentElement as _, Styled as _, div,
-};
+use gpui_kit::{AnyElement, Context, Div, Hsla, IntoElement, ParentElement as _, Styled as _, div};
 use subspace_api_client::projects::{
     CompletionSource, IssueProgress, Milestone, MilestoneChange, MilestoneStatus, Move,
 };
@@ -15,8 +13,8 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use super::{date_label, failure, linked_issues, prose};
-use crate::{Projects, Record, Write};
+use super::{date_label, failure, heading, linked_issues, prose};
+use crate::{Projects, Record, Write, milestone_page::Detail};
 
 pub(super) fn render(
     this: &Projects,
@@ -118,11 +116,13 @@ fn milestone_row(
 
 pub(super) fn detail(
     this: &Projects,
-    id: &str,
+    detail: &Detail,
     project: &str,
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> AnyElement {
+    let inspector = this.shown_docks(cx).inspector;
+    let id = &detail.milestone;
     let Some(row) = this.milestone(id) else {
         return div()
             .text_color(tokens.muted)
@@ -141,14 +141,8 @@ pub(super) fn detail(
                 .text_sm()
                 .child(project.to_owned()),
         )
-        .child(
-            div()
-                .text_xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.fg_strong)
-                .child(row.name.clone()),
-        )
-        .children((!this.inspector_open).then(|| status_line(row, tokens)))
+        .child(heading(row.name.clone(), tokens))
+        .children((!inspector).then(|| status_line(row, tokens)))
         .children(
             row.description
                 .as_deref()
@@ -157,7 +151,7 @@ pub(super) fn detail(
         .children(
             row.issue_progress
                 .as_ref()
-                .filter(|_| !this.inspector_open)
+                .filter(|_| !inspector)
                 .map(|progress| issue_progress(id, progress, tokens)),
         )
         .child(linked_issues::detail(this, id, tokens, cx))

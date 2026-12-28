@@ -96,7 +96,7 @@ export function useDocumentSearch(q: string) {
  * What can add, remove or rename a use: a change to the issue itself.
  * Comments and to-dos leave its links as they are.
  */
-const useChanges: ReadonlySet<string> = new Set<IssueChangeAction>([
+const linkActions: ReadonlySet<string> = new Set<IssueChangeAction>([
   "issueArchived",
   "issueMoved",
   "issueUnarchived",
@@ -125,7 +125,7 @@ export function useDocumentUses(
   });
 
   useLiveRefresh(watched, (change) => {
-    if (change === null || useChanges.has(change.action)) void query.refetch();
+    if (change === null || linkActions.has(change.action)) void query.refetch();
   });
 
   return query;

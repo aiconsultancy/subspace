@@ -1,0 +1,13 @@
+{
+  "title": "Project evidence as a navigator section",
+  "description": "The filters now follow the initiative at the start of the toolbar. Screenshots also stay on show: before, each swapped with a file card.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "evidence-before.png"
+    },
+    {
+      "image": "evidence-after.png"
+    }
+  ]
+}

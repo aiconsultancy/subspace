@@ -1,0 +1,46 @@
+import { Link } from "@tanstack/react-router";
+
+import { Icon } from "@/components/patterns/Icon.tsx";
+import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
+
+import type { DocumentListItem } from "@/integrations/documents/types.ts";
+import type { DocumentSearch } from "@/lib/document-search.ts";
+
+interface ChildPageLinkProps {
+  readonly page: DocumentListItem;
+  /** Where the page opens. */
+  readonly address: string;
+  readonly search: DocumentSearch;
+}
+
+function childPages(count: number) {
+  if (count === 0) return "";
+
+  return count === 1 ? "1 child page · " : `${String(count)} child pages · `;
+}
+
+/** A page below the document on screen, with its own number of child pages, type and revision. */
+export function ChildPageLink({ page, address, search }: ChildPageLinkProps) {
+  return (
+    <Link
+      to={address}
+      search={search}
+      className="flex gap-2.5 py-2.5 no-underline hover:bg-pane hover:no-underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+    >
+      <Icon
+        name="documents"
+        size={16}
+        className="mt-0.5 shrink-0 text-muted-foreground"
+      />
+      <span className="flex min-w-0 flex-col">
+        <span className="font-semibold wrap-anywhere text-strong">
+          {page.title}
+        </span>
+        <span className="text-sm text-muted-foreground">
+          {childPages(page.childCount)}
+          {projectDocumentCaption(page)}
+        </span>
+      </span>
+    </Link>
+  );
+}

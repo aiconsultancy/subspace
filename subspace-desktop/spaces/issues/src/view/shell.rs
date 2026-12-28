@@ -16,11 +16,10 @@ use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
 use subspace_framework::dashboard::icon_button::IconButton;
 use subspace_framework::dashboard::tabs::{self, TabSpec};
 use subspace_framework::dashboard::tokens::ButtonRole;
-use subspace_framework::dashboard::workspace::{Pane, Toolbar, Workspace};
+use subspace_framework::dashboard::workspace::{Docks, Pane, Toolbar, Workspace};
 use subspace_framework::dashboard::{Tokens, fields};
 use subspace_framework::lucide::IconName;
 
-use crate::docks::Docks;
 use crate::filter_menu::{self, FilterMenu};
 use crate::model::SubIssues;
 use crate::{Issues, initiative, keys, pickers, view_menu};
@@ -230,8 +229,7 @@ fn trackers(issues: &Issues, cx: &Context<Issues>) -> impl IntoElement {
 mod tests {
     use gpui_kit::{IntoElement as _, div};
 
-    use super::bare_toolbar;
-    use crate::docks::Docks;
+    use super::{Docks, bare_toolbar};
 
     const HIDDEN: Docks = Docks {
         navigator: false,

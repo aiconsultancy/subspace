@@ -100,6 +100,51 @@ test.describe("People by keyboard", () => {
     await expect(change).toBeFocused();
   });
 
+  test("confirms an initiative role before it is saved", async ({ page }) => {
+    const writes: string[] = [];
+
+    page.on("request", (request) => {
+      if (["PUT", "DELETE"].includes(request.method()))
+        writes.push(request.method());
+    });
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.goto(people);
+    await page
+      .getByRole("button", { name: "Change access for Rui Barros" })
+      .press("Enter");
+
+    const drawer = page.getByRole("dialog", { name: /Rui Barros/u });
+    const role = drawer.getByRole("combobox", { name: "Research" });
+
+    await expect(role).toHaveValue("");
+    await role.focus();
+    // At the bottom of the panel, its question would start out of view.
+    await role.evaluate((list) => {
+      list.scrollIntoView({ block: "end" });
+    });
+    // Each arrow key changes a closed list; none of them may write.
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    await expect(
+      drawer.getByText(
+        "Change Rui Barros’s role in Research from “No access” to “Viewer”?",
+      ),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(role).toBeFocused();
+    await expectNoViolations(page);
+    expect(writes).toStrictEqual([]);
+
+    await page.keyboard.press("Tab");
+    await expect(drawer.getByRole("button", { name: "Change" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(
+      drawer.getByText("Rui Barros can now view Research."),
+    ).toBeVisible();
+    await expect(role).toBeFocused();
+    expect(writes).toStrictEqual(["PUT"]);
+  });
+
   test("dismisses and shows again", async ({ page }) => {
     await page.goto(people);
     await page

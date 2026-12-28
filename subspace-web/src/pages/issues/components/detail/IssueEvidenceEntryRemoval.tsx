@@ -1,6 +1,8 @@
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { useRemoveIssueEvidence } from "@/integrations/issues/mutations.ts";
 
+import { EvidenceRemovalProblem } from "./EvidenceRemovalProblem.tsx";
+
 import type {
   EvidenceIssue,
   IssueEvidence,
@@ -30,7 +32,6 @@ export function IssueEvidenceEntryRemoval({
           removed.
         </>
       }
-      problem={removal.problem}
       cancel="Cancel"
       confirm="Remove evidence"
       onCancel={removal.handleDismiss}
@@ -42,6 +43,8 @@ export function IssueEvidenceEntryRemoval({
         );
       }}
       onCloseAutoFocus={removal.handleRestoreFocus}
-    />
+    >
+      <EvidenceRemovalProblem message={removal.problem} />
+    </ConfirmDialog>
   );
 }

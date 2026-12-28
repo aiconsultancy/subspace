@@ -6,6 +6,8 @@ export function activeRailItem(
   const under = (prefix: string) =>
     pathname === prefix || pathname.startsWith(`${prefix}/`);
 
+  if (pathname === "/") return "needsYou";
+
   if (under("/inbox")) return "inbox";
 
   if (under("/channels")) return "channels";

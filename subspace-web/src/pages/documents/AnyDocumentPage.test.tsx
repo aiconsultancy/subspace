@@ -111,6 +111,31 @@ describe("a document opened by its ID", () => {
     expect(router.state.location.pathname).toBe(`/documents/${principlesId}`);
   });
 
+  it("shows the path to a document read where it is, with the pages above it by their ID", async () => {
+    await changeAnswer(`/documents/${principlesId}`, () => ({
+      path: [{ id, title: "How we launch" }],
+    }));
+    await renderApp(`/documents/${principlesId}`);
+
+    const path = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+    expect(
+      within(path)
+        .getAllByRole("link")
+        .map((link) => [link.textContent, link.getAttribute("href")]),
+    ).toStrictEqual([
+      [
+        "Platform launch initiative",
+        expect.stringMatching(/^\/projects\?initiative=/u),
+      ],
+      ["How we launch", `/documents/${id}`],
+    ]);
+    expect(within(path).getByText("Launch principles")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
   it("names the tab after a document read where it is, and says it is archived", async () => {
     await changeAnswer(`/documents/${principlesId}`, () => ({
       archivedAt: "2026-11-02T09:00:00.000Z",

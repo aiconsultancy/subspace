@@ -9,8 +9,23 @@ shadcn/ui, bundled by Vite.
 
 ## Documents
 
-In the main menu, choose **Documents** to search a project's project
-documents and issue documents. Open a result to read it, then use Back to
+In the main menu, choose **Documents** to read a project's own documents and
+the documents on its issues. The project's documents are
+[a tree of pages](docs/changes/nested-documents/README.md), up to five levels
+deep. Use the arrow beside a page to show its child pages. A search lists the
+matches from every level.
+
+Project leads and administrators choose **New document**, or **New child page**
+in a page's menu or under its text. The new page opens ready to write. Anyone
+who can edit the project's work can put a page under another one with
+**Move under…**, or change its order with **Move up** and **Move down**. The
+pages below it move too. **Archive…** asks what should happen to them. Archived
+documents are listed under **Other documents**, with those that belong to
+another project or initiative. To bring one back, choose **Unarchive** at the
+end of its row, or at the top when you read it. Pages below it stay archived
+until you unarchive them too.
+
+Open a document to read it, then use Back to
 return to the same project, tab, search and page. Document links open the
 revision listed in the result. Use **Revisions** to compare earlier versions
 and return to the latest. Human approval history belongs to the revision
@@ -229,6 +244,8 @@ move focus to the first event on the next page.
 In **People**, administrators can filter by project to see direct and inherited roles.
 Choose **Change** to edit a direct role or check what will remain after removal.
 See [Inspect project access in People](docs/changes/project-access/README.md).
+A role you choose there or in **Initiatives** is [confirmed in its row](docs/changes/role-changes-confirmed/README.md)
+before it is saved.
 
 [Shared administration links](docs/changes/admin-links/README.md) open initiative
 settings, document types or a project’s member list.
@@ -268,9 +285,10 @@ and model review requirements. See [Document types and approvals](docs/changes/d
 
 ## Project evidence
 
-In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
-**Projects** and **Project evidence**. You can also open **Project evidence**
-from the **Evidence** tab on a project.
+In the main menu, **Work** lists **Inbox**, **Channels** if you command or
+administer a fleet, **My issues**, **Issues**, **Trackers**, **Decisions**,
+**Projects**, **Documents** and **Project evidence**. You can also open
+**Project evidence** from the **Evidence** tab on a project.
 
 The Issues and Project evidence pickers remember the same project in this
 browser. Filter evidence by state, author or search, and group by tracker
@@ -384,7 +402,10 @@ API is. The desktop's `make capture` starts this server for
 `CAPTURE_SAMPLE_DATA=1`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
-License; the licences are in `public/licenses/`.
+License; the licences are in `public/licenses/`. Basic Latin loads
+with the app (`src/styles/fonts.css`), and extended Latin, Vietnamese, Greek
+and Cyrillic once the app has started (`src/styles/all-fonts.css`). Other
+scripts show in the device's own fonts.
 
 ## Signing in
 
@@ -479,10 +500,11 @@ result, Enter to open it, and Escape to return to the page.
 Issue results show the issue type and workflow state. Decisions show their
 status and date. Documents match by title or by their latest published text,
 and show the text around the match. Older servers return just the title and
-key, and no documents. Type **Inbox** in the **All** tab to jump to your
+key, and no documents. **Go to** lists **Needs you** and the pages under
+**Work** and **Admin**: type **Inbox** in the **All** tab to jump to your
 notifications.
 
-With no search text, the palette offers page shortcuts and up to five recent
+With no search text, the palette offers those pages and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
 reloading the app clear recent records. The palette appears when the signed-in
 API supports global search.

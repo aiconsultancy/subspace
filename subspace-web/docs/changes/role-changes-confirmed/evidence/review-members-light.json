@@ -1,0 +1,12 @@
+{
+  "title": "A role in an initiative’s members list after one arrow key · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "members-light-before.png"
+    },
+    {
+      "image": "members-light-after.png"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "title": "An open document in a window 390 points wide",
+  "description": "Before, the docks took the document's room. After, both docks wait for a wider window, the view menu lists the sections, and the document's properties are in the page.",
+  "background": "#141413",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "narrow-before.png"
+    },
+    {
+      "image": "narrow-after.png"
+    }
+  ]
+}

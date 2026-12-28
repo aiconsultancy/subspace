@@ -52,22 +52,19 @@ export function useLinkedScroll(target: string, issueId: string) {
     if (!sections || !("ResizeObserver" in globalThis)) return;
 
     const reader = new AbortController();
-    let following = false;
+    const observer = new ResizeObserver(align);
 
     const stop = () => {
       observer.disconnect();
       reader.abort();
     };
 
-    // The first call comes when every part has started its read.
-    const observer = new ResizeObserver(() => {
-      following ||= isUnanswered();
-
-      if (following) align();
-      else stop();
-    });
-
     observer.observe(sections);
+
+    // By then every part has started its read, also in a hidden tab.
+    queueMicrotask(() => {
+      if (!isUnanswered()) stop();
+    });
 
     for (const move of moves)
       document.addEventListener(move, stop, {

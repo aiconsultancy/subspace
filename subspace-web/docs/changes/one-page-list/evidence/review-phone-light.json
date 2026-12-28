@@ -1,0 +1,13 @@
+{
+  "title": "Search for “admin” on a phone · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "phone-light-before.png"
+    },
+    {
+      "image": "phone-light-after.png"
+    }
+  ],
+  "crop": [0, 96, 786, 1040]
+}

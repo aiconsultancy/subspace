@@ -1,0 +1,35 @@
+/*
+ * The fonts that load with the app hold basic Latin only. `all-fonts.css`
+ * follows with extended Latin, Vietnamese, Greek and Cyrillic. Other scripts
+ * show in the device's own fonts.
+ *
+ * The two here have names of their own, first in the font stacks of `app.css`,
+ * because `all-fonts.css` declares basic Latin too. Under one name its fonts
+ * would replace these, and the browser would load the same files again, which
+ * could show the fallback font for a moment.
+ */
+@font-face {
+  font-family: "Inter Latin";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono Latin";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}

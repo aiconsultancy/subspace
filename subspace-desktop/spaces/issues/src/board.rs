@@ -85,7 +85,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         hub_changes: None,
         menu_anchors: Default::default(),
         menu: None,
-        docks: crate::docks::saved(cx),
+        docks: workspace::Docks::saved(crate::ID, cx),
         width: f32::default(),
         text_edge: workspace::text_edge(&Tokens::current(cx)),
         _search_task: None,

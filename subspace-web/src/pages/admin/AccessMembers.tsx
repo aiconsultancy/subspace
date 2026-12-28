@@ -1,10 +1,10 @@
-import { NativeSelect } from "@/components/ui/input.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { membershipRoles, roleLabels } from "./roster.ts";
+import { roleLabels, roleOptions, rosterWriteProblem } from "./roster.ts";
 
 import { RemoveControl } from "./RemoveControl.tsx";
+import { RoleSelect } from "./RoleSelect.tsx";
 import {
   actionCellClass,
   cellClass,
@@ -20,6 +20,7 @@ import type {
   MembershipRole,
   RosterMember,
 } from "@/integrations/admin/types.ts";
+import type { ApiError } from "@/lib/api/errors.ts";
 
 export interface AccessMembersProps {
   readonly rows: AccessRows;
@@ -27,13 +28,20 @@ export interface AccessMembersProps {
   readonly readKey: string | number;
   /** The person whose change is saving. */
   readonly busy: string | null;
+  /** The latest members could not be read. */
+  readonly stale: boolean;
   /** A name for owners, whom rosters list by ID only. */
   readonly nameOf: (userId: string) => string;
-  /** The scroll region's name. */
-  readonly label: string;
-  readonly onRole: (member: RosterMember, role: MembershipRole) => void;
+  /** The initiative's name. */
+  readonly initiative: string;
+  readonly onRole: (
+    member: RosterMember,
+    role: MembershipRole,
+  ) => Promise<ApiError | null>;
   readonly onRemove: (member: RosterMember) => void;
   readonly onSetHere: (member: InheritedMember) => void;
+  /** False once this person left the row, or removes the member. */
+  readonly isOpen: (member: RosterMember) => boolean;
 }
 
 const memberRowClass = `${rowClass} stacked:py-2.5`;
@@ -47,11 +55,13 @@ export function AccessMembers({
   rows,
   readKey,
   busy,
+  stale,
   nameOf,
-  label,
+  initiative,
   onRole,
   onRemove,
   onSetHere,
+  isOpen,
 }: AccessMembersProps) {
   const remove = (member: RosterMember) => (
     <RemoveControl
@@ -66,7 +76,7 @@ export function AccessMembers({
 
   return (
     <ScrollRegion
-      label={label}
+      label={`Members of ${initiative}`}
       className={`${scrollRegionClass} @container/members-table`}
     >
       <table className="w-full border-collapse text-left stacked:block">
@@ -124,26 +134,19 @@ export function AccessMembers({
                   <label htmlFor={selectId} className="sr-only">
                     Role for {member.displayName}
                   </label>
-                  <NativeSelect
+                  <RoleSelect
                     id={selectId}
                     className="min-w-[150px]"
+                    subject={`${member.displayName}’s role in ${initiative}`}
                     value={member.role}
                     disabled={busy === member.userId}
                     aria-describedby={replaces === null ? undefined : noteId}
-                    onChange={(event) => {
-                      const role = membershipRoles.find(
-                        (item) => item === event.target.value,
-                      );
-
-                      if (role !== undefined) onRole(member, role);
-                    }}
-                  >
-                    {membershipRoles.map((role) => (
-                      <option key={role} value={role}>
-                        {roleLabels[role]}
-                      </option>
-                    ))}
-                  </NativeSelect>
+                    stale={stale}
+                    options={roleOptions}
+                    onSave={async (role) => onRole(member, role)}
+                    explain={rosterWriteProblem}
+                    panel={{ isOpen: () => isOpen(member) }}
+                  />
                   {replaces === null ? null : (
                     <div id={noteId} className={`${noteClass} mt-1`}>
                       Set here. Replaces {roleLabels[replaces.role]} from{" "}
