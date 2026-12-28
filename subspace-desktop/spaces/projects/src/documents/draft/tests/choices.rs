@@ -118,6 +118,21 @@ fn two_drafts_of_one_person_ask_and_neither_is_lost(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_other_draft_is_used_as_far_as_the_other_device_has_come(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    write(&board, "Rest first. ", view);
+    service.record().draft_elsewhere("From the phone.");
+    rest(1, view);
+    service.record().draft_elsewhere("From the phone, later.");
+    click("document-draft-take", view);
+    assert!(!shows("document-draft-clash", view), "the choice is made");
+    assert_eq!(text(&board, view), "From the phone, later.");
+    let aside = aside(&board, view);
+    assert!(aside.len() == 1 && aside[0].content.contains("Rest first. "));
+}
+
+#[gpui_kit::test]
 fn text_from_another_window_shows_and_the_text_here_is_set_aside(cx: &mut TestAppContext) {
     let _service = Service::start(Kind::Nett);
     let (board, view) = editing(cx);
@@ -140,7 +155,7 @@ fn text_from_another_window_shows_and_the_text_here_is_set_aside(cx: &mut TestAp
 /// has delivered it.
 fn end_elsewhere(publish: bool, board: &Board, view: &VisualTestContext) {
     let window = elsewhere(&document(board, view));
-    let ended = window.change(|session, draft| {
+    let ended = window.with_session(|session, draft| {
         if publish {
             session.publish(draft).map(drop)
         } else {

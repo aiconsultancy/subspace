@@ -48,7 +48,7 @@ pub(super) enum Draft {
 /// The editor of a draft in its document's tab.
 pub(super) struct Editing {
     pub(super) editor: Entity<DraftEditor>,
-    /// Whether the whole draft is being changed, which holds every move.
+    /// Whether something is done with the whole draft, which holds every move.
     pub(super) locked: bool,
     /// The types the document can have, once the service has said.
     types: Vec<DocumentType>,
@@ -429,9 +429,10 @@ impl Projects {
         }
     }
 
-    /// Whether the tab of a document can close: not while its draft is being
-    /// changed, nor if what was typed cannot be put on disk.
-    pub(super) fn may_close(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    /// Puts what was typed on disk before the tab of a document closes, and says
+    /// whether it can. Not while something is done with the whole draft, nor if
+    /// the text did not get there, which shows in the tab.
+    pub(super) fn keep_before_closing(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(editing) = self.editing_mut(id) else {
             return true;
         };

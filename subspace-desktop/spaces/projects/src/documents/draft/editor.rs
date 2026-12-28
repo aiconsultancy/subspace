@@ -3,7 +3,7 @@
 //! project or Space shows, and leaves a draft that is yet to be delivered to
 //! the background when it goes.
 
-mod change;
+mod actions;
 
 use std::{sync::Arc, time::Duration};
 
@@ -45,8 +45,8 @@ pub(in crate::documents) struct DraftEditor {
     kept_at: Option<DateTime<Local>>,
     /// Whether the last delivery did not get through.
     undelivered: bool,
-    /// A change to the draft as a whole, which locks the editor.
-    change: Option<Task<()>>,
+    /// What is being done with the draft as a whole, which locks the editor.
+    action: Option<Task<()>>,
     /// While the editor is open, nothing else delivers the draft.
     delivery: Option<Task<()>>,
     _typed: [Subscription; 2],
@@ -95,7 +95,7 @@ impl DraftEditor {
             error: None,
             kept_at: None,
             undelivered: false,
-            change: None,
+            action: None,
             delivery: None,
             _typed: typed,
             _gone: cx.on_release(|this, cx| {
@@ -128,7 +128,7 @@ impl DraftEditor {
     }
 
     pub(super) fn locked(&self) -> bool {
-        self.change.is_some()
+        self.action.is_some()
     }
 
     /// Whether there is something to publish and nothing to choose first.
@@ -198,7 +198,7 @@ impl DraftEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A change to the whole draft takes this text along, and says how that went.
+        // What is done with the whole draft takes this text along, and says how that went.
         if self.locked() {
             return;
         }

@@ -11,7 +11,7 @@ use crate::documents::draft::keeper::{DraftResult, Keeper, bring_back};
 // qual:allow(coupling, oi) reason: "Typing and changes to the whole draft are two concerns of one editor."
 impl DraftEditor {
     /// Changes the draft as a whole, with the editor locked until `done`.
-    fn change<T: Send + 'static>(
+    fn lock_for<T: Send + 'static>(
         &mut self,
         work: impl FnOnce(&Keeper) -> DraftResult<T> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
@@ -25,10 +25,10 @@ impl DraftEditor {
         self.error = None;
         let keeper = self.keeper.clone();
         let result = cx.background_spawn(async move { work(&keeper) });
-        self.change = Some(cx.spawn_in(window, async move |this, cx| {
+        self.action = Some(cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
             _ = this.update_in(cx, |this, window, cx| {
-                this.change = None;
+                this.action = None;
                 this.draft = this.keeper.draft();
                 match result {
                     Ok(value) => done(this, value, window, cx),
@@ -50,8 +50,8 @@ impl DraftEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change(
-            |keeper| keeper.change(|session, draft| session.publish(draft)),
+        self.lock_for(
+            |keeper| keeper.with_session(|session, draft| session.publish(draft)),
             |_, revision, _, cx| cx.emit(DraftEvent::Published(revision)),
             window,
             cx,
@@ -63,9 +63,9 @@ impl DraftEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change(
+        self.lock_for(
             |keeper| {
-                let discarded = keeper.change(|session, draft| session.discard(draft));
+                let discarded = keeper.with_session(|session, draft| session.discard(draft));
                 match discarded {
                     // The draft is still here.
                     Err(
@@ -92,9 +92,9 @@ impl DraftEditor {
             return;
         };
         let other = clash.other.clone();
-        self.change(
+        self.lock_for(
             move |keeper| {
-                keeper.change(|session, draft| other.settle(keep, session, draft))?;
+                keeper.with_session(|session, draft| other.settle(keep, session, draft))?;
                 Ok(keeper.deliver())
             },
             |this, sent, window, cx| {
@@ -116,9 +116,9 @@ impl DraftEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change(
+        self.lock_for(
             |keeper| {
-                keeper.change(|session, draft| {
+                keeper.with_session(|session, draft| {
                     let mut edit = draft.clone();
                     bring_back(&mut edit);
                     *draft = session.retain(&edit)?;

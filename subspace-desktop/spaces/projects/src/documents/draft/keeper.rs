@@ -209,9 +209,9 @@ impl Keeper {
         lock(&self.draft)
     }
 
-    /// Changes the draft as a whole. The editor is locked meanwhile, so no
-    /// newer text can come.
-    pub(super) fn change<T>(
+    /// Does something with the draft as a whole. The editor is locked
+    /// meanwhile, so no newer text can come.
+    pub(super) fn with_session<T>(
         &self,
         work: impl FnOnce(&DocumentDraftSession, &mut DocumentDraft) -> DraftResult<T>,
     ) -> DraftResult<T> {

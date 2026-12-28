@@ -254,7 +254,7 @@ impl Projects {
     }
 
     pub(crate) fn close_document(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.may_close(id, cx) {
+        if self.keep_before_closing(id, cx) {
             self.documents.open.close(id);
         }
         cx.notify();

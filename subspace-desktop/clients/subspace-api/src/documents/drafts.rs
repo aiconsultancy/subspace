@@ -44,7 +44,8 @@ pub struct DocumentDraft {
     pub content: String,
     pub base_revision: u32,
     /// Earlier text of the draft that the person chose other text over, oldest
-    /// first. It stays on this computer until they publish or discard.
+    /// first. It stays on this computer until they publish or discard. It has no
+    /// limit, as it grows only when they choose, or type in two windows at once.
     #[serde(default)]
     pub set_aside: Vec<DraftText>,
     delivery: Delivery,

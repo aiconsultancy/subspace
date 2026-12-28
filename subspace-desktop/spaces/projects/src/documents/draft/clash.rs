@@ -47,7 +47,7 @@ impl Clash {
         let ours = named(ours, own);
         Self {
             other: Arc::new(other),
-            comparison: cx.new(|cx| Comparison::new(theirs, ours, cx).new_first()),
+            comparison: cx.new(|cx| Comparison::new(theirs, ours, cx)),
         }
     }
 }
