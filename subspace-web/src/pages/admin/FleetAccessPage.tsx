@@ -1,4 +1,3 @@
-import { FormField } from "@/components/patterns/FormField.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -31,14 +30,11 @@ export function FleetAccessPage() {
       />
       <div className="flex flex-col gap-3">
         {access.fleets?.length ? (
-          <FormField id="fleet-access-fleet" label="Fleet" className="max-w-sm">
-            <FleetSelect
-              id="fleet-access-fleet"
-              onSelect={access.handleSelectFleet}
-              fleetId={access.fleetId}
-              fleets={access.fleets}
-            />
-          </FormField>
+          <FleetSelect
+            onSelect={access.handleSelectFleet}
+            fleetId={access.fleetId}
+            fleets={access.fleets}
+          />
         ) : null}
         <RefreshNotice failed={access.failedRefresh} />
         {access.failure === null ? null : (
