@@ -19,6 +19,13 @@ pub enum DocumentHomeRef<'a> {
 }
 
 impl DocumentHomeRef<'_> {
+    pub(super) fn payload(self) -> Value {
+        match self {
+            Self::Project(id) => json!({"kind": "project", "projectId": id}),
+            Self::Initiative(id) => json!({"kind": "initiative", "initiativeId": id}),
+        }
+    }
+
     pub(super) fn filters(self) -> [(String, String); 2] {
         let (kind, id) = match self {
             Self::Project(id) => ("project", id),

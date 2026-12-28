@@ -11,6 +11,7 @@ pub mod previews;
 mod projects;
 mod requests;
 mod shared;
+mod templates;
 pub use comments::{DocumentComment, DocumentCommentTarget, DocumentPassage};
 pub use drafts::{DocumentDraft, DocumentDraftLocation, DocumentDraftSession, ServerDocumentDraft};
 pub use links::{DocumentLink, link_markdown, linked_markdown};
@@ -25,6 +26,8 @@ pub use shared::{
     DocumentPerson, DocumentReferenceProject, DocumentReferenceTarget, DocumentRevision,
     DocumentRevisionSummary, DocumentUse, DocumentUses,
 };
+
+pub use templates::{DocumentTemplateRow, TemplateHome};
 
 use crate::{
     Backend, Client, Error, PageRequest,

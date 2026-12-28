@@ -16,6 +16,7 @@ mod older;
 mod pages;
 mod reads;
 mod refusals;
+mod templates;
 mod writes;
 
 const ORG: &str = "00000000-0000-4000-8000-000000000001";
@@ -69,7 +70,8 @@ impl Service {
                     "documents",
                     "issueDocuments",
                     "documentNesting",
-                    "documentComments"
+                    "documentComments",
+                    "documentTemplates"
                 ])
             }
             Self::ProjectsOnly => me["features"] = json!(["search", "documents"]),

@@ -30,10 +30,11 @@ pub enum Feature {
     /// Pages have parents, sibling order and an archive choice for children.
     DocumentNesting,
     DocumentComments,
+    DocumentTemplates,
 }
 
 impl Feature {
-    pub(super) const ALL: [Self; 10] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::InitiativeChannels,
         Self::ChatUploads,
         Self::Attachments,
@@ -44,6 +45,7 @@ impl Feature {
         Self::NotificationInbox,
         Self::DocumentNesting,
         Self::DocumentComments,
+        Self::DocumentTemplates,
     ];
 
     /// The name NETT uses for the feature in its capability list.
@@ -59,6 +61,7 @@ impl Feature {
             Self::NotificationInbox => "notificationInbox",
             Self::DocumentNesting => "documentNesting",
             Self::DocumentComments => "documentComments",
+            Self::DocumentTemplates => "documentTemplates",
         }
     }
 
