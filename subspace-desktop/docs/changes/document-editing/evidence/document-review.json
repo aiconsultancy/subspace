@@ -1,0 +1,13 @@
+{
+  "title": "Where a document is used, and its revisions",
+  "description": "Before, the inspector had its type, revision and date. After, it also says where the document lives and is used, lists its revisions, and can archive it.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "../../project-document-tabs/evidence/document-after.png"
+    },
+    {
+      "image": "document.png"
+    }
+  ]
+}
