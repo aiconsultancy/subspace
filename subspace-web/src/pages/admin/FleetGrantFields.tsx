@@ -32,6 +32,7 @@ interface FleetGrantFieldsProps {
   readonly errors: Partial<
     Record<"role" | "officerCode" | "pairing" | "providers", string>
   >;
+  /** A role comes alone: its owner settles the permissions with `withRole`. */
   readonly onChange: (update: Partial<GrantDraft>) => void;
 }
 
@@ -46,7 +47,7 @@ export function FleetGrantFields({
   errors,
   onChange,
 }: FleetGrantFieldsProps) {
-  const { role, pairing, providers } = value;
+  const { role } = value;
   const roleId = useId();
 
   const roles = Object.keys(fleetRoleLabels)
@@ -75,14 +76,7 @@ export function FleetGrantFields({
           disabled={disabled}
           value={role ?? ""}
           onChange={(event) => {
-            const next = readFleetRole(event.target.value);
-            const keepOptions = eligibleForOptions(next);
-            onChange({
-              role: next,
-              officerCode: keepOptions && value.officerCode,
-              pairing: keepOptions && pairing,
-              providers: keepOptions && providers,
-            });
+            onChange({ role: readFleetRole(event.target.value) });
           }}
         >
           <option value="" disabled={none === undefined}>

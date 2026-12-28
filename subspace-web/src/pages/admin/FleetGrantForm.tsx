@@ -14,6 +14,7 @@ import {
   grantProblem,
   sameGrant,
   savedGrant,
+  withRole,
   withinGrantLimit,
 } from "./fleet-access.ts";
 
@@ -81,7 +82,11 @@ export function FleetGrantForm({
     withinGrantLimit(value, maximum);
 
   function update(next: Partial<GrantDraft>) {
-    setDraft({ ...(draft ?? base), ...next });
+    setDraft(
+      next.role === undefined
+        ? { ...value, ...next }
+        : withRole(value, value, next.role),
+    );
 
     mutation.reset();
   }
