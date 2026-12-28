@@ -56,6 +56,19 @@ fn an_editor_that_cannot_open_any_more_leaves_nothing_waiting(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_document_archived_meanwhile_says_so_in_place_of_an_editor(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = opened(cx);
+    service.record().archived = true;
+    click("document-edit", view);
+    assert!(!shows("document-draft", view));
+    board.read_with(view, |board, _| {
+        let tab = board.documents.open.active().unwrap();
+        assert_eq!(tab.error.as_deref(), Some("This document is archived."));
+    });
+}
+
+#[gpui_kit::test]
 fn a_draft_that_was_left_opens_without_a_connection(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
     let (board, view) = left(cx);

@@ -67,7 +67,7 @@ impl Keeper {
             .try_for_each(|left| left.keep_in(&session))?;
         let draft = match session.read() {
             Ok(draft) => draft,
-            Err(refusal) => unless_hidden(session.retained_draft()?, refusal)?,
+            Err(refusal) => unless_refused(session.retained_draft()?, refusal)?,
         };
         let draft = draft.unwrap_or_else(|| DocumentDraft::new(document));
         Ok(Arc::new(Self::new(session, draft)))
@@ -224,17 +224,15 @@ impl Keeper {
     }
 }
 
-/// What is here of a draft the service did not take. Only the refusal, if
-/// nothing is and the service does not show the document either.
-fn unless_hidden(
+/// What is here of a draft that could not be read from the service. If nothing
+/// is, only a lost connection leaves the person free to begin.
+fn unless_refused(
     draft: Option<DocumentDraft>,
-    refusal: DocumentWriteError,
+    error: DocumentWriteError,
 ) -> DraftResult<Option<DocumentDraft>> {
-    match refusal {
-        DocumentWriteError::Read(error) if draft.is_none() && !transient_read(error) => {
-            Err(refusal)
-        }
-        _ => Ok(draft),
+    match error {
+        DocumentWriteError::Read(read) if transient_read(read) => Ok(draft),
+        refusal => draft.map_or(Err(refusal), |draft| Ok(Some(draft))),
     }
 }
 

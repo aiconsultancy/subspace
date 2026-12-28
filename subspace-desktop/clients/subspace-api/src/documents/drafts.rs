@@ -285,8 +285,9 @@ impl DocumentDraftSession {
         })
     }
 
-    /// Clear the local copy, then discard a server draft that belongs to it.
-    /// Newer text is kept, and reported as `DraftChanged`.
+    /// Clear the local copy, then discard a server draft that belongs to it. If
+    /// the service refuses that, the draft stays on both sides. Newer text is
+    /// kept, and reported as `DraftChanged`.
     pub fn discard(&self, edit: &DocumentDraft) -> DraftResult<()> {
         self.with_delivery_lock(|| {
             let discarded = self.with_storage_lock(|| {
@@ -297,7 +298,24 @@ impl DocumentDraftSession {
                 storage::remove(&self.file)?;
                 Ok(Some(draft))
             })?;
-            discarded.map_or(Ok(()), |draft| self.discard_remote(&draft))
+            let Some(draft) = discarded else {
+                return Ok(());
+            };
+            let result = self.discard_remote(&draft);
+            if let Err(DocumentWriteError::Refused(_) | DocumentWriteError::Archived { .. }) =
+                result
+            {
+                self.put_back(&draft)?;
+            }
+            result
+        })
+    }
+
+    /// Another window can have started a draft since.
+    fn put_back(&self, draft: &DocumentDraft) -> DraftResult<()> {
+        self.with_storage_lock(|| match storage::read(&self.file)? {
+            Some(_) => Ok(()),
+            None => storage::write(&self.file, draft),
         })
     }
 

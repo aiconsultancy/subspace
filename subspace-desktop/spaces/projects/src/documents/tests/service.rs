@@ -19,7 +19,7 @@ use subspace_framework::client_test_support::Mock;
 pub(crate) use self::replies::{used_by_issue, used_by_project};
 use self::{
     drafts::ServiceDraft,
-    replies::{issue, kind, page, person, types},
+    replies::{issue, kind, page, person, sent, types},
 };
 use crate::{documents::draft::DIRECTORY, requests::STAND_IN};
 
@@ -112,14 +112,11 @@ impl Service {
             }
             let body = serde_json::from_str(&request.body).unwrap_or_default();
             let before = record.revisions.len();
-            let (status, reply) = record.answer(&request.method, &request.path, &body);
+            let reply = record.answer(&request.method, &request.path, &body);
             if record.revisions.len() > before && std::mem::take(&mut record.loses_reply) {
                 return (0, Vec::new(), String::new());
             }
-            // By this the client knows the service's own refusals.
-            let kind = if status < 400 { "json" } else { "problem+json" };
-            let kind = ("content-type".to_owned(), format!("application/{kind}"));
-            (status, vec![kind], reply.to_string())
+            sent(reply)
         });
         let api = format!("{}/api", mock.base_url());
         let client = match kind {
@@ -210,7 +207,7 @@ impl Stored {
         let action = route.strip_prefix(&document);
         let Some(action) = action.filter(|_| !self.gone) else {
             let draft = format!("/projects/project-sub/document-drafts/project/{DOCUMENT}");
-            return match route.strip_prefix(&draft).filter(|_| self.drafts) {
+            return match route.strip_prefix(&draft) {
                 Some(action) => self.answer_draft(method, action, body),
                 None => (404, json!({"detail": "Not found."})),
             };

@@ -60,3 +60,14 @@ pub(crate) fn used_by_project(id: &str, label: &str) -> Value {
         "project": null
     })
 }
+
+/// The reply as it is sent. By its type the client knows the service's own
+/// refusals.
+pub(super) fn sent((status, reply): Reply) -> (u16, Vec<(String, String)>, String) {
+    if reply.is_null() {
+        return (status, Vec::new(), String::new());
+    }
+    let kind = if status < 400 { "json" } else { "problem+json" };
+    let kind = ("content-type".to_owned(), format!("application/{kind}"));
+    (status, vec![kind], reply.to_string())
+}

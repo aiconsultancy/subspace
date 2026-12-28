@@ -3,9 +3,10 @@
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 
 use super::{
-    Board, Kind, SHARED, Service, VisualTestContext, click, editing, editor, published, rest,
-    settle, shows, status, text, toasts, write,
+    Board, Kind, SHARED, Service, VisualTestContext, click, editing, editor, open_served,
+    published, rest, settle, shows, status, text, toasts, write,
 };
+use crate::documents::tests::service::DOCUMENT;
 
 fn error(board: &Board, view: &VisualTestContext) -> Option<String> {
     editor(board, view).read_with(view, |editor, _| editor.error.clone())
@@ -91,4 +92,48 @@ fn an_unarchived_document_no_longer_says_that_it_is_archived(cx: &mut TestAppCon
     board.update(view, |board, cx| board.read_open_document(cx));
     settle(view);
     assert_eq!(error(&board, view), None);
+}
+
+#[gpui_kit::test]
+fn a_draft_outlasts_the_archiving_of_its_document(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    write(&board, "Rest first. ", view);
+    rest(1, view);
+    board.update(view, |board, cx| board.close_document(DOCUMENT, cx));
+    service.record().archived = true;
+
+    open_served(&board, view);
+    let refused = board.read_with(view, |board, _| {
+        let tab = board.documents.open.active().unwrap();
+        tab.error.clone()
+    });
+    assert_eq!(refused, None, "nothing is wrong");
+    click("document-draft-resume", view);
+    let archived = Some("This document is archived. Your draft is kept.".to_owned());
+    assert_eq!(error(&board, view), archived);
+    assert!(status(&board, view).contains("Draft saved privately"));
+    write(&board, "Then go. ", view);
+    rest(1, view);
+    assert_eq!(error(&board, view), archived);
+    assert!(status(&board, view).contains("Draft kept on this computer only"));
+
+    let said = toasts(&board, view);
+    click("document-draft-discard", view);
+    click("confirm-action", view);
+    assert_eq!(error(&board, view), archived);
+    assert!(said.borrow().is_empty());
+    assert!(text(&board, view).contains("Then go. "));
+    assert!(service.record().draft.is_some(), "on neither side");
+
+    service.record().archived = false;
+    board.update(view, |board, cx| board.read_open_document(cx));
+    settle(view);
+    assert_eq!(error(&board, view), None);
+    click("document-draft-publish", view);
+    assert!(published(&service).contains("Then go. "));
+    assert!(service.record().draft.is_none());
+    board.update(view, |board, cx| board.close_document(DOCUMENT, cx));
+    open_served(&board, view);
+    assert!(!shows("document-draft-offer", view));
 }

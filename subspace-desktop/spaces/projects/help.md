@@ -96,6 +96,9 @@ text where it is, and Subspace tries again. If the connection fails while you
 publish, select **Publish revision** again. If the text was published after
 all, that only closes the draft.
 
+If someone archives the document, your draft is kept. You can publish it once
+the document is unarchived.
+
 If someone publishes a revision while you are editing, the page shows how the
 two texts differ. **Keep my edits** goes on with your text, and **Use
 revision** goes on with theirs. You can still edit before you publish. The

@@ -62,6 +62,9 @@ and the [editing client](../document-editing-client/README.md).
 - **A lost reply** to **Publish revision** leaves the draft as it is. Publishing
   again, or a refresh that finds the text published, ends it without another
   revision.
+- **An archived document** keeps its draft, on the service too. The editor says
+  that the document is archived. Publishing waits until it is unarchived, and so
+  does discarding a draft that the service has.
 - **A draft that ends in another window** ends here too. Its text stays on show
   as text that is not a draft: closing the tab leaves nothing behind, and
   typing on starts a new draft with it.

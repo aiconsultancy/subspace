@@ -70,7 +70,9 @@ impl DraftEditor {
                     // The draft is still here.
                     Err(
                         error @ (DocumentWriteError::DraftChanged
-                        | DocumentWriteError::DraftStorage(_)),
+                        | DocumentWriteError::DraftStorage(_)
+                        | DocumentWriteError::Archived { .. }
+                        | DocumentWriteError::Refused(_)),
                     ) => Err(error),
                     discarded => Ok(discarded.err().map(|error| error.to_string())),
                 }

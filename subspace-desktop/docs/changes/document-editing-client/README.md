@@ -28,10 +28,16 @@ take up the stored draft with `follow` before it can write. If the draft has
 ended there, `follow` returns the same text without a stored draft, and
 retaining it starts another.
 
-A missing project or draft route leaves the text and its base on the device.
-Such a draft publishes from the device and does not return to the server. An
-earlier copy left on the server is offered again when the document is next
-opened from that project.
+Without a project, or on a service without the draft routes, the text and its
+base stay on the device. Such a draft publishes from the device and does not
+return to the server. The client knows a missing route by a 404 without a
+problem body.
+
+A 404 with a problem body is the service's refusal of a document that cannot
+be edited now. The draft stays where it is, on both sides, and the caller gets
+`Archived` with the current document, or the service's own words if it is not
+archived. Publishing and discarding are refused in the same way and work again
+once the document can be edited.
 
 A draft with nothing unsent follows the server: reading it returns what was
 last saved on any device, or nothing once it is published or discarded. When
@@ -42,7 +48,7 @@ choice is kept through a lost connection, and a copy that has not been
 replaced yet is never discarded with the local one.
 Discard clears the local copy first, then any server copy that belongs to it.
 If the service cannot be reached, it reports the failure after clearing the
-local copy.
+local copy. If the service refuses, the local copy is put back.
 
 Text the person chose other text over goes in the draft's `set_aside`. It is
 only in the draft's file on this computer, so either choice can be undone, and
@@ -51,13 +57,14 @@ it goes when the draft is published or discarded.
 A newer published revision returns the current document so the editor can
 rebase while keeping its text. `rebase`, `keep_local` and `use_other` only
 write to disk, and `read` then delivers. They wait for a delivery in progress,
-so call them off the UI thread, like every call except `retained_draft` and
-`retain`. If the rebase needs a new server draft, the replacement can resume
-from disk after an interruption. Lock the editor while publishing. Publication first retains the supplied text, updates
-the caller's draft to that copy, and can recover a lost reply when the current
-revision contains that text. After a failure the caller has the copy that is
-stored, with what was delivered before it. Device drafts use the current metadata version
-and keep document type changes.
+so call them off the UI thread, like every call except `retained_draft`
+and `retain`. If the rebase needs a new server draft, the replacement
+can resume from disk after an interruption. Lock the editor while publishing.
+Publication first retains the supplied text, updates the caller's draft to that
+copy, and can recover a lost reply when the current revision contains that
+text. After a failure the caller has the copy that is stored, with what was
+delivered before it. Device drafts use the current metadata
+version and keep document type changes.
 
 The client tests exercise shared routes against both backends, older API
 compatibility, private draft delivery and local fallback, and retention

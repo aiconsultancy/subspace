@@ -11,6 +11,7 @@ use crate::{
     },
 };
 
+mod archived;
 mod conflicts;
 mod device;
 mod rebase;
@@ -66,6 +67,13 @@ fn read_document(current: Value) -> Exchange {
 fn remote_error(status: u16) -> Exchange {
     let mut read = remote_read(4, Value::Null);
     read.reply = (status, json!({"detail":"Draft unavailable."}));
+    read
+}
+
+/// What a router says of a route it does not have.
+fn missing_route() -> Exchange {
+    let mut read = remote_read(4, Value::Null);
+    read.reply = (404, json!({}));
     read
 }
 

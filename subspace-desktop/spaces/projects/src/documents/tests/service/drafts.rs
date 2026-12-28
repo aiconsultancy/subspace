@@ -26,6 +26,13 @@ impl Stored {
 
     /// `action` is what follows the draft's address.
     pub(super) fn answer_draft(&mut self, method: &str, action: &str, body: &Value) -> Reply {
+        if !self.drafts {
+            // A route it does not have gets no answer of its own.
+            return (404, Value::Null);
+        }
+        if self.archived || self.gone {
+            return (404, json!({"detail": "Document unavailable for editing."}));
+        }
         if method == "GET" {
             return (200, self.draft_state());
         }

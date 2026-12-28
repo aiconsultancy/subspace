@@ -1,6 +1,6 @@
 use super::{
     Change, CoreDocument, Delivery, DocumentDraft, DocumentDraftSession, DraftResult,
-    remote::{Finish, available, once_more},
+    remote::{Finish, once_more},
 };
 use crate::documents::{DocumentEdit, DocumentWriteError};
 
@@ -53,7 +53,7 @@ impl DocumentDraftSession {
         }
         match &staged.delivery {
             Delivery::Server { token } => {
-                if let Some(state) = available(self.finish_remote(Finish::Publish, token))? {
+                if let Some(state) = self.available(self.finish_remote(Finish::Publish, token))? {
                     return Ok(state.latest_revision);
                 }
                 self.keep_on_device(&staged)?;
