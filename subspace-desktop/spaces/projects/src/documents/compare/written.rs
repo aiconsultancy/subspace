@@ -45,6 +45,11 @@ impl Written {
         }
     }
 
+    /// The words that both versions have.
+    pub(super) fn same(&mut self, words: &[&str]) {
+        self.push(Side::Both, &joined(words));
+    }
+
     /// `new` after `old`, with a space between when both have words.
     pub(super) fn replace(&mut self, old: &[&str], new: &[&str]) {
         let apart = count(old) > 0 && count(new) > 0;
@@ -124,7 +129,7 @@ impl Written {
         }
     }
 
-    pub(super) fn push(&mut self, side: Side, text: &str) {
+    fn push(&mut self, side: Side, text: &str) {
         self.changed |= side != Side::Both;
         match self.spans.last_mut() {
             _ if text.is_empty() => {}
@@ -139,7 +144,7 @@ impl Written {
 
 /// The words as Markdown. A mark that starts code or a formula has nothing to
 /// close it in its own version, and must not find that in the other one.
-pub(super) fn joined(words: &[&str]) -> String {
+fn joined(words: &[&str]) -> String {
     let words = words.iter().map(|word| match *word {
         "`" => "\\`",
         "$" => "\\$",

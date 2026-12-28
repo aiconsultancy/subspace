@@ -45,7 +45,7 @@ fn a_lost_save_reply_recovers_the_token_and_keeps_further_typing() {
 }
 
 #[test]
-fn an_unsent_draft_reopens_from_disk_and_retries_when_the_connection_returns() {
+fn an_unsent_draft_that_is_left_gets_there_when_the_connection_returns() {
     let directory = DraftDirectory::new();
     let online = Arc::new(AtomicBool::new(false));
     let up = online.clone();
@@ -84,10 +84,10 @@ fn an_unsent_draft_reopens_from_disk_and_retries_when_the_connection_returns() {
         );
     }
     let client = Service::Subspace.client(&mock);
-    let reopened = client
-        .open_document_draft_at(&published(), None, directory.0.clone())
-        .unwrap();
-    assert_eq!(reopened.read().unwrap().unwrap().content, "Unsent text");
+    let reopened = directory.open(&client, &published());
+    let left = reopened.read().unwrap().unwrap();
+    assert_eq!(left.content, "Unsent text");
+    reopened.deliver_in_background(left);
     online.store(true, Ordering::Release);
     wait_for_save.recv_timeout(Duration::from_secs(8)).unwrap();
     assert_eq!(
@@ -97,7 +97,7 @@ fn an_unsent_draft_reopens_from_disk_and_retries_when_the_connection_returns() {
 }
 
 #[test]
-fn text_first_kept_by_an_offline_publish_is_delivered_later() {
+fn text_first_kept_by_an_offline_publish_can_be_delivered_later() {
     let directory = DraftDirectory::new();
     let (saved, wait_for_save) = mpsc::channel();
     let mock = Mock::new(move |request| {
@@ -116,15 +116,34 @@ fn text_first_kept_by_an_offline_publish_is_delivered_later() {
         }
         (200, state(4, Value::Null).to_string())
     });
-    let session = Service::Subspace
-        .client(&mock)
-        .open_document_draft_at(&published(), None, directory.0.clone())
-        .unwrap();
+    let session = directory.open(&Service::Subspace.client(&mock), &published());
     let mut edit = DocumentDraft::new(&published());
     edit.content = "Unsent text".into();
     session.publish(&mut edit).unwrap_err();
+    session.deliver_in_background(edit);
     let body = wait_for_save.recv_timeout(Duration::from_secs(8)).unwrap();
     assert!(body.contains("Unsent text"));
+}
+
+#[test]
+fn only_a_draft_that_is_left_as_it_was_is_delivered_unasked() {
+    let mock = Mock::new(|request| {
+        assert_eq!(request.path, "/api/v1/me", "typing sends nothing");
+        (200, Service::Subspace.me())
+    });
+    let directory = DraftDirectory::new();
+    let session = directory.open(&Service::Subspace.client(&mock), &published());
+    let mut edit = DocumentDraft::new(&published());
+    for text in ["One", "One two", "One two three"] {
+        edit.content = text.into();
+        let stored = session.retain(&edit).unwrap();
+        // It has an editor again, which has changed it since.
+        session.deliver_in_background(std::mem::replace(&mut edit, stored));
+    }
+    // For longer than a delivery in the background first waits.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(mock.requests().len(), 1);
+    assert_eq!(edit.location(), DocumentDraftLocation::Pending);
 }
 
 fn stalled_draft_server() -> (Mock, mpsc::Receiver<()>, Arc<(Mutex<bool>, Condvar)>) {

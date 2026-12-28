@@ -28,7 +28,7 @@ pub(crate) fn view_button(this: &Projects, cx: &mut Context<Projects>) -> AnyEle
         .on_click(cx.listener(|this, _, window, cx| {
             let contents = view_contents(this, cx);
             let menu = open(this, VIEW, contents, window, cx);
-            follow(this, menu, cx, |this, value, cx| {
+            follow(this, menu, window, cx, |this, value, _, cx| {
                 if let Some(id) = value.strip_prefix(PROJECT) {
                     this.select(id, cx);
                 } else if let Some(section) = ProjectSection::from_key(value) {
@@ -81,13 +81,15 @@ pub(crate) fn more_documents_button(
     .on_click(cx.listener(move |this, _, window, cx| {
         let contents = MenuContents::new("Open documents", "Find a document", options.clone());
         let menu = open(this, MORE_DOCUMENTS, contents, window, cx);
-        follow(this, menu, cx, Projects::show_document);
+        follow(this, menu, window, cx, |this, id, _, cx| {
+            this.show_document(id, cx);
+        });
     }));
     this.menu_anchors.trigger(MORE_DOCUMENTS, button, cx)
 }
 
 /// Opens a menu at its trigger.
-fn open(
+pub(crate) fn open(
     this: &Projects,
     anchor: &'static str,
     contents: MenuContents,
@@ -103,22 +105,27 @@ fn open(
 pub(crate) fn follow(
     this: &mut Projects,
     menu: Option<Entity<Menu>>,
+    window: &Window,
     cx: &mut Context<Projects>,
-    pick: impl Fn(&mut Projects, &str, &mut Context<Projects>) + 'static,
+    pick: impl Fn(&mut Projects, &str, &mut Window, &mut Context<Projects>) + 'static,
 ) {
     let Some(menu) = menu else {
         return;
     };
-    cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
-        if matches!(event, MenuEvent::Query(_)) {
-            return;
-        }
-        this.menu = None;
-        if let MenuEvent::Pick(value) = event {
-            pick(this, value, cx);
-        }
-        cx.notify();
-    })
+    cx.subscribe_in(
+        &menu,
+        window,
+        move |this, _, event: &MenuEvent, window, cx| {
+            if matches!(event, MenuEvent::Query(_)) {
+                return;
+            }
+            this.menu = None;
+            if let MenuEvent::Pick(value) = event {
+                pick(this, value, window, cx);
+            }
+            cx.notify();
+        },
+    )
     .detach();
     this.menu = Some(menu);
     cx.notify();

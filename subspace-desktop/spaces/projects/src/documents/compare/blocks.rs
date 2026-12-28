@@ -24,7 +24,7 @@ pub(super) struct Block<'a> {
     pub(super) prefix: &'a str,
     pub(super) text: &'a str,
     /// How many list items and quotes it is in.
-    depth: usize,
+    pub(super) depth: usize,
     /// What a change to it is made of: the words of a text, and its lines
     /// without their nesting if it has to stay whole.
     pub(super) pieces: Vec<&'a str>,
@@ -49,8 +49,8 @@ impl Block<'_> {
         self.kind == Kind::Text && !self.prefix.trim_matches(NESTING).is_empty()
     }
 
-    /// Whether it would be read as more of a text right before it that is not in
-    /// its list, as the line of an item with another number than 1 is.
+    /// Whether it is an item with another number than 1, which right after a
+    /// text outside its list reads as more of that text.
     pub(super) fn cannot_follow_text(&self) -> bool {
         let marker = self.prefix.trim();
         marker.starts_with(|c: char| c.is_ascii_digit())

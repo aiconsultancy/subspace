@@ -3,6 +3,7 @@ pub(crate) mod archive;
 mod catalogue;
 mod compare;
 mod details;
+pub(crate) mod draft;
 mod form;
 mod history;
 mod open;
@@ -65,7 +66,7 @@ impl Documents {
     }
 
     pub(crate) fn stays_open(&self) -> bool {
-        self.form.is_some() || (self.writing && self.busy())
+        self.form.is_some() || (self.writing && self.busy()) || self.open.locked()
     }
 
     fn failed_page(&mut self, candidates: bool, error: Error) {
@@ -74,7 +75,7 @@ impl Documents {
             _ if candidates => self.candidates = None,
             Error::Forbidden | Error::NotFound => {
                 self.close_page();
-                self.open = OpenDocuments::default();
+                self.open.close_refused();
                 self.list = None;
                 self.recent = Recent::default();
             }

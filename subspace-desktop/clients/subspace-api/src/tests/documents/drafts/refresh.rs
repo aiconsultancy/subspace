@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 
 use super::{
     DocumentDraft, DocumentDraftLocation, DocumentWriteError, DraftDirectory, FIRST, SECOND,
-    Service, THIRD, published, read_document, remote_error, remote_read, remote_save, run, save,
-    server_draft, state,
+    Service, THIRD, document, finish, published, read_document, remote_error, remote_read,
+    remote_save, run, save, server_draft, state,
 };
 use crate::Error;
 
@@ -26,6 +26,35 @@ fn a_delivered_draft_follows_what_happens_to_it_elsewhere() {
             // Published or discarded elsewhere.
             assert_eq!(session.read().unwrap(), None);
             assert_eq!(session.retained_draft().unwrap(), None);
+        },
+    );
+}
+
+#[test]
+fn the_same_draft_read_again_may_still_be_on_its_way_to_be_published() {
+    let saved = || remote_read(4, server_draft(FIRST, "Saved here"));
+    run(
+        Service::Subspace,
+        vec![
+            saved(),
+            read_document(document(7, 4, "Published")),
+            saved(),
+            finish("publish", FIRST, (0, Value::Null)),
+            saved(),
+            remote_read(4, server_draft(SECOND, "Continued elsewhere")),
+        ],
+        |client| {
+            let directory = DraftDirectory::new();
+            let session = directory.open(&client, &published());
+            let mut draft = session.read().unwrap().unwrap();
+            assert!(matches!(
+                session.publish(&mut draft),
+                Err(DocumentWriteError::Unconfirmed)
+            ));
+            let same = session.read().unwrap().unwrap();
+            assert!(same.maybe_published());
+            assert_eq!(same, draft);
+            assert!(!session.read().unwrap().unwrap().maybe_published());
         },
     );
 }

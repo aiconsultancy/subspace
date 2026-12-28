@@ -1,7 +1,7 @@
 //! The pane's toolbar, on one line under the tab strip. Back and the view
 //! menu keep their places at its start. Then come the initiative picker and
 //! the evidence filters, which move into the overflow menu as the pane
-//! narrows, or the open document's breadcrumb.
+//! narrows, or the open document's breadcrumb, or what its draft is.
 
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,7 +27,10 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> Toolbar
         .needs_view_menu(cx)
         .then(|| menus::view_button(this, cx));
     let content = match this.shown() {
-        Shown::Document(_) => document_breadcrumb(this, view_menu.is_none(), cx),
+        Shown::Document(document) => {
+            let draft = document.draft_bar(cx).map(|draft| says(draft.says, cx));
+            draft.unwrap_or_else(|| document_breadcrumb(this, view_menu.is_none(), cx))
+        }
         Shown::Section(_) | Shown::Milestone(_) => controls(this, cx),
     };
     Toolbar::new("projects-toolbar")
@@ -46,6 +49,17 @@ fn back_button(this: &Projects, cx: &Context<Projects>) -> Option<IconButton> {
         icon_button(id, Intent::Quiet, IconName::ArrowLeft, label)
             .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
     })
+}
+
+/// What the draft on show is, in place of where its document is.
+fn says(draft: String, cx: &App) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    div()
+        .min_w_0()
+        .text_size(tokens.secondary_size())
+        .text_color(tokens.muted)
+        .child(truncated::text("projects-draft", draft))
+        .into_any_element()
 }
 
 /// Where the open document is: its project, then Documents, unless the view

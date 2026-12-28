@@ -144,7 +144,7 @@ fn a_rebase_does_not_discard_another_devices_draft() {
     );
 }
 
-fn copy_draft(snapshot: &Path, recovered: &Path) {
+pub(super) fn copy_draft(snapshot: &Path, recovered: &Path) {
     fs::create_dir(recovered).unwrap();
     for entry in fs::read_dir(snapshot).unwrap() {
         let entry = entry.unwrap();

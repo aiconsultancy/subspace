@@ -81,6 +81,31 @@ underlined. Use the switch above the text to read either revision whole.
 **Restore** makes a new revision with the older text and loses nothing.
 **Back to the latest** leaves everything as it is.
 
+### Edit a document
+
+Select **Edit document** to change the title and text. What you write is a
+private draft that nobody else sees. The status bar says whether the draft is
+saved privately with the service or kept on this computer only. Select
+**Publish revision** when it is ready for everyone, or **Discard draft…** to
+delete it. While you edit, choose the document's type in the inspector. A new
+type applies to the published document at once.
+
+You can close the tab or the app at any time. The next time you open the
+document it offers **Resume draft**. A lost connection or an error leaves your
+text where it is, and Subspace tries again. If the connection fails while you
+publish, select **Publish revision** again. If the text was published after
+all, that only closes the draft.
+
+If someone archives the document, your draft is kept. You can publish it once
+the document is unarchived.
+
+If someone publishes a revision while you are editing, the page shows how the
+two texts differ. **Keep my edits** goes on with your text, and **Use
+revision** goes on with theirs. You can still edit before you publish. The
+text you did not choose is kept with the draft on this computer until you
+publish or discard it: select **Go back to it** or **Copy it**. The same
+choice appears if you changed the draft on another device.
+
 ### Project evidence
 
 Select **Project evidence** under the project to see issues with evidence in
@@ -121,8 +146,8 @@ Select **Archive…** in a document's inspector to archive it, and
 has pages under it, choose whether to move them up a level or archive them
 too.
 
-Uses, revisions and archiving appear when the connected service supports them
-and you may use them.
+Uses, revisions, editing and archiving appear when the connected service
+supports them and you may use them.
 
 Use **New milestone** to add a milestone. Each milestone offers editing, moving and deleting. **Mark as done** completes it manually. **Reopen** is available for a manually completed milestone whose issues do not still complete it.
 
@@ -152,6 +177,9 @@ types stay visible on documents already using them.
 ## Troubleshooting
 
 If a project or milestone changed while you were editing, keep a copy of your draft, cancel the dialog and reload before editing again.
+
+If a document says that your draft could not be stored on this computer, copy
+the text before you close the tab. The tab stays open until the text is safe.
 
 ## Limits
 

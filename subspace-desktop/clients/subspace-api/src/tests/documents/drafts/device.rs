@@ -9,7 +9,7 @@ use subspace_framework::client_test_support::Mock;
 use super::super::{Exchange, ORG, SHARED, TITLE, TYPE};
 use super::{
     DOCUMENT, DocumentDraft, DocumentDraftLocation, DocumentWriteError, DraftDirectory, Service,
-    document, published, read_document, remote_read, run, save,
+    document, missing_route, published, read_document, remote_read, run, save,
 };
 use crate::Error;
 
@@ -123,6 +123,7 @@ fn a_device_publish_with_a_lost_reply_is_recognised_after_reopen() {
                     let mut edit = DocumentDraft::new(&basis);
                     edit.content = "Local edit".into();
                     let draft = save(&session, &edit).unwrap();
+                    assert!(!draft.maybe_published());
                     assert!(matches!(
                         session.publish(&mut draft.clone()),
                         Err(DocumentWriteError::Unconfirmed)
@@ -131,6 +132,7 @@ fn a_device_publish_with_a_lost_reply_is_recognised_after_reopen() {
                 let session = directory.open(&client, &basis);
                 let draft = session.read().unwrap().unwrap();
                 assert_eq!(draft.content, "Local edit");
+                assert!(draft.maybe_published());
                 assert_eq!(session.publish(&mut draft.clone()).unwrap(), 5);
                 assert!(session.read().unwrap().is_none());
             },
@@ -139,10 +141,8 @@ fn a_device_publish_with_a_lost_reply_is_recognised_after_reopen() {
 }
 
 #[test]
-fn missing_draft_route_or_link_falls_back_to_device_and_an_older_api_has_no_editor() {
-    let mut unavailable = remote_read(4, Value::Null);
-    unavailable.reply = (404, json!({"detail":"Document unavailable for editing."}));
-    run(Service::ProjectsOnly, vec![unavailable], |client| {
+fn a_missing_draft_route_falls_back_to_device_and_an_older_api_has_no_editor() {
+    run(Service::ProjectsOnly, vec![missing_route()], |client| {
         let directory = DraftDirectory::new();
         let session = directory.open(&client, &published());
         let mut edit = DocumentDraft::new(&published());
@@ -247,7 +247,11 @@ fn an_editor_from_a_retired_account_cannot_read_or_change_a_draft() {
 fn losing_a_project_route_keeps_the_text_and_base_for_device_publication() {
     use super::{FIRST, remote_error, server_draft};
 
-    for (status, no_host, pending) in [(404, false, false), (501, false, true), (404, true, true)] {
+    for (missing, no_host, pending) in [
+        (missing_route(), false, false),
+        (remote_error(501), false, true),
+        (missing_route(), true, true),
+    ] {
         let saved = if pending {
             "Earlier edit"
         } else {
@@ -255,7 +259,7 @@ fn losing_a_project_route_keeps_the_text_and_base_for_device_publication() {
         };
         let mut exchanges = vec![remote_read(4, server_draft(FIRST, saved))];
         if !no_host {
-            exchanges.push(remote_error(status));
+            exchanges.push(missing);
         }
         exchanges.extend([
             read_document(document(7, 4, "Published")),
