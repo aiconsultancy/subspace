@@ -56,6 +56,24 @@ pub(super) fn argument_summary(arguments: &Value) -> String {
     truncate(parts.join(" "), DETAIL_LIMIT)
 }
 
+/// Every argument, one per line, with lists and objects as JSON: the whole of
+/// what [`argument_summary`] shortens.
+pub(super) fn argument_lines(arguments: &Value) -> String {
+    match arguments {
+        Value::Null => String::new(),
+        Value::Array(items) if items.is_empty() => String::new(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| {
+                let value = scalar(value).unwrap_or_else(|| value.to_string());
+                format!("{key}={value}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => scalar(other).unwrap_or_else(|| other.to_string()),
+    }
+}
+
 /// One line of at most `limit` characters, with an ellipsis when it is cut.
 pub(super) fn one_line(text: &str, limit: usize) -> String {
     truncate(text.split_whitespace().collect::<Vec<_>>().join(" "), limit)

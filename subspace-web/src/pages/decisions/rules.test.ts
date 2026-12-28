@@ -84,9 +84,10 @@ describe("the log's filters", () => {
   it.each([
     [{ status: "all", q: "tokens" }, 0],
     [{ assignedToMe: true }, 1],
-    [{ project: "PLAT", maker: "agent", assignedToMe: true }, 3],
+    [{ project: "PLAT" }, 0],
+    [{ project: "PLAT", maker: "agent", assignedToMe: true }, 2],
   ])(
-    "counts the filters besides the status and the search: %o",
+    "counts the filters besides the project, the status and the search: %o",
     (search, count) => {
       expect(filterCount(readFilters(search))).toBe(count);
     },

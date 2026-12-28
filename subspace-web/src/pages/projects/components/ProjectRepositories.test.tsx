@@ -35,9 +35,9 @@ function choices(version: number, names: string[]) {
   });
 }
 
-async function editor(url = "/projects/PLAT") {
+async function editor() {
   const user = userEvent.setup();
-  const { services } = await renderApp(url);
+  const { services } = await renderApp("/projects/PLAT/settings");
 
   const panel = await screen.findByRole("region", {
     name: "GitHub repositories",
@@ -53,12 +53,25 @@ async function editor(url = "/projects/PLAT") {
 }
 
 describe("project repository choices", () => {
+  it.each(["viewer", "contributor", "owner"] as const)(
+    "shows the %s persona which repositories the project uses, without controls",
+    async (persona) => {
+      await renderApp("/projects/PLAT/settings", { persona });
+
+      const panel = within(
+        await screen.findByRole("region", { name: "GitHub repositories" }),
+      );
+
+      await expect(panel.findByText(linked)).resolves.toBeVisible();
+      expect(panel.queryByRole("checkbox")).toBeNull();
+      expect(panel.queryByRole("button")).toBeNull();
+    },
+  );
+
   it("retries an initial catalogue failure and blocks a reverted edit", async () => {
     failRead(catalogue);
 
-    const { user, panel, controls, save } = await editor(
-      "/projects/PLAT/settings",
-    );
+    const { user, panel, controls, save } = await editor();
 
     const retry = await controls.findByRole("button", { name: "Retry" });
     const option = controls.getByRole("checkbox", { name: linked });

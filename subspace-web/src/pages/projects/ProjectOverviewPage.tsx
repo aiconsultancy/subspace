@@ -1,13 +1,13 @@
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { getRouteApi } from "@tanstack/react-router";
 
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import { ProjectOverviewActions } from "./ProjectOverviewActions.tsx";
 import { OverviewContent } from "./OverviewContent.tsx";
+import { ProjectPageHeader } from "./ProjectPageHeader.tsx";
+import { useHubProject } from "./use-hub-project.ts";
 import { useProjectOverview } from "./use-project-overview.ts";
 import { useTabTitle } from "./use-tab-title.ts";
 
@@ -23,13 +23,19 @@ export function ProjectOverviewPage() {
   const { title } = route.useLoaderData();
   const overview = useProjectOverview(key);
   const project = overview.record;
+  const hub = useHubProject(key, overview.project);
 
   useTabTitle("/_shell/projects/$projectKey/", title, project?.name ?? key);
 
   if (project === undefined)
     return (
       <>
-        <PageHeader title={key} width="full" />
+        <ProjectPageHeader
+          project={hub}
+          current="Overview"
+          title={key}
+          width="full"
+        />
         {overview.project.error ? (
           <ProblemState
             error={toApiError(overview.project.error)}
@@ -44,7 +50,9 @@ export function ProjectOverviewPage() {
 
   return (
     <>
-      <PageHeader
+      <ProjectPageHeader
+        project={hub}
+        current="Overview"
         title={project.name}
         width="full"
         description={
@@ -52,7 +60,6 @@ export function ProjectOverviewPage() {
             ? project.key
             : `${overview.initiativeName} initiative · ${project.key}`
         }
-        actions={<ProjectOverviewActions project={project} />}
       />
       <RefreshNotice failed={overview.project.isRefetchError} />
       <OverviewContent project={project} overview={overview} />

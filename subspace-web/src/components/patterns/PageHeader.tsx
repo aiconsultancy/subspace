@@ -16,13 +16,15 @@ export interface PageHeaderProps {
    * an element: the top bar counts them to decide where they fit.
    */
   readonly actions?: ReactNode;
+  /** Links to the pages beside this one, in a row under the top bar. */
+  readonly tabs?: ReactNode;
   /** The main column's width (default "wide"). */
   readonly width?: PageWidth;
 }
 
 /**
  * Sets the shell's top bar for the current page: title, description,
- * actions and the main column's width. It renders nothing where it is
+ * actions, tabs and the main column's width. It renders nothing where it is
  * placed. Every shell page has exactly one.
  *
  * ```tsx
@@ -34,6 +36,7 @@ export function PageHeader({
   title,
   description,
   actions,
+  tabs,
   width = "wide",
 }: PageHeaderProps) {
   const chrome = use(PageChromeContext);
@@ -50,7 +53,10 @@ export function PageHeader({
     [publish],
   );
 
-  if (!chrome?.actionsSlot || actions === undefined) return null;
-
-  return createPortal(actions, chrome.actionsSlot);
+  return (
+    <>
+      {chrome?.actionsSlot ? createPortal(actions, chrome.actionsSlot) : null}
+      {chrome?.tabsSlot ? createPortal(tabs, chrome.tabsSlot) : null}
+    </>
+  );
 }

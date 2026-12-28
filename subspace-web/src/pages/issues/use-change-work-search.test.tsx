@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { renderApp } from "@/test/render.tsx";
@@ -12,7 +12,9 @@ async function chooseProjectOnTheWay(from: string, path: string, to: string) {
   await screen.findByRole("heading", { level: 1, name: from });
   await screen.findByRole("option", { name: "PLAT · Platform API" });
 
-  fireEvent.click(screen.getByRole("link", { name: to }));
+  const menu = within(screen.getByRole("navigation", { name: "Main menu" }));
+
+  fireEvent.click(menu.getByRole("link", { name: to }));
   expect(app.router.state.location.pathname).not.toBe(path);
   expect(
     screen.getByRole("heading", { level: 1, name: from }),
