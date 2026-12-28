@@ -12,6 +12,7 @@ import {
   changeGrant,
   deactivateEveryone,
   failReads,
+  missGrants,
   openFleetRole,
   recordGrants,
 } from "@/test/person-fleets.ts";
@@ -75,7 +76,7 @@ describe("a fleet role that is refused", () => {
   });
 
   it("says when the fleet is gone", async () => {
-    holdRefusal(grantPath, 404, "put").release();
+    missGrants("Fleet not found.");
     const { user, role, row, confirm } = await openFleetRole("Rui Barros");
     await user.selectOptions(role, "Observer");
     await confirm();

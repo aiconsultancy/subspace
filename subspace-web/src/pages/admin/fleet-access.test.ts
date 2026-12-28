@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { sameGrant, withRole } from "./fleet-access.ts";
+import { apiErrorFor } from "@/lib/api/errors.ts";
+
+import { grantProblem, sameGrant, withRole } from "./fleet-access.ts";
 
 import type { GrantDraft } from "./fleet-access.ts";
 
@@ -59,5 +61,22 @@ describe("withRole", () => {
         providers: false,
       },
     );
+  });
+});
+
+describe("grantProblem", () => {
+  const fleetGone =
+    "This fleet isn’t available. It doesn’t exist, or you don’t have access to it.";
+
+  it.each([
+    ["Fleet not found.", fleetGone],
+    [undefined, fleetGone],
+    [
+      "An active person in this organisation was not found.",
+      "Rui Barros is no longer active in the organisation.",
+    ],
+    ["No such person.", "No such person."],
+  ])("explains a 404 that says %j", (detail, said) => {
+    expect(grantProblem(apiErrorFor(404, { detail }), "Rui Barros")).toBe(said);
   });
 });

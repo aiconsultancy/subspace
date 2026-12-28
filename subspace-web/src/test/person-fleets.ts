@@ -42,8 +42,12 @@ export async function changeFleetAccess(
 
 /** The Example fleet no longer lists anyone, nor takes a grant for them. */
 export async function deactivateEveryone() {
-  const detail = "An active person in this organisation was not found.";
   await changeFleetAccess(exampleFleet.id, { people: [] });
+  missGrants("An active person in this organisation was not found.");
+}
+
+/** Answers every grant with a 404 in these words of the API. */
+export function missGrants(detail: string) {
   server.use(
     http.put("*/api/v1/fleets/:fleetId/access/:subject", () =>
       HttpResponse.json({ detail }, { status: 404 }),

@@ -123,13 +123,18 @@ export function grantLoss(saved: GrantDraft, draft: GrantDraft) {
   return `This takes away ${new Intl.ListFormat("en-GB").format(lost)}${pairing ? ", and deletes existing pairings" : ""}.`;
 }
 
-/** Why a grant was refused. A 404 is the person's if the API's words say so. */
+/** Why a grant was refused. Only the words of a 404 say what was not found. */
 export function grantProblem(error: ApiError, name: string) {
   if (error.kind === "versionConflict")
     return "Someone else changed this fleet’s access while you were working. Check it and try again.";
 
-  return error.problem?.detail === inactivePerson
-    ? `${name} is no longer active in the organisation.`
+  const detail = error.problem?.detail ?? "";
+
+  if (detail === inactivePerson)
+    return `${name} is no longer active in the organisation.`;
+
+  return error.kind === "notFound" && !["", "Fleet not found."].includes(detail)
+    ? detail
     : writeProblem(error, "fleet");
 }
 
