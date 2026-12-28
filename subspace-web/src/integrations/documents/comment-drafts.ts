@@ -97,14 +97,18 @@ export function createCommentDrafts() {
     /** Undefined while nothing is being written there. */
     get: (key: string) => drafts.get().get(key),
     subscribe: drafts.subscribe,
-    /** Begins or changes a draft. The page does not change one that is being sent. */
+    /** Begins or changes a draft, but never one that is being sent. */
     change: (key: string, changes: Partial<Omit<CommentDraft, "sending">>) => {
-      set(key, { ...(drafts.get().get(key) ?? empty), ...changes });
+      const draft = drafts.get().get(key) ?? empty;
+
+      if (!draft.sending) set(key, { ...draft, ...changes });
     },
     close,
     /**
-     * Sends the draft, and closes it and gives what was saved. After a refusal
-     * the draft is still there, and it gives null.
+     * Sends the draft, closes it, and gives what was saved. After a refusal
+     * the draft is still there, and it gives null. So it does when the answer
+     * comes after the session, whose drafts are gone: the next person may be
+     * writing in the same place by then.
      */
     send: async (
       key: string,
@@ -114,10 +118,15 @@ export function createCommentDrafts() {
 
       if (draft === undefined || draft.sending) return null;
 
-      set(key, { ...draft, sending: true, problem: null });
+      const sent = { ...draft, sending: true, problem: null };
+      const waits = () => drafts.get().get(key) === sent;
+
+      set(key, sent);
 
       try {
         const saved = await deliver(draft);
+
+        if (!waits()) return null;
 
         close(key);
 
@@ -125,8 +134,7 @@ export function createCommentDrafts() {
       } catch (error) {
         const failure = toApiError(error);
 
-        // A draft that is gone, with its session, stays gone.
-        if (drafts.get().has(key))
+        if (waits())
           set(key, {
             ...draft,
             // Saving it again then means: over the newer version.

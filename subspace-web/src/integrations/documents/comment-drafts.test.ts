@@ -122,6 +122,55 @@ describe("comment drafts", () => {
     expect(drafts.get(key)).toBeUndefined();
   });
 
+  it("does not change while it is sent", async () => {
+    const answer = Promise.withResolvers<DocumentComment>();
+
+    drafts.change(key, { text: "Hello", passage });
+
+    const sending = drafts.send(key, async () => answer.promise);
+
+    drafts.change(key, { text: "Hello, and more", passage: null });
+    expect(drafts.get(key)).toMatchObject({ text: "Hello", passage });
+    answer.reject(refusal(403, "Not now."));
+    await sending;
+    drafts.change(key, { text: "Hello, and more" });
+
+    expect(drafts.get(key)).toMatchObject({ text: "Hello, and more" });
+  });
+
+  it.each([
+    [
+      "refused",
+      async () => {
+        throw refusal(409, "Too late.");
+      },
+    ],
+    ["saved", async () => saved(1)],
+  ])(
+    "leaves what the next person writes when one of the last session is %s late",
+    async (_, answered: () => Promise<DocumentComment>) => {
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+
+      drafts.change(key, { text: "Before signing out" });
+
+      const sending = drafts.send(key, async () => {
+        await promise;
+
+        return answered();
+      });
+
+      drafts.clear();
+      drafts.change(key, { text: "After signing in" });
+
+      const mine = drafts.get(key);
+
+      resolve(undefined);
+
+      await expect(sending).resolves.toBeNull();
+      expect(drafts.get(key)).toBe(mine);
+    },
+  );
+
   it("does not bring a draft back after the session ended", async () => {
     const answer = Promise.withResolvers<DocumentComment>();
 
