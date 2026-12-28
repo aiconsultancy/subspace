@@ -63,12 +63,13 @@ function useTreeWrite<Data, Variables>(
   const { api, queryClient, sessionResets } = useServices();
 
   const refresh = async () => {
+    // Only the menu shows them, so nothing that opens next waits for them.
+    void queryClient.invalidateQueries({ queryKey: documentKeys.favourites });
     await Promise.all(
       [
         projectKeys.perProject,
         documentKeys.allSearches,
         documentKeys.allPlaces,
-        documentKeys.favourites,
         issueKeys.details,
       ].map(async (queryKey) => queryClient.invalidateQueries({ queryKey })),
     );
