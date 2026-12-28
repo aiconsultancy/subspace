@@ -78,6 +78,30 @@ test("reads a status, its request and the ship's history", async ({ page }) => {
   await expect(page).toHaveURL(/\/decisions\/D-00023-WEB/u);
 });
 
+test("the list stays still while Tab moves over rows in view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 320 });
+  await page.goto(`/channels/comms?${mock}`);
+
+  const list = page.getByRole("navigation", { name: "Channels" });
+  const row = list.getByRole("link", { name: /^Harbour/u });
+  const scrolled = async () => list.evaluate((nav) => nav.scrollTop);
+
+  await list.getByRole("link").last().focus();
+  await expect(row).toBeInViewport({ ratio: 1 });
+
+  const before = await scrolled();
+
+  expect(before).toBeGreaterThan(200);
+
+  await expect(async () => {
+    await page.keyboard.press("Shift+Tab");
+    await expect(row).toBeFocused({ timeout: 100 });
+  }).toPass();
+  await expect(scrolled()).resolves.toBe(before);
+});
+
 for (const [persona, fleets] of roles)
   test(`shows ${persona} the fleets they operate`, async ({ page }) => {
     await page.goto(`/channels/comms?as=${persona}&latency=0`);

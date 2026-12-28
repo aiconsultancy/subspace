@@ -20,8 +20,10 @@ Fixes for faults that later reviews found in
 
 - **The top bar no longer covers what the Tab key reaches.** A control, or a
   section opened by a link, stops below the bar. One rule in `app.css` replaces
-  a margin that four sections each set for themselves. Chromium does not apply
-  it to text boxes with several lines, so the bar can still cover one of those.
+  a margin that four sections each set for themselves. Lists that
+  scroll inside the page have no bar over them and are left out. Chromium does
+  not apply the rule to text boxes with several lines, so the bar can still
+  cover one of those.
 
 ## Administration
 

@@ -138,6 +138,11 @@
     }
   }
 
+  /* What scrolls inside the page has no bar over it. */
+  #main :is(.overflow-auto, .overflow-y-auto) * {
+    scroll-margin-top: 0;
+  }
+
   code,
   kbd,
   pre,
