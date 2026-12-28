@@ -53,10 +53,8 @@ export function Panel({
           ref={headingRef}
           id={id}
           tabIndex={headingRef === undefined ? undefined : -1}
-          className={cn(
-            panelHeadingClass,
-            "flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
-          )}
+          // Not through `cn`, which takes `text-heading` for a colour and drops it.
+          className={`${panelHeadingClass} flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring`}
         >
           {title}
           {count === undefined ? null : (
