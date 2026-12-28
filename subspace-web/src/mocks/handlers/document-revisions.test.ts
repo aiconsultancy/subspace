@@ -24,6 +24,16 @@ describe("document revision mocks", () => {
     expect((await get(`${architecture}/revisions/9`)).status).toBe(404);
   });
 
+  it("reads a saved document's revision by its ID too", async () => {
+    const { items } = await json<{ items: { id: string }[] }>(
+      await get(`${architecture}/revisions`),
+    );
+
+    await expect(
+      json(await get(`${architecture}/revisions/${items[1]?.id}`)),
+    ).resolves.toMatchObject({ number: 2, isCurrent: false });
+  });
+
   it("keeps the revision a published draft replaces", async () => {
     const draft = `/projects/PLAT/document-drafts/project/${architectureId}`;
 

@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 mod private_json;
-pub(crate) use private_json::{lock_private_json, write_private_json};
+pub use private_json::{lock_private_json, write_private_json};
 
 /// `<directory>/state.json` in the platform state directory:
 /// `$XDG_STATE_HOME` on Linux, the local data directory elsewhere
@@ -62,6 +62,15 @@ pub fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
 fn read_optional(file: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// What `file` holds, or none when it is missing or blank.
+pub(crate) fn read_content(file: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(file) {
+        Ok(bytes) => Ok((!is_blank(&bytes)).then_some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -201,10 +210,19 @@ fn read_state(file: &Path) -> State {
 /// read the file, or to write the copy, is an error and the caller must not
 /// replace the file.
 fn keep_unreadable_file(file: &Path, unless_equal: Option<&State>) -> io::Result<()> {
-    let seconds = std::time::SystemTime::now()
+    keep_unreadable_file_stamped(file, unix_seconds(), unless_equal)
+}
+
+/// Copies `bytes`, the content of `file` that its reader cannot use, to
+/// `<name>.invalid-<unix seconds>-<n>` beside it.
+pub(crate) fn keep_invalid_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    copy_aside(file, bytes, unix_seconds())
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    keep_unreadable_file_stamped(file, seconds, unless_equal)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn keep_unreadable_file_stamped(
@@ -212,16 +230,19 @@ fn keep_unreadable_file_stamped(
     stamp: u64,
     unless_equal: Option<&State>,
 ) -> io::Result<()> {
-    let bytes = match fs::read(file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(bytes) = read_content(file)? else {
+        return Ok(());
     };
     let nothing_to_lose = parse_state(&bytes)
         .is_some_and(|current| unless_equal.is_none_or(|state| *state == current));
-    if is_blank(&bytes) || nothing_to_lose {
+    if nothing_to_lose {
         return Ok(());
     }
+    copy_aside(file, &bytes, stamp)
+}
+
+/// Writes `bytes`, read from `file`, beside it under a free, owner-only name.
+fn copy_aside(file: &Path, bytes: &[u8], stamp: u64) -> io::Result<()> {
     let dir = file
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the file has no directory"))?;
@@ -230,7 +251,7 @@ fn keep_unreadable_file_stamped(
     // first free `<name>.invalid-<stamp>-<n>`: an earlier copy is never replaced.
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     crate::private_file::set_owner_only(temp.path())?;
-    temp.write_all(&bytes)?;
+    temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     for attempt in 0_u32.. {
         let copy = dir.join(format!("{name}.invalid-{stamp}-{attempt}"));
@@ -244,7 +265,7 @@ fn keep_unreadable_file_stamped(
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "no free name for the state file copy",
+        "no free name for the invalid file copy",
     ))
 }
 

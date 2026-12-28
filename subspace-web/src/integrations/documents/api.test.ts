@@ -3,13 +3,15 @@ import { describe, expect, it } from "vitest";
 
 import { architectureId } from "@/mocks/fixtures/documents.ts";
 import { people } from "@/mocks/fixtures/people.ts";
+import { supportPageIds } from "@/mocks/fixtures/web/ids.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
 import {
   fetchDocument,
+  fetchDocuments,
+  fetchLinkedDocumentPage,
   fetchProjectDocument,
-  fetchProjectDocumentPage,
   fetchProjectDocuments,
   fetchProjectRevision,
   fetchProjectRevisions,
@@ -20,6 +22,7 @@ import {
 const issueDocument = "PLAT-DOC-4";
 const notFound = { kind: "notFound", status: 404 };
 const { signal } = new AbortController();
+const { refunds } = supportPageIds;
 
 async function client() {
   const services = createTestServices();
@@ -30,7 +33,7 @@ async function client() {
 }
 
 describe("a project's documents", () => {
-  it("asks for one page by title, with the search text and cursor", async () => {
+  it("asks for one page by title, from the cursor", async () => {
     const asked: URL[] = [];
 
     server.use(
@@ -41,11 +44,11 @@ describe("a project's documents", () => {
       }),
     );
 
-    await fetchProjectDocumentPage(await client(), "PLAT", {
-      limit: "20",
-      cursor: "next",
-      q: "notes",
-    });
+    await fetchLinkedDocumentPage(
+      await client(),
+      { targetKind: "project", targetId: "PLAT" },
+      { limit: "20", cursor: "next" },
+    );
 
     expect(
       asked.map(({ pathname, searchParams }) => [
@@ -55,7 +58,7 @@ describe("a project's documents", () => {
     ).toStrictEqual([
       [
         "/api/v1/document-references/project/PLAT",
-        { limit: "20", cursor: "next", query: "notes", sort: "title" },
+        { limit: "20", cursor: "next", sort: "title" },
       ],
     ]);
   });
@@ -126,5 +129,40 @@ describe("documents of the other kind", () => {
     await expect(
       fetchProjectRevision(api, issueDocument, 5, signal),
     ).rejects.toMatchObject(notFound);
+  });
+});
+
+describe("a tree of pages", () => {
+  it("reads every page of a list, in its set order", async () => {
+    const asked: Record<string, string>[] = [];
+
+    const page = (id: string, nextCursor: string | null, once: boolean) =>
+      http.get(
+        "*/api/v1/documents",
+        ({ request }) => {
+          asked.push(Object.fromEntries(new URL(request.url).searchParams));
+
+          return HttpResponse.json({ items: [{ id }], nextCursor });
+        },
+        { once },
+      );
+
+    server.use(page("first", "second", true), page("second", null, false));
+
+    await expect(
+      fetchDocuments(await client(), { parentId: refunds }),
+    ).resolves.toStrictEqual({
+      items: [{ id: "first" }, { id: "second" }],
+      more: false,
+    });
+    expect(asked).toStrictEqual([
+      { parentId: refunds, limit: "200", sort: "position" },
+      {
+        parentId: refunds,
+        limit: "200",
+        sort: "position",
+        cursor: "second",
+      },
+    ]);
   });
 });

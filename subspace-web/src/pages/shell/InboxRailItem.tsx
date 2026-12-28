@@ -12,10 +12,14 @@ export function InboxRailItem({
   active,
   collapsed,
   onNavigate,
+  to,
+  title,
 }: {
   readonly active: boolean;
   readonly collapsed: boolean;
   readonly onNavigate: () => void;
+  readonly to: string;
+  readonly title: string;
 }) {
   const counts = useUnreadCounts();
   const total = counts.data?.total ?? 0;
@@ -28,16 +32,16 @@ export function InboxRailItem({
     <RailItem
       collapsed={collapsed}
       onNavigate={onNavigate}
-      to="/inbox"
-      label="Inbox"
+      to={to}
+      label={title}
       icon="inbox"
       active={active}
       badge={
-        total > 0 ? (
-          <RailBadge label="unread">{total > 99 ? "99+" : total}</RailBadge>
-        ) : undefined
+        total > 0 ? <RailBadge label="unread">{total}</RailBadge> : undefined
       }
-      collapsedLabel={total > 0 ? `Inbox ${String(total)} unread` : undefined}
+      collapsedLabel={
+        total > 0 ? `${title} ${String(total)} unread` : undefined
+      }
     />
   );
 }

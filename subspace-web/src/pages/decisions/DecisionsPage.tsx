@@ -1,9 +1,9 @@
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
+import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 import { useDecisionLog } from "./use-decision-log.ts";
 import { DecisionList } from "./components/DecisionList.tsx";
 import { FilterBar } from "./components/FilterBar.tsx";
@@ -18,6 +18,7 @@ export function DecisionsPage() {
   const log = useDecisionLog();
   const { filters, list, counts, change } = log;
   const [logging, setLogging] = useState(false);
+  const results = useRef<HTMLElement>(null);
 
   const decisions = list.data?.pages.flatMap((page) => page.items);
 
@@ -34,7 +35,9 @@ export function DecisionsPage() {
 
   return (
     <>
-      <PageHeader
+      <ProjectPageHeader
+        project={log.project}
+        current="Decisions"
         title="Decisions"
         description="What was decided, by whom and why, for the projects you can see."
         actions={
@@ -63,6 +66,7 @@ export function DecisionsPage() {
           filters={filters}
           search={log.search}
           projects={log.projectChoices}
+          projectUnnamed={log.unnamed}
           onChange={change}
           onClear={log.handleClearFilters}
           moreStatuses={
@@ -75,24 +79,55 @@ export function DecisionsPage() {
           }
         />
       </div>
+      {log.waiting === undefined ? null : (
+        <Button
+          variant="outline"
+          aria-pressed={log.onlyWaiting}
+          className="mb-4 w-full aria-pressed:bg-primary/12 aria-pressed:text-strong"
+          onClick={log.handleToggleWaiting}
+        >
+          {log.waiting} waiting for you
+        </Button>
+      )}
       <RefreshNotice failed={list.data !== undefined && list.isRefetchError} />
-      <DecisionList
-        filters={filters}
-        decisions={countsError === null ? decisions : undefined}
-        error={listError ?? countsError}
-        showProject={filters.project === null && log.severalProjects}
-        hasMore={list.hasNextPage}
-        loadingMore={list.isFetchingNextPage}
-        moreError={list.isFetchNextPageError ? list.error : null}
-        onMore={() => {
-          void list.fetchNextPage();
-        }}
-        onRetry={() => {
-          void list.refetch();
-          void counts.refetch();
-        }}
-        onClearFilters={log.handleClearFilters}
-      />
+      {/* Focus lands here from a button that goes with the empty state. */}
+      <section
+        ref={results}
+        aria-label="Decision log"
+        tabIndex={-1}
+        className="rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        <DecisionList
+          filters={filters}
+          projectName={log.project?.name}
+          projectMissing={log.projectMissing}
+          decisions={countsError === null ? decisions : undefined}
+          error={listError ?? countsError}
+          showProject={filters.project === null && log.severalProjects}
+          hasMore={list.hasNextPage}
+          loadingMore={list.isFetchingNextPage}
+          moreError={list.isFetchNextPageError ? list.error : null}
+          onMore={() => {
+            void list.fetchNextPage();
+          }}
+          onRetry={() => {
+            void list.refetch();
+            void counts.refetch();
+          }}
+          onClearFilters={() => {
+            results.current?.focus();
+            log.handleClearFilters();
+          }}
+          onAllProjects={
+            log.unnamed
+              ? () => {
+                  results.current?.focus();
+                  change({ project: null }, { replace: false });
+                }
+              : undefined
+          }
+        />
+      </section>
       {logging ? (
         <LogDecisionDrawer
           projects={log.loggable}

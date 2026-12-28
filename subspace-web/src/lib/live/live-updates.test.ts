@@ -203,6 +203,29 @@ describe("LiveUpdates", () => {
     expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
   });
 
+  it("tells a comment on a document from a new revision", async () => {
+    const { live, streams, events } = setup();
+    const documentId = "document-1";
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    for (const commentId of ["comment-1", null])
+      streams[0]?.send(
+        "documentChanged",
+        JSON.stringify({ documentId, commentId }),
+      );
+
+    streams[0]?.send("documentChanged", "{}");
+
+    expect(events).toStrictEqual([
+      { type: "documentChanged", documentId, commentId: "comment-1" },
+      { type: "documentChanged", documentId, commentId: null },
+      { type: "documentChanged", documentId: null, commentId: null },
+    ]);
+  });
+
   it("backs off after a failure", async () => {
     const { live, streams } = setup();
 

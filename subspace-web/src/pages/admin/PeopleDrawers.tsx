@@ -1,11 +1,14 @@
 import { GrantDrawer } from "./GrantDrawer.tsx";
 import { PersonAccessDrawer } from "./PersonAccessDrawer.tsx";
+import { useAskedGrant } from "./use-asked-grant.ts";
 
 import type { PeoplePageState } from "./use-people-page.ts";
 
 /** The People page's two drawers: Give access and Change. */
 export function PeopleDrawers({ page }: { readonly page: PeoplePageState }) {
   const { grant, change } = page;
+
+  useAskedGrant(page.loaded, page.handleGiveAnyone);
 
   return (
     <>

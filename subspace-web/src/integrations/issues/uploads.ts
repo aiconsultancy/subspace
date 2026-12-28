@@ -9,8 +9,8 @@
 import { useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-
 import { toApiError } from "@/lib/api/errors.ts";
+import { createUnloadWarning } from "@/lib/unload-warning.ts";
 
 import {
   evidenceGone,
@@ -108,11 +108,6 @@ function sending(job: UploadJob, id: number, percent = 0): IssueUpload {
   return { ...uploadIdentity(job, id), state: "sending", percent };
 }
 
-// The queue outlives the issue page. Internal navigation keeps uploads running.
-function warnOnUnload(event: BeforeUnloadEvent) {
-  event.preventDefault();
-}
-
 function initialEntry(job: UploadJob, id: number): IssueUpload {
   return job.kind === "evidence"
     ? sending(job, id)
@@ -127,14 +122,15 @@ function createIssueUploads(services: Services) {
   // Uploads already seen published whose own reply has yet to arrive, to refresh after it.
   const published = new Set<number>();
   const attachments = createAttachmentQueue();
+  // The queue outlives the issue page. Internal navigation keeps uploads running.
+  const warnOnUnload = createUnloadWarning();
 
   const notify = () => {
-    const sendingFiles = Array.from(lists.values()).some((list) =>
-      list.some((entry) => entry.state !== "failed"),
+    warnOnUnload(
+      Array.from(lists.values()).some((list) =>
+        list.some((entry) => entry.state !== "failed"),
+      ),
     );
-
-    if (sendingFiles) globalThis.addEventListener("beforeunload", warnOnUnload);
-    else globalThis.removeEventListener("beforeunload", warnOnUnload);
 
     for (const listener of listeners) listener();
   };

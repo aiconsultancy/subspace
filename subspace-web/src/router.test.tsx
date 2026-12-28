@@ -54,6 +54,7 @@ const pages = [
   ],
   ["/admin/fleet-access", "/_shell/admin_/fleet-access", "Fleet access"],
   ["/admin/fleet-activity", "/_shell/admin/fleet-activity", "Fleet activity"],
+  ["/admin/document-types", "/_shell/admin/document-types", "Organisation"],
   ["/admin/unknown", "/_shell/admin/$", "Page not found"],
   ["/no/such/page", "/_shell/$", "Page not found"],
 ] as const;
@@ -156,15 +157,13 @@ describe("routes", () => {
     });
   });
 
-  it("sends / to My issues", async () => {
+  it("shows Needs you at /", async () => {
     const { router } = await renderApp("/");
 
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/issues/mine");
-    });
     await expect(
-      screen.findByRole("heading", { level: 1, name: "My issues" }),
+      screen.findByRole("heading", { level: 1, name: "Needs you" }),
     ).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/");
   });
 
   it("parses known search values to their types", async () => {

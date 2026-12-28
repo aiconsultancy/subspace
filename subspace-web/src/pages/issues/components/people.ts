@@ -15,6 +15,10 @@ export function agentRank(person: Person) {
 }
 
 /** A person as avatars and chips show them. */
+export function chipPerson(person: Person): ChipPerson;
+export function chipPerson(
+  person: Person | null | undefined,
+): ChipPerson | null;
 export function chipPerson(
   person: Person | null | undefined,
 ): ChipPerson | null {

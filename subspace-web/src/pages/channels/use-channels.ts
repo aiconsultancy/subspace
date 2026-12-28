@@ -9,8 +9,28 @@ import {
 } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fleetChannels, requestChannel } from "./channels.ts";
+import { operatedChannels, requestChannel } from "./channels.ts";
 import { openRequests } from "./requests.ts";
+
+import type { ChannelRequest } from "@/integrations/channels/types.ts";
+import type { Channel, FleetChannels } from "./channels.ts";
+
+/** A request, with the channel that shows it. */
+export interface FleetRequest {
+  readonly fleet: FleetChannels;
+  readonly channel: Channel;
+  readonly request: ChannelRequest;
+}
+
+/** What needs the person in these fleets, fleet by fleet. */
+export const fleetRequests = (fleets: readonly FleetChannels[]) =>
+  fleets.flatMap((fleet) =>
+    openRequests(fleet.statuses?.items ?? []).map((request): FleetRequest => ({
+      fleet,
+      channel: requestChannel(fleet, request),
+      request,
+    })),
+  );
 
 const route = getRouteApi("/_shell/channels");
 
@@ -24,14 +44,17 @@ export function useChannels() {
   const { initiative: selected } = route.useSearch();
   const directory = useQuery(fleetDirectoryQuery(api));
   const operated = useQuery(operatedFleetsQuery(api));
-  const statuses = useChannelStatuses(operated.data ?? [], refreshMs);
+
+  const statuses = useChannelStatuses(
+    operated.data?.map(({ id }) => id) ?? [],
+    refreshMs,
+  );
 
   // Undefined until both the roles and the directory are known.
   const fleets =
     operated.data &&
-    directory.data
-      ?.filter(({ id }) => operated.data.includes(id))
-      .map((fleet) => fleetChannels(fleet));
+    directory.data &&
+    operatedChannels(directory.data, operated.data, statuses);
 
   // An initiative names fleets, not ships, so it can narrow the list only by fleet.
   const filters =
@@ -56,20 +79,13 @@ export function useChannels() {
     failure: operated.error ?? directory.error,
     retry: async () => Promise.all([operated.refetch(), directory.refetch()]),
     fleets,
+    /** When the person's roles were last read, which an access change repeats. */
+    readAt: operated.dataUpdatedAt,
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
-    requests: (listed ?? []).flatMap((fleet) => {
-      const items = statuses.get(fleet.id)?.items ?? [];
-
-      return openRequests(items).map((request) => ({
-        fleet,
-        channel: requestChannel(fleet, items, request),
-        request,
-      }));
-    }),
+    requests: fleetRequests(listed ?? []),
     filters,
     filter,
-    statuses,
   };
 }

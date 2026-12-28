@@ -1,14 +1,11 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { MAX_THREAD_REPLY_CONCURRENCY } from "@/lib/map-with-concurrency.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
-import {
-  MAX_THREAD_REPLY_CONCURRENCY,
-  fetchChildren,
-  fetchThreads,
-} from "./api.ts";
+import { fetchChildren, fetchThreads } from "./api.ts";
 
 describe("fetchThreads", () => {
   it("bounds concurrent reply fetches while returning all threads in oldest-first order", async () => {

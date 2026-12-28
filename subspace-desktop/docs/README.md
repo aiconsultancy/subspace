@@ -99,7 +99,7 @@ then fill in its [board checklist](../../subspace-framework/docs/board-checklist
 | Copilot Agents | [Copilot agent tasks](../spaces/github-copilot-agents/help.md) | [Copilot Agents dashboard](github-copilot-agents.md) |
 | Channels | [IRC networks, channels and private messages](../spaces/irc/help.md) | [Channels](irc.md): configuration, protocol support, initiatives and fleets, agent tools |
 | Issues | [Subspace API issues and comments](../spaces/issues/help.md) | [Issues and Subspace API](issues.md): connection, shared hub and offline fixtures |
-| Projects | [Projects, milestones, documents and evidence](../spaces/projects/help.md) | [Desktop documents](changes/desktop-documents/README.md), [Catalogue](changes/document-catalogue/README.md), [Project evidence](changes/project-evidence/README.md) |
+| Projects | [Projects, milestones, documents and evidence](../spaces/projects/help.md) | [Desktop documents](changes/desktop-documents/README.md), [Catalogue](changes/document-catalogue/README.md), [Project evidence](changes/project-evidence/README.md), [Sections and document tabs](changes/project-document-tabs/README.md), [Reading documents](changes/document-editing/README.md) |
 | Decisions | [Subspace API decisions](../spaces/decisions/help.md) | [Decisions](decisions.md): reads, stored choices and opening linked issues |
 | Space Lab | [Native dashboards and managed environments](../spaces/space-lab/help.md) | [Space Lab](space-lab.md): enablement and safety; [design evidence](agents/space-lab/README.md): retired harness history |
 | Actions | [GitHub Actions](../spaces/actions/help.md) | [Actions board](actions.md) |
@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
   the site.
 
 ## Change records
+
+- [Desktop document pages and conversations](changes/document-pages-client/README.md)
+  records the page tree, comment and template operations, favourites and live updates.
 
 - [Read issue evidence](changes/issue-evidence/README.md) records the issue
   section, inspector count and entry-scoped screenshot viewer.

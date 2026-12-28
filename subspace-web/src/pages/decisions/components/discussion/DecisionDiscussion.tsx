@@ -3,6 +3,7 @@ import {
   showsAuthor,
   useCommentFilter,
 } from "@/lib/hooks/use-comment-filter.ts";
+import { CommentForm } from "@/components/patterns/comments/CommentForm.tsx";
 import { CommentRuns } from "@/components/patterns/CommentRuns.tsx";
 import { useDecisionComment } from "@/integrations/decisions/comments.ts";
 
@@ -10,7 +11,6 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { DecisionThread } from "./DecisionThread.tsx";
-import { DiscussionForm } from "./DiscussionForm.tsx";
 
 import { useDecisionDiscussion } from "./use-decision-discussion.ts";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -35,6 +35,7 @@ export function DecisionDiscussion({
     changeOrder,
     draft,
     setDraft,
+    sendingDraft,
     notice,
     failure,
     write,
@@ -78,12 +79,13 @@ export function DecisionDiscussion({
   }));
 
   const composer = writable ? (
-    <DiscussionForm
+    <CommentForm
       project={decision.projectKey}
       label="Add a comment"
-      submit="Comment"
+      submitLabel="Comment"
       value={draft}
       busy={busy}
+      readOnly={sendingDraft}
       notice={notice}
       onChange={setDraft}
       onSubmit={() => {

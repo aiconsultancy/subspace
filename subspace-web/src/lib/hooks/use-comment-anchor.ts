@@ -1,6 +1,8 @@
 import { useLocation } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 
+import { focusInView } from "@/lib/focus-in-view.ts";
+
 export function useTargetComment() {
   return useLocation({
     select: ({ hash }) =>
@@ -22,12 +24,7 @@ export function useCommentAnchor(id: string) {
 
   const ref = useCallback(
     (element: HTMLElement | null) => {
-      if (anchored && element) {
-        element.focus({ preventScroll: true });
-
-        if ("scrollIntoView" in element)
-          element.scrollIntoView({ block: "center" });
-      }
+      if (anchored && element) focusInView(element);
     },
     [anchored],
   );
@@ -44,10 +41,15 @@ export function useCommentChoice<T>(target: string | undefined) {
 
   if (choice && choice.target !== target) setChoice(undefined);
 
-  return [
-    choice?.target === target ? choice?.value : undefined,
+  const choose = useCallback(
     (value: T) => {
       setChoice({ target, value });
     },
+    [target],
+  );
+
+  return [
+    choice?.target === target ? choice?.value : undefined,
+    choose,
   ] as const;
 }

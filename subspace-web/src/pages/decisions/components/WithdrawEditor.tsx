@@ -84,7 +84,7 @@ export function WithdrawEditor(props: WithdrawEditorProps) {
       )}
       <EditorButtons
         save="Confirm withdrawal"
-        disabled={saving}
+        saving={saving}
         onCancel={onCancel}
       />
     </form>

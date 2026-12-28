@@ -5,40 +5,12 @@ import { useRef } from "react";
 import { useNearViewport } from "@/components/content/use-near-viewport.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { useDecision } from "@/integrations/decisions/queries.ts";
-import { useIssue } from "@/integrations/issues/queries.ts";
 
 import { typeLabels } from "./filters.ts";
+import { notificationLink, openOnClick } from "./notification-link.ts";
+import { useNotificationKey } from "./notification-record.ts";
 
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
-
-function IssueKey({ id }: { readonly id: string }) {
-  const issue = useIssue(id);
-
-  return issue.isError ? null : issue.data?.identifier;
-}
-
-function DecisionKey({ id }: { readonly id: string }) {
-  const decision = useDecision(id);
-
-  return decision.isError ? null : decision.data?.identifier;
-}
-
-function notificationLink(item: NotificationItem) {
-  if (item.decisionId)
-    return {
-      to: "/decisions/$decisionId",
-      params: { decisionId: item.decisionId },
-    } as const;
-
-  if (item.issueId)
-    return {
-      to: "/issues/$issueKey",
-      params: { issueKey: item.issueId },
-    } as const;
-
-  return null;
-}
 
 export function InboxRow({
   item,
@@ -62,7 +34,9 @@ export function InboxRow({
   const sender = actor ?? (item.actorKind === "human" ? "Person" : "Agent");
   const action = item.isRead ? "Mark unread" : "Mark read";
 
+  const key = useNotificationKey(item, near);
   const target = notificationLink(item);
+  const clicks = openOnClick(onOpen, busy);
 
   return (
     <li
@@ -82,12 +56,7 @@ export function InboxRow({
       />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          {near && item.decisionId ? (
-            <DecisionKey id={item.decisionId} />
-          ) : null}
-          {near && !item.decisionId && item.issueId ? (
-            <IssueKey id={item.issueId} />
-          ) : null}
+          {key}
           <span>{typeLabels[item.type]}</span>
           {item.actorKind ? (
             <span className="wrap-anywhere">
@@ -100,37 +69,17 @@ export function InboxRow({
             <span className="font-semibold text-primary">Unread</span>
           )}
         </div>
-        {target ? (
-          <Link
-            to={target.to}
-            params={target.params}
-            hash={item.commentId === null ? "" : `comment-${item.commentId}`}
-            preload={false}
-            onClick={(event) => {
-              if (event.altKey) return;
-
-              const elsewhere =
-                event.metaKey || event.ctrlKey || event.shiftKey;
-
-              if (!elsewhere || busy) event.preventDefault();
-
-              if (!busy) onOpen(elsewhere);
-            }}
-            onAuxClick={(event) => {
-              if (event.button === 1 && !busy) onOpen(true);
-            }}
-            className="max-w-full rounded-sm text-left font-semibold wrap-anywhere text-strong underline underline-offset-2 hover:text-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-          >
-            {item.title}
-          </Link>
-        ) : (
-          <span
-            tabIndex={-1}
-            className="focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-          >
-            {item.title}
-          </span>
-        )}
+        <Link
+          to={target.to}
+          params={target.params}
+          hash={target.hash}
+          onClick={clicks.handleClick}
+          onAuxClick={clicks.handleAuxClick}
+          preload={false}
+          className="max-w-full rounded-sm text-left font-semibold wrap-anywhere text-strong underline underline-offset-2 hover:text-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+        >
+          {item.title}
+        </Link>
         <p className="text-sm wrap-anywhere text-muted-foreground">
           {item.body}
         </p>

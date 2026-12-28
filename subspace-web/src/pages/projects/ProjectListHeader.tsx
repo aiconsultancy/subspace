@@ -1,9 +1,15 @@
-import { Link, useLocation } from "@tanstack/react-router";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+} from "@tanstack/react-router";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { valueLinkClass } from "@/components/patterns/classes.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { DocumentTypes } from "./document-types/DocumentTypes.tsx";
 import { listDescription } from "./initiative-view.ts";
@@ -18,12 +24,15 @@ export function ProjectListHeader({
   readonly archived: readonly Project[];
 }) {
   const [showArchived, setShowArchived] = useState(false);
+  const navigate = useNavigate();
 
-  const linked = useLocation({
+  // The address says whether the types are open, so a link can open them.
+  const showTypes = useLocation({
     select: ({ hash }) => hash === "document-types",
   });
 
-  const [showTypes, setShowTypes] = useState(linked);
+  // Administrators manage the types under Admin; everyone else reads them here.
+  const { isAdmin } = useIdentity().me;
   const hasArchived = archived.length > 0;
 
   return (
@@ -34,16 +43,23 @@ export function ProjectListHeader({
         width="full"
         actions={
           <>
-            <Button
-              variant="outline"
-              size="sm"
-              aria-expanded={showTypes}
-              onClick={() => {
-                setShowTypes(!showTypes);
-              }}
-            >
-              Document types
-            </Button>
+            {isAdmin ? null : (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={showTypes}
+                onClick={() => {
+                  void navigate({
+                    to: "/projects",
+                    hash: showTypes ? "" : "document-types",
+                    replace: true,
+                    resetScroll: false,
+                  });
+                }}
+              >
+                Document types
+              </Button>
+            )}
             {hasArchived ? (
               <Button
                 variant="outline"
@@ -53,13 +69,23 @@ export function ProjectListHeader({
                   setShowArchived(!showArchived);
                 }}
               >
-                Archived projects
+                {/* Beside the title, the whole label does not fit a small phone. */}
+                <span>
+                  Archived <span className="max-[400px]:sr-only">projects</span>
+                </span>
               </Button>
             ) : null}
           </>
         }
       />
-      {showTypes ? <DocumentTypes /> : null}
+      {showTypes && isAdmin ? (
+        <Navigate to="/admin/document-types" replace />
+      ) : null}
+      {showTypes && !isAdmin ? (
+        <div id="document-types">
+          <DocumentTypes />
+        </div>
+      ) : null}
       {showArchived && hasArchived ? (
         <ul
           aria-label="Archived projects"

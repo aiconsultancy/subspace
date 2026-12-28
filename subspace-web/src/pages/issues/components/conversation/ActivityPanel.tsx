@@ -1,5 +1,6 @@
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
+import { retryIds } from "@/pages/issues/components/detail/use-moving-focus.ts";
 
 import { ActivityList } from "./ActivityList.tsx";
 import { CommentThreads } from "./CommentThreads.tsx";
@@ -42,7 +43,7 @@ export function ActivityPanel({
 
   if (problem)
     return (
-      <Panel title="Activity">
+      <Panel title="Activity" headingId={retryIds.activity}>
         <ProblemState
           level={3}
           error={problem}
@@ -54,7 +55,7 @@ export function ActivityPanel({
 
   if (lines === undefined || threads === undefined)
     return (
-      <Panel title="Activity">
+      <Panel title="Activity" headingId={retryIds.activity}>
         <output className="text-[13px] text-muted-foreground">
           Loading activity…
         </output>
@@ -62,7 +63,7 @@ export function ActivityPanel({
     );
 
   return (
-    <Panel title="Activity">
+    <Panel title="Activity" headingId={retryIds.activity}>
       <ActivityList lines={lines} more={conversation.moreActivity} />
       <CommentThreads
         threads={threads}

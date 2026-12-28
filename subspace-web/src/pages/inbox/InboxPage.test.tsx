@@ -37,10 +37,10 @@ describe("Inbox", () => {
     await user.click(
       await screen.findByRole("button", { name: "Mark matching as read (8)" }),
     );
-    await screen.findByRole("link", { name: /^Inbox\s*2\s*unread$/u });
+    await screen.findByRole("link", { name: /^Inbox\s*3\s*unread$/u });
     await user.click(main().getByRole("button", { name: "Clear filters" }));
     await main().findByRole("link", { name: agent });
-    expect(main().getAllByRole("listitem")).toHaveLength(2);
+    expect(main().getAllByRole("listitem")).toHaveLength(3);
   });
 
   it("keeps the filtered view in the URL and marks just the matching set read", async () => {
@@ -51,7 +51,7 @@ describe("Inbox", () => {
     await screen.findByRole("main");
     const user = userEvent.setup();
 
-    await screen.findByRole("link", { name: /^Inbox\s*10\s*unread$/u });
+    await screen.findByRole("link", { name: /^Inbox\s*11\s*unread$/u });
     await main().findByRole("link", { name: mention });
     await user.click(main().getByRole("button", { name: /^People/u }));
     await user.click(main().getByRole("button", { name: /^Mentions/u }));
@@ -72,7 +72,7 @@ describe("Inbox", () => {
     await main().findByRole("heading", {
       name: "No notifications match these filters",
     });
-    await screen.findByRole("link", { name: /^Inbox\s*9\s*unread$/u });
+    await screen.findByRole("link", { name: /^Inbox\s*10\s*unread$/u });
     expect(
       main().getByRole("button", { name: /^Mentions/u, pressed: true }),
     ).toBeVisible();
@@ -108,7 +108,7 @@ describe("Inbox", () => {
       await main().findByRole("button", { name: `Mark unread: ${mention}` }),
     );
     await main().findByRole("button", { name: `Mark read: ${mention}` });
-    await screen.findByRole("link", { name: /^Inbox\s*10\s*unread$/u });
+    await screen.findByRole("link", { name: /^Inbox\s*11\s*unread$/u });
   });
 
   it("moves focus to the first appended title when Show more disappears", async () => {
@@ -128,10 +128,10 @@ describe("Inbox", () => {
     expect(firstNew).toHaveFocus();
     expect(more).not.toBeInTheDocument();
     expect(main().getByRole("link", { name: latest })).toBeVisible();
-    expect(status).toHaveTextContent("Unread. 10 notifications shown.");
+    expect(status).toHaveTextContent("Unread. 11 notifications shown.");
   });
 
-  it("keeps the button focused through another page and focuses a plain title at the end", async () => {
+  it("keeps the button focused through another page and focuses the last title at the end", async () => {
     mockFirstPage();
     await renderApp("/inbox", { persona: "contributor" });
     const user = userEvent.setup();
@@ -145,7 +145,9 @@ describe("Inbox", () => {
     await main().findByRole("link", { name: reply });
     expect(more).toHaveFocus();
     await user.keyboard("{Enter}");
-    await expect(main().findByText("Record removed")).resolves.toHaveFocus();
+    await expect(
+      main().findByRole("link", { name: "Last one" }),
+    ).resolves.toHaveFocus();
   });
 
   it("leaves focus where the user moved it during loading", async () => {
@@ -223,7 +225,7 @@ describe("Inbox", () => {
     );
 
     expect(comment.closest("article")).toHaveFocus();
-    await screen.findByRole("link", { name: /^Inbox\s*9\s*unread$/u });
+    await screen.findByRole("link", { name: /^Inbox\s*10\s*unread$/u });
   });
 
   it("opens an issue and focuses an agent-only comment from its link", async () => {
@@ -271,9 +273,9 @@ describe("Inbox", () => {
 
     const row = within(await main().findByRole("listitem"));
 
-    expect(row.getByText("Release plan")).toBeVisible();
+    expect(row.getByRole("link", { name: "Release plan" })).toBeVisible();
+    expect(row.getByText("Document", { exact: true })).toBeVisible();
     expect(row.getByText("Document comments")).toBeVisible();
-    expect(row.queryByRole("link")).toBeNull();
   });
 
   it("refreshes on an issue update and drops data the API refuses", async () => {
@@ -284,7 +286,7 @@ describe("Inbox", () => {
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
     });
-    await screen.findByRole("link", { name: /^Inbox\s*10\s*unread$/u });
+    await screen.findByRole("link", { name: /^Inbox\s*11\s*unread$/u });
     server.use(
       http.get(`${listEndpoint}/unread-counts`, () =>
         HttpResponse.json({}, { status: 404 }),
@@ -332,9 +334,7 @@ function mockRemainingPages() {
         items: [
           {
             ...notificationSeeds[2],
-            title: "Record removed",
-            issueId: null,
-            decisionId: null,
+            title: "Last one",
           },
         ],
         nextCursor: null,

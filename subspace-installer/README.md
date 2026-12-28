@@ -1593,6 +1593,39 @@ carries fingerprints. Existing bundles and older shared servers can use
 passwords. To keep an installed local fleet working, guided setup preserves
 its sign-in mode on reruns. Human and operator passwords are still seeded.
 
+### Channel history
+
+Unless its configuration says otherwise, Ergo keeps messages in memory only
+and loses them on every restart. A server built from this version's
+[`subspace-irc/`](../subspace-irc/README.md) saves every channel by default.
+Older versions saved registered channels only. The installer registers a
+fleet's own channels on the servers it sets up, so those were saved, but a
+channel that an operator opened without registering it was not. Setup cannot
+see which version or settings a shared server has, so it ends with a reminder
+to check. An older server needs this:
+
+- **A shared server set up with `irc-server`:** repeat its
+  `./install.sh irc-server` command, with the same `--target`, from a checkout
+  of this version. Adding a fleet does not update it.
+- **A container you host:** rebuild its image from this version, and deploy
+  that with the server's existing data volume.
+- **A fleet's own server:** repeat its `./install.sh` command, with the same
+  `--target`, from a checkout of this version. `subspace-setup` on the VM
+  uses the version already there. If you maintain `fleet.json` yourself, set
+  `irc.compose.ref` to a Subspace commit that has this setting.
+- **Any other Ergo server:** its operator needs a history database under
+  `datastore` (`sqlite`, `postgresql` or `mysql`) and these settings, then
+  restarts it.
+
+```yaml
+history:
+    enabled: true
+    persistent:
+        enabled: true
+        registered-channels: opt-out
+        unregistered-channels: true
+```
+
 ## Officer names
 
 **An officer has one name, its ID** (`ouzel`): its IRC account and nick, its
@@ -4669,7 +4702,7 @@ dispatch enabled while the newest Stargate release lacks shared-initiative
 dispatch. On fleets with an explicit old pin, run setup with
 `--stargate-ref latest` to select the compatible source.
 An organisation administrator can assign fleets and enable repository
-checkout in Subspace Web under **Admin → Initiatives and access**. The fleet
+checkout in Subspace Web under **Admin → Initiatives**. The fleet
 reads the distinct enabled repositories from its assigned initiatives through
 the rear admiral's signing proxy, and uses the installed GitHub Apps for
 private clones and existing GitHub operations. An operator must grant any
@@ -4681,7 +4714,7 @@ then verifies their crew mappings before releasing the drain. If the new
 configuration fails to start, it attempts to restore the previous registry
 and configuration. A rolled-back checkout list waits for a list or Stargate
 revision change before retrying. Busy fleets retry at the next configured time.
-Checkout results appear under **Admin → Fleet activity**. Filter by fleet,
+Checkout results appear under **Admin → Fleets → Fleet activity**. Filter by fleet,
 outcome or repository. The systemd journal retains the detailed installer
 output.
 

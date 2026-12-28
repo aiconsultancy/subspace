@@ -1,0 +1,13 @@
+{
+  "title": "Issue documents take the same row",
+  "description": "Before, an issue document's title and details were separate lines. After, it has the project documents' row: a title over its details.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "issue-documents-before.png"
+    },
+    {
+      "image": "issue-documents-after.png"
+    }
+  ]
+}

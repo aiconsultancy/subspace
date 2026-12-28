@@ -37,8 +37,8 @@ function submitLabel(busy: boolean, confirming: boolean) {
 
 /**
  * "Give access": one person, one initiative, viewer or contributor. Opened
- * with the person fixed (from Awaiting access or "Set a role here") or the
- * initiative fixed (from "Add person").
+ * with the person fixed (from Awaiting access or "Set a role here"), the
+ * initiative fixed (from "Add person") or neither (from workspace search).
  */
 export function GrantDrawer({
   open,

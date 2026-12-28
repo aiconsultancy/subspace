@@ -16,7 +16,7 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
 /**
- * The awaiting-access count for the People badge. Only administrators
+ * Who awaits access, for the Admin badge and Needs you. Only administrators
  * load it.
  */
 export function pendingAccessQuery(api: ApiClient, identity: Identity) {
@@ -64,6 +64,20 @@ export function useAssignable(projectKey: string | null, enabled = true) {
   return useQuery({
     ...usersQuery(api, { project: projectKey ?? "" }),
     enabled: enabled && projectKey !== null,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/**
+ * The people a comment can mention: those of its project, or with null, for
+ * a text in no project, everyone the person can see.
+ */
+export function useMentionable(project: string | null, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, project === null ? {} : { project }),
+    enabled,
     staleTime: 5 * 60_000,
   });
 }

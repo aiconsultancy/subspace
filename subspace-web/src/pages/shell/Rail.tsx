@@ -2,24 +2,30 @@ import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Suspense, lazy } from "react";
 
-import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
-
 import { RailBadge } from "./RailBadge.tsx";
 import { RailBrand } from "./RailBrand.tsx";
 import { RailItem } from "./RailItem.tsx";
-import { activeRailItem, homePath } from "./rail-active.ts";
+import { activeRailItem } from "./rail-active.ts";
 import { useRailAccess } from "./use-rail-access.ts";
+import { workPages } from "./work-pages.ts";
 
 import type { Ref } from "react";
 
+/** The items with a count load together, so that the menu moves only once. */
+const countedItems = async () =>
+  Promise.all([
+    import("./InboxRailItem.tsx"),
+    import("./ChannelsRailItem.tsx"),
+  ]);
+
 const InboxRailItem = lazy(async () => {
-  const { InboxRailItem: Item } = await import("./InboxRailItem.tsx");
+  const [{ InboxRailItem: Item }] = await countedItems();
 
   return { default: Item };
 });
 
 const ChannelsRailItem = lazy(async () => {
-  const { ChannelsRailItem: Item } = await import("./ChannelsRailItem.tsx");
+  const [, { ChannelsRailItem: Item }] = await countedItems();
 
   return { default: Item };
 });
@@ -43,8 +49,8 @@ function headingClass(collapsed: boolean) {
 }
 
 /**
- * The left rail: brand, Work, Your initiatives, available administration
- * links. On phones it is a drawer.
+ * The left rail: brand, Work, Your initiatives and, for whoever can open an
+ * administration page, Admin. On phones it is a drawer.
  */
 export function Rail({
   collapsed: collapsedSetting,
@@ -54,11 +60,11 @@ export function Rail({
   onNavigate,
   closeRef,
 }: RailProps) {
-  const { identity, admin, fleetAccess, pending } = useRailAccess();
-  const projectEvidence = useProjectEvidenceSupport();
+  const { identity, adminPages, pending } = useRailAccess();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
+  const [adminPage] = adminPages;
   const project = location.search["project"];
 
   const projectScope =
@@ -80,7 +86,7 @@ export function Rail({
       aria-label="Main menu"
       inert={phone && !open}
       className={cn(
-        "flex flex-col gap-0.5 overflow-y-auto border-r border-line bg-sidebar px-2 py-2.5 text-sidebar-foreground",
+        "flex flex-col gap-0.5 overflow-y-auto border-r border-line bg-sidebar px-2 py-2.5 pb-[max(10px,env(safe-area-inset-bottom))] text-sidebar-foreground",
         phone
           ? "fixed inset-y-0 left-0 z-40 w-[min(300px,86vw)] pt-[max(10px,env(safe-area-inset-top))] shadow-2xl transition-transform duration-250"
           : "sticky top-0 h-dvh transition-[width] duration-250",
@@ -100,78 +106,41 @@ export function Rail({
         Work
       </p>
       <ul aria-labelledby="rail-work" className="flex flex-col gap-0.5">
-        <Suspense fallback={null}>
-          <InboxRailItem
-            collapsed={collapsed}
-            active={active === "inbox"}
-            onNavigate={onNavigate}
-          />
-          <ChannelsRailItem
-            collapsed={collapsed}
-            active={active === "channels"}
-            onNavigate={onNavigate}
-          />
-        </Suspense>
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to={homePath}
-          label="My issues"
-          icon="myIssues"
-          active={active === "myIssues"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/issues"
-          search={projectScope}
-          label="Issues"
-          icon="issues"
-          active={active === "issues"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/trackers"
-          search={projectScope}
-          label="Trackers"
-          icon="trackers"
-          active={active === "trackers"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/decisions"
-          label="Decisions"
-          icon="decisions"
-          active={active === "decisions"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/projects"
-          label="Projects"
-          icon="projects"
-          active={active === "projects"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/documents"
-          label="Documents"
-          icon="documents"
-          active={active === "documents"}
-        />
-        {projectEvidence ? (
-          <RailItem
-            collapsed={collapsed}
-            onNavigate={onNavigate}
-            to="/project-evidence"
-            label="Project evidence"
-            icon="projectEvidence"
-            active={active === "projectEvidence"}
-          />
-        ) : null}
+        {workPages(identity.me).map(({ id, to, title }) => {
+          // The logo links to it.
+          if (id === "needsYou") return null;
+
+          if (id === "inbox" || id === "channels") {
+            const Item = id === "inbox" ? InboxRailItem : ChannelsRailItem;
+
+            return (
+              <Suspense key={id} fallback={null}>
+                <Item
+                  collapsed={collapsed}
+                  active={active === id}
+                  onNavigate={onNavigate}
+                  to={to}
+                  title={title}
+                />
+              </Suspense>
+            );
+          }
+
+          return (
+            <RailItem
+              key={id}
+              collapsed={collapsed}
+              onNavigate={onNavigate}
+              to={to}
+              search={
+                id === "issues" || id === "trackers" ? projectScope : undefined
+              }
+              label={title}
+              icon={id}
+              active={active === id}
+            />
+          );
+        })}
       </ul>
 
       {identity.initiatives.length > 0 ? (
@@ -199,53 +168,20 @@ export function Rail({
         </>
       ) : null}
 
-      {admin || fleetAccess ? (
-        <>
-          <p id="rail-admin" className={headingClass(collapsed)}>
-            Admin
-          </p>
-          <ul aria-labelledby="rail-admin" className="flex flex-col gap-0.5">
-            {admin ? (
-              <>
-                <RailItem
-                  collapsed={collapsed}
-                  onNavigate={onNavigate}
-                  to="/admin/people"
-                  label="People"
-                  icon="people"
-                  active={active === "people"}
-                  badge={badge}
-                />
-                <RailItem
-                  collapsed={collapsed}
-                  onNavigate={onNavigate}
-                  to="/admin/access"
-                  label="Initiatives and access"
-                  icon="access"
-                  active={active === "access"}
-                />
-                <RailItem
-                  collapsed={collapsed}
-                  onNavigate={onNavigate}
-                  to="/admin/fleet-activity"
-                  label="Fleet activity"
-                  icon="live"
-                  active={active === "fleetActivity"}
-                />
-              </>
-            ) : null}
-            {fleetAccess ? (
-              <RailItem
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-                to="/admin/fleet-access"
-                label="Fleet access"
-                icon="access"
-                active={active === "fleetAccess"}
-              />
-            ) : null}
-          </ul>
-        </>
+      {adminPage ? (
+        <ul className="mt-3 border-t border-line pt-3">
+          <RailItem
+            collapsed={collapsed}
+            onNavigate={onNavigate}
+            to={adminPage.to}
+            label="Admin"
+            icon="access"
+            active={adminPages.some(({ to }) =>
+              location.pathname.startsWith(to),
+            )}
+            badge={badge}
+          />
+        </ul>
       ) : null}
     </nav>
   );

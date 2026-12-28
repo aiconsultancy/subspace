@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectNoViolations, pastePicture } from "./helpers.ts";
 
 test("searches the Documents tabs and returns from a pinned issue revision", async ({
   page,
@@ -49,32 +49,17 @@ test("searches the Documents tabs and returns from a pinned issue revision", asy
 test("pastes an image into project files and asks before leaving its upload", async ({
   page,
 }) => {
-  await page.goto("/documents?project=PLAT&as=contributor&latency=1500");
+  test.slow();
+  await page.goto("/documents?project=PLAT&as=contributor&latency=0");
   const files = page.getByRole("region", { name: /^Files/u });
 
-  await expect(files.getByLabel("Add files")).toBeAttached({ timeout: 15_000 });
-  await page.locator("body").evaluate((body) => {
-    const view = body.ownerDocument.defaultView;
-
-    if (!view) throw new Error("Missing browser window.");
-
-    const png =
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPZ8AAAAASUVORK5CYII=";
-
-    const bytes = Uint8Array.from(atob(png), (value) => value.charCodeAt(0));
-    const data = new view.DataTransfer();
-
-    data.items.add(
-      new view.File([bytes], "catalogue-check.png", { type: "image/png" }),
-    );
-    body.dispatchEvent(
-      new view.ClipboardEvent("paste", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: data,
-      }),
-    );
-  });
+  // The first load builds the app, so it has a limit of its own.
+  await expect(files.getByLabel("Add files")).toBeAttached({ timeout: 60_000 });
+  // From here answers are slow, so that the upload can be seen and left.
+  await page.evaluate(
+    'import("/src/mocks/state.ts").then((mock) => mock.setLatency(1500))',
+  );
+  await pastePicture(page, "catalogue-check.png");
 
   await expect(
     files.getByRole("progressbar", { name: "Adding catalogue-check.png" }),

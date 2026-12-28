@@ -2,10 +2,10 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import "@fontsource-variable/inter/index.css";
-import "@fontsource-variable/jetbrains-mono/index.css";
+import "./styles/fonts.css";
 import "./styles/app.css";
 
+import { loadAllFonts } from "./app/all-fonts.ts";
 import { AppProviders } from "./app/AppProviders.tsx";
 import { createServices } from "./app/services.ts";
 import { relayAuthResponse } from "./lib/auth/redirect-bridge.ts";
@@ -42,4 +42,6 @@ if (!relayAuthResponse(globalThis.window)) {
       </AppProviders>
     </StrictMode>,
   );
+
+  void loadAllFonts();
 }

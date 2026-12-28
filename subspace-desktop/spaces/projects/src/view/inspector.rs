@@ -1,22 +1,24 @@
-//! Properties of the project or the milestone shown in the pane.
+//! Properties of the project, milestone or document shown in the pane.
 
-use gpui_kit::{App, Context, ParentElement as _, Styled as _, TestSupportExt as _, div};
+use gpui_kit::{
+    App, Context, Div, ParentElement as _, Stateful, Styled as _, TestSupportExt as _, div,
+};
 use subspace_api_client::projects::{CompletionSource, Milestone};
 use subspace_framework::dashboard::{Dashboard as _, Tokens, feedback, workspace};
 
 use super::{date_label, milestones, overview};
-use crate::Projects;
+use crate::{Projects, documents::page, navigation::Shown};
 
 pub(super) fn render(
     this: &Projects,
     tokens: &Tokens,
     cx: &mut Context<Projects>,
 ) -> workspace::Inspector {
-    let detail = this.milestone_pages.detail.as_ref();
-    let title = if detail.is_some() {
-        "Milestone"
-    } else {
-        "Project"
+    let shown = this.shown();
+    let title = match shown {
+        Shown::Milestone(_) => "Milestone",
+        Shown::Document(_) => "Document",
+        Shown::Section(_) => "Project",
     };
     let inspector = workspace::Inspector::new("projects-inspector", title).on_close(
         "Close inspector",
@@ -25,6 +27,15 @@ pub(super) fn render(
             this.focus.focus(window, cx);
         }),
     );
+    if let Shown::Document(document) = shown {
+        let inspector = inspector
+            .child(workspace::section("Properties", cx).children(page::facts(this, document, cx)))
+            .children(page::sections(this, document, tokens, cx));
+        return match page::footer(this, document, cx) {
+            Some(action) => inspector.footer(action),
+            None => inspector,
+        };
+    }
     let Some(record) = this.visible_record() else {
         return inspector.child(feedback::empty_line(
             tokens,
@@ -32,7 +43,7 @@ pub(super) fn render(
             empty_message(this),
         ));
     };
-    if let Some(detail) = detail {
+    if let Shown::Milestone(detail) = shown {
         return match this.milestone(&detail.milestone) {
             Some(row) => milestone_inspector(inspector, row, &record.project.name, tokens, cx),
             None => inspector.child(feedback::empty_line(
@@ -43,16 +54,19 @@ pub(super) fn render(
         };
     }
     inspector
-        .child(
-            workspace::section("Properties", cx).children(
-                overview::properties(&record.project)
-                    .map(|(label, value)| workspace::fact(label, value, cx).test_support()),
-            ),
-        )
+        .child(facts(overview::properties(&record.project), cx))
         .children(
             this.evidence_summary()
                 .map(|summary| crate::evidence::view::inspector(summary, cx)),
         )
+}
+
+fn facts(properties: impl IntoIterator<Item = (&'static str, String)>, cx: &App) -> Stateful<Div> {
+    workspace::section("Properties", cx).children(
+        properties
+            .into_iter()
+            .map(|(label, value)| workspace::fact(label, value, cx).test_support()),
+    )
 }
 
 fn empty_message(this: &Projects) -> &'static str {

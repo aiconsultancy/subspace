@@ -60,8 +60,8 @@ for (const theme of ["dark", "light"] as const) {
     await page.goto(`/projects/PLAT${asAdmin}`);
 
     const action = page
-      .getByRole("banner")
-      .getByRole("link", { name: "Project evidence" });
+      .getByRole("navigation", { name: "Platform API pages" })
+      .getByRole("link", { name: "Evidence" });
 
     await expect(action).toBeVisible({ timeout: 12_000 });
     await action.focus();

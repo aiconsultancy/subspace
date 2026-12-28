@@ -178,23 +178,14 @@ fn base_summary(snapshot: &IrcSnapshot, card: &ReferenceCard) -> IssueSummary {
             snapshot.api_origin().trim_end_matches('/'),
             card.identifier()
         ),
-        IssueState::new(&card.state().name, state_type(&card.state().kind)),
+        IssueState::new(
+            &card.state().name,
+            StateType::parse(&card.state().kind).unwrap_or(StateType::Unstarted),
+        ),
     )
     .with_markers(card.kind() == "tracker", card.archived())
     .with_assignee(card.assignee())
     .with_summary(card.summary())
-}
-
-fn state_type(kind: &str) -> StateType {
-    match kind {
-        "triage" => StateType::Triage,
-        "backlog" => StateType::Backlog,
-        "started" => StateType::Started,
-        "completed" => StateType::Completed,
-        "canceled" => StateType::Canceled,
-        "duplicate" => StateType::Duplicate,
-        _ => StateType::Unstarted,
-    }
 }
 
 #[cfg(test)]

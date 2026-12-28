@@ -16,8 +16,6 @@ describe("activeRailItem", () => {
     ["/projects", { initiative: "abc" }, "initiative:abc"],
     ["/projects/PLAT", { initiative: "abc" }, "projects"],
     ["/decisions/D-00042-PLAT", {}, "decisions"],
-    ["/admin/people", {}, "people"],
-    ["/admin/access", { initiative: "abc" }, "access"],
     ["/documents", {}, "documents"],
     ["/documents/PLAT-DOC-4", {}, "documents"],
     ["/issuesx", {}, null],

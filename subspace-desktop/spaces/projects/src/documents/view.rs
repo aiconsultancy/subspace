@@ -1,17 +1,16 @@
-use super::linked::row;
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::{h_flex, v_flex};
+use super::row::{attach_row, open_row};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    TestSupportExt as _,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _,
 };
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::icon_button::IconButton;
 use subspace_framework::dashboard::{Tokens, feedback};
 use subspace_framework::lucide::IconName;
 
 use super::Documents;
-use super::reader::reader;
 use crate::Projects;
 
 pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
@@ -31,11 +30,6 @@ pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects
     if let Some(form) = &docs.form {
         return page
             .child(super::form::render(form, projects, cx))
-            .into_any_element();
-    }
-    if let Some(document) = &docs.reader {
-        return page
-            .child(reader(document, projects.tab, tokens, cx))
             .into_any_element();
     }
     if docs.task.is_some() && docs.list.is_none() && docs.matches.is_none() {
@@ -63,7 +57,7 @@ fn documents(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyEl
     let refresh = button("project-documents-refresh", "Reload documents")
         .disabled(busy)
         .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)));
-    let mut actions = h_flex().gap_2().child(refresh);
+    let mut actions = h_flex().flex_wrap().gap_2().child(refresh);
     let Some(list) = &docs.list else {
         return actions.into_any_element();
     };
@@ -103,7 +97,7 @@ fn documents(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyEl
         .children(
             list.items
                 .iter()
-                .map(|item| row(item, false, busy, tokens, cx)),
+                .map(|item| open_row("project-document", item, busy, tokens, cx)),
         )
         .when(list.next_cursor.is_some(), |page| {
             page.child(more(false, busy, cx))
@@ -138,7 +132,7 @@ fn candidates(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyE
     .children(
         list.items
             .iter()
-            .map(|item| row(item, true, busy || !list.can_change_references, tokens, cx)),
+            .map(|item| attach_row(item, busy || !list.can_change_references, tokens, cx)),
     )
     .when(list.next_cursor.is_some(), |page| {
         page.child(more(true, busy, cx))
@@ -152,9 +146,6 @@ fn more(candidates: bool, busy: bool, cx: &Context<Projects>) -> impl IntoElemen
         .on_click(cx.listener(move |this, _, _, cx| this.read_documents(candidates, true, cx)))
 }
 
-pub(super) fn button(
-    id: impl Into<gpui_kit::ElementId>,
-    label: &'static str,
-) -> subspace_framework::dashboard::icon_button::IconButton {
+pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> IconButton {
     action_button(id, Intent::Quiet, None, label)
 }

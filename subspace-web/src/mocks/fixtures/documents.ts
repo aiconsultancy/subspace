@@ -1,18 +1,21 @@
 /**
- * Documents. Project documents belong to a project and have no key; issue
- * documents belong to an issue and are keyed like `PLAT-DOC-4`, with every
- * revision kept and the required reviews of each. Which revisions need a
- * person's approval follows from the project's rules and its decisions.
+ * Documents. Project documents belong to a project or an initiative, can be
+ * linked to other projects and to issues, and have no key; issue documents
+ * belong to an issue and are keyed like `PLAT-DOC-4`, with every revision
+ * kept and the required reviews of each. Which revisions need a person's
+ * approval follows from the project's rules and its decisions.
  */
 import { architectureHistory } from "./document-revisions.ts";
 import { numbered, savedOnce } from "./document-seeds.ts";
 import { customTypeIds } from "./document-types.ts";
 import { designScreenshots } from "./files.ts";
 import { issueIdOf } from "./issues.ts";
-import { people, personOf } from "./people.ts";
+import { initiativeIds, people, personOf } from "./people.ts";
 import { webIssueDocuments, webProjectDocuments } from "./web/documents.ts";
+import { webDocumentIds } from "./web/ids.ts";
 
 import type {
+  FixtureInitiativeDocument,
   FixtureIssueDocument,
   FixtureProjectDocument,
   RevisionSeed,
@@ -54,7 +57,27 @@ const mobilePlan = [
   "If one of these fails, the trial runs for two more weeks.",
 ].join("\n");
 
+const launchGuide = [
+  "# Before the day",
+  "",
+  "- Tell every team a week before it moves. Session tokens from the old service stop working on the day.",
+  "- Send integrators the rate limits, once the guide is ready (PLAT-24).",
+  "- Check that the help pages are ready (WEB-18).",
+  "",
+  "# On the day",
+  "",
+  "1. Move one group at a time, the smallest first.",
+  "2. Read the numbers from one group before you move the next.",
+  "3. If a team cannot sign in, move it back and tell Jonas.",
+  "",
+  "# The week after",
+  "",
+  "Ask each team what surprised it, and change this guide before the next group moves.",
+].join("\n");
+
 export const architectureId = "00000000-0000-4000-8000-000000000901";
+export const launchPrinciplesId = "00000000-0000-4000-8000-000000000905";
+export const launchGuideId = "00000000-0000-4000-8000-000000000906";
 
 const archived = "2026-11-15T10:00:00Z";
 
@@ -111,6 +134,55 @@ export const projectDocuments: readonly FixtureProjectDocument[] = [
   },
   ...webProjectDocuments,
 ];
+
+export const initiativeDocuments: readonly FixtureInitiativeDocument[] = [
+  {
+    ...savedOnce,
+    initiativeId: initiativeIds.platform,
+    id: launchPrinciplesId,
+    title: "Launch principles",
+    content: [
+      "What we agreed before the platform launch:",
+      "",
+      "- A customer never has to sign in twice because of us.",
+      "- We tell integrators about a change before we make it.",
+      "- We can turn off anything new without a release.",
+    ].join("\n"),
+  },
+  {
+    ...savedOnce,
+    initiativeId: initiativeIds.platform,
+    id: launchGuideId,
+    title: "Launch guide for teams that move to the new platform",
+    createdBy: personOf(people.jonas),
+    createdAt: "2026-12-01T09:30:00Z",
+    lastSavedAt: "2026-12-01T09:30:00Z",
+    lastSavedBy: personOf(people.jonas),
+    documentType: {
+      id: customTypeIds.runbook,
+      name: "Runbook",
+      isActive: true,
+    },
+    content: launchGuide,
+  },
+];
+
+/** The project and initiative documents linked to each issue. */
+export const issueDocumentLinks: Readonly<Record<string, readonly string[]>> = {
+  "PLAT-12": [
+    architectureId,
+    launchGuideId,
+    "00000000-0000-4000-8000-000000000903",
+  ],
+  "PLAT-14": [architectureId],
+  "PLAT-41": [architectureId],
+  "WEB-1": [webDocumentIds.brief, webDocumentIds.billing],
+  "WEB-3": [webDocumentIds.brief, webDocumentIds.billing],
+  "WEB-10": [webDocumentIds.brief],
+  "WEB-18": [webDocumentIds.supportGuide],
+  "WEB-19": [webDocumentIds.brief, webDocumentIds.supportGuide, launchGuideId],
+  "WEB-24": [webDocumentIds.brief],
+};
 
 /** The issue documents' ids, which decisions that approve them name. */
 export const issueDocumentIds = {

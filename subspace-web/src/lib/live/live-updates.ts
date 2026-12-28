@@ -1,4 +1,5 @@
 import { AuthenticationRequiredError } from "@/lib/auth/adapter.ts";
+import { backoffMs } from "@/lib/backoff.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -22,6 +23,30 @@ export type LiveStatus =
   | "reconnecting"
   | "unavailable";
 
+/**
+ * The API's names for what happened to an issue. The OpenAPI document gives
+ * them as text only, so this list follows `eventAction` in the API.
+ */
+export type IssueChangeAction =
+  | "commentCreated"
+  | "commentDeleted"
+  | "commentEdited"
+  | "commentResolutionChanged"
+  | "decisionLogged"
+  | "issueArchived"
+  | "issueCreated"
+  | "issueMoved"
+  | "issueTodoCompleted"
+  | "issueTodoCreated"
+  | "issueTodoDeleted"
+  | "issueTodoReopened"
+  | "issueTodosReordered"
+  | "issueTodoUpdated"
+  | "issueUnarchived"
+  | "issueUpdated"
+  | "pullRequestLinked"
+  | "pullRequestUpdated";
+
 /** The `issueChanged` payload: a hint to refetch, not the new state. */
 export interface IssueChange {
   readonly projectKey: string;
@@ -29,6 +54,7 @@ export interface IssueChange {
   readonly identifier: string;
   readonly parentIdentifier: string | null;
   readonly version: number;
+  /** One of `IssueChangeAction`, or a name that a newer API added. */
   readonly action: string;
   readonly actorType: string;
   readonly occurredAt: string;
@@ -40,8 +66,12 @@ export type LiveEvent =
   | { readonly type: "issueChanged"; readonly change: IssueChange }
   | { readonly type: "decisionChanged"; readonly decisionId: string | null }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
-  /** A comment on a project or initiative document, or a new revision of one. */
-  | { readonly type: "documentChanged" }
+  /** A comment on a project or initiative document, or without its ID a new revision of one. */
+  | {
+      readonly type: "documentChanged";
+      readonly documentId: string | null;
+      readonly commentId: string | null;
+    }
   /** Access changed; identity is already reloaded. Refetch everything. */
   | { readonly type: "accessChanged" };
 
@@ -49,7 +79,6 @@ export type LiveEvent =
 export const maxWatchedProjects = 64;
 
 const keyChangeDebounceMs = 250;
-const backoffFirstMs = 1000;
 const backoffMaxMs = 30_000;
 const unauthorisedLimit = 3;
 
@@ -416,7 +445,12 @@ export class LiveUpdates {
       }
 
       case "documentChanged": {
-        this.emit({ type: "documentChanged" });
+        const { documentId, commentId } = parseChange(event.data) ?? {};
+        this.emit({
+          type: "documentChanged",
+          documentId: typeof documentId === "string" ? documentId : null,
+          commentId: typeof commentId === "string" ? commentId : null,
+        });
 
         break;
       }
@@ -549,12 +583,11 @@ export class LiveUpdates {
   }
 
   private nextBackoff() {
-    const base = Math.min(backoffMaxMs, backoffFirstMs * 2 ** this.failures);
-    const random = this.options.random ?? Math.random;
+    const wait = backoffMs(this.failures, backoffMaxMs, this.options.random);
 
     this.failures += 1;
 
-    return Math.round(base * (0.8 + random() * 0.4));
+    return wait;
   }
 
   private emit(event: LiveEvent) {

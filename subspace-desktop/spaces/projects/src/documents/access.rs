@@ -1,0 +1,58 @@
+//! What the person may do with a document, which its home decides, and what
+//! that home is called.
+
+use subspace_api_client::{
+    documents::{CoreDocument, DocumentHomeKind},
+    projects::PlanningProject,
+};
+
+use super::OpenDocument;
+use crate::{Projects, view::project_label};
+
+// qual:allow(coupling, oi) reason: "What a person may do with a document follows from the projects the Space has read."
+impl Projects {
+    pub(crate) fn may_edit(&self, document: &OpenDocument) -> bool {
+        document
+            .record()
+            .is_some_and(|record| self.may_edit_document(record))
+    }
+
+    pub(super) fn may_edit_document(&self, document: &CoreDocument) -> bool {
+        document.archived_at.is_none()
+            && self
+                .home_project(document)
+                .is_none_or(PlanningProject::can_edit_work)
+    }
+
+    /// Archiving and unarchiving are for those who manage the home.
+    pub(super) fn may_archive_document(&self, document: &CoreDocument) -> bool {
+        self.home_project(document)
+            .is_none_or(PlanningProject::can_manage_settings)
+    }
+
+    /// The project a document lives in. Nothing here knows what the person
+    /// may do in another home, so there the service decides.
+    fn home_project(&self, document: &CoreDocument) -> Option<&PlanningProject> {
+        let home = document.home.as_ref()?;
+        if home.kind != DocumentHomeKind::Project {
+            return None;
+        }
+        self.known_project(&home.id)
+    }
+
+    pub(super) fn known_project(&self, id: &str) -> Option<&PlanningProject> {
+        let open = self.visible_record().map(|record| &record.project);
+        open.into_iter()
+            .chain(self.directory_projects())
+            .find(|project| project.id == id)
+    }
+
+    /// A project's key and name if the app knows it, or the home's own name.
+    pub(super) fn home_label(&self, document: &CoreDocument) -> Option<String> {
+        let home = document.home.as_ref()?;
+        Some(
+            self.home_project(document)
+                .map_or_else(|| home.name.clone(), project_label),
+        )
+    }
+}

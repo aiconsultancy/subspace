@@ -2,9 +2,9 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_api_client::initiatives::Catalog;
+use subspace_framework::dashboard::workspace::SpaceDock;
 
 use super::{connected, has, mount, render, requests};
-use crate::docks::Dock;
 use crate::model::ProjectScope;
 use subspace_issues_core::test_support::project;
 
@@ -54,7 +54,7 @@ fn shared_selection_limits_projects_and_the_issues_picker_updates_the_session(
     });
 
     // With the navigator hidden, the toolbar's pickers stand in for it.
-    board.update(cx, |board, cx| board.toggle_dock(Dock::Navigator, cx));
+    board.update(cx, |board, cx| board.toggle_dock(SpaceDock::Navigator, cx));
     render(cx);
     assert!(!has(cx, "workspace-navigator"));
     cx.update(|window, cx| {
@@ -116,7 +116,7 @@ fn someone_in_no_initiative_sees_why_and_no_projects(cx: &mut TestAppContext) {
     ] {
         assert!(!has(cx, id), "{id}");
     }
-    board.update(cx, |board, cx| board.toggle_dock(Dock::Navigator, cx));
+    board.update(cx, |board, cx| board.toggle_dock(SpaceDock::Navigator, cx));
     render(cx);
     cx.update(|window, _| assert!(window.try_find("issues-initiative-button").is_none()));
 

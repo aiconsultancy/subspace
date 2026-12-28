@@ -1,12 +1,14 @@
-//! Retained milestone fields and the removal confirmation.
+//! The dialog the Space has open, and the fields of a milestone in it.
+
+mod delete;
 
 use chrono::NaiveDate;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::{Disableable as _, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _,
     InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
 };
 use subspace_api_client::projects::{Milestone, MilestoneChange, MilestoneFields};
 use subspace_framework::dashboard::{
@@ -18,7 +20,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Write, project_editor};
+use crate::{Projects, Write, documents::archive, initiative, project_editor};
 
 const DESCRIPTION_MIN_ROWS: usize = 5;
 const DESCRIPTION_MAX_ROWS: usize = 10;
@@ -28,10 +30,8 @@ pub(super) const MAX_DESCRIPTION_LENGTH: usize = 50_000;
 pub(super) enum Editor {
     Form(Box<Form>),
     Project(Box<project_editor::Form>),
-    Delete {
-        milestone: Milestone,
-        focus: FocusHandle,
-    },
+    Delete(delete::Delete),
+    Archive(archive::Archive),
 }
 
 pub(super) struct Form {
@@ -136,6 +136,7 @@ pub(super) fn input<T: 'static>(
     })
 }
 
+// qual:allow(coupling, oi) reason: "The Space has one dialog, and its writes and focus go through it."
 impl Projects {
     pub(super) fn open_editor(
         &mut self,
@@ -146,24 +147,6 @@ impl Projects {
         if self.may_write() {
             self.error = None;
             self.editor = Some(Editor::Form(Box::new(Form::new(row, window, cx))));
-            cx.notify();
-        }
-    }
-
-    pub(super) fn confirm_remove(
-        &mut self,
-        row: Milestone,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.may_write() {
-            let focus = cx.focus_handle();
-            focus.focus(window, cx);
-            self.error = None;
-            self.editor = Some(Editor::Delete {
-                milestone: row,
-                focus,
-            });
             cx.notify();
         }
     }
@@ -190,14 +173,20 @@ impl Projects {
         cx.notify();
     }
 
+    /// Closes the dialog once its write is done. The person may be in another
+    /// Space by then, which keeps the focus.
+    pub(super) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.take().is_some() && self.active {
+            self.focus.focus(window, cx);
+        }
+    }
+
     pub(super) fn submit_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let write = match self.editor.as_ref() {
             Some(Editor::Form(form)) => form.write(cx),
             Some(Editor::Project(form)) => form.write(cx).map(Write::Project),
-            Some(Editor::Delete { milestone, .. }) => {
-                Ok(Write::Change(milestone.clone(), MilestoneChange::Delete))
-            }
-            None => return,
+            Some(Editor::Delete(delete)) => Ok(delete.write()),
+            Some(Editor::Archive(_)) | None => return,
         };
         match write {
             Ok(write) => self.send(write, window, cx),
@@ -214,77 +203,50 @@ pub(super) fn render(
     tokens: &Tokens,
     cx: &mut Context<Projects>,
 ) -> Option<AnyElement> {
-    let editor = this.editor.as_ref()?;
+    Some(match this.editor.as_ref()? {
+        Editor::Form(form) => form_dialog(this, form, tokens, cx),
+        Editor::Project(form) => project_editor::render(this, form, tokens, cx),
+        Editor::Delete(delete) => delete::render(this, delete, tokens, cx),
+        Editor::Archive(archive) => archive::render(this, archive, tokens, cx),
+    })
+}
+
+fn form_dialog(
+    this: &Projects,
+    form: &Form,
+    tokens: &Tokens,
+    cx: &Context<Projects>,
+) -> AnyElement {
     let busy = this.write_task.is_some();
-    let (title, action, icon, intent, body) = match editor {
-        Editor::Project(form) => return Some(project_editor::render(this, form, tokens, cx)),
-        Editor::Form(form) => (
-            if form.milestone.is_some() {
-                "Edit milestone"
-            } else {
-                "New milestone"
-            },
-            "Save milestone",
-            IconName::Check,
-            Intent::Primary,
-            form_body(form, busy),
-        ),
-        Editor::Delete { milestone, .. } => (
-            "Delete milestone",
-            "Delete milestone",
-            IconName::Trash,
-            Intent::Reject,
-            div()
-                .child(format!(
-                    "Delete “{}”? Issues linked to it will remain in the project.",
-                    milestone.name
-                ))
-                .into_any_element(),
-        ),
+    let title = if form.milestone.is_some() {
+        "Edit milestone"
+    } else {
+        "New milestone"
     };
-    let mut frame = dialog::frame(tokens, DialogWidth::D600, title)
-        .id("projects-editor")
-        .test_support()
-        .role(Role::Dialog)
-        .aria_label(title);
-    if let Editor::Delete { focus, .. } = editor {
-        frame = frame.track_focus(focus);
-    }
-    Some(dialog::backdrop(
+    dialog::backdrop(
         tokens,
-        frame
-            .child(body)
+        dialog::frame(tokens, DialogWidth::D600, title)
+            .id("projects-editor")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label(title)
+            .child(form_body(form, busy))
             .children(
                 this.error
                     .as_ref()
                     .map(|error| fields::field_error(tokens, "milestone-error", error)),
             )
-            .children(initiative_warning(this, tokens))
+            .children(initiative::warning(this, tokens))
             .children(
                 busy.then(|| {
                     feedback::loading_line(tokens, "milestone-saving", "Saving milestone…")
                 }),
             )
-            .child(footer(this, (action, icon, intent), cx)),
-    ))
+            .child(form_footer(this, cx)),
+    )
 }
 
-pub(super) fn initiative_warning(this: &Projects, tokens: &Tokens) -> Option<Div> {
-    let record = this.record.as_ref()?.as_ref().ok()?;
-    (!this.in_scope(&record.project)).then(|| {
-        fields::field_error(
-            tokens,
-            "milestone-initiative-changed",
-            "The selected initiative changed. Copy any edits before closing this form.",
-        )
-    })
-}
-
-fn footer(
-    this: &Projects,
-    (label, icon, intent): (&'static str, IconName, Intent),
-    cx: &Context<Projects>,
-) -> Div {
+fn form_footer(this: &Projects, cx: &Context<Projects>) -> Div {
     dialog::footer()
         .child(
             dialog_button("milestone-cancel", Intent::Neutral, None, "Cancel")
@@ -292,9 +254,14 @@ fn footer(
                 .on_click(cx.listener(|this, _, window, cx| this.dismiss_editor(window, cx))),
         )
         .child(
-            dialog_button("milestone-save", intent, Some(icon), label)
-                .disabled(!this.may_write())
-                .on_click(cx.listener(|this, _, window, cx| this.submit_editor(window, cx))),
+            dialog_button(
+                "milestone-save",
+                Intent::Primary,
+                Some(IconName::Check),
+                "Save milestone",
+            )
+            .disabled(!this.may_write())
+            .on_click(cx.listener(|this, _, window, cx| this.submit_editor(window, cx))),
         )
 }
 
@@ -317,18 +284,4 @@ fn form_body(form: &Form, busy: bool) -> AnyElement {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::fields_for;
-    use subspace_api_client::Backend;
-
-    #[test]
-    fn subspace_can_clear_a_date_and_nett_requires_one() {
-        assert!(fields_for(" Plan ", "", "", Backend::Nett).is_err());
-        let fields = fields_for(" Plan ", "", "", Backend::Subspace).unwrap();
-        assert_eq!(fields.name, "Plan");
-        assert_eq!(fields.target_date, None);
-        assert_eq!(fields.description, None);
-        assert!(fields_for("Plan", "2026-02-29", "", Backend::Subspace).is_err());
-        assert!(fields_for("Plan", "2028-02-29", "", Backend::Nett).is_ok());
-    }
-}
+mod tests;

@@ -1,12 +1,12 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
+import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 import { ProjectSelectionProblem } from "@/pages/projects/ProjectSelectionProblem.tsx";
 
-import { CatalogueFiles } from "./CatalogueFiles.tsx";
 import { CatalogueResults } from "./CatalogueResults.tsx";
+import { NewDocumentAction } from "./NewDocumentAction.tsx";
 import { useCataloguePage } from "./use-catalogue-page.ts";
 
 const tabs = [
@@ -21,7 +21,20 @@ export function DocumentCataloguePage() {
 
   return (
     <>
-      <PageHeader title="Documents" width="wide" />
+      <ProjectPageHeader
+        project={project}
+        current="Documents"
+        title="Documents"
+        actions={
+          selection.status === "selected" ? (
+            <NewDocumentAction
+              key={selection.project.key}
+              project={selection.project}
+              projects={selection.projects}
+            />
+          ) : undefined
+        }
+      />
       <div className="flex flex-col gap-4">
         {selection.status === "selected" || selection.status === "missing" ? (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -55,12 +68,7 @@ export function DocumentCataloguePage() {
             }}
           />
         ) : (
-          <>
-            <CatalogueResults page={page} projectKey={project.key} />
-            {page.tab === "project" && !page.denied ? (
-              <CatalogueFiles key={project.key} project={project} />
-            ) : null}
-          </>
+          <CatalogueResults key={project.key} page={page} project={project} />
         )}
       </div>
     </>

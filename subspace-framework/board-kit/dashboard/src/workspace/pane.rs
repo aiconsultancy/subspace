@@ -124,25 +124,47 @@ impl RenderOnce for TabStrip {
 }
 
 /// The pane's toolbar: search and filters on the leading side, actions on
-/// the trailing side. Leading items wrap onto another line in a narrow pane;
-/// trailing items stay on the first. The dock switches are the status bar's
-/// (see [`super::SpaceDocks`]).
+/// the trailing side. Leading items wrap onto another line in a narrow pane,
+/// unless the toolbar keeps [one line](Toolbar::one_line); trailing items
+/// stay on the first. The dock switches are the status bar's (see
+/// [`super::SpaceDocks`]).
 #[derive(IntoElement)]
 pub struct Toolbar {
     id: ElementId,
+    fixed: Vec<AnyElement>,
     leading: Vec<AnyElement>,
     trailing: Vec<AnyElement>,
-    strip: bool,
+    layout: Layout,
+}
+
+/// The lines a toolbar lays its items out on.
+#[derive(Clone, Copy)]
+enum Layout {
+    Wrapping,
+    OneLine,
+    Strip,
 }
 
 impl Toolbar {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            fixed: Vec::new(),
             leading: Vec::new(),
             trailing: Vec::new(),
-            strip: false,
+            layout: Layout::Wrapping,
         }
+    }
+
+    /// An item before the leading side, in call order, that keeps its width
+    /// while both sides yield theirs: Back, or the view menu that stands in
+    /// for a navigator that does not show. On the leading side they would
+    /// move into its overflow menu in an ordinary narrow window. In a
+    /// [one-line](Self::one_line) toolbar too narrow for these items and both
+    /// sides' menu buttons, the sides go together on a line below them.
+    pub fn fixed(mut self, item: impl IntoElement) -> Self {
+        self.fixed.push(item.into_any_element());
+        self
     }
 
     /// A leading item, in call order: a breadcrumb, the search field, a
@@ -158,36 +180,46 @@ impl Toolbar {
         self
     }
 
+    /// Each side keeps its items to one line, centred on it, for a toolbar
+    /// under a tab strip whose actions may not fit. The toolbar is one line
+    /// high, or two while its [fixed](Self::fixed) items leave no room for
+    /// both sides. Controls that may not fit, in a narrow pane or at a large
+    /// icon-button size, go in an `overflow_toolbar::OverflowToolbar` on
+    /// either side, which moves the last of them into its menu. Each side
+    /// keeps room for that menu's button, and the gaps between its items,
+    /// while it holds anything; beyond that the trailing side yields the rest
+    /// of the line, so its own overflow toolbar collapses rather than pushing
+    /// the leading side out. The line clips anything else that runs past it,
+    /// such as the trailing side in a line too narrow for both menu buttons.
+    /// Trailing content must shrink, as an overflow toolbar does; content that
+    /// cannot is clipped from its start, as the trailing side's items end at
+    /// its trailing edge.
+    pub fn one_line(mut self) -> Self {
+        self.layout = Layout::OneLine;
+        self
+    }
+
     /// The toolbar heads a pane that has no tab strip, beside a dock. It is
     /// then the pane's strip: exactly [`strip_height`] high, as the dock
-    /// headers are, so the hairlines under them are one line. Its items
-    /// keep to that one line and centre on it. Controls that may not fit, in
-    /// a narrow pane or at a large icon-button size, go in an
-    /// `overflow_toolbar::OverflowToolbar` on either side, which moves the
-    /// last of them into its menu. Each side keeps room for that menu's
-    /// button, and the gaps between its items, while it holds anything;
-    /// beyond that the trailing side yields the rest of the line, so its own
-    /// overflow toolbar collapses rather than pushing the leading side out.
-    /// The strip clips anything else that runs past it, such as the trailing
-    /// side in a strip too narrow for both menu buttons. Trailing content
-    /// must shrink, as an overflow toolbar does; content that cannot is
-    /// clipped from its start, as the trailing side's items end at its
-    /// trailing edge.
+    /// headers are, so the hairlines under them are one line. Its items keep
+    /// to [one line](Self::one_line).
     pub fn strip(mut self) -> Self {
-        self.strip = true;
+        self.layout = Layout::Strip;
         self
     }
 }
 
-/// How a toolbar lays out its line: as the pane's strip, exactly `height`
-/// high, each side never narrower than `reserve` (room for an overflow
-/// menu's button) and the `gap`s between its items while it holds anything;
-/// or at least this high with its leading items wrapping.
+/// How a toolbar lays out its line: a single one, exactly `height` high,
+/// each side never narrower than `reserve` (room for an overflow menu's
+/// button) and the `gap`s between its items while it holds anything, and
+/// with the sides below the fixed items where it `splits`; or at least this
+/// high with its leading items wrapping.
 enum Line {
-    Strip {
+    Single {
         height: Pixels,
         reserve: Pixels,
         gap: Pixels,
+        splits: bool,
     },
     Wrapping(Pixels),
 }
@@ -195,17 +227,42 @@ enum Line {
 impl Line {
     fn frame(&self, frame: Stateful<Div>) -> Stateful<Div> {
         match *self {
-            // A strip too narrow for both sides' menu buttons clips the
+            // A line too narrow for both sides' menu buttons clips the
             // trailing one rather than letting it run past the pane.
-            Self::Strip { height, .. } => frame.items_center().h(height).overflow_hidden(),
+            Self::Single { height, splits, .. } => {
+                let frame = frame.items_center().overflow_hidden();
+                if splits {
+                    frame.min_h(height).flex_wrap()
+                } else {
+                    frame.h(height)
+                }
+            }
             Self::Wrapping(least) => frame.items_start().min_h(least).py_1(),
         }
+    }
+
+    /// The fixed items, or both sides together, on the line.
+    fn part(&self, part: Stateful<Div>) -> Stateful<Div> {
+        match *self {
+            Self::Single { height, .. } => part.items_center().h(height - px(HAIRLINE_PX)),
+            Self::Wrapping(_) => part.items_start(),
+        }
+    }
+
+    /// The least width of both sides together.
+    fn sides_least(&self, leading: usize, trailing: usize) -> Pixels {
+        let sides = [leading, trailing].map(|items| self.least(items));
+        let between = match *self {
+            Self::Single { gap, .. } => gap,
+            Self::Wrapping(_) => Pixels::ZERO,
+        };
+        sides[0] + between + sides[1]
     }
 
     /// The leading side, holding `items` items.
     fn leading(&self, leading: Stateful<Div>, items: usize) -> Stateful<Div> {
         match self {
-            Self::Strip { .. } => self.reserved(ring_clip(leading), items),
+            Self::Single { .. } => self.reserved(ring_clip(leading), items),
             Self::Wrapping(_) => leading.flex_wrap(),
         }
     }
@@ -214,30 +271,32 @@ impl Line {
     /// edge however much room it keeps.
     fn trailing(&self, trailing: Stateful<Div>, items: usize) -> Stateful<Div> {
         match self {
-            Self::Strip { .. } => self
-                .reserved(ring_clip(trailing).min_w_0(), items)
-                .justify_end(),
+            Self::Single { .. } => self.reserved(ring_clip(trailing), items).justify_end(),
             Self::Wrapping(_) => trailing.flex_shrink_0(),
         }
     }
 
-    /// A strip side's least width while it holds anything: its menu
+    /// A single line's side's least width while it holds anything: its menu
     /// button's room, the gaps between its items, which take that room even
     /// when the item beside the menu's toolbar collapses, and a focus ring
     /// each side.
     fn reserved(&self, side: Stateful<Div>, items: usize) -> Stateful<Div> {
+        side.min_w(self.least(items))
+    }
+
+    fn least(&self, items: usize) -> Pixels {
         match *self {
-            Self::Strip { reserve, gap, .. } if items > 0 => {
+            Self::Single { reserve, gap, .. } if items > 0 => {
                 let gaps = gap * items.saturating_sub(1) as f32;
-                side.min_w(reserve + gaps + px(FOCUS_RING_PX + FOCUS_RING_PX))
+                reserve + gaps + px(FOCUS_RING_PX + FOCUS_RING_PX)
             }
-            _ => side,
+            _ => Pixels::ZERO,
         }
     }
 }
 
-/// A strip side's clip. It spans the strip's height, which holds a focus
-/// ring above and below a control (`strip_height`), and reaches a ring's
+/// A single line's side's clip. It spans the line's height, which holds a
+/// focus ring above and below a control (`strip_height`), and reaches a ring's
 /// width past the side's edges, so the rings of its first and last controls
 /// show.
 fn ring_clip(side: Stateful<Div>) -> Stateful<Div> {
@@ -253,21 +312,24 @@ impl RenderOnce for Toolbar {
         let tokens = Tokens::current(cx);
         let metrics = Metrics::current(cx);
         let gap = metrics.gap();
-        let line = if self.strip {
-            Line::Strip {
-                height: strip_height(window, cx),
-                reserve: metrics.overflow_width().to_pixels(window.rem_size()),
-                gap: gap.to_pixels(window.rem_size()),
-            }
-        } else {
-            Line::Wrapping(tokens.toolbar_height)
+        let single = |height, splits| Line::Single {
+            height,
+            reserve: metrics.overflow_width().to_pixels(window.rem_size()),
+            gap: gap.to_pixels(window.rem_size()),
+            splits,
+        };
+        let strip = strip_height(window, cx);
+        let line = match self.layout {
+            Layout::Wrapping => Line::Wrapping(tokens.toolbar_height),
+            Layout::OneLine => single(tokens.toolbar_height.max(strip), true),
+            Layout::Strip => single(strip, false),
         };
         let frame = h_flex()
             .id(self.id)
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .gap(gap)
+            .gap_x(gap)
             .px(text_edge(&tokens))
             .bg(tokens.bg)
             .border_b_1()
@@ -283,9 +345,19 @@ impl RenderOnce for Toolbar {
             .id("workspace-toolbar-trailing")
             .gap(gap)
             .children(self.trailing);
-        line.frame(frame)
+        let fixed = (!self.fixed.is_empty()).then(|| {
+            let fixed = h_flex().id("workspace-toolbar-fixed").flex_shrink_0();
+            line.part(fixed).gap(gap).children(self.fixed)
+        });
+        let sides = h_flex().id("workspace-toolbar-sides").flex_1().gap(gap);
+        let sides = line
+            .part(sides)
+            .min_w(line.sides_least(leading_items, trailing_items))
             .child(line.leading(leading, leading_items).test_support())
-            .child(line.trailing(trailing, trailing_items).test_support())
+            .child(line.trailing(trailing, trailing_items).test_support());
+        line.frame(frame)
+            .children(fixed)
+            .child(sides)
             .test_support()
     }
 }

@@ -13,7 +13,7 @@ const OWNER_ONLY_FILE_MODE: u32 = 0o600;
 
 /// Writes `value` as pretty JSON and syncs the replacement's directory on Unix.
 /// If that sync fails, the replacement may already be visible.
-pub(crate) fn write_private_json(file: &Path, value: &impl Serialize) -> io::Result<()> {
+pub fn write_private_json(file: &Path, value: &impl Serialize) -> io::Result<()> {
     create_private_parent(file)?;
     let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     super::write_atomic(file, &text)?;
@@ -33,7 +33,7 @@ fn sync_parent(file: &Path) -> io::Result<()> {
 
 /// Keep the lock on a stable sibling: the JSON file itself is replaced.
 /// The lock is released when the returned handle is dropped.
-pub(crate) fn lock_private_json(file: &Path) -> io::Result<fs::File> {
+pub fn lock_private_json(file: &Path) -> io::Result<fs::File> {
     let mut path = file.as_os_str().to_owned();
     path.push(".lock");
     let path = PathBuf::from(path);

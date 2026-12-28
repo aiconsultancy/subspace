@@ -1,4 +1,4 @@
-/** The Customer portal's documents: four on its issues, three on the project. */
+/** The Customer portal's documents: four on its issues, and the project's own, with the pages below them. */
 import { customTypeIds } from "@/mocks/fixtures/document-types.ts";
 import { numbered, savedOnce } from "@/mocks/fixtures/document-seeds.ts";
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
@@ -11,6 +11,7 @@ import {
   invoicesReleasePlan,
   selfServiceReleasePlan,
 } from "./release-plans.ts";
+import { supportPages } from "./support-guide.ts";
 
 import type {
   FixtureIssueDocument,
@@ -178,7 +179,8 @@ function savedBy(person: FixturePerson, at: string) {
 export const webProjectDocuments: readonly FixtureProjectDocument[] = [
   {
     ...savedBy(people.joe, "2026-10-12T09:00:00Z"),
-    id: webId("document", 101),
+    id: webDocumentIds.brief,
+    linkedProjectKeys: ["MOB"],
     title: "Customer portal brief",
     version: 2,
     revisionNumber: 2,
@@ -196,7 +198,7 @@ export const webProjectDocuments: readonly FixtureProjectDocument[] = [
   },
   {
     ...savedBy(people.rui, "2026-10-29T14:20:00Z"),
-    id: webId("document", 102),
+    id: webDocumentIds.billing,
     title: "How billing fits together",
     documentType: {
       id: customTypeIds.architecture,
@@ -207,7 +209,7 @@ export const webProjectDocuments: readonly FixtureProjectDocument[] = [
   },
   {
     ...savedBy(people.joe, "2026-11-27T11:45:00Z"),
-    id: webId("document", 103),
+    id: webDocumentIds.supportGuide,
     title: "Billing questions: a guide for support",
     documentType: {
       id: customTypeIds.runbook,
@@ -216,4 +218,5 @@ export const webProjectDocuments: readonly FixtureProjectDocument[] = [
     },
     content: runbook,
   },
+  ...supportPages,
 ];

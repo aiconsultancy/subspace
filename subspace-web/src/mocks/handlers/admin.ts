@@ -407,9 +407,9 @@ function changeRoster(
 
   roster.version = version + 1;
 
-  // Only scoped access changes with a membership; in organisation mode
-  // everyone reaches every project, so the API sends no event.
-  if (mockState().api === "accessContract")
+  // Only the member's own scoped access changes, and only they are told; in
+  // organisation mode everyone reaches every project, so nobody is.
+  if (mockState().api === "accessContract" && userId === signedInPerson().id)
     emitLive({ event: "accessChanged", data: {} });
 
   return HttpResponse.json({

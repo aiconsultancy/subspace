@@ -1,15 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useLiveRefresh } from "@/integrations/live/hooks.ts";
+import {
+  useLiveRefresh,
+  useOnDocumentChange,
+} from "@/integrations/live/hooks.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
-  fetchProjectDocumentPage,
+  fetchDocuments,
+  fetchLinkedDocumentPage,
   fetchProjectIssueDocumentPage,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
+import { treeRefreshMs } from "./tree.ts";
+
+import type { QueryKey } from "@tanstack/react-query";
+import type { Project } from "@/integrations/projects/types.ts";
 
 export type CatalogueTab = "project" | "issue";
 
@@ -29,25 +37,39 @@ export function catalogueReadDenied(error: unknown) {
   );
 }
 
-/** One accessible project and one server-paged result for the active tab. */
+/**
+ * One accessible project and what the active tab shows of it: without a
+ * search every page of its tree, read at once; otherwise one server-paged
+ * result, the project documents that match a search or its issue documents.
+ * Archived pages come with the tree. They keep their place in it and count
+ * towards its levels.
+ */
 export function useDocumentCatalogue(
-  projectKey: string | null,
+  project: Pick<Project, "id" | "key"> | null,
   { tab, q, cursor }: CatalogueFilters,
 ) {
   const { api, queryClient } = useServices();
-  const key = projectKey ?? "";
+  const { id, key } = project ?? { id: "", key: "" };
   const catalogueKey = documentKeys.catalogue(key);
 
-  useLiveRefresh(projectKey === null ? [] : [projectKey], () => {
-    void queryClient.invalidateQueries({ queryKey: catalogueKey });
-    void queryClient.invalidateQueries({
-      queryKey: projectKeys.attachments(key),
-    });
+  const refresh = (...queryKeys: readonly QueryKey[]) => {
+    for (const queryKey of queryKeys)
+      void queryClient.invalidateQueries({ queryKey });
+  };
+
+  // The whole tree is not read again for each change to an issue.
+  useLiveRefresh(project === null ? [] : [key], () => {
+    refresh([...catalogueKey, "issue"], projectKeys.attachments(key));
+  });
+
+  useOnDocumentChange(() => {
+    refresh([...catalogueKey, "project"], documentKeys.projectList(key));
   });
 
   return useQuery({
     queryKey: [...catalogueKey, tab, q, cursor],
-    enabled: projectKey !== null,
+    enabled: project !== null,
+    refetchInterval: tab === "project" && treeRefreshMs,
     queryFn: async ({ client, queryKey, signal }) => {
       const query = {
         limit: "20",
@@ -58,13 +80,28 @@ export function useDocumentCatalogue(
       try {
         if (tab === "issue")
           return {
-            tab,
+            kind: "issue",
             ...(await fetchProjectIssueDocumentPage(api, key, query, signal)),
           } as const;
 
+        if (q !== undefined)
+          return {
+            kind: "matches",
+            ...(await fetchLinkedDocumentPage(
+              api,
+              { targetKind: "project", targetId: key },
+              query,
+              signal,
+            )),
+          } as const;
+
         return {
-          tab,
-          ...(await fetchProjectDocumentPage(api, key, query, signal)),
+          kind: "tree",
+          ...(await fetchDocuments(
+            api,
+            { homeKind: "project", homeId: id, includeArchived: "true" },
+            signal,
+          )),
         } as const;
       } catch (error) {
         if (!signal.aborted && catalogueReadDenied(error)) {
@@ -74,7 +111,10 @@ export function useDocumentCatalogue(
             data: undefined,
             dataUpdatedAt: 0,
           });
-          client.removeQueries({ queryKey: catalogueKey, type: "inactive" });
+          client.removeQueries({
+            queryKey: catalogueKey,
+            predicate: (cached) => cached.queryKey !== queryKey,
+          });
           void client.resetQueries({ queryKey: projectKeys.attachments(key) });
         }
 

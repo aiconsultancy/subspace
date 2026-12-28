@@ -6,8 +6,11 @@ windows to PNG and then exits. See [UI change evidence](../AGENTS.md#ui-change-e
 for required states, themes and screenshot sizes.
 
 ```bash
-make capture OUT=dist/capture STEPS='wait:5000;shot:main'
+make capture CAPTURE_SAMPLE_DATA=1 OUT=dist/capture STEPS='wait:8000;shot:main'
 ```
+
+`CAPTURE_SAMPLE_DATA=1` shows the shared [sample data](#sample-data), which
+needs the web app's packages.
 
 macOS builds a temporary `.app` bundle and launches it with `open -g -n -W`,
 so capture does not take the foreground. Linux builds and launches the native
@@ -78,10 +81,84 @@ An X server alone does not provide the GPU API. If GPUI reports no suitable
 adapter or cannot initialise its renderer, check that the Vulkan loader and
 a usable driver are installed.
 
+## Sample data
+
+Pass `CAPTURE_SAMPLE_DATA=1` to show the shared
+[sample data](../../subspace-web/docs/sample-data.md), which the web app's
+mock mode and the public demo show too:
+
+```bash
+make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_THEME="Twilight Two" OUT=dist/capture STEPS='wait:8000;shot:main'
+```
+
+It serves the web app's mock API on loopback in place of the Subspace API
+fixture below, so it needs that project's Node and packages: run
+`mise install` and `mise run deps` in `subspace-web/` first. Use it for every
+capture that the shared data can show. The options that change the Subspace
+API fixture, such as `CAPTURE_DECISION_SCENARIO` or `CAPTURE_FLEET`, do not
+apply to it, and capture refuses them together.
+
+The other fixtures tell the same story with `--sample-data`, which capture
+passes for you:
+
+- **PRs and Actions.** `scripts/github_sample_data.py` has the open pull
+  requests of `marsh/portal` and `marsh/tracker`, as `ada` sees them. To show
+  one opened, use `marsh/portal#26`: only it has files of its own.
+- **Fleets.** With `CAPTURE_FLEET_API=1`, `scripts/fleet_sample_data.py` has
+  the Example fleet, held still, and the sample data lists the fixture's
+  address as that fleet's `fleetApiUrl`. The options that tell the aurora
+  fleet's story are refused: `CAPTURE_FLEET_TICK`, `CAPTURE_FLEET_ENGINEER`,
+  `CAPTURE_FLEET_TOKEN=moved`, and `CAPTURE_CREW_DETAIL_MODE=over-cap` and
+  `checkout-update`.
+
+`scripts/test-sample-data.py` compares both, and the channel conversation,
+with the web app's data. When it fails, change the fixture: the web app's data
+decides.
+
+Lynx's checkout opens in PRs once the app has loaded the fleet. On macOS,
+start in Fleet Console:
+
+```bash
+make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_API=1 \
+  CAPTURE_STATE='{"app.dashboard":"fleet-console"}' OUT=dist/capture \
+  STEPS='wait:12000;shot:fleet;link:github,subspace-crew-diff://open?fleet=00000000-0000-4000-8000-000000000040&ship=example-perseus&member=lynx&project=portal;wait:5000;shot:checkout'
+```
+
+On Linux, open **Settings › Fleets** before the `link:` step instead, as the
+[Fleet fixture](#fleet-fixture) explains.
+
+For Channels, start the loopback IRC server, play the conversation that
+belongs to the data, and connect as `ada`, whom the data signs in:
+
+```bash
+export IRC_TEST_LISTEN=127.0.0.1:16701
+scripts/irc-test-server.sh &
+python3 -B scripts/irc-history-fixture.py --server "$IRC_TEST_LISTEN" --sample-data --thread --reactions --status &
+```
+
+The fixture waits for the server, then takes about 40 seconds. When it has
+printed `played 2 threads in #example-beacon`, capture:
+
+```bash
+mkdir -p dist
+cat > dist/irc.json <<'JSON'
+{"networks": [{"id": "local", "name": "Example fleet", "host": "127.0.0.1", "port": 16701, "tls": false,
+  "nickname": "ada", "channels": ["#example-starbase", "#example-beacon"]}]}
+JSON
+make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_IRC_PORT=16701 \
+  CAPTURE_IRC_CONFIG=dist/irc.json OUT=dist/capture \
+  STEPS='wait:14000;click:75,385;wait:2500;click:384,121;wait:3500;shot:channels'
+```
+
+The clicks open Beacon's channel and its **Messages** tab. Without them the
+picture shows the server's welcome text. Restart the server and the fixture
+before each capture.
+
 ## Isolation and options
 
 The app starts under `env -i` with a fresh HOME, separate XDG directories,
-fictional `octo-dev` accounts and a fixture `gh`. Its GitHub and Subspace API
+fictional `octo-dev` accounts (`ada` and `ada_work` with the sample data) and a
+fixture `gh`. Its GitHub and Subspace API
 URLs point to temporary loopback servers. A private file contains the fixture
 bearer token. Caller tokens, proxy settings, tool paths and D-Bus session
 addresses are not inherited. Linux also discards the caller's X11 and Wayland

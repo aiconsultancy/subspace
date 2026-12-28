@@ -123,6 +123,7 @@ def project_checks(paths):
     if any(file.parts[:2] == ("subspace-ios", "core") for file in files):
         yield "subspace-ios", ("make", "core-tear")
 
+    fully_checked = set()
     for project in RUST_PROJECTS:
         changed = [file for file in files if file.parts[0] == project]
         # Markdown and everything under docs/ (evidence screenshots, review
@@ -135,6 +136,7 @@ def project_checks(paths):
             if file not in docs and file != PurePosixPath(project, "prek.toml")
         ]
         if code:
+            fully_checked.add(project)
             yield project, ("mise", "run", "check")
             if any(
                 file.suffix == ".rs"
@@ -163,13 +165,24 @@ def project_checks(paths):
 
     # The web app's API types are generated from the API's OpenAPI document, so a change to it
     # checks the web app for drift.
-    if any(
-        (file.parts[0] == "subspace-web" and file.suffix.lower() != ".md"
-         and file != PurePosixPath("subspace-web", "prek.toml"))
+    web = [
+        file for file in files
+        if (file.parts[0] == "subspace-web" and file.suffix.lower() != ".md"
+            and file != PurePosixPath("subspace-web", "prek.toml"))
         or file == PurePosixPath("subspace-api", "openapi.json")
-        for file in files
-    ):
+    ]
+    if web:
         yield "subspace-web", ("mise", "run", "deps")
+        # The desktop's captures retell the web app's sample data, so a change to the data
+        # compares the two, unless this push runs the desktop's full check, which includes the
+        # comparison. Both skip it while the web app's packages are missing, so it follows deps
+        # here; the full check has already run by now and relies on an earlier install.
+        if "subspace-desktop" not in fully_checked and any(
+            file.parts[:3] == ("subspace-web", "src", "mocks")
+            or file == PurePosixPath("subspace-web", "scripts", "serve-mock-api.ts")
+            for file in web
+        ):
+            yield "subspace-desktop", ("python3", "-I", "scripts/test-sample-data.py")
         yield "subspace-web", ("mise", "run", "check")
 
 

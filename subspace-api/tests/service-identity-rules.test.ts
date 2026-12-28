@@ -15,7 +15,7 @@ describe("service identity rules", () => {
     expect(Object.keys(operation!.responses)).toEqual(["401", "403", "409", "500"]);
   });
 
-  test("service identities can use the confined decision routes and the empty fleet list", () => {
+  test("only the decision search, read and create endpoints and their comments are marked", () => {
     const marked = Object.values(documentedApi.groups)
       .flatMap((group) => Object.values(group.endpoints))
       .filter(serviceMayCall)
@@ -27,7 +27,6 @@ describe("service identity rules", () => {
       "GET /api/v1/decisions/:id/comments",
       "GET /api/v1/decisions/:id/comments/:commentId",
       "GET /api/v1/decisions/:id/comments/:root/replies",
-      "GET /api/v1/me/fleets",
       "POST /api/v1/decisions",
       "POST /api/v1/decisions/:id/comments",
     ]);

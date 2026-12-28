@@ -1,4 +1,5 @@
 /** Channel statuses and requests as the API sends them, for tests. */
+import type { FleetStatuses } from "@/integrations/channels/queries.ts";
 import type {
   ChannelBriefing,
   ChannelRequest,
@@ -50,3 +51,15 @@ export function statusOf(fields: Partial<ChannelStatus> = {}): ChannelStatus {
     ...fields,
   };
 }
+
+/** A fleet's statuses, just read. */
+export const readStatuses = (
+  ...items: readonly ChannelStatus[]
+): FleetStatuses => ({
+  items,
+  dataUpdatedAt: Date.now(),
+  error: null,
+  isFetched: true,
+  isPending: false,
+  refetch: () => null,
+});

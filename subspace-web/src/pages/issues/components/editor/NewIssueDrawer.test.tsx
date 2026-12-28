@@ -4,7 +4,6 @@ import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 /** Puts text in a field in one go: typing key by key is slow in jsdom. */
@@ -21,7 +20,7 @@ async function openDrawer(path = "/issues?project=PLAT") {
   const user = userEvent.setup();
   const rendered = await renderApp(path);
 
-  await loaded("Live updates for the web app");
+  await screen.findByText("Live updates for the web app");
   await user.click(screen.getByRole("button", { name: "New issue" }));
 
   const drawer = await screen.findByRole("dialog", { name: "New issue" });

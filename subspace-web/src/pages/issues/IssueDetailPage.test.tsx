@@ -4,7 +4,7 @@ import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { loaded, relateToWholeProject } from "@/test/issues.ts";
+import { relateToWholeProject } from "@/test/issues.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -24,7 +24,7 @@ async function issuePage(key = "PLAT-31", persona: Persona = "admin") {
 describe("the issue page", () => {
   it("shows the issue with its trail, state, parts and properties", async () => {
     await issuePage();
-    await loaded(title);
+    await screen.findByText(title);
 
     const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
 
@@ -42,7 +42,7 @@ describe("the issue page", () => {
     ).toHaveAttribute("aria-current", "step");
     expect(
       screen.getByRole("heading", { level: 3, name: /^To-dos/u }),
-    ).toHaveTextContent("To-dos2 of 4 done");
+    ).toHaveTextContent("To-dos 2 of 4 done");
     expect(
       within(
         screen.getByRole("complementary", { name: "Properties" }),
@@ -53,7 +53,7 @@ describe("the issue page", () => {
   it("passes an accessibility check", async () => {
     const { container } = await issuePage();
 
-    await loaded(title);
+    await screen.findByText(title);
     await screen.findByText("Comments");
 
     await expect(axe(container)).resolves.toHaveNoViolations();
@@ -61,7 +61,7 @@ describe("the issue page", () => {
 
   it("shows a tracker's progress, hint and sub-issues, without a pencil on State", async () => {
     await issuePage("PLAT-1");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
 
     expect(
       screen.getByText("A tracker’s state follows its sub-issues."),
@@ -98,7 +98,7 @@ describe("the issue page", () => {
 
   it("lets viewers read and follow, but not change anything", async () => {
     await issuePage("PLAT-31", "viewer");
-    await loaded(title);
+    await screen.findByText(title);
 
     expect(screen.getByText("You can view Platform API.")).toBeInTheDocument();
     expect(
@@ -129,7 +129,7 @@ describe("the issue page", () => {
     );
 
     await issuePage();
-    await loaded(title);
+    await screen.findByText(title);
 
     const panel = screen.getByRole("region", { name: "Relations" });
 
@@ -155,7 +155,7 @@ describe("the issue page", () => {
     );
 
     await issuePage();
-    await loaded(title);
+    await screen.findByText(title);
 
     const panel = screen.getByRole("region", { name: "Relations" });
 
@@ -173,7 +173,7 @@ describe("the issue page", () => {
     const user = userEvent.setup();
 
     await issuePage();
-    await loaded(title);
+    await screen.findByText(title);
 
     await user.click(
       await screen.findByRole("button", { name: "Stop following" }),
@@ -188,7 +188,7 @@ describe("the issue page", () => {
     const user = userEvent.setup();
 
     await issuePage();
-    await loaded(title);
+    await screen.findByText(title);
     failNext({ status: 403, path: "/subscription", method: "PUT" });
     await user.click(
       await screen.findByRole("button", { name: "Stop following" }),
@@ -203,7 +203,7 @@ describe("the issue page", () => {
     const user = userEvent.setup();
 
     await issuePage();
-    await loaded(title);
+    await screen.findByText(title);
     failNext({ status: 403, path: "/subscription", method: "PUT" });
     await user.click(
       await screen.findByRole("button", { name: "Stop following" }),
@@ -229,7 +229,7 @@ describe("the issue page", () => {
 
   it("shows an archived issue as read only", async () => {
     await issuePage("PLAT-41");
-    await loaded("Prototype a long-polling fallback");
+    await screen.findByText("Prototype a long-polling fallback");
 
     expect(screen.getByRole("note")).toHaveTextContent(
       "This issue is archived. It can be read but not changed.",
@@ -263,14 +263,14 @@ describe("the issue page", () => {
 
     expect(screen.getByText("This issue did not load")).toBeInTheDocument();
     await user.click(retry);
-    await expect(loaded(title)).resolves.toBeInTheDocument();
+    await expect(screen.findByText(title)).resolves.toBeInTheDocument();
   });
 
   it("ticks a to-do, and reverts it with a note on a conflict", async () => {
     const user = userEvent.setup();
 
     await issuePage();
-    await loaded(title);
+    await screen.findByText(title);
 
     const box = screen.getByRole("checkbox", { name: "Write the runbook" });
 

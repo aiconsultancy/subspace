@@ -1,0 +1,58 @@
+import { Button } from "@/components/ui/button.tsx";
+import { useCommentDraft } from "@/integrations/documents/comment-drafts.ts";
+import { quoteText } from "@/lib/markdown/quote-text.ts";
+
+import { DraftForm } from "./DraftForm.tsx";
+import { PassageQuote } from "./PassageQuote.tsx";
+import { focusIsLost } from "./focus-is-lost.ts";
+
+import type { DocumentComments } from "./use-document-comments.ts";
+
+const target = { on: "document" } as const;
+
+/** Writes a comment on the document, or on the passage chosen in its text. */
+export function NewComment({
+  comments,
+}: {
+  readonly comments: DocumentComments;
+}) {
+  const { documentId, readOnly, rendered, showThread } = comments;
+  const { draft, change } = useCommentDraft(documentId, target);
+  const passage = draft?.passage ?? null;
+
+  if (readOnly !== null && (draft?.text ?? "").trim() === "")
+    return <p className="text-[13px] text-muted-foreground">{readOnly}</p>;
+
+  return (
+    <div id="new-comment" className="flex flex-col gap-2">
+      {passage === null ? null : (
+        <div className="flex flex-col items-start gap-1">
+          <PassageQuote words={quoteText(passage)} onShow={null} />
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={draft?.sending}
+            onClick={() => {
+              change({ passage: null });
+            }}
+          >
+            Remove quote
+          </Button>
+        </div>
+      )}
+      <DraftForm
+        comments={comments}
+        target={target}
+        hint={
+          rendered && passage === null && readOnly === null
+            ? "Select text to comment on a passage."
+            : undefined
+        }
+        onClose={(saved) => {
+          if (saved && focusIsLost()) showThread(saved.id);
+        }}
+      />
+    </div>
+  );
+}

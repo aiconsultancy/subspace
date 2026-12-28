@@ -3,15 +3,14 @@
  * `/decisions?status=accepted&project=PLAT&maker=agent&q=tokens`. No
  * `status` is the Proposed tab; `status=all` is every status.
  */
+import { allStatuses, isAssigneeId } from "./address-values.ts";
+
 import type {
   DecisionFilters,
   DecisionStatus,
 } from "@/integrations/decisions/types.ts";
 
 export const defaultStatus: DecisionStatus = "proposed";
-
-/** The `status` value for every status. */
-export const allStatuses = "all";
 
 const statuses: readonly DecisionStatus[] = [
   "proposed",
@@ -31,10 +30,6 @@ export interface DecisionsSearch {
   readonly assignedToMe?: boolean | undefined;
   readonly assigneeId?: string | undefined;
   readonly q?: string | undefined;
-}
-
-export function isAssigneeId(value: string) {
-  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 }
 
 function readStatus(value: string | undefined) {
@@ -60,16 +55,15 @@ export function readFilters(search: DecisionsSearch): DecisionFilters {
   };
 }
 
-/** How many filters apply besides the status tab and the search. */
+/** How many filters apply besides the project, the status tab and the search. */
 export function filterCount(filters: DecisionFilters) {
   return [
-    filters.project !== null,
     filters.maker !== null,
     filters.assignedToMe || filters.assigneeId !== null,
   ].filter(Boolean).length;
 }
 
-/** Any filter besides the status tab. */
+/** Any filter besides the project and the status tab. */
 export function hasFilters(filters: DecisionFilters) {
   return filterCount(filters) > 0 || filters.q !== "";
 }

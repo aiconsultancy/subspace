@@ -1,4 +1,5 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { initiativeIds } from "@/mocks/fixtures/people.ts";
@@ -34,11 +35,47 @@ describe("shared administration links", () => {
     ).resolves.toBeVisible();
   });
 
-  it("opens the organisation document types catalogue", async () => {
-    await renderApp("/admin/document-types");
-    await expect(
-      screen.findByRole("button", { name: "Rename Architecture" }),
-    ).resolves.toBeVisible();
+  // The second address is where the first used to lead.
+  it.each(["/admin/document-types", "/projects#document-types"])(
+    "opens the organisation document types catalogue from %s",
+    async (path) => {
+      const { router } = await renderApp(path);
+      await expect(
+        screen.findByRole("button", { name: "Rename Architecture" }),
+      ).resolves.toBeVisible();
+      expect(router.state.location.pathname).toBe("/admin/document-types");
+    },
+  );
+
+  it("keeps the old document types address for someone who cannot open Admin", async () => {
+    const { router } = await renderApp("/projects#document-types", {
+      persona: "contributor",
+    });
+
+    await expect(screen.findByText("Architecture")).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/projects");
+  });
+
+  it("opens the document types for a viewer while Projects is open, and again once closed", async () => {
+    const user = userEvent.setup();
+    const { router } = await renderApp("/projects", { persona: "viewer" });
+
+    const button = await screen.findByRole("button", {
+      name: "Document types",
+    });
+
+    const follow = async () =>
+      router.navigate({ to: "/projects", hash: "document-types" });
+
+    await follow();
+    await expect(screen.findByText("Architecture")).resolves.toBeVisible();
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    await user.click(button);
+    await waitFor(() => {
+      expect(screen.queryByText("Architecture")).toBeNull();
+    });
+    await follow();
+    await expect(screen.findByText("Architecture")).resolves.toBeVisible();
   });
 
   it("selects the verified project in People", async () => {

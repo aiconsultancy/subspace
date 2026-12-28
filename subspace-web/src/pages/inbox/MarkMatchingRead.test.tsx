@@ -176,7 +176,7 @@ describe("Mark matching notifications read", () => {
     const calls = trackWrites(null);
     const user = userEvent.setup();
     await renderApp(filtered, { persona: "contributor" });
-    await screen.findByRole("link", { name: /^Inbox\s*10\s*unread$/u });
+    await screen.findByRole("link", { name: /^Inbox\s*11\s*unread$/u });
 
     const mark = await screen.findByRole("button", {
       name: "Mark matching as read",

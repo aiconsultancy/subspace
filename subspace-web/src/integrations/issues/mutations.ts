@@ -315,6 +315,8 @@ export function usePostComment(issue: EvidenceIssue) {
   const { api, queryClient } = useServices();
 
   return useMutation({
+    // Without a network it fails, and gives the text back.
+    networkMode: "always",
     mutationFn: async ({ body, parentCommentId }: NewComment) =>
       postComment(api, key, body, parentCommentId),
     onSuccess: async () => refreshConversation(queryClient, issue),
@@ -331,6 +333,7 @@ export function useEditComment(issue: EvidenceIssue) {
   const { api, queryClient } = useServices();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: async ({ comment, body }: CommentEdit) =>
       editComment(api, key, comment, body),
     onSuccess: async () => refreshConversation(queryClient, issue),

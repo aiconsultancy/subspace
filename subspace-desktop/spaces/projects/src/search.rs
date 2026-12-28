@@ -1,9 +1,10 @@
-//! Navigate cached Search hits as their live project or milestone becomes available.
+//! Navigate cached Search hits, and the projects a document is used in, as
+//! their live project or milestone becomes available.
 use gpui_kit::Context;
 use subspace_api_client::signed_in_generation;
 use subspace_framework::dashboard::full_text::Hit;
 
-use crate::{Projects, Tab, navigation};
+use crate::{ProjectSection, Projects, navigation};
 
 pub(super) struct Destination {
     project: String,
@@ -28,6 +29,22 @@ impl Projects {
             }
             _ => return,
         };
+        self.open_destination(project, milestone, cx);
+    }
+
+    /// Opens a project the document is used in, in whichever initiative.
+    pub(super) fn open_project(&mut self, project: String, cx: &mut Context<Self>) {
+        if !self.editing_held() {
+            self.open_destination(project, None, cx);
+        }
+    }
+
+    fn open_destination(
+        &mut self,
+        project: String,
+        milestone: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.search_destination = Some(Destination {
             project,
             milestone,
@@ -58,7 +75,7 @@ impl Projects {
                     self.search_destination = Some(destination);
                 }
             } else {
-                self.show_page(navigation::Destination::Page(Tab::Overview), cx);
+                self.show_page(navigation::Destination::Page(ProjectSection::Overview), cx);
             }
             return;
         }

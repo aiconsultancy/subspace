@@ -122,6 +122,7 @@ describe("the Initiatives and access page", () => {
       table.getByRole("combobox", { name: "Role for Noor Haddad" }),
       "Viewer",
     );
+    await user.click(table.getByRole("button", { name: "Change" }));
 
     await expect(
       screen.findByText("Noor Haddad is now a viewer in Payments."),
@@ -227,7 +228,7 @@ describe("the Initiatives and access page", () => {
       screen.findByRole("heading", { name: "No members yet" }),
     ).resolves.toBeVisible();
     await expect(
-      screen.findByRole("link", { name: /People.*2.*awaiting access/u }),
+      screen.findByRole("link", { name: /Admin.*2.*awaiting access/u }),
     ).resolves.toBeVisible();
     await user.click(screen.getByRole("button", { name: "Add person" }));
 
@@ -246,7 +247,7 @@ describe("the Initiatives and access page", () => {
     ).resolves.toBeVisible();
     await members("Research");
     await expect(
-      screen.findByRole("link", { name: /People.*1.*awaiting access/u }),
+      screen.findByRole("link", { name: /Admin.*1.*awaiting access/u }),
     ).resolves.toBeVisible();
   });
 
@@ -359,7 +360,7 @@ describe("the Initiatives and access page", () => {
     });
   });
 
-  it("shows a conflict and the latest roster", async () => {
+  it("shows a conflict and keeps the choice to confirm again", async () => {
     const user = userEvent.setup();
 
     await renderApp(payments);
@@ -371,18 +372,20 @@ describe("the Initiatives and access page", () => {
       table.getByRole("combobox", { name: "Role for Noor Haddad" }),
       "Viewer",
     );
+    await user.click(table.getByRole("button", { name: "Change" }));
 
-    await expect(
-      screen.findByText(/Someone else changed this initiative’s access/u),
-    ).resolves.toBeVisible();
-
-    const again = await members("Payments");
-
+    await expect(table.findByRole("alert")).resolves.toHaveTextContent(
+      "Someone else changed this initiative’s access",
+    );
+    // What was chosen stays, beside the saved role, until it is saved.
     await waitFor(() => {
-      expect(
-        again.getByRole("combobox", { name: "Role for Noor Haddad" }),
-      ).toHaveDisplayValue("Contributor");
+      expect(table.getByRole("button", { name: "Change" })).toBeEnabled();
     });
+    expect(
+      table.getByText(
+        "Change Noor Haddad’s role in Payments from “Contributor” to “Viewer”?",
+      ),
+    ).toBeVisible();
   });
 
   it("says when the roster cannot be read", async () => {

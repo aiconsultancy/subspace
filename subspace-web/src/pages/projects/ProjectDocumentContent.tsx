@@ -1,18 +1,21 @@
-import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
+import { ChildPages } from "@/pages/documents/ChildPages.tsx";
+import { DocumentPath } from "@/pages/documents/DocumentPath.tsx";
+import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
 
 import { ProjectRevisionReader } from "./ProjectRevisionReader.tsx";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
-
+import type { DocumentSearch } from "@/lib/document-search.ts";
 import type { ProjectDocumentState } from "./use-project-document-page.ts";
 
 export interface ProjectDocumentContentProps {
   readonly projectKey: string;
   readonly page: ProjectDocumentState;
   readonly document: ProjectDocument;
+  readonly search: DocumentSearch;
 }
 
 /** A loaded project document: its trail, notices and Markdown. */
@@ -20,6 +23,7 @@ export function ProjectDocumentContent({
   projectKey,
   page,
   document,
+  search,
 }: ProjectDocumentContentProps) {
   const { project, readOnly } = page;
 
@@ -29,19 +33,8 @@ export function ProjectDocumentContent({
 
   return (
     <>
-      <Breadcrumbs
-        items={[
-          { label: "Projects", to: "/projects" },
-          {
-            label:
-              project === undefined
-                ? projectKey
-                : `${projectKey} · ${project.name}`,
-            to: `/projects/${projectKey}`,
-          },
-          { label: document.title },
-        ]}
-      />
+      <CatalogueReturn search={search} />
+      <DocumentPath document={document} search={search} openedIn={projectKey} />
       {readOnly && project ? (
         <ReadOnlyNotice initiative={project.name} />
       ) : null}
@@ -55,6 +48,13 @@ export function ProjectDocumentContent({
         projectKey={projectKey}
         document={document}
         page={page}
+        below={
+          <ChildPages
+            projectKey={projectKey}
+            document={document}
+            search={search}
+          />
+        }
       />
     </>
   );

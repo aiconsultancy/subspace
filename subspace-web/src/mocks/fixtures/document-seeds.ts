@@ -8,12 +8,34 @@ import type {
   ProjectDocument,
 } from "@/integrations/documents/types.ts";
 
-/** The mock adds a document's home, which is its project. */
-export interface FixtureProjectDocument extends Omit<ProjectDocument, "home"> {
-  readonly projectKey: string;
+/**
+ * A project's or an initiative's document. The mock adds its home, its place
+ * among the pages there, and whether the persona follows it.
+ */
+export interface FixtureSavedDocument extends Omit<
+  ProjectDocument,
+  "home" | "path" | "childCount" | "subscription"
+> {
+  /** The projects that link to it, besides its home. */
+  readonly linkedProjectKeys?: readonly string[];
   /** The revisions before the latest, newest first. */
   readonly earlier: readonly SavedRevision[];
 }
+
+export interface FixtureProjectDocument extends FixtureSavedDocument {
+  readonly projectKey: string;
+  readonly initiativeId?: never;
+}
+
+/** A document that an initiative holds. */
+export interface FixtureInitiativeDocument extends FixtureSavedDocument {
+  readonly initiativeId: string;
+  readonly projectKey?: never;
+}
+
+export type FixtureHeldDocument =
+  | FixtureInitiativeDocument
+  | FixtureProjectDocument;
 
 const saved = "2026-11-15T10:00:00Z";
 
@@ -30,11 +52,8 @@ export const savedOnce = {
   archivedBy: null,
   documentType: null,
   parentId: null,
-  childCount: 0,
-  path: [],
   mentions: [],
   media: [],
-  subscription: { subscribed: false, explicitChoice: false },
   earlier: [],
 };
 

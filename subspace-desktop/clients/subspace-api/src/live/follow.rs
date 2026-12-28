@@ -1,0 +1,139 @@
+//! A cancellable follower for a Space, sharing the stream's reconnection rules.
+
+use std::{collections::BTreeSet, convert::Infallible, time::Instant};
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use super::{Backoff, Http, LiveError, Record, STABLE, connect, http_client};
+use crate::Client;
+
+/// Live hints delivered by a background stream. Dropping it stops the stream.
+pub struct Updates<T> {
+    events: UnboundedReceiver<T>,
+}
+
+impl<T> Updates<T> {
+    /// Waits for the next hint, or returns none once the stream has stopped.
+    pub async fn next(&mut self) -> Option<T> {
+        self.events.recv().await
+    }
+
+    /// A follower whose updates the caller sends, for a Space's tests.
+    #[cfg(any(test, feature = "test-support"))]
+    // qual:test_helper
+    pub fn fixture() -> (UnboundedSender<T>, Self) {
+        let (sender, events) = unbounded_channel();
+        (sender, Self { events })
+    }
+}
+
+pub(crate) fn follow_updates<T: Send + 'static>(
+    client: &Client,
+    projects: BTreeSet<String>,
+    update: fn(Record) -> Option<T>,
+) -> Option<Updates<T>> {
+    let (sender, events) = unbounded_channel();
+    let client = client.clone();
+    std::thread::Builder::new()
+        .name("subspace-space-updates".into())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                tokio::select! {
+                    () = sender.closed() => {}
+                    () = follow(&client, &projects, &sender, update) => {}
+                }
+            });
+        })
+        .ok()?;
+    Some(Updates { events })
+}
+
+async fn follow<T>(
+    client: &Client,
+    projects: &BTreeSet<String>,
+    sender: &UnboundedSender<T>,
+    update: fn(Record) -> Option<T>,
+) {
+    let Ok(http) = http_client(client) else {
+        return;
+    };
+    let follower = Follower {
+        http: &http,
+        client,
+        projects,
+        sender,
+        update,
+    };
+    let mut backoff = Backoff::default();
+    let mut opened_before = false;
+    loop {
+        let mut ready_at = None;
+        let Err(error) = follower.session(opened_before, &mut ready_at).await;
+        if final_error(error) || client.account_changed() {
+            return;
+        }
+        opened_before |= ready_at.is_some();
+        if ready_at.is_some_and(|ready: Instant| ready.elapsed() >= STABLE) {
+            backoff.reset();
+        }
+        let delay = backoff.next(rand::random_range(0.0..=1.0));
+        tokio::time::sleep(delay.max(error.server_wait())).await;
+    }
+}
+
+struct Follower<'a, T> {
+    http: &'a Http,
+    client: &'a Client,
+    projects: &'a BTreeSet<String>,
+    sender: &'a UnboundedSender<T>,
+    update: fn(Record) -> Option<T>,
+}
+
+impl<T> Follower<'_, T> {
+    async fn session(
+        &self,
+        resumed: bool,
+        ready_at: &mut Option<Instant>,
+    ) -> Result<Infallible, LiveError> {
+        let mut stream = connect(self.http, self.client, self.projects).await?;
+        stream.ready().await?;
+        *ready_at = Some(Instant::now());
+        if resumed {
+            self.forward(Record::Ready)?;
+        }
+        loop {
+            let record = stream.next().await?;
+            if !matches!(record, Record::Ready) {
+                self.forward(record)?;
+            }
+        }
+    }
+
+    fn forward(&self, record: Record) -> Result<(), LiveError> {
+        if self.client.account_changed() {
+            return Err(LiveError::Unauthorized);
+        }
+        if let Some(update) = (self.update)(record) {
+            self.sender.send(update).map_err(|_| LiveError::Closed)?;
+        }
+        Ok(())
+    }
+}
+
+fn final_error(error: LiveError) -> bool {
+    matches!(
+        error,
+        LiveError::Unavailable
+            | LiveError::Refused
+            | LiveError::ProxyRefused
+            | LiveError::NotCarried
+            | LiveError::Unauthorized
+            | LiveError::Forbidden
+    )
+}

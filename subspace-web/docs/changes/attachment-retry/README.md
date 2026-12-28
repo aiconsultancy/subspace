@@ -3,6 +3,10 @@
 If the file list fails to load, choose **Retry** in **Attachments**.
 This reads the list again without uploading any files or reloading the issue.
 If a refresh fails, the panel keeps the last list and shows a notice.
+Keyboard focus stays on **Retry** while the list loads. It then moves to the
+panel's heading. If the issue has no files, it moves to **Add files**, or to the
+**Activity** heading for viewers. The page does not scroll, and a reader who has
+moved on keeps their place.
 
 Viewers can retry too. After a successful read, the panel disappears for
 viewers if the issue has no files.

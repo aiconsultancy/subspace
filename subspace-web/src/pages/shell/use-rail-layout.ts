@@ -1,18 +1,18 @@
 import { useLocation } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { useMediaQuery } from "@/lib/hooks/use-media-query.ts";
+import { usePhone } from "@/lib/hooks/use-phone.ts";
 import { useStoredFlag } from "@/lib/hooks/use-stored-flag.ts";
 
 /**
  * The rail's layout. On desktop the menu button collapses the rail to
- * icons (remembered). On phones the rail is a drawer and the focus moves around it. The drawer is
- * open only on the path where it was opened, so navigating closes it.
- * Escape closes it and returns focus to the menu button; after any change
- * of path, focus moves to the page.
+ * icons (remembered). On phones the rail is a drawer and the focus moves
+ * around it. The drawer is open only on the path where it was opened, so
+ * navigating closes it. Escape closes it and returns focus to the menu
+ * button; after any change of path, focus moves to the page.
  */
 export function useRailLayout() {
-  const phone = useMediaQuery("(max-width: 640px)");
+  const phone = usePhone();
   const [collapsed, setCollapsed] = useStoredFlag("subspace.rail.collapsed");
   const [openedAt, setOpenedAt] = useState<string | null>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -82,7 +82,7 @@ export function useRailLayout() {
     phone,
     collapsed,
     open,
-    menuExpanded: phone ? open : !collapsed,
+    menuExpanded: !collapsed,
     close,
     onMenu,
     onNavigate,

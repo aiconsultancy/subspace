@@ -8,7 +8,7 @@ test("the Inbox badge is part of the rail link's accessible name", async ({
   await page.goto("/inbox?as=contributor&latency=0");
 
   await expect(
-    page.getByRole("link", { name: "Inbox 10 unread", exact: true }),
+    page.getByRole("link", { name: "Inbox 11 unread", exact: true }),
   ).toBeVisible();
   await expectNoViolations(page);
 });

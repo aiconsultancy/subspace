@@ -5,6 +5,7 @@
 import { renderApp } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
 
+import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
 import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
 import type { RenderAppOptions } from "@/test/render.tsx";
 
@@ -42,10 +43,11 @@ export function liveTestTransport() {
         id: null,
       });
     },
-    documentChanged: () => {
+    /** A new revision, or a change to the comment that is given. */
+    documentChanged: (documentId?: string, commentId: string | null = null) => {
       streams.at(-1)?.onEvent({
         event: "documentChanged",
-        data: "{}",
+        data: JSON.stringify({ documentId, commentId }),
         id: null,
       });
     },
@@ -60,7 +62,7 @@ export function liveTestTransport() {
       projectKey: string,
       issueId: string,
       identifier: string,
-      action = "updated",
+      action: IssueChangeAction = "issueUpdated",
     ) => {
       streams.at(-1)?.onEvent({
         event: "issueChanged",

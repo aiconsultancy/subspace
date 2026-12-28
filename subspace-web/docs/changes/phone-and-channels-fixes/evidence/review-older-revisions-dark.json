@@ -1,0 +1,12 @@
+{
+  "title": "The end of a status history, 390 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "older-revisions-dark-before.png"
+    },
+    {
+      "image": "older-revisions-dark-after.png"
+    }
+  ]
+}

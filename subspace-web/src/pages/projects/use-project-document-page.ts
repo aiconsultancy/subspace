@@ -7,9 +7,13 @@ import {
   useProjectRevisions,
 } from "@/integrations/documents/queries.ts";
 import { parseRevision } from "@/pages/documents/document-view.ts";
+import { useKeptRecord } from "@/pages/documents/use-kept-record.ts";
 import { accessForProject } from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useOnAccessChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnAccessChange,
+  useOnDocumentChange,
+} from "@/integrations/live/hooks.ts";
 import { unlessGone } from "@/lib/api/errors.ts";
 import {
   projectByKey,
@@ -19,8 +23,9 @@ import {
 /**
  * A project document and the project it belongs to. The project's name
  * and access come from the person's directory of live projects; an
- * archived or unknown project shows by its key only. Project documents do
- * not change on the live stream, so an access change clears the reader.
+ * archived or unknown project shows by its key only. A new revision by
+ * someone else is read as it is announced, and an access change clears the
+ * reader.
  */
 export function useProjectDocumentPage(
   projectKey: string,
@@ -59,6 +64,11 @@ export function useProjectDocumentPage(
 
   const queryKey = documentKeys.projectDocument(projectKey, documentId);
 
+  useOnDocumentChange((id) => {
+    if (id === null || id === documentId)
+      void queryClient.invalidateQueries({ queryKey });
+  });
+
   useOnAccessChange(() => {
     void queryClient.resetQueries({ queryKey });
   });
@@ -73,6 +83,8 @@ export function useProjectDocumentPage(
     snapshot,
     /** The document to show: undefined while it loads or once it is gone. */
     record,
+    /** The document that an editor is open for, also while it is read again. */
+    kept: useKeptRecord(documentId, record, document.error),
     project,
     readOnly,
     handleRetry: () => {

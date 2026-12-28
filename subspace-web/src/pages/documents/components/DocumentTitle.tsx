@@ -16,7 +16,6 @@ import type {
 import type { ShownRevision } from "@/pages/documents/document-view.ts";
 
 export interface DocumentTitleProps {
-  readonly reference: string;
   readonly document: IssueDocument;
   readonly shown: ShownRevision;
   /** The document's issue, when this reader can open it. */
@@ -24,14 +23,9 @@ export interface DocumentTitleProps {
 }
 
 /** The revision's title with the document's kind, and who wrote it when. */
-export function DocumentTitle({
-  reference,
-  document,
-  shown,
-  issue,
-}: DocumentTitleProps) {
+export function DocumentTitle({ document, shown, issue }: DocumentTitleProps) {
   const byline = [
-    revisionLine(reference, shown.number, document.revision),
+    revisionLine(document.reference, shown.number, document.revision),
     `by ${authorName(shown.author)}, ${formatDate(shown.createdAt)}`,
   ].join(" · ");
 

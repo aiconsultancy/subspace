@@ -1,12 +1,12 @@
 import { useState } from "react";
 
 import { useCommentChoice } from "@/lib/hooks/use-comment-anchor.ts";
-import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
+import { NeedsAttentionBadge } from "@/components/patterns/NeedsAttentionBadge.tsx";
+import { CommentForm } from "@/components/patterns/comments/CommentForm.tsx";
+import { CommentRow } from "@/components/patterns/comments/CommentRow.tsx";
+import { DeleteCommentDialog } from "@/components/patterns/comments/DeleteCommentDialog.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useDecisionComments } from "@/integrations/decisions/comments.ts";
-
-import { DecisionCommentRow } from "./DecisionCommentRow.tsx";
-import { DiscussionForm } from "./DiscussionForm.tsx";
 
 import type {
   DecisionComment,
@@ -45,6 +45,7 @@ export function DecisionThread({
   const expanded = expansion ?? linkedReply !== undefined;
 
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [sending, setSending] = useState<Editor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DecisionComment | null>(null);
   const replies = useDecisionComments(root.decisionId, root.id, expanded);
@@ -75,7 +76,11 @@ export function DecisionThread({
         ? { action: "edit", comment: editor.comment, body: editor.body }
         : { action: "add", body: editor.body, parent: root.id };
 
+    setSending(editor);
+
     const refusal = await write(change);
+
+    setSending(null);
 
     if (refusal !== null) {
       setError(refusal);
@@ -99,19 +104,32 @@ export function DecisionThread({
   }
 
   function row(comment: DecisionComment) {
+    const { author } = comment;
     const own = comment.authorUserId === user;
 
     return (
-      <DecisionCommentRow
+      <CommentRow
         comment={comment}
-        canEdit={writable && own}
-        canRemove={writable && (own || administrator)}
-        onEdit={() => {
-          edit(comment);
+        author={{
+          name: author.displayName,
+          kind: author.kind,
+          former: !author.available,
         }}
-        onRemove={() => {
-          setDeleting(comment);
-        }}
+        badge={comment.needsAttention ? <NeedsAttentionBadge /> : null}
+        onEdit={
+          writable && own
+            ? () => {
+                edit(comment);
+              }
+            : null
+        }
+        onRemove={
+          writable && (own || administrator)
+            ? () => {
+                setDeleting(comment);
+              }
+            : null
+        }
       />
     );
   }
@@ -178,13 +196,15 @@ export function DecisionThread({
         </ol>
       ) : null}
       {editor ? (
-        <DiscussionForm
+        <CommentForm
           project={project}
           label={editor.kind === "reply" ? "Reply to comment" : "Edit comment"}
-          submit={editor.kind === "reply" ? "Reply" : "Save"}
+          submitLabel={editor.kind === "reply" ? "Reply" : "Save"}
           value={editor.body}
           busy={busy}
+          readOnly={sending === editor}
           notice={error}
+          focusOnOpen
           onChange={(body) => {
             setEditor((current) =>
               current === null ? null : { ...current, body },
@@ -201,12 +221,8 @@ export function DecisionThread({
           {error}
         </p>
       ) : null}
-      <ConfirmDialog
+      <DeleteCommentDialog
         open={deleting !== null}
-        question="Delete comment?"
-        description="The text will be removed. Replies to it stay in the discussion."
-        cancel="Keep comment"
-        confirm="Delete comment"
         busy={busy}
         onCancel={() => {
           setDeleting(null);

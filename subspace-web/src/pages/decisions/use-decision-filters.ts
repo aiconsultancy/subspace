@@ -2,7 +2,7 @@ import { getRouteApi } from "@tanstack/react-router";
 
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 
-import { readFilters, searchFor } from "./filters.ts";
+import { defaultStatus, readFilters, searchFor } from "./filters.ts";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 
@@ -27,23 +27,34 @@ export function useDecisionFilters() {
     change({ q }, { replace: true });
   });
 
+  // On one project's page nothing asks.
+  const onlyWaiting =
+    filters.assignedToMe &&
+    filters.status === defaultStatus &&
+    filters.maker === null &&
+    filters.q === "";
+
   return {
     filters,
+    /** The list is exactly the proposed decisions assigned to the person. */
+    onlyWaiting,
     search,
     change,
     handleStatusChange: (status: DecisionFilters["status"]) => {
       change({ status }, { replace: false });
     },
+    /** Shows only the proposed decisions assigned to the person, or every one again. */
+    handleToggleWaiting: () => {
+      search.clear();
+      void navigate({
+        search: onlyWaiting ? {} : { assignedToMe: true },
+      });
+    },
+    /** Keeps the project: with one chosen, this is that project's page. */
     handleClearFilters: () => {
       search.clear();
       change(
-        {
-          project: null,
-          maker: null,
-          assignedToMe: false,
-          assigneeId: null,
-          q: "",
-        },
+        { maker: null, assignedToMe: false, assigneeId: null, q: "" },
         { replace: false },
       );
     },

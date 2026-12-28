@@ -7,8 +7,12 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { useDocumentDraft } from "./use-document-draft.ts";
 
-import type { ReactNode } from "react";
-import type { DraftTarget, SaveDraft } from "@/integrations/documents/types.ts";
+import type { ReactElement, ReactNode } from "react";
+import type {
+  DraftState,
+  DraftTarget,
+  SaveDraft,
+} from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 // Keep the Markdown scanner out of read-only document views.
@@ -21,6 +25,8 @@ const DraftEditor = lazy(async () => {
 type Text = Pick<SaveDraft, "title" | "content">;
 
 interface EditableDocumentProps {
+  /** Shows nothing while the document is read again, but keeps an open editor. */
+  readonly hidden: boolean;
   readonly title: string;
   readonly description: string;
   readonly project: Project | undefined;
@@ -29,8 +35,18 @@ interface EditableDocumentProps {
   readonly latest: Text;
   readonly revision: number;
   readonly older: Text | undefined;
-  readonly available: boolean;
+  readonly archived: boolean;
+  /** Its source takes changes and the revision on screen exists; undefined while that is read. */
+  readonly available: boolean | undefined;
+  /** The page can't tell, because a read failed. `onRefresh` reads again. */
+  readonly failed?: boolean;
   readonly ready: boolean;
+  /** Opens in the editor: the document was only just created. */
+  readonly startEditing?: boolean;
+  /** The header's button when the document can't be edited. */
+  readonly action?: ReactNode;
+  /** Puts something beside the open editor, such as comments. */
+  readonly renderEditor?: (editor: ReactElement) => ReactElement;
   readonly onRefresh: () => void;
   readonly onPublished: () => void;
   readonly children: ReactNode;
@@ -38,6 +54,7 @@ interface EditableDocumentProps {
 
 /** The draft endpoint also checks access to every source of a shared document. */
 export function EditableDocument({
+  hidden,
   title,
   description,
   project,
@@ -46,8 +63,13 @@ export function EditableDocument({
   latest,
   revision,
   older,
+  archived,
   available,
+  failed = false,
   ready,
+  startEditing = false,
+  action,
+  renderEditor,
   onRefresh,
   onPublished,
   children,
@@ -56,27 +78,46 @@ export function EditableDocument({
     project,
     kind,
     documentId,
-    available,
+    available === true && !archived,
   );
 
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(startEditing);
+  const [opened, setOpened] = useState<DraftState>();
   const [restoreToken, setRestoreToken] = useState<string>();
   const state = enabled && !denied ? query.data : undefined;
   const restoring = older !== undefined;
 
-  if (editing && state)
-    return (
+  // An open editor outlives its draft, so that nobody loses what they wrote.
+  if (editing && state && state !== opened) setOpened(state);
+
+  const shown = state ?? opened;
+  const editable = (enabled || available === undefined) && !denied;
+
+  const ended = archived
+    ? "This document was archived."
+    : "You can no longer edit this document.";
+
+  if (editing && shown) {
+    const editor = (
       <Suspense fallback={<p>Loading draft…</p>}>
         <DraftEditor
-          state={state}
+          hidden={hidden}
+          state={shown}
+          ended={editable ? undefined : ended}
           latest={latest}
           revision={revision}
           restore={older}
-          refreshing={query.isFetching}
-          failed={query.isError}
+          refreshing={
+            hidden ||
+            query.isFetching ||
+            (state === undefined && !failed && !query.isError)
+          }
+          failed={failed || query.isError}
           onRetry={() => {
             onRefresh();
-            void query.refetch();
+
+            // Before the page can tell, there is no draft to ask for.
+            if (enabled) void query.refetch();
           }}
           write={write}
           onClose={() => {
@@ -90,6 +131,11 @@ export function EditableDocument({
         />
       </Suspense>
     );
+
+    return renderEditor ? renderEditor(editor) : editor;
+  }
+
+  if (hidden) return null;
 
   const editLabel = state?.draft ? "Resume draft" : "Edit document";
   const label = restoring ? "Restore as draft" : editLabel;
@@ -111,7 +157,9 @@ export function EditableDocument({
             >
               {label}
             </Button>
-          ) : undefined
+          ) : (
+            action
+          )
         }
       />
       {enabled && denied ? (

@@ -5,8 +5,9 @@ import { useServices } from "@/app/services-context.ts";
 import { fleetAccessQuery } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
-import { isApiError, toApiError } from "@/lib/api/errors.ts";
+import { toApiError } from "@/lib/api/errors.ts";
 
+import { fleetAccessLost } from "./fleet-access.ts";
 import { useFleetSelection } from "./use-fleet-selection.ts";
 
 /** Reads the fleet directory and access for the current selection. */
@@ -22,11 +23,7 @@ export function useFleetAccess() {
 
   const access = useQuery(fleetAccessQuery(api, fleetId));
 
-  const accessLost =
-    isApiError(access.error, "forbidden") ||
-    isApiError(access.error, "notFound");
-
-  const data = accessLost ? undefined : access.data;
+  const data = fleetAccessLost(access.error) ? undefined : access.data;
 
   const failure =
     (fleets.data === undefined ? fleets.error : null) ??

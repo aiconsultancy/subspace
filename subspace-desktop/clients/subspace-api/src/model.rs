@@ -32,7 +32,7 @@ pub use activity::{
     ActivityActor, ActivityActorType, ActivityKind, ActivityPage, ActivityReferences,
     IssueActivity, LastActivity,
 };
-pub use comment::{Comment, CommentProvenance};
+pub use comment::{Comment, CommentFields, CommentProvenance};
 pub use pull_request::{PullRequest, PullRequestRepository, PullRequestSummary};
 
 /// Complete counts and bounded first pages, including empty terminal groups.

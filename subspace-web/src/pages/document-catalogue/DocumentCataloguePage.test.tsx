@@ -12,6 +12,7 @@ import { renderApp } from "@/test/render.tsx";
 
 const endpoint = "*/api/v1/document-references/project/PLAT";
 const architecture = /^Platform API architecture/u;
+const rows = projectDocuments.map((item) => ({ ...item, home: null }));
 
 describe("Documents", () => {
   it("searches issue documents and opens the revision from the result", async () => {
@@ -54,13 +55,13 @@ describe("Documents", () => {
         endpoint,
         () =>
           HttpResponse.json({
-            items: [projectDocuments[0]],
+            items: [rows[0]],
             nextCursor: "1",
           }),
         { once: true },
       ),
     );
-    const { router } = await renderApp("/documents?project=PLAT");
+    const { router } = await renderApp("/documents?project=PLAT&q=the");
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: "Next page" }));
@@ -71,6 +72,7 @@ describe("Documents", () => {
 
     expect(router.state.location.search).toMatchObject({
       project: "PLAT",
+      q: "the",
       cursor: "1",
     });
     await user.click(result);
@@ -84,7 +86,7 @@ describe("Documents", () => {
 
   it("returns from the reader to page three, then goes back one cursor at a time", async () => {
     mockDocumentPages();
-    await renderApp("/documents?project=PLAT");
+    await renderApp("/documents?project=PLAT&q=the");
     const user = userEvent.setup();
     const next = () => screen.findByRole("button", { name: "Next page" });
 
@@ -115,7 +117,10 @@ describe("Documents", () => {
   it("isolates visits by search and clears them when access changes", async () => {
     mockDocumentPages();
 
-    const { services, router } = await renderApp("/documents?project=PLAT");
+    const { services, router } = await renderApp(
+      "/documents?project=PLAT&q=the",
+    );
+
     const user = userEvent.setup();
     const previous = { name: "Previous page" };
 
@@ -140,7 +145,7 @@ describe("Documents", () => {
           project: "PLAT",
           cursor: "middle",
           tab: undefined,
-          q: undefined,
+          q: "the",
         },
       });
     });
@@ -149,6 +154,14 @@ describe("Documents", () => {
       services.accessResets.run();
     });
     expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
+  });
+
+  it("puts the project's files one heading level below the page", async () => {
+    await renderApp("/documents?project=PLAT");
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: /^Files/u }),
+    ).resolves.toBeVisible();
   });
 
   it("reads a shared issue tab and allows switching back to project documents", async () => {
@@ -215,10 +228,12 @@ describe("Documents", () => {
     });
 
     server.use(
-      http.get(endpoint, () => HttpResponse.json({}, { status: 403 })),
+      http.get("*/api/v1/documents", () =>
+        HttpResponse.json({}, { status: 403 }),
+      ),
     );
     act(() => {
-      live.change("PLAT", "fixture", "PLAT-31");
+      live.documentChanged();
     });
 
     await screen.findByRole("heading", { name: "Not allowed" });
@@ -239,7 +254,7 @@ function mockDocumentPages() {
       const index = [null, "middle", "last"].indexOf(cursor);
 
       return HttpResponse.json({
-        items: [projectDocuments[index]],
+        items: [rows[index]],
         nextCursor: ["middle", "last", null][index],
       });
     }),

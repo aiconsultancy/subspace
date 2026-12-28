@@ -1,8 +1,8 @@
 import { cn } from "cn";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Textarea } from "@/components/ui/input.tsx";
-import { useAssignable } from "@/integrations/people/queries.ts";
+import { useMentionable } from "@/integrations/people/queries.ts";
 
 import { editHistory, readSelection } from "./history.ts";
 import { MentionPaint } from "./paint.tsx";
@@ -19,6 +19,7 @@ import {
   readMentionText,
   replaceMentionText,
 } from "./text.ts";
+import { useSuggestions } from "./use-suggestions.ts";
 
 import "./editor.css";
 
@@ -29,12 +30,15 @@ import type { MentionText } from "./text.ts";
 
 interface CommentMentionEditorProps {
   readonly id: string;
-  readonly project: string;
+  /** Whose people the text can mention; null for a text in no project. */
+  readonly project: string | null;
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly placeholder?: string;
   readonly className?: string;
   readonly focusOnOpen?: boolean;
+  /** The text can be read and copied, and keeps the focus, but not changed. */
+  readonly readOnly?: boolean;
 }
 
 /** A textarea showing mention names while keeping the API's Markdown in its draft. */
@@ -46,6 +50,7 @@ export function CommentMentionEditor({
   placeholder,
   className,
   focusOnOpen = false,
+  readOnly = false,
 }: CommentMentionEditorProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const paint = useRef<HTMLDivElement>(null);
@@ -54,22 +59,26 @@ export function CommentMentionEditor({
   const expected = useRef(value);
   const selected = useRef<Selection>({ from: 0, to: 0 });
   const [caret, setCaret] = useState<number | null>(null);
-  const [active, setActive] = useState(0);
-  const listId = useId();
   const model = readMentionText(value);
-  const query = caret === null ? null : mentionQuery(model, caret);
-  const assignable = useAssignable(project, caret !== null);
+  const query = caret === null || readOnly ? null : mentionQuery(model, caret);
+  const mentionable = useMentionable(project, caret !== null);
 
   const people =
     query === null
       ? []
-      : (assignable.data ?? [])
+      : (mentionable.data ?? [])
           .filter(({ displayName }) =>
             displayName.toLowerCase().includes(query.text.toLowerCase()),
           )
           .slice(0, 8);
 
-  const highlighted = Math.min(active, Math.max(0, people.length - 1));
+  const suggestions = useSuggestions({
+    choices: people,
+    onPick: choose,
+    onClose: () => {
+      setCaret(null);
+    },
+  });
 
   useLayoutEffect(() => {
     if (expected.current !== value) {
@@ -108,7 +117,7 @@ export function CommentMentionEditor({
   function updateSelection(selection: Selection) {
     selected.current = selection;
     setCaret(selection.from === selection.to ? selection.to : null);
-    setActive(0);
+    suggestions.reset();
   }
 
   function publish(next: string, selection: Selection) {
@@ -126,7 +135,7 @@ export function CommentMentionEditor({
   function write(updated: MentionText, after: Selection, before?: Selection) {
     const next = mentionMarkup(updated);
 
-    if (next.length > commentLimit) return;
+    if (readOnly || next.length > commentLimit) return;
 
     if (next !== value) {
       const trail = history.current ?? editHistory();
@@ -198,7 +207,7 @@ export function CommentMentionEditor({
       insert.text !== visible ||
       insert.mentions.length === 0 ||
       !insert.mentions.every(({ from, to, memberId }) =>
-        assignable.data?.some(
+        mentionable.data?.some(
           ({ id: choiceId, displayName }) =>
             choiceId.toLowerCase() === memberId &&
             makeMention(displayName, choiceId).text.trimEnd() ===
@@ -215,7 +224,7 @@ export function CommentMentionEditor({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing) return;
+    if (readOnly || event.nativeEvent.isComposing) return;
 
     const selection = readSelection(event.currentTarget);
     const command = event.metaKey || event.ctrlKey;
@@ -254,25 +263,7 @@ export function CommentMentionEditor({
       }
     }
 
-    if (people.length === 0 || command || event.defaultPrevented) return;
-
-    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-      event.preventDefault();
-      setActive(
-        (highlighted + (event.key === "ArrowDown" ? 1 : -1) + people.length) %
-          people.length,
-      );
-    } else if (event.key === "Enter") {
-      const person = people[highlighted];
-
-      if (person) {
-        event.preventDefault();
-        choose(person);
-      }
-    } else if (event.key === "Escape") {
-      event.stopPropagation();
-      setCaret(null);
-    }
+    suggestions.onKeyDown(event);
   }
 
   return (
@@ -284,13 +275,12 @@ export function CommentMentionEditor({
         ref={input}
         id={id}
         placeholder={placeholder}
+        readOnly={readOnly}
         value={model.text}
         maxLength={commentLimit}
         aria-autocomplete="list"
-        aria-controls={people.length > 0 ? listId : undefined}
-        aria-activedescendant={
-          people.length > 0 ? `${listId}-${String(highlighted)}` : undefined
-        }
+        aria-controls={suggestions.listId}
+        aria-activedescendant={suggestions.activeId}
         className={cn(
           "mention-editor__input",
           model.mentions.length > 0 && "mention-editor__input--painted",
@@ -325,14 +315,7 @@ export function CommentMentionEditor({
         }}
         onPaste={paste}
       />
-      {people.length > 0 ? (
-        <MentionSuggestions
-          id={listId}
-          people={people}
-          active={highlighted}
-          onPick={choose}
-        />
-      ) : null}
+      <MentionSuggestions key={query?.text} suggestions={suggestions} />
     </div>
   );
 }

@@ -20,7 +20,7 @@ export function useAccessPage() {
   const refreshRoster = useRosterRefresh();
   const { identity, people, initiatives } = useAdminLists();
   const projects = useProjectDirectory();
-  const writes = useAccessWrite(identity.me.userId);
+  const writes = useAccessWrite(identity.me.userId, search.initiative);
   const grant = useDrawer<GrantPerson | null>();
 
   const list = initiatives.data ?? [];
@@ -73,7 +73,10 @@ export function useAccessPage() {
         .toSorted(compareNames)
         .join(", "),
     handleSelect: (id: string) => {
-      writes.setNotice(null);
+      // It is open, though the address need not say so.
+      if (id === selected?.id) return;
+
+      writes.clearNotice();
       void navigate({
         to: "/admin/access",
         search: { initiative: id },
@@ -89,13 +92,14 @@ export function useAccessPage() {
               displayName: member.displayName,
             });
 
+      writes.clearNotice();
       grant.show(person);
     },
     handleCloseGrant: () => {
       grant.hide();
     },
     handleGranted: (result: GrantResult) => {
-      writes.setNotice({ tone: "success", text: result.message });
+      writes.say("success", result.message);
       grant.hide(writes.noticeRef);
 
       if (!result.changed) return;

@@ -1,24 +1,36 @@
+mod access;
+pub(crate) mod archive;
 mod catalogue;
+mod compare;
+mod details;
 mod form;
-mod linked;
-mod reader;
+mod history;
+mod open;
+pub(crate) mod page;
+mod prepared;
+mod published;
 mod recent;
+mod row;
 pub(crate) mod settings;
 mod view;
+mod write;
 
+pub(crate) use open::{OpenDocument, OpenDocuments};
 pub(crate) use recent::Recent;
+pub(crate) use row::open_row;
 pub(crate) use view::render;
 
-use gpui_kit::{AppContext as _, Context, ScrollHandle, Task, Window};
+use gpui_kit::{AppContext as _, Context, Task, Window};
 use subspace_api_client::{
     Client, Error,
-    documents::{DocumentContent, DocumentTarget, DocumentWriteError, ProjectDocuments},
+    documents::{DocumentWriteError, ProjectDocuments},
     signed_in_generation,
 };
 use subspace_framework::dashboard::{DashboardEvent, ReturnLocation, Toast};
 
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
+    navigation::{Destination::Page, Shown},
     requests::{ProjectScope, transient_read},
 };
 
@@ -35,8 +47,7 @@ pub(crate) struct Documents {
     candidates: Option<ProjectDocuments>,
     choosing: bool,
     form: Option<form::Form>,
-    pub(crate) reader: Option<DocumentContent>,
-    pub(crate) reader_scroll: ScrollHandle,
+    pub(crate) open: OpenDocuments,
     pub(crate) error: Option<String>,
     task: Option<Task<()>>,
     writing: bool,
@@ -46,6 +57,11 @@ pub(crate) struct Documents {
 impl Documents {
     pub(crate) fn busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    /// Whether the list or an open document is being read.
+    pub(crate) fn reading(&self) -> bool {
+        self.busy() || self.open.busy()
     }
 
     pub(crate) fn stays_open(&self) -> bool {
@@ -58,6 +74,7 @@ impl Documents {
             _ if candidates => self.candidates = None,
             Error::Forbidden | Error::NotFound => {
                 self.close_page();
+                self.open = OpenDocuments::default();
                 self.list = None;
                 self.recent = Recent::default();
             }
@@ -66,8 +83,8 @@ impl Documents {
         self.error = Some(error.to_string());
     }
 
+    /// Leaves the list as it first shows. The open documents keep their tabs.
     pub(crate) fn close_page(&mut self) {
-        self.reader = None;
         self.candidates = None;
         self.choosing = false;
         self.error = None;
@@ -113,8 +130,12 @@ impl Projects {
         );
     }
 
+    fn shows_documents_list(&self) -> bool {
+        matches!(self.shown(), Shown::Section(ProjectSection::Documents))
+    }
+
     pub(crate) fn catalogue_place(&self) -> Option<ReturnLocation> {
-        if self.tab != crate::Tab::Documents
+        if !self.shows_documents_list()
             || !self.documents.issues
             || self.account != signed_in_generation()
         {
@@ -165,12 +186,8 @@ impl Projects {
         self.documents.title = query.to_owned();
         self.documents.search = (!query.is_empty())
             .then(|| crate::editor::input(query, "Search documents", window, cx));
-        if self.tab == Tab::Documents {
-            self.close_milestone(cx);
-            self.show_documents(cx);
-        } else {
-            self.show_page(crate::navigation::Destination::Page(Tab::Documents), cx);
-        }
+        self.show_page(Page(ProjectSection::Documents), cx);
+        self.show_documents(cx);
         true
     }
 
@@ -180,20 +197,8 @@ impl Projects {
             |_, _| Err::<(), _>(Error::Network),
             |this, _, _| {
                 // Supply the fixture at completion without signing in to any API.
-                this.documents.list = Some(ProjectDocuments {
-                    version: 1,
-                    can_change_references: false,
-                    items: vec![subspace_api_client::documents::ProjectDocument {
-                        id: "fixture-notes".into(),
-                        title: "Fixture notes".into(),
-                        revision_number: 1,
-                        archived_at: None,
-                        document_type: None,
-                        last_edited_at: None,
-                        already_referenced: false,
-                    }],
-                    next_cursor: None,
-                });
+                this.documents
+                    .seed_list(vec![tests::row("fixture-notes", "Fixture notes")]);
             },
             cx,
         );
@@ -285,13 +290,16 @@ impl Projects {
         self.documents.task = Some(cx.spawn_in(window, async move |this, cx| {
             let types = read.await;
             _ = this.update_in(cx, |this, window, cx| {
-                if this.selected != selected
-                    || signed_in_generation() != account
-                    || this.tab != Tab::Documents
-                {
+                if this.selected != selected || signed_in_generation() != account {
                     return;
                 }
                 this.documents.task = None;
+                cx.notify();
+                // An open form holds every move and takes the keyboard, so it
+                // must not open out of sight or over another Space.
+                if !this.active || !this.shows_documents_list() {
+                    return;
+                }
                 let choices = match &types {
                     Ok(list) => Some(list.items.as_slice()),
                     Err(Error::NotFound) => None,
@@ -302,7 +310,6 @@ impl Projects {
                     }
                 };
                 this.documents.form = Some(form::Form::new(version, choices, window, cx));
-                cx.notify();
             });
         }));
         cx.notify();
@@ -347,38 +354,6 @@ impl Projects {
         );
     }
 
-    pub(crate) fn open_project_document(
-        &mut self,
-        id: String,
-        revision: u32,
-        cx: &mut Context<Self>,
-    ) {
-        if self.documents.busy() {
-            return;
-        }
-        self.document_io(
-            move |client, project| {
-                client.read_document(&DocumentTarget::Project {
-                    project,
-                    document: id,
-                })
-            },
-            move |this, result, _| match result {
-                Ok(content) if content.revision != revision => {
-                    this.documents.error = Some(
-                        "The revision changed. Reload documents to see the latest version.".into(),
-                    );
-                }
-                Ok(content) => {
-                    this.documents.reader_scroll = ScrollHandle::new();
-                    this.documents.reader = Some(content);
-                }
-                Err(error) => this.documents.error = Some(error.to_string()),
-            },
-            cx,
-        );
-    }
-
     fn attach_project_document(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(page) = self.documents.candidates.as_ref() else {
             return;
@@ -418,12 +393,12 @@ impl Projects {
         let Some(scope) = ProjectScope::selected(self) else {
             return;
         };
-        let tab = self.tab;
+        let section = self.section;
         self.documents.error = None;
         self.documents.task = Some(scope.spawn(
             work,
             move |this, result, cx| {
-                if this.tab == tab {
+                if this.section == section {
                     this.documents.task = None;
                     this.documents.writing = false;
                     done(this, result, cx);
@@ -437,25 +412,4 @@ impl Projects {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_project_documents_refusal_closes_the_reader() {
-        let mut docs = Documents {
-            reader: Some(DocumentContent {
-                issue_id: None,
-                title: "Fixture notes".into(),
-                content: "Project content".into(),
-                revision: 1,
-            }),
-            ..Documents::default()
-        };
-        docs.failed_page(false, Error::Network);
-        assert!(docs.reader.is_some());
-        docs.failed_page(true, Error::Forbidden);
-        assert!(docs.reader.is_some());
-        docs.failed_page(false, Error::Forbidden);
-        assert!(docs.reader.is_none());
-    }
-}
+pub(crate) mod tests;

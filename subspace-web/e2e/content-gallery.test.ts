@@ -633,7 +633,7 @@ test.describe("the file viewer", () => {
     await openGallery(page);
 
     const table = page.getByRole("group", { name: "Table", exact: true });
-    const code = page.locator(".markdown pre");
+    const code = page.getByRole("group", { name: "Code block", exact: true });
 
     for (const block of [table, code]) {
       const overflow = await block.evaluate(
