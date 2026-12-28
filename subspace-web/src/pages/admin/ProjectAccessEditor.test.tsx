@@ -84,6 +84,7 @@ describe("project access", () => {
 
     const { user, role } = await openRoleEditor(false);
     await user.selectOptions(role, "viewer");
+    await user.click(screen.getByRole("button", { name: "Change" }));
 
     expect(put).toHaveBeenCalledWith({ version: 4, role: "viewer" });
   });
@@ -115,6 +116,7 @@ describe("project access", () => {
     expect(within(role).queryByRole("option", { name: "Viewer" })).toBeNull();
 
     await user.selectOptions(role, "");
+    await user.click(screen.getByRole("button", { name: "Change" }));
 
     expect(remove).toHaveBeenCalledWith("4");
   });

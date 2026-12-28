@@ -1,0 +1,12 @@
+{
+  "title": "A role in a person’s access panel after one arrow key · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "panel-dark-before.png"
+    },
+    {
+      "image": "panel-dark-after.png"
+    }
+  ]
+}

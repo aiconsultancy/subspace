@@ -1,6 +1,14 @@
-import { useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
+import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
+import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { Button } from "@/components/ui/button.tsx";
 
 import { PeopleFleetLink } from "./PeopleFleetLink.tsx";
@@ -25,7 +33,7 @@ export interface PersonAccessDrawerProps {
 
 /**
  * "Change" on the People table: one person's role in every initiative,
- * sub-initiatives under their parent. Each choice saves at once against
+ * sub-initiatives under their parent. Once confirmed, a choice saves against
  * the roster version read, so a change made meanwhile is a conflict, not
  * an overwrite. Ownership is never offered: an owner is a contributor that
  * cannot be changed here.
@@ -40,32 +48,75 @@ export function PersonAccessDrawer({
   onCloseAutoFocus,
 }: PersonAccessDrawerProps) {
   const [status, setStatus] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState(0);
+  const [round, setRound] = useState(0);
+  const shown = useRef(open);
+  const dropped = useRef(-1);
+
+  // The rows stay while the panel slides away, and ask this as they go.
+  useLayoutEffect(() => {
+    shown.current = open;
+  }, [open]);
+
+  const guard = useDiscardGuard({
+    dirty: waiting > 0,
+    // Leaving may lead to this page again, with the panel still open.
+    onDiscard: () => {
+      dropped.current = round;
+      setRound(round + 1);
+    },
+    onClose: () => {
+      onOpenChange(false);
+    },
+  });
+
+  const { asking, handleKeep } = guard;
+
+  // Its rows were confirmed meanwhile, so there is nothing left to discard.
+  useEffect(() => {
+    if (asking && waiting === 0) handleKeep();
+  }, [asking, waiting, handleKeep]);
+
+  const panel = {
+    // The next choice, and saving it, ends what was said of the last one.
+    onWaiting: useCallback((count: (waiting: number) => number) => {
+      setStatus(null);
+      setWaiting(count);
+    }, []),
+    onSaved: (message: string) => {
+      setStatus(message);
+      onChanged(person.id, message);
+    },
+    isOpen: () => shown.current && dropped.current !== round,
+  };
 
   return (
     <Drawer
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={guard.handleClose}
       onCloseAutoFocus={onCloseAutoFocus}
       caption="Access"
       title={person.displayName}
       footer={
-        <>
-          <PeopleFleetLink subject={person.id} />
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => {
-              onOpenChange(false);
-            }}
-          >
-            Done
-          </Button>
-        </>
+        asking ? (
+          <DiscardFooter
+            question="Discard changes that are not confirmed?"
+            onKeep={handleKeep}
+            onDiscard={guard.handleDiscard}
+          />
+        ) : (
+          <>
+            <PeopleFleetLink subject={person.id} />
+            <Button type="button" size="sm" onClick={guard.handleClose}>
+              Done
+            </Button>
+          </>
+        )
       }
     >
-      <div className="flex flex-col gap-4">
+      <div key={round} className="flex flex-col gap-4">
         <p className="text-muted-foreground">
-          Changes save as you make them. Viewers read; contributors also change
+          Confirm each change to save it. Viewers read; contributors also change
           issues, comment and answer decisions put to them. A role covers
           sub-initiatives, and the nearest one wins. An owner is a contributor
           across their initiative, whatever its memberships say.
@@ -76,21 +127,13 @@ export function PersonAccessDrawer({
         <PersonAccessLines
           person={person}
           initiatives={initiatives}
-          onSaving={() => {
-            setStatus(null);
-          }}
-          onSaved={(message) => {
-            setStatus(message);
-            onChanged(person.id, message);
-          }}
+          panel={panel}
         />
         <ProjectAccessEditor
           initialProjectId={initialProjectId}
           personId={person.id}
-          onSaved={(message) => {
-            setStatus(message);
-            onChanged(person.id, message);
-          }}
+          personName={person.displayName}
+          panel={panel}
         />
       </div>
     </Drawer>
