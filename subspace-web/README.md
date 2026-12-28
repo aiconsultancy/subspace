@@ -21,9 +21,9 @@ who can edit the project's work can put a page under another one with
 **Move under…**, or change its order with **Move up** and **Move down**. The
 pages below it move too. **Archive…** asks what should happen to them. Archived
 documents are listed under **Other documents**, with those that belong to
-another project or initiative. To bring one back, choose **Unarchive** in its
-menu there, or at the top when you read it. Pages below it stay archived until
-you unarchive them too.
+another project or initiative. To bring one back, choose **Unarchive** at the
+end of its row, or at the top when you read it. Pages below it stay archived
+until you unarchive them too.
 
 Open a document to read it, then use Back to
 return to the same project, tab, search and page. Document links open the
