@@ -162,14 +162,25 @@ test.describe("on the narrowest phone", () => {
     });
   }
 
-  for (const [path, title] of [
-    [`/projects?${asAdmin}`, "Projects"],
-    [`/admin/people?${asAdmin}`, "People"],
+  // Projects is the page with the most actions, and Inbox has the longest one.
+  for (const [path, title, actions] of [
+    [
+      "/projects?as=contributor&latency=0",
+      "Projects",
+      ["Document types", "Archived projects"],
+    ],
+    ["/inbox?as=contributor&latency=0", "Inbox", [/^Mark all as read/u]],
+    [`/admin/people?${asAdmin}`, "People", ["Export"]],
   ] as const) {
-    test(`several actions leave room for the title “${title}”, either way up`, async ({
+    test(`the actions leave room for the title “${title}”, either way up`, async ({
       page,
     }) => {
       const heading = await open(page, path, title);
+
+      for (const name of actions)
+        await expect(
+          page.getByRole("banner").getByRole("button", { name }),
+        ).toBeVisible();
 
       await expectWholeText(heading);
 
