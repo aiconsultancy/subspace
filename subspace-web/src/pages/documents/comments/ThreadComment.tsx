@@ -7,7 +7,7 @@ import {
   useCommentDraft,
   useCommentDrafts,
 } from "@/integrations/documents/comment-drafts.ts";
-import { agentRank } from "@/pages/issues/components/people.ts";
+import { chipPerson } from "@/pages/issues/components/people.ts";
 
 import { DraftForm } from "./DraftForm.tsx";
 
@@ -41,12 +41,7 @@ export function ThreadComment({
     <div className="flex min-w-0 flex-col gap-2">
       <CommentRow
         comment={comment}
-        author={{
-          name: actualAuthor.displayName,
-          kind: actualAuthor.kind,
-          agentRank: agentRank(actualAuthor),
-          former: actualAuthor.isFormerMember,
-        }}
+        author={chipPerson(actualAuthor)}
         onEdit={
           writable && own
             ? () => {
