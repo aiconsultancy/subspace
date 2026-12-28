@@ -4,6 +4,7 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   CataloguePageQuery,
+  DocumentPlace,
   DraftTarget,
   DraftWrite,
   ProjectDocumentSummary,
@@ -55,8 +56,8 @@ export async function fetchProjectDocuments(
 
 /**
  * `/documents/{reference}` serves two kinds of document, each in its own
- * shape: an issue's, and by UUID also a project's or an initiative's. The
- * exported reads are for one kind, so to them a document of the other kind
+ * shape: an issue's, and by UUID also a project's or an initiative's. All but
+ * `fetchDocumentPlace` read one kind, so to them a document of the other kind
  * does not exist.
  */
 const otherKind = () => apiErrorFor(404, null);
@@ -109,6 +110,40 @@ export async function fetchDocument(api: ApiClient, reference: string) {
   if ("lastSavedAt" in document) throw otherKind();
 
   return document;
+}
+
+/**
+ * Where a document named by its ID is read. An issue's has its own page. A
+ * project's or an initiative's is read in a project: its home, else one that
+ * links to it, preferably one that is not archived, else null.
+ */
+export async function fetchDocumentPlace(
+  api: ApiClient,
+  id: string,
+): Promise<DocumentPlace> {
+  const document = await readDocument(api, id);
+
+  if (!("lastSavedAt" in document)) return { kind: "issue", document };
+
+  if (document.home?.kind === "project")
+    return { kind: "shared", document, projectId: document.home.id };
+
+  const { items } = await collectPages(async (query) =>
+    api.unwrap(
+      api.client.GET("/api/v1/documents/{reference}/references", {
+        params: { path: { reference: id }, query },
+      }),
+    ),
+  );
+
+  const projects = items.filter(({ target }) => target.kind === "project");
+  const project = projects.find(({ archived }) => !archived) ?? projects[0];
+
+  return {
+    kind: "shared",
+    document,
+    projectId: project?.target.id ?? null,
+  };
 }
 
 export async function fetchRevisions(api: ApiClient, reference: string) {

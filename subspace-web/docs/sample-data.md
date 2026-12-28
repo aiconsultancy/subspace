@@ -29,18 +29,19 @@ Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
 
 ## Which record to show
 
-| To show                                                       | Open                              |
-| ------------------------------------------------------------- | --------------------------------- |
-| An approval that any one of two people can give               | `D-00021-WEB`                     |
-| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                     |
-| An approval that everyone gave                                | `D-00018-WEB`                     |
-| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`        |
-| An approval by one named person                               | `D-00022-WEB`                     |
-| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`      |
-| An issue with several open decisions                          | `WEB-3`                           |
-| Evidence by a person and by an agent, with pictures           | `WEB-2`                           |
-| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`       |
-| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27` |
+| To show                                                       | Open                                              |
+| ------------------------------------------------------------- | ------------------------------------------------- |
+| An approval that any one of two people can give               | `D-00021-WEB`                                     |
+| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                                     |
+| An approval that everyone gave                                | `D-00018-WEB`                                     |
+| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`                        |
+| An approval by one named person                               | `D-00022-WEB`                                     |
+| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`                      |
+| An issue with several open decisions                          | `WEB-3`                                           |
+| Evidence by a person and by an agent, with pictures           | `WEB-2`                                           |
+| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |
+| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
+| A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
 
 ## Adding to it
 

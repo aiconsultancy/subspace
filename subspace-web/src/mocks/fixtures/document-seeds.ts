@@ -8,11 +8,19 @@ import type {
   ProjectDocument,
 } from "@/integrations/documents/types.ts";
 
-/** The mock adds a document's home, which is its project. */
-export interface FixtureProjectDocument extends Omit<ProjectDocument, "home"> {
-  readonly projectKey: string;
+/** A project's or an initiative's document. The mock adds its home. */
+export interface FixtureSavedDocument extends Omit<ProjectDocument, "home"> {
   /** The revisions before the latest, newest first. */
   readonly earlier: readonly SavedRevision[];
+}
+
+export interface FixtureProjectDocument extends FixtureSavedDocument {
+  readonly projectKey: string;
+}
+
+/** A document that an initiative holds and no project links to. */
+export interface FixtureInitiativeDocument extends FixtureSavedDocument {
+  readonly initiativeId: string;
 }
 
 const saved = "2026-11-15T10:00:00Z";
