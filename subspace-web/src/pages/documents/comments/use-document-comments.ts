@@ -10,10 +10,10 @@ import {
   useCommentChoice,
   useTargetComment,
 } from "@/lib/hooks/use-comment-anchor.ts";
+import { useSideTab } from "@/pages/documents/use-side-tab.ts";
 
 import { useCommenting } from "./use-commenting.ts";
 import { usePlacedThreads } from "./use-placed-threads.ts";
-import { useSideTab } from "./use-side-tab.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { Passage } from "@/lib/markdown/passages.ts";

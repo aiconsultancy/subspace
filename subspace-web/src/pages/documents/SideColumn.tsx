@@ -1,11 +1,11 @@
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { DocumentDetails } from "@/pages/projects/DocumentDetails.tsx";
 
-import { CommentsPanel } from "./CommentsPanel.tsx";
+import { CommentsPanel } from "./comments/CommentsPanel.tsx";
 
 import type { ReactNode } from "react";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
-import type { DocumentComments } from "./use-document-comments.ts";
+import type { DocumentComments } from "./comments/use-document-comments.ts";
 
 interface SideColumnProps {
   readonly document: ProjectDocument;

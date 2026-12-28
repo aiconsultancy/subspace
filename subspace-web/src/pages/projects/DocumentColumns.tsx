@@ -1,6 +1,6 @@
-import { BesideText } from "@/pages/documents/comments/BesideText.tsx";
+import { BesideText } from "@/pages/documents/BesideText.tsx";
+import { SideColumn } from "@/pages/documents/SideColumn.tsx";
 import { CommentedText } from "@/pages/documents/comments/CommentedText.tsx";
-import { SideColumn } from "@/pages/documents/comments/SideColumn.tsx";
 import { useDocumentComments } from "@/pages/documents/comments/use-document-comments.ts";
 
 import { ProjectDocumentText } from "./ProjectDocumentText.tsx";

@@ -1,5 +1,5 @@
 import { Panel } from "@/components/patterns/Panel.tsx";
-import { FollowDocument } from "@/pages/documents/comments/FollowDocument.tsx";
+import { FollowDocument } from "@/pages/documents/FollowDocument.tsx";
 import { DocumentHomeLink } from "@/pages/documents/components/DocumentHomeLink.tsx";
 
 import { DocumentUses } from "./DocumentUses.tsx";
