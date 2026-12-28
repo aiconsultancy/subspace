@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { replyTag } from "@/lib/irc/read-line.ts";
 import { openConversation } from "@/test/chat.ts";
-import { scrollList, setListHeight, sizeLists } from "@/test/list-size.ts";
+import {
+  listEnd,
+  scrollList,
+  setListHeight,
+  sizeLists,
+} from "@/test/list-size.ts";
 import {
   messages,
   minute,
@@ -35,6 +40,21 @@ describe("useOlderMessages", () => {
 
     expect(placeOf(list, "Message 255")).toBe(place);
     expect(loadOlder).toHaveBeenCalledTimes(1);
+    opened.chat.close();
+  });
+
+  it("loads no second page when the first comes to a list that is open", async () => {
+    const opened = await openConversation(messages(350), { isStarted: false });
+    const loadOlder = vi.spyOn(opened.chat, "loadOlder");
+    const list = await showMessageList(opened);
+
+    act(() => {
+      opened.chat.start();
+    });
+
+    await expect(screen.findByText("Message 350")).resolves.toBeVisible();
+    expect(list.scrollTop).toBe(listEnd(list));
+    expect(loadOlder).not.toHaveBeenCalled();
     opened.chat.close();
   });
 

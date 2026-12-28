@@ -73,12 +73,13 @@ export interface OpenedConversation {
 
 /**
  * Opens the example fleet's Starbase for Ada Kim, with what was said before.
- * Close `chat` after the test.
+ * Close `chat` after the test. One that is not started has nothing to show
+ * until the test calls `chat.start`.
  */
 export async function openConversation(
   before: readonly (Pick<ChatRecord, "nick" | "text" | "time"> &
     Partial<ChatRecord>)[] = [],
-  { canMessage = true } = {},
+  { canMessage = true, isStarted = true } = {},
 ): Promise<OpenedConversation> {
   const fleet = fleetChannels(exampleFleet, canMessage);
   const channel = fleet.starbase;
@@ -122,11 +123,13 @@ export async function openConversation(
     return { fleet, channel, chat, view };
   };
 
-  chat.start();
-  await vi.waitFor(() => {
-    expect(read().view).toMatchObject({ joined: true });
-    expect(read().view.older).not.toBe("loading");
-  });
+  if (isStarted) {
+    chat.start();
+    await vi.waitFor(() => {
+      expect(read().view).toMatchObject({ joined: true });
+      expect(read().view.older).not.toBe("loading");
+    });
+  }
 
   return { server, chat, read, say, cut: line.cut, mend: line.mend };
 }

@@ -11,6 +11,13 @@ const isShown = (list: HTMLElement) =>
   list.clientHeight > 0 && getComputedStyle(list).visibility === "visible";
 
 /**
+ * Whether a list is this near its first row by its own account. The rows said
+ * to be in view are out of date from a jump to the end until the browser tells
+ * of it, and at that time a list that has just been filled would load it all.
+ */
+const isNearTop = (list: HTMLElement) => list.scrollTop < 2 * list.clientHeight;
+
+/**
  * Loads older messages as the reader comes to the first ones held. A page
  * that shows nothing new leaves them there, and so brings the next one.
  */
@@ -28,7 +35,8 @@ export function useOlderMessages(
       older === "available" &&
       firstInView < rowsLeft &&
       list.current !== null &&
-      isShown(list.current)
+      isShown(list.current) &&
+      isNearTop(list.current)
     )
       chat.loadOlder(channel.name);
   });
