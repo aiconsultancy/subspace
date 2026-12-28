@@ -45,6 +45,7 @@ export function AttachmentsPanel({
   return (
     <Panel
       title="Attachments"
+      headingRef={files.heading}
       count={items.length > 0 ? String(items.length) : undefined}
       hidden={empty}
     >
@@ -57,15 +58,14 @@ export function AttachmentsPanel({
           {attachments.isPending ? "Loading attachments…" : null}
           {attachments.isLoadingError ? "Attachments did not load." : null}
         </output>
-        {attachments.isError ? (
+        {files.failed ? (
           <Button
             type="button"
             size="sm"
             variant="outline"
-            disabled={attachments.isFetching}
-            onClick={() => {
-              void attachments.refetch();
-            }}
+            className="aria-disabled:opacity-50"
+            aria-disabled={attachments.isFetching}
+            onClick={files.handleRetry}
           >
             Retry
           </Button>

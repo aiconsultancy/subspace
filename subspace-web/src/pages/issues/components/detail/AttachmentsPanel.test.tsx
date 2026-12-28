@@ -225,6 +225,60 @@ describe("reading issue attachments", () => {
   );
 });
 
+/** Waits for a list that did not load, then holds the next read of it. */
+async function failedList(key: string, persona: Persona) {
+  failAttachmentList(key);
+  const opened = await attachmentsOf(key, persona);
+
+  const retry = await within(opened.panel).findByRole("button", {
+    name: "Retry",
+  });
+
+  const held = Promise.withResolvers<void>();
+
+  onTestFinished(() => {
+    held.resolve();
+  });
+  server.use(
+    http.get(`*/api/v1/issues/${key}/attachments`, async () => {
+      await held.promise;
+    }),
+  );
+
+  return { ...opened, retry, release: held.resolve };
+}
+
+describe("focus after Retry", () => {
+  it("stays on Retry while the files are read, then goes to the heading", async () => {
+    const { user, panel, retry, release } = await failedList(
+      "PLAT-31",
+      "viewer",
+    );
+
+    await user.click(retry);
+    await within(panel).findByText("Loading attachments…");
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+
+    release();
+    await waitFor(() => {
+      expect(within(panel).getByRole("heading")).toHaveFocus();
+    });
+    expect(retry).not.toBeInTheDocument();
+  });
+
+  it("goes to Add files in the Add row when there are no files", async () => {
+    const { user, retry, release } = await failedList("PLAT-4", "admin");
+
+    await user.click(retry);
+    release();
+    await waitFor(() => {
+      expect(attachmentsPanel()).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Add files" })).toHaveFocus();
+  });
+});
+
 describe("adding files to an issue", () => {
   it("offers Add files to editors, even before there are files", async () => {
     const { user, container } = await withoutFiles();
