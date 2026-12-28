@@ -1,3 +1,4 @@
+import { useLocation } from "@tanstack/react-router";
 import { useCallback } from "react";
 
 import { useServices } from "@/app/services-context.ts";
@@ -15,13 +16,19 @@ const lastChoice = oncePer((_: Services) =>
 
 /**
  * What the column beside a document shows. The choice outlasts the column,
- * which is drawn anew for each revision and for the editor. It ends with a
- * link to a comment, which shows the comments, and with another document.
+ * which is drawn anew for each revision and for the editor. It ends with
+ * another document, and each time a link to a comment is opened, which shows
+ * the comments.
  */
 export function useSideTab(documentId: string) {
   const choice = lastChoice(useServices());
   const last = useExternalStore(choice);
-  const page = `${documentId} ${useTargetComment() ?? ""}`;
+  const visit = useLocation({ select: ({ state }) => state.key });
+
+  const page =
+    useTargetComment() === undefined
+      ? documentId
+      : `${documentId} ${String(visit)}`;
 
   const setTab = useCallback(
     (tab: SideTab) => {

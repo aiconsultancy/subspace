@@ -184,4 +184,32 @@ describe("reading the comments on a document", () => {
       expect(screen.getByText(said.receipts).closest("article")).toHaveFocus();
     });
   });
+
+  it("opens at that comment each time, and keeps the details until then", async () => {
+    const { id } = commentSaying(said.receipts);
+
+    // As the inbox links to it.
+    const link = {
+      to: briefPath,
+      hash: `comment-${id}`,
+      hashScrollIntoView: false,
+    };
+
+    const { router } = await openComments(`${briefPath}#${link.hash}`);
+
+    const details = () => screen.getByRole("button", { name: "Details" });
+
+    await userEvent.click(details());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit document" }),
+    );
+    await screen.findByRole("textbox", { name: "Markdown content" });
+    expect(details()).toHaveAttribute("aria-pressed", "true");
+    await act(async () => router.navigate({ to: "/projects" }));
+    await act(async () => router.navigate(link));
+    await waitFor(() => {
+      expect(screen.getByText(said.receipts).closest("article")).toHaveFocus();
+    });
+    expect(details()).toHaveAttribute("aria-pressed", "false");
+  });
 });
