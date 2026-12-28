@@ -476,6 +476,18 @@ ensure_packages() {
     fi
 }
 
+# Ubuntu's needrestart restarts a service as soon as a package replaces a library it uses, whatever its agents are
+# doing. Leave ours on its list of pending restarts, for 'subspace-fleetctl restart' or 'reboot' to clear. Its restart
+# mode is the operator's: it covers every service on the VM.
+defer_library_restarts() {
+    cat >"$scratch/needrestart.conf" <<'CONF'
+# Managed by the Subspace fleet installer.
+$nrconf{override_rc}->{qr(^subspace-)} = 0;
+CONF
+    install -d -m 0755 /etc/needrestart/conf.d
+    replace_file "$scratch/needrestart.conf" /etc/needrestart/conf.d/subspace-fleet.conf 0644
+}
+
 systemd_running() {
     grep -qxF systemd /proc/1/comm 2>/dev/null
 }
@@ -804,7 +816,7 @@ uninstall() {
     fi
     rm -rf -- "$app"
     rm -f -- /usr/local/bin/subspace-fleetctl "$etc/units" "$etc/retired-units" "$state/pending" \
-        "$state/restart.json"
+        "$state/restart.json" /etc/needrestart/conf.d/subspace-fleet.conf
     printf 'Fleet programs removed. Configuration and data remain under %s and %s.\n' "$etc" "$state"
 }
 
@@ -1243,6 +1255,7 @@ install_fleet() {
         # The prepared handoff and its pins are still current, under the installer lock, before any live change.
         python3 "$runtime" check-prepared "$prepared_install"
     fi
+    defer_library_restarts
     ensure_base_packages
     if [[ -n $prepared_install ]]; then
         inputs=$prepared_install

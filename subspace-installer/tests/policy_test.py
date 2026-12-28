@@ -5463,7 +5463,8 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                 source, path_assignments = re.subn(r"^export PATH=.*$", "export PATH", source, flags=re.M)
                 self.assertEqual(path_assignments, 1)
                 host_paths = ("/etc/subspace-fleet", "/var/lib/subspace-fleet", "/opt/subspace-fleet", "/etc/sudoers.d",
-                              "/etc/systemd/system", "/usr/local/bin", "/usr/local/sbin", "/run/lock/subspace-fleet.lock",
+                              "/etc/systemd/system", "/etc/needrestart", "/usr/local/bin", "/usr/local/sbin",
+                              "/run/lock/subspace-fleet.lock",
                               "/usr/sbin/nft", "/usr/bin/sudo", "/usr/sbin/visudo",
                               "/etc/os-release", "/proc/1/comm")
                 for path in host_paths:

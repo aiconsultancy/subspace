@@ -476,6 +476,7 @@ class InstallerTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{function}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for function in ("replace_file", name))
+        functions = functions.replace("/etc/needrestart", folder)
         subprocess.run(["bash", "-euc", f"scratch=$1 state=$1\n{functions}{program}", "fixture", folder],
                        check=True, timeout=10)
 
@@ -491,6 +492,14 @@ submit_services
             # The boot unit may be waiting for the installer's lock, so it is restarted: a start would wait for it.
             self.assertEqual(calls.read_text(), "restart -- subspace-fleet-gateway.service\n")
             self.assertTrue((Path(folder) / "pending").exists(), "a failure from here on needs the installer again")
+
+    def test_library_updates_leave_only_subspace_services_pending(self):
+        with TemporaryDirectory() as folder:
+            self.bash("defer_library_restarts", folder, "defer_library_restarts\n")
+            conf = Path(folder) / "conf.d/subspace-fleet.conf"
+            self.assertEqual([line for line in conf.read_text().splitlines() if not line.startswith("#")],
+                             ["$nrconf{override_rc}->{qr(^subspace-)} = 0;"])
+            self.assertEqual(conf.stat().st_mode & 0o777, 0o644)
 
 
 if __name__ == "__main__":

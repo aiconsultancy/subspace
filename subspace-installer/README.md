@@ -4372,6 +4372,15 @@ gateways stay stopped until it passes. Follow it with
 `journalctl -u subspace-fleet-resume.service`. A reboot you start another way
 is not held or checked.
 
+On Ubuntu, `needrestart` normally restarts services by itself after a package
+update. The installer adds `/etc/needrestart/conf.d/subspace-fleet.conf`, which
+stops it doing so for units whose names start with `subspace-`. It still lists
+them as needing a restart (`sudo needrestart -r l`), and other services are
+unaffected. Check that list after library updates, because a listed service
+runs the old library until you restart it. `subspace-fleetctl restart` covers
+the services of this fleet. Restart any other `subspace-` unit with
+`systemctl`, or reboot.
+
 ## Dispatch, upgrade and uninstall
 
 Create an inventory like [inventory.example.json](inventory.example.json).

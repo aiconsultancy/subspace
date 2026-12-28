@@ -1164,7 +1164,7 @@ systemctl() {
                 (root / "pid1").write_text("systemd\n" if live else "init\n")
                 for name, content in (("units", active), ("retired-units", "ssh.service" if failure == "invalid" else retired),
                                       ("engineer.json", "{}"), ("restart.json", "[]"),
-                                      ("sudo-rule", "fixture")):
+                                      ("subspace-fleet.conf", "fixture"), ("sudo-rule", "fixture")):
                     (root / name).write_text(content)  # Deliberately omit the final newline in each list.
                 for unit in (active, retired, engineer):
                     if failure != "main":  # main's uninstall removed them, then stopped before its daemon-reload.
@@ -1173,6 +1173,7 @@ systemctl() {
                 body = (functions.replace("/etc/systemd/system", str(systemd))
                         .replace("/proc/1/comm", str(root / "pid1"))
                         .replace("/usr/local/bin/subspace-fleetctl", str(root / "fleetctl"))
+                        .replace("/etc/needrestart/conf.d", str(root))
                         .replace("/usr/sbin/nft", "fixture_nft"))
                 command = start + body + "\nrequest_grant=$etc/engineer-requests.json request_guard=$etc/engineer-requests.json.publishing\nrevoke_request_grant() { :; }\ncheck_systemd_mode\nuninstall\n"
                 arguments = ["bash", "-euc", command, "fixture", root, "false" if live else "true",
@@ -1224,7 +1225,7 @@ systemctl() {
                     for unit in (active, retired, engineer):
                         (systemd / unit).write_text("[Install]\n")
                         self.assertTrue((links / unit).exists(), "enabled again with its file")
-                for name in ("units", "retired-units", "restart.json"):
+                for name in ("units", "retired-units", "restart.json", "subspace-fleet.conf"):
                     self.assertFalse((root / name).exists(), name)
                 if live:
                     stopped = {unit for line in final.stdout.splitlines() if line.startswith("stop -- ")
