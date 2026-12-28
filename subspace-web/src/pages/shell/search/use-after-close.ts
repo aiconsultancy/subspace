@@ -43,6 +43,8 @@ export function useAfterClose(restoreFocus: (event: Event) => void) {
       action.current = async () => {
         await next();
 
+        if (holding.signal.aborted) return;
+
         // The drawer does not come once the person has gone to another page.
         // Going where the action itself leads does not count.
         const stop = router.subscribe("onBeforeNavigate", ({ pathChanged }) => {
