@@ -10,6 +10,10 @@ export function useRailAccess() {
   return {
     identity,
     adminPages: adminPages(identity.me),
-    pending: pending && { count: pending.people.length, more: pending.more },
+    // The last answer stays cached when someone stops being an administrator.
+    pending:
+      identity.me.isAdmin && pending
+        ? { count: pending.people.length, more: pending.more }
+        : undefined,
   };
 }

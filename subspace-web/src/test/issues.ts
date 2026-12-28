@@ -8,11 +8,6 @@ import {
   keyOf,
 } from "@/mocks/handlers/issues-store.ts";
 
-/** Waits for text that appears once the page's first data has loaded. */
-export async function loaded(text: string) {
-  return screen.findByText(text);
-}
-
 /** The keys of the issue rows on screen, in order. */
 export function rowKeys() {
   return screen

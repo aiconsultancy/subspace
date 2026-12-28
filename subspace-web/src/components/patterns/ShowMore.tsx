@@ -1,6 +1,8 @@
 import { Button } from "@/components/ui/button.tsx";
 
 interface ShowMoreProps {
+  /** The button's words (default "Show more"). */
+  readonly label?: string;
   readonly hasMore: boolean;
   readonly loading: boolean;
   readonly problem: string | null;
@@ -8,7 +10,13 @@ interface ShowMoreProps {
 }
 
 /** A cursor-paged list's next-page action and any failure loading that page. */
-export function ShowMore({ hasMore, loading, problem, onMore }: ShowMoreProps) {
+export function ShowMore({
+  label = "Show more",
+  hasMore,
+  loading,
+  problem,
+  onMore,
+}: ShowMoreProps) {
   return (
     <>
       {hasMore ? (
@@ -16,10 +24,14 @@ export function ShowMore({ hasMore, loading, problem, onMore }: ShowMoreProps) {
           <Button
             size="sm"
             variant="outline"
-            disabled={loading}
-            onClick={onMore}
+            className="aria-disabled:opacity-50 max-md:h-11"
+            aria-disabled={loading}
+            onClick={() => {
+              // A disabled button would lose the keyboard focus.
+              if (!loading) onMore();
+            }}
           >
-            {loading ? "Loading…" : "Show more"}
+            {loading ? "Loading…" : label}
           </Button>
         </div>
       ) : null}

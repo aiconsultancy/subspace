@@ -5,7 +5,15 @@ import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-import { cellClass, headCellClass, scrollRegionClass } from "./styles.ts";
+import {
+  actionCellClass,
+  cellClass,
+  emptyCellClass,
+  headCellClass,
+  lineCellClass,
+  rowClass,
+  scrollRegionClass,
+} from "./styles.ts";
 
 import type { ReactNode } from "react";
 
@@ -22,14 +30,10 @@ interface FleetGrantsTableProps {
 }
 
 /**
- * In a narrow region a row stacks: the name and its button, then the access.
- * The region cuts off what passes its sides, so the row leaves room for a
- * focus ring.
+ * The region cuts off what passes its sides, so a stacked row leaves room for
+ * a focus ring.
  */
-const rowClass =
-  "@max-grants-table:grid @max-grants-table:px-1.5 @max-grants-table:grid-cols-[minmax(0,1fr)_auto] @max-grants-table:items-center @max-grants-table:gap-x-3 @max-grants-table:gap-y-1.5 @max-grants-table:border-t @max-grants-table:border-line @max-grants-table:py-2.5";
-
-const stackedCellClass = `${cellClass} @max-grants-table:border-t-0 @max-grants-table:p-0`;
+const grantRowClass = `${rowClass} stacked:px-1.5 stacked:py-2.5`;
 
 /** One row for each grant, which opens in place to change it. */
 export function FleetGrantsTable({
@@ -66,15 +70,12 @@ export function FleetGrantsTable({
     <ScrollRegion
       ref={region}
       label="Current fleet grants"
-      className={scrollRegionClass}
+      className={`${scrollRegionClass} @container/grants-table`}
     >
-      <table className="w-full border-collapse text-left @max-grants-table:block">
-        <thead className="@max-grants-table:sr-only">
+      <table className="w-full border-collapse text-left stacked:block">
+        <thead className="stacked:sr-only">
           <tr>
-            <th
-              scope="col"
-              className={`${headCellClass} w-1/4 @grants-table:min-w-48`}
-            >
+            <th scope="col" className={`${headCellClass} w-1/4 min-w-48`}>
               Name
             </th>
             <th scope="col" className={headCellClass}>
@@ -85,19 +86,17 @@ export function FleetGrantsTable({
             </th>
           </tr>
         </thead>
-        <tbody className="@max-grants-table:block">
+        <tbody className="stacked:block">
           {rows.map((subject) => {
             const name = nameOf(subject);
             const editing = subject === open;
 
             return (
-              <tr key={subject} className={rowClass}>
-                <td className={cn(stackedCellClass, editing && "align-top")}>
-                  <PersonChip person={{ name }} wrap />
+              <tr key={subject} className={grantRowClass}>
+                <td className={cn(cellClass, editing && "align-top")}>
+                  <PersonChip person={{ name }} />
                 </td>
-                <td
-                  className={`${stackedCellClass} @max-grants-table:col-span-full`}
-                >
+                <td className={lineCellClass}>
                   {editing ? (
                     <section
                       ref={editor}
@@ -112,14 +111,12 @@ export function FleetGrantsTable({
                   )}
                 </td>
                 <td
-                  className={cn(
-                    stackedCellClass,
-                    "text-right",
-                    // Close follows the editor, for the keyboard as on the screen.
+                  // Close follows the editor, for the keyboard as on the screen.
+                  className={
                     editing
-                      ? "align-top @max-grants-table:col-span-full"
-                      : "@max-grants-table:col-start-2 @max-grants-table:row-start-1",
-                  )}
+                      ? cn(lineCellClass, "text-right align-top")
+                      : actionCellClass
+                  }
                 >
                   <Button
                     type="button"
@@ -138,11 +135,8 @@ export function FleetGrantsTable({
             );
           })}
           {rows.length === 0 ? (
-            <tr className="@max-grants-table:block">
-              <td
-                colSpan={3}
-                className={`${cellClass} @max-grants-table:block`}
-              >
+            <tr className="stacked:block">
+              <td colSpan={3} className={emptyCellClass}>
                 This fleet has no grants.
               </td>
             </tr>

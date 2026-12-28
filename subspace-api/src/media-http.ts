@@ -15,7 +15,6 @@ import {
   listFiles,
   listImages,
   listRemovedFiles,
-  resolveReferences,
   restoreFile,
 } from "./media";
 import {
@@ -34,11 +33,10 @@ import {
   mediaBody,
   ProjectAttachment,
   ProjectAttachmentQuery,
-  ReferenceCards,
-  ResolveInput,
 } from "./media-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
+import { ReferenceCards, resolveReferences, ResolveInput } from "./references";
 import { pageOf, PageQuery, Ref, Uuid } from "./validation";
 
 const chatParams = { reference: ChatUploadId };

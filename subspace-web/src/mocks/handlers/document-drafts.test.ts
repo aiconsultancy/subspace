@@ -4,6 +4,7 @@ import {
   architectureId,
   issueDocumentIds,
 } from "@/mocks/fixtures/documents.ts";
+import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { setPersona } from "@/mocks/state.ts";
 import { get, json, send } from "@/test/mock-requests.ts";
 
@@ -26,6 +27,15 @@ describe("document draft endpoints", () => {
     setPersona("viewer");
     expect((await get(path)).status).toBe(404);
     expect((await send("PUT", path, body)).status).toBe(404);
+  });
+
+  it("asks for edit access at the document's home, whichever project links to it", async () => {
+    const linked = `/projects/MOB/document-drafts/project/${webDocumentIds.brief}`;
+
+    expect((await get(linked)).status).toBe(200);
+    // Can edit MOB, but not WEB, where the brief belongs.
+    setPersona("many-projects");
+    expect((await get(linked)).status).toBe(404);
   });
 
   it("limits the title and body", async () => {

@@ -48,6 +48,7 @@ const fieldWords: Readonly<Record<string, string>> = {
   labelIds: "changed the labels",
   readyForAgents: "changed whether it is ready for agents",
   relations: "changed the relations",
+  documentReferences: "changed the linked documents",
   children: "changed its sub-issues",
   duplicateOf: "changed what it duplicates",
 };

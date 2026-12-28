@@ -12,9 +12,9 @@ use crate::{Backend, Client, Error, PageRequest, model::Page, transport::PAGE_SI
 
 mod model;
 pub use model::{
-    ArchiveChildren, CoreDocument, DocumentEdit, DocumentHome, DocumentHomeKind, DocumentPerson,
-    DocumentReferenceProject, DocumentReferenceTarget, DocumentRevision, DocumentRevisionSummary,
-    DocumentUse, DocumentUses,
+    ArchiveChildren, CoreDocument, DocumentAncestor, DocumentEdit, DocumentHome, DocumentHomeKind,
+    DocumentPerson, DocumentReferenceProject, DocumentReferenceTarget, DocumentRevision,
+    DocumentRevisionSummary, DocumentUse, DocumentUses,
 };
 
 #[derive(PartialEq, Eq)]
@@ -32,7 +32,7 @@ impl ArchiveAction {
     }
 }
 
-enum ArchivedPolicy {
+pub(super) enum ArchivedPolicy {
     Allow,
     Refuse,
 }
@@ -85,6 +85,16 @@ impl Client {
         })
     }
 
+    pub(super) fn write_core_document(
+        &self,
+        request: Request<'_>,
+        success: StatusCode,
+        method: WriteMethod,
+    ) -> Result<CoreDocument, DocumentWriteError> {
+        self.write_documents::<Saved>(request, success, method)
+            .map(|saved| saved.document)
+    }
+
     pub fn save_document(
         &self,
         document: &str,
@@ -98,17 +108,15 @@ impl Client {
         if let Some(type_id) = edit.document_type_id {
             body["documentTypeId"] = json!(type_id);
         }
-        let result = self
-            .write_documents::<Saved>(
-                Request {
-                    path: vec!["documents", document],
-                    body,
-                    ..Default::default()
-                },
-                StatusCode::OK,
-                WriteMethod::Put,
-            )
-            .map(|saved| saved.document);
+        let result = self.write_core_document(
+            Request {
+                path: vec!["documents", document],
+                body,
+                ..Default::default()
+            },
+            StatusCode::OK,
+            WriteMethod::Put,
+        );
         self.resolve_document_conflict(document, edit.version, result, ArchivedPolicy::Refuse)
     }
 
@@ -119,17 +127,15 @@ impl Client {
         revision: &str,
         version: u32,
     ) -> Result<CoreDocument, DocumentWriteError> {
-        let result = self
-            .write_documents::<Saved>(
-                Request {
-                    path: vec!["documents", document, "revisions", revision, "restore"],
-                    body: json!({"version": version}),
-                    ..Default::default()
-                },
-                StatusCode::OK,
-                WriteMethod::Post,
-            )
-            .map(|saved| saved.document);
+        let result = self.write_core_document(
+            Request {
+                path: vec!["documents", document, "revisions", revision, "restore"],
+                body: json!({"version": version}),
+                ..Default::default()
+            },
+            StatusCode::OK,
+            WriteMethod::Post,
+        );
         self.resolve_document_conflict(document, version, result, ArchivedPolicy::Refuse)
     }
 
@@ -202,7 +208,7 @@ impl Client {
         self.resolve_document_conflict(document, version, result, ArchivedPolicy::Allow)
     }
 
-    fn resolve_document_conflict<T>(
+    pub(super) fn resolve_document_conflict<T>(
         &self,
         document: &str,
         version: u32,

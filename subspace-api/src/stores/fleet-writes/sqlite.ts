@@ -21,7 +21,10 @@ const shipNameConstraint = "ships.fleet_id, ships.name_key";
  * The SQLite fleet and ship writes, inside the caller's BEGIN IMMEDIATE transaction. That lock is
  * held for the whole change, so the organisation and ship locks PostgreSQL takes are not needed.
  */
-export function fleetWritesSqlite(tx: SqliteTransaction): FleetWriteStore {
+export function fleetWritesSqlite(
+  tx: SqliteTransaction,
+  accessChanged: FleetWriteStore["accessChanged"],
+): FleetWriteStore {
   return {
     lockOrganisation: () => Effect.void,
     findFleet: (organisationId, reference) =>
@@ -49,6 +52,7 @@ export function fleetWritesSqlite(tx: SqliteTransaction): FleetWriteStore {
             () => Effect.succeed(null),
           ),
         ),
+    accessChanged,
     loadFleets: (organisationId, rows) =>
       loadFleetReads(sqliteRows(tx), canonical(organisationId), rows),
     lockShip: (organisationId, shipId) =>
@@ -101,6 +105,6 @@ export function fleetWritesSqlite(tx: SqliteTransaction): FleetWriteStore {
 }
 
 export const runFleetWritesSqlite =
-  (db: SqliteDatabase): FleetWriteTransaction =>
+  (db: SqliteDatabase, accessChanged: FleetWriteStore["accessChanged"]): FleetWriteTransaction =>
   (work) =>
-    db.transaction((tx) => work(fleetWritesSqlite(tx)));
+    db.transaction((tx) => work(fleetWritesSqlite(tx, accessChanged)));

@@ -1,4 +1,4 @@
-import { act } from "@testing-library/react";
+import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -10,19 +10,17 @@ import {
   findHeadline,
   main,
   openChannels,
+  refreshStatuses,
 } from "@/test/channels-page.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
-import type { Services } from "@/app/services.ts";
-
 const statusesPath = `/api/v1/fleets/${exampleFleet.id}/channel-statuses`;
 
-async function refreshStatuses({ queryClient }: Services) {
-  await act(async () => {
-    await queryClient.refetchQueries({ queryKey: channelKeys.allStatuses });
+const starbaseOf = (fleet: string) =>
+  within(main().getByRole("region", { name: fleet })).getByRole("link", {
+    name: /^starbase/u,
   });
-}
 
 describe("Status", () => {
   it("leads with the request, then the officer's words", async () => {
@@ -81,6 +79,22 @@ describe("Status", () => {
     expect(main().queryByText("Send queued comments oldest first?")).toBeNull();
   });
 
+  it("folds the requests again on another fleet's channel of the same name", async () => {
+    const user = userEvent.setup();
+    await openChannels(`/channels/${trainingFleet.id}/starbase`);
+    await user.click(
+      await main().findByRole("button", { name: "View all (4)" }),
+    );
+
+    await user.click(starbaseOf("Example fleet"));
+    await main().findByText("3 requests", { selector: "p" });
+    await user.click(starbaseOf("Training fleet"));
+
+    await expect(
+      main().findByRole("button", { name: "View all (4)" }),
+    ).resolves.toBeVisible();
+  });
+
   it("says nothing is needed only when the status is current", async () => {
     await openChannels(channelPath(ships.harbour));
     await findHeadline("The comment limit is holding under load");
@@ -106,6 +120,9 @@ describe("Status", () => {
     failReads("channel-statuses");
     await refreshStatuses(services);
     await main().findByText("Status unverified");
+    expect(main().getByRole("status")).toHaveTextContent(
+      "the latest could not be read",
+    );
     expect(main().queryByText("Nothing needed from you")).toBeNull();
     await findHeadline("The comment limit is holding under load");
 

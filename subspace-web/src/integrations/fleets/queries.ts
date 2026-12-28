@@ -22,8 +22,9 @@ export const fleetDirectoryQuery = (api: ApiClient) =>
   });
 
 /**
- * The IDs of the fleets the person commands or administers, by their
- * effective role: what Channels shows. An access change reads them again.
+ * The fleets the person commands or administers, by their effective role,
+ * and whether the officers take messages from them: what Channels shows. An
+ * access change reads them again.
  */
 export const operatedFleetsQuery = (api: ApiClient) =>
   queryOptions({
@@ -34,7 +35,9 @@ export const operatedFleetsQuery = (api: ApiClient) =>
       return items;
     },
     select: (items) =>
-      items.filter(({ role }) => role !== "observer").map(({ id }) => id),
+      items.flatMap(({ id, role, canMessage }) =>
+        role === "observer" ? [] : [{ id, canMessage }],
+      ),
   });
 
 export const fleetActivityQuery = (

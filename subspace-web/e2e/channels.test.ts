@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations, expectTheme } from "./helpers.ts";
+import { expectNoViolations, expectTheme, sideways } from "./helpers.ts";
 
 import type { Page } from "@playwright/test";
 
@@ -23,24 +23,15 @@ const screens = [
   ["/channels/comms", "Rotate agent API tokens every 30 days"],
   [`/channels/${fleet}/${beacon}`, "Rotate agent API tokens every 30 days"],
   [`/channels/${fleet}/${harbour}?tab=history`, "Soak run 23 passed"],
+  [
+    `/channels/${fleet}/starbase?tab=messages`,
+    "Nothing else holds up the release plan.",
+  ],
+  [`/channels/${fleet}/starbase?tab=messages&details=people`, "Here now"],
 ] as const;
 
 function headline(page: Page, name: string) {
   return page.getByRole("main").getByRole("heading", { level: 3, name });
-}
-
-/** How far the page, or any part that scrolls, reaches past its width. */
-async function sideways(page: Page) {
-  return page
-    .locator("html")
-    .evaluate((root) =>
-      Math.max(
-        root.scrollWidth - root.clientWidth,
-        ...[...root.querySelectorAll("main, main nav, main [role=region]")].map(
-          (part) => part.scrollWidth - part.clientWidth,
-        ),
-      ),
-    );
 }
 
 /** Lets the page's own refreshes run until it shows `text`. */
@@ -76,6 +67,30 @@ test("reads a status, its request and the ship's history", async ({ page }) => {
     .click();
   await page.getByRole("link", { name: "View decision" }).first().click();
   await expect(page).toHaveURL(/\/decisions\/D-00023-WEB/u);
+});
+
+test("the list stays still while Tab moves over rows in view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 320 });
+  await page.goto(`/channels/comms?${mock}`);
+
+  const list = page.getByRole("navigation", { name: "Channels" });
+  const row = list.getByRole("link", { name: /^Harbour/u });
+  const scrolled = async () => list.evaluate((nav) => nav.scrollTop);
+
+  await list.getByRole("link").last().focus();
+  await expect(row).toBeInViewport({ ratio: 1 });
+
+  const before = await scrolled();
+
+  expect(before).toBeGreaterThan(200);
+
+  await expect(async () => {
+    await page.keyboard.press("Shift+Tab");
+    await expect(row).toBeFocused({ timeout: 100 });
+  }).toPass();
+  await expect(scrolled()).resolves.toBe(before);
 });
 
 for (const [persona, fleets] of roles)
@@ -138,6 +153,23 @@ test("loads the older revisions of a long history", async ({ page }) => {
   await expect(entries).toHaveCount(23);
 });
 
+test("keeps the focus on the button while older revisions load", async ({
+  page,
+}) => {
+  await page.goto(`/channels/${fleet}/${harbour}?tab=history&${mock}`);
+
+  const older = page.getByRole("button", { name: "Older revisions" });
+  await expect(older).toBeVisible();
+
+  // The next read stays unanswered for the rest of the test.
+  await page.evaluate(`import("/src/mocks/state.ts").then(({ setLatency }) => {
+    setLatency(600_000);
+  })`);
+  await older.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Loading…" })).toBeFocused();
+});
+
 test("keeps the last status, unverified, when a refresh fails", async ({
   page,
 }) => {
@@ -178,7 +210,7 @@ test("shows the list and the channel as separate screens on a phone", async ({
 });
 
 for (const theme of ["dark", "light"] as const)
-  for (const width of [1440, 1100, 820, 390])
+  for (const width of [1440, 1100, 820, 390, 320])
     test(`never scrolls sideways at ${width} px in the ${theme} theme`, async ({
       page,
     }) => {

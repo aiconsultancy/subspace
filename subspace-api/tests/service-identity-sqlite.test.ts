@@ -88,12 +88,11 @@ test("a service identity is confined on SQLite", async () => {
       decision: "Refused.",
     });
     expect(refused.status).toBe(404);
-    const me = await asService("/me");
-    expect(me.status).toBe(403);
-    expect((await me.json()).detail).toBe(serviceRouteRefusal);
-    const fleets = await asService("/me/fleets");
-    expect(fleets.status).toBe(200);
-    expect(await fleets.json()).toEqual({ items: [] });
+    for (const path of ["/me", "/me/fleets"]) {
+      const refusal = await asService(path);
+      expect(refusal.status).toBe(403);
+      expect((await refusal.json()).detail).toBe(serviceRouteRefusal);
+    }
 
     // Reads: another project's decision is missing as one that does not exist is, and a search
     // there finds nothing. Approval decisions are never shown (below).

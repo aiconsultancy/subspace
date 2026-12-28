@@ -1,0 +1,113 @@
+{
+  "about": "What the person writes, and the server's echo of it.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 332 mira #ops :Work in progress",
+        ":irc.test 353 mira = #ops :@aurora-lark mira tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test MARKREAD #ops *",
+        ":irc.test BATCH +h1 chathistory #ops",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "send": {
+        "text": "aurora-lark, please check the release",
+        "replyTo": null
+      }
+    },
+    {
+      "send": {
+        "text": ":) : a colon first",
+        "replyTo": "m1;2"
+      }
+    },
+    {
+      "send": {
+        "text": "Two lines\n\nand one more",
+        "replyTo": "m1"
+      }
+    },
+    {
+      "send": {
+        "text": "A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again.",
+        "replyTo": null
+      }
+    },
+    {
+      "send": {
+        "text": "Voilà éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "replyTo": null
+      }
+    },
+    {
+      "receive": [
+        "@account=mira;msgid=m1;time=2026-11-13T09:01:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=mira;msgid=m2;time=2026-11-13T09:02:00.000Z;+draft/reply=m1 :mira!u@fleet.test BATCH +e1 draft/multiline #ops",
+        "@batch=e1 :mira!u@fleet.test PRIVMSG #ops :Two lines",
+        "@batch=e1 :mira!u@fleet.test PRIVMSG #ops :",
+        "@batch=e1 :mira!u@fleet.test PRIVMSG #ops :and one more",
+        ":irc.test BATCH -e1"
+      ]
+    },
+    {
+      "expect": {
+        "sent": [
+          "JOIN #ops",
+          "CHATHISTORY LATEST #ops * 100",
+          "PRIVMSG #ops :aurora-lark, please check the release",
+          "@+draft/reply=m1\\:2 PRIVMSG #ops ::) : a colon first",
+          "@+draft/reply=m1 BATCH +sent draft/multiline #ops",
+          "@batch=sent PRIVMSG #ops :Two lines",
+          "@batch=sent PRIVMSG #ops :",
+          "@batch=sent PRIVMSG #ops :and one more",
+          "BATCH -sent",
+          "BATCH +sent draft/multiline #ops",
+          "@batch=sent PRIVMSG #ops :A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the ",
+          "@batch=sent;draft/multiline-concat PRIVMSG #ops :server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again. A long line that the server would cut, so it goes in pieces that join up again.",
+          "BATCH -sent",
+          "BATCH +sent draft/multiline #ops",
+          "@batch=sent PRIVMSG #ops :Voilà ",
+          "@batch=sent;draft/multiline-concat PRIVMSG #ops éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+          "@batch=sent;draft/multiline-concat PRIVMSG #ops éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+          "BATCH -sent"
+        ],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Two lines\n\nand one more",
+            "replyTo": "m1",
+            "own": true,
+            "mention": false
+          }
+        ],
+        "unread": 0,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    }
+  ]
+}

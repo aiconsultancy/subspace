@@ -1,5 +1,6 @@
 import { setupWorker } from "msw/browser";
 
+import { chatSockets } from "./chat.ts";
 import { startSampleClock } from "./clock.ts";
 import { handlers } from "./handlers.ts";
 import { fixtureEmailDomain, mockBuildMarker } from "./markers.ts";
@@ -19,7 +20,7 @@ export async function startMockApi(auth: AuthSession) {
   startSampleClock(search);
 
   const persona = applyMockParams(search);
-  const worker = setupWorker(...handlers);
+  const worker = setupWorker(...handlers, chatSockets);
 
   await worker.start({ onUnhandledRequest: "bypass", quiet: true });
   document.documentElement.dataset["mockApi"] = mockBuildMarker;

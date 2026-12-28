@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
-import { groupNames, loaded, rowKeys } from "@/test/issues.ts";
+import { groupNames, rowKeys } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { directoryOfProjectOnlyMember } from "@/test/project-only-member.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -39,7 +39,7 @@ async function projectIssues(path: string, persona: Persona = "admin") {
 describe("project issues", () => {
   it("lists every issue in the project by its workflow states", async () => {
     await projectIssues("/issues?project=PLAT");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
 
     expect(
       screen.getByText("Every issue in Platform API, grouped by state."),
@@ -62,7 +62,7 @@ describe("project issues", () => {
   it("passes an accessibility check", async () => {
     const { container } = await projectIssues("/issues?project=PLAT");
 
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
 
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
@@ -71,7 +71,7 @@ describe("project issues", () => {
     const user = userEvent.setup();
     const { router } = await projectIssues("/issues?project=PLAT");
 
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: "Backlog" }));
 
     await waitFor(() => {
@@ -87,7 +87,7 @@ describe("project issues", () => {
     const user = userEvent.setup();
     const { router } = await projectIssues("/issues?project=PLAT");
 
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Project" }),
       "MOB",
@@ -105,14 +105,16 @@ describe("project issues", () => {
 
     await projectIssues("/issues");
 
-    await expect(loaded("Offline mode")).resolves.toBeInTheDocument();
+    await expect(
+      screen.findByText("Offline mode"),
+    ).resolves.toBeInTheDocument();
   });
 
   it("matches any selected assignee and names the parent of a matching child", async () => {
     const user = userEvent.setup();
 
     await projectIssues("/issues?project=PLAT");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
     await user.click(screen.getByRole("button", { name: /^Assignee/u }));
     await user.click(
@@ -143,7 +145,7 @@ describe("project issues", () => {
     const user = userEvent.setup();
 
     await projectIssues("/issues?project=PLAT");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
 
     const owner = screen.getByRole("button", { name: /^Owner/u });
@@ -210,7 +212,7 @@ describe("project issues", () => {
     );
 
     await projectIssues("/issues?project=PLAT");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
 
     const owner = screen.getByRole("button", { name: /^Owner/u });
@@ -260,7 +262,7 @@ describe("project issues", () => {
 
     directoryOfProjectOnlyMember();
     await projectIssues("/issues?project=PLAT");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
     await user.click(screen.getByRole("button", { name: /^Assignee/u }));
 
@@ -301,7 +303,7 @@ describe("project issues", () => {
     const user = userEvent.setup();
 
     await projectIssues("/issues?project=PLAT");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.type(
       screen.getByRole("searchbox", { name: "Search issues" }),
       "zzzz-no-match{Enter}",
@@ -384,7 +386,7 @@ describe("project issues", () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
     await expect(
-      loaded("Live updates for the web app"),
+      screen.findByText("Live updates for the web app"),
     ).resolves.toBeInTheDocument();
   });
 });

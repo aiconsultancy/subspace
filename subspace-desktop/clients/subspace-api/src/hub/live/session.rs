@@ -1,7 +1,7 @@
 //! One subscription catches up on ready and coalesces subsequent issue hints.
 use super::{
     LiveStatus, SLICE, hints,
-    pace::{Due, ISSUE_SPACING, LIST_SPACING, READY_TIMEOUT, STABLE},
+    pace::{Due, ISSUE_SPACING, LIST_SPACING, STABLE},
     set_status,
 };
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     live::{self, EventStream, IssueChanged, LiveError, Record},
 };
 use std::{collections::BTreeSet, sync::Weak, time::Instant};
-use tokio::time::{Interval, MissedTickBehavior, interval, timeout};
+use tokio::time::{Interval, MissedTickBehavior, interval};
 
 pub(super) struct Session {
     generation: ScopeGeneration,
@@ -52,9 +52,7 @@ impl Session {
         projects: &BTreeSet<String>,
     ) -> Result<(), LiveError> {
         let mut stream = live::connect(http, client, projects).await?;
-        timeout(READY_TIMEOUT, await_ready(&mut stream))
-            .await
-            .map_err(|_| LiveError::Protocol)??;
+        stream.ready().await?;
         if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
             return Ok(());
         }
@@ -81,7 +79,9 @@ impl Session {
             };
             match record {
                 Some(Record::Changed(event)) => self.hint(&shared, &event),
-                Some(Record::DecisionChanged(_)) => self.count_hint(&shared),
+                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_)) => {
+                    self.count_hint(&shared)
+                }
                 Some(Record::AccessChanged) => access_changed(&shared, self.generation),
                 Some(_) => {}
                 None => self.apply(&shared),
@@ -104,8 +104,8 @@ impl Session {
         count(state);
     }
 
-    /// A decision's change touches nothing the hub holds, but it may bring
-    /// a notification, so readers of the counts read again.
+    /// Decision and document changes can bring notifications, so readers of
+    /// the counts read again.
     fn count_hint(&self, shared: &Shared) {
         let mut state = lock(&shared.state);
         if state.current(self.generation) {
@@ -168,16 +168,6 @@ async fn receive_or_tick(
         biased;
         _ = tick.tick() => Ok(None),
         record = stream.next() => record.map(Some),
-    }
-}
-
-async fn await_ready(stream: &mut EventStream) -> Result<(), LiveError> {
-    loop {
-        match stream.next().await? {
-            Record::Ready => return Ok(()),
-            Record::Changed(_) | Record::DecisionChanged(_) => return Err(LiveError::Protocol),
-            Record::AccessChanged | Record::Other => {}
-        }
     }
 }
 

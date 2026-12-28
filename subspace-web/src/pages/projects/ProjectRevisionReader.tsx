@@ -10,7 +10,7 @@ import {
 import { isApiError, toApiError } from "@/lib/api/errors.ts";
 import { revisionSearch } from "@/lib/document-search.ts";
 
-import { ProjectDocumentText } from "./ProjectDocumentText.tsx";
+import { DocumentColumns } from "./DocumentColumns.tsx";
 import { ProjectRevisionLine } from "./ProjectRevisionLine.tsx";
 import { ProjectRevisionList } from "./ProjectRevisionList.tsx";
 
@@ -80,23 +80,25 @@ export function ProjectRevisionReader({
     );
 
   return (
-    <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
-      <div className="flex min-w-0 flex-col gap-4">
-        <ProjectRevisionLine
+    <DocumentColumns
+      document={document}
+      shown={record}
+      revisions={
+        <ProjectRevisionList
+          params={params}
           shown={shown}
           latest={latest}
-          savedAt={savedAt}
-          savedBy={savedBy}
+          page={page}
         />
-        {shown === latest ? null : <p>{latestLink}</p>}
-        <ProjectDocumentText title={record.title} content={record.content} />
-      </div>
-      <ProjectRevisionList
-        params={params}
+      }
+    >
+      <ProjectRevisionLine
         shown={shown}
         latest={latest}
-        page={page}
+        savedAt={savedAt}
+        savedBy={savedBy}
       />
-    </div>
+      {shown === latest ? null : <p>{latestLink}</p>}
+    </DocumentColumns>
   );
 }
