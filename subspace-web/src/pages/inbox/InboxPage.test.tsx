@@ -32,7 +32,8 @@ describe("Inbox", () => {
     await screen.findByRole("link", { name: mention });
     expect(main().getByRole("link", { name: reply })).toBeVisible();
     expect(main().queryByRole("link", { name: agent })).toBeNull();
-    expect(main().getAllByRole("listitem")).toHaveLength(8);
+    // Eight notifications, about six records.
+    expect(main().getAllByRole("listitem")).toHaveLength(6);
 
     await user.click(
       await screen.findByRole("button", { name: "Mark matching as read (8)" }),

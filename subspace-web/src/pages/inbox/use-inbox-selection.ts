@@ -108,9 +108,10 @@ export function useInboxSelection(
       if (!next.delete(id)) next.add(id);
       select(next);
     },
-    mark: (read: boolean) => {
+    /** The selected ones, or only those given. */
+    mark: (read: boolean, only: ReadonlySet<string> = selected) => {
       batch.mutate(
-        { read, selected, scope: accessResets.scope() },
+        { read, selected: only, scope: accessResets.scope() },
         {
           onSuccess: (failed) => {
             if (failed) setPicked(failed);
