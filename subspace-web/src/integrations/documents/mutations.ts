@@ -23,7 +23,7 @@ export function useDraftWrite(path: DraftTarget) {
             issueKeys.details,
             documentKeys.catalogue(path.project),
           ]
-        : [projectKeys.perProject];
+        : [projectKeys.perProject, documentKeys.favourites];
 
     for (const key of keys)
       void queryClient.invalidateQueries({ queryKey: key });

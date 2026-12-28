@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
-import { UnarchiveButton } from "@/pages/documents/UnarchiveButton.tsx";
+import { DocumentActions } from "@/pages/documents/DocumentActions.tsx";
 import { useDocumentHome } from "@/pages/documents/use-document-home.ts";
 import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
 
@@ -41,7 +41,7 @@ export function DocumentRow({ project, document, search }: DocumentRowProps) {
           archived={document.archivedAt !== null}
         />
       </Link>
-      <UnarchiveButton inRow document={document} />
+      <DocumentActions inRow document={document} />
     </li>
   );
 }

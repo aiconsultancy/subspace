@@ -234,7 +234,7 @@ test.describe("beside the text", () => {
       .first()
       .click();
     await expect(linked).toBeFocused();
-    // The same place, but for a pixel that rounding may add.
+    // The same place, within five pixels: rounding can add one.
     await expect
       .poll(async () => scrolled(page))
       .toStrictEqual(shown.map((top) => expect.closeTo(top, -1)));

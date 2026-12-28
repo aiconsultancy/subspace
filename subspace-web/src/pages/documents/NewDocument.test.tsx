@@ -4,7 +4,8 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { holdNextRequest } from "@/test/hold-request.ts";
+import { findFavourites } from "@/test/favourites.ts";
+import { holdNextRequest, holdReads } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -43,6 +44,21 @@ describe("a new document", () => {
       within(dialog).queryByRole("option", { name: "Handover" }),
     ).toBeNull();
     await expect(axe(dialog)).resolves.toHaveNoViolations();
+  });
+
+  it("opens without waiting for the favourites", async () => {
+    const { user } = await openPages();
+
+    await findFavourites();
+
+    const dialog = await openDrawer(user);
+    const release = holdReads("*/api/v1/me/document-favourites");
+
+    await user.type(within(dialog).getByLabelText("Title"), "Late fees{Enter}");
+    await expect(
+      screen.findByRole("textbox", { name: "Markdown content" }),
+    ).resolves.toBeVisible();
+    release();
   });
 
   it("opens the new document ready to write, and is in the tree afterwards", async () => {

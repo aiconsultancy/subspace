@@ -16,8 +16,9 @@ const pages = [
     count: 2,
     filter: ["combobox", "Project"],
     first: ["list", "Decisions"],
-    // The status tabs, and the button with the search.
-    below: 100,
+    // The status tabs, the button with the search, and the button for the
+    // decisions that wait, which takes 45.5.
+    below: 145.5,
   },
   {
     title: "Inbox",

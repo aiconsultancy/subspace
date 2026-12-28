@@ -39,6 +39,13 @@ export const documentKeys = {
   search: (q: string) => [...documentKeys.allSearches, q] as const,
   comments: (documentId: string) =>
     [...documentReads, documentId, "comments"] as const,
+  /** The person's favourites. Their changes have the same key. */
+  favourites: [...documentReads, "favourites"] as const,
+  allTemplates: [...documentReads, "templates"] as const,
+  /** The templates that a project offers, or every one for null. */
+  templates: (projectId: string | null) =>
+    [...documentKeys.allTemplates, "list", projectId] as const,
+  template: (id: string) => [...documentKeys.allTemplates, "text", id] as const,
   allUses: [...documentReads, "uses"] as const,
   uses: (documentId: string) => [...documentKeys.allUses, documentId] as const,
   document: (reference: string) =>

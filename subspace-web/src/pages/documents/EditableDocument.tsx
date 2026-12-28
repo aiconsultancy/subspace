@@ -43,7 +43,7 @@ interface EditableDocumentProps {
   readonly ready: boolean;
   /** Opens in the editor: the document was only just created. */
   readonly startEditing?: boolean;
-  /** The header's button when the document can't be edited. */
+  /** What the header offers besides editing. */
   readonly action?: ReactNode;
   /** Puts something beside the open editor, such as comments. */
   readonly renderEditor?: (editor: ReactElement) => ReactElement;
@@ -146,20 +146,21 @@ export function EditableDocument({
         title={title}
         description={description}
         actions={
-          state && ready ? (
-            <Button
-              size="sm"
-              onClick={() => {
-                if (restoring && state.draft)
-                  setRestoreToken(state.draft.token);
-                else setEditing(true);
-              }}
-            >
-              {label}
-            </Button>
-          ) : (
-            action
-          )
+          <>
+            {action}
+            {state && ready ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (restoring && state.draft)
+                    setRestoreToken(state.draft.token);
+                  else setEditing(true);
+                }}
+              >
+                {label}
+              </Button>
+            ) : null}
+          </>
         }
       />
       {enabled && denied ? (

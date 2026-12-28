@@ -29,3 +29,9 @@ export function focusInView(
 
   if (staysInPlace(element)) globalThis.scrollTo(scrollX, scrollY);
 }
+
+/** A ref for what would go unnoticed outside the part on screen. The tests' DOM can't scroll. */
+export function showInView(element: HTMLElement | null) {
+  if (element && "scrollIntoView" in element)
+    element.scrollIntoView({ block: "nearest" });
+}
