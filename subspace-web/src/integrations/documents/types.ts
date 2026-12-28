@@ -43,6 +43,21 @@ export type DocumentListQuery = NonNullable<
 export type NewDocument =
   operations["coreDocuments.create"]["requestBody"]["content"]["application/json"];
 
+/** One template in a list, without its text. */
+export type DocumentTemplateSummary =
+  components["schemas"]["DocumentTemplateSummary"];
+
+/** `GET /document-templates/{templateId}`, with its Markdown. */
+export type DocumentTemplate = components["schemas"]["DocumentTemplate"];
+
+/** What `POST /document-templates` takes. */
+export type NewTemplate =
+  operations["coreDocuments.createTemplate"]["requestBody"]["content"]["application/json"];
+
+/** What `PUT /document-templates/{templateId}` takes: all of its text. */
+export type SaveTemplate =
+  operations["coreDocuments.editTemplate"]["requestBody"]["content"]["application/json"];
+
 /** What `PUT /documents/{reference}/parent` takes. */
 export type DocumentMove =
   operations["coreDocuments.setParent"]["requestBody"]["content"]["application/json"];

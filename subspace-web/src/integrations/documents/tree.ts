@@ -54,7 +54,8 @@ export function useChildDocuments(
 /**
  * One write can change the lists, paths and counts of many pages, so all are
  * read again, with the lists that an issue links documents from and shows
- * them in: an archived page leaves the one and is marked in the other.
+ * them in: an archived page leaves the one and is marked in the other. The
+ * person's favourites mark it too.
  */
 function useTreeWrite<Data, Variables>(
   write: (api: ApiClient, variables: Variables) => Promise<Data>,
@@ -67,6 +68,7 @@ function useTreeWrite<Data, Variables>(
         projectKeys.perProject,
         documentKeys.allSearches,
         documentKeys.allPlaces,
+        documentKeys.favourites,
         issueKeys.details,
       ].map(async (queryKey) => queryClient.invalidateQueries({ queryKey })),
     );
