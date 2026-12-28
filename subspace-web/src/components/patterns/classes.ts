@@ -34,10 +34,3 @@ export const valueLinkClass = `${focusRing} text-primary underline-offset-2 hove
 
 /** A link inside a callout's sentence: the text's own colour, underlined. */
 export const inTextLinkClass = `${focusRing} font-semibold text-strong underline underline-offset-2`;
-
-/** A menu that a button opens, and one item in it. */
-export const menuClass =
-  "z-50 min-w-[8rem] rounded-md border border-line bg-popover p-1 text-[13px] text-popover-foreground shadow-lg";
-
-export const menuItemClass =
-  "flex items-center gap-2 rounded-sm px-2 py-1.5 outline-none hover:bg-select data-[highlighted]:bg-select";

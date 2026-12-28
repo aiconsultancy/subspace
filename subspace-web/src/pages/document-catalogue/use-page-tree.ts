@@ -49,7 +49,9 @@ export function usePageTree({
 
   /** A page's menu button, or the tree when the page is no longer in it. */
   const focusPage = (id: string) => {
-    const button = container?.querySelector<HTMLElement>(`[data-page="${id}"]`);
+    const button = container?.querySelector<HTMLElement>(
+      `[data-actions-for="${id}"]`,
+    );
 
     (button ?? container)?.focus();
   };
