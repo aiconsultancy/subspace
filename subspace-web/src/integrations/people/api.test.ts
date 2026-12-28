@@ -14,14 +14,18 @@ import {
 import type { Page } from "@/lib/api/pages.ts";
 
 describe("fetchPendingAccess", () => {
-  it("counts the people in no initiative", async () => {
+  it("reads the people in no initiative", async () => {
     const services = createTestServices();
 
     await signInAs(services, "admin");
 
-    await expect(
-      fetchPendingAccess(services.api, people.ada.id),
-    ).resolves.toStrictEqual({ count: 2, more: false });
+    const pending = await fetchPendingAccess(services.api, people.ada.id);
+
+    expect(pending.people.map(({ displayName }) => displayName)).toStrictEqual([
+      "Mei Lin",
+      "Tom Okafor",
+    ]);
+    expect(pending.more).toBe(false);
   });
 
   it("leaves out yourself and marks a full page as more", async () => {
@@ -44,7 +48,7 @@ describe("fetchPendingAccess", () => {
 
     await expect(
       fetchPendingAccess(services.api, "self"),
-    ).resolves.toStrictEqual({ count: pendingAccessPageSize - 1, more: true });
+    ).resolves.toStrictEqual({ people: others, more: true });
   });
 });
 

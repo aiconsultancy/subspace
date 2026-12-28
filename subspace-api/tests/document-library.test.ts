@@ -422,7 +422,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await stack.tool("subspace_list_document_templates", query, agent, 403);
       await stack.grant("initiatives", initiative.id, agent, "contributor");
       const result = await stack.tool<Templates>("subspace_list_document_templates", query, agent);
-      expect(ids(result)).toEqual(ids(await list(agent, atHome(project))));
+      expect(result.items).toEqual((await list(agent, atHome(project))).items);
       expect(result.canManage).toBe(false);
       await stack.tool(
         "subspace_list_document_templates",
@@ -451,6 +451,48 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(ids(await pinned(stack.lead))).toEqual([]);
       const secret = await stack.create(hidden, "Hidden from the fleet");
       await stack.put(favourite(secret.id), undefined, agent, 404);
+    });
+
+    test("dates template changes and keeps the date when reading or copying", async () => {
+      const made = await add(projectHome(project.id), "Launch checklist", stack.lead);
+      expect(new Date(made.updatedAt).toISOString()).toBe(made.updatedAt);
+
+      // Times are kept to the millisecond, so let one pass before each change.
+      const later = async (previous: Layout, change: () => Promise<Layout>) => {
+        await Bun.sleep(2);
+        const row = await change();
+        expect(Date.parse(row.updatedAt)).toBeGreaterThan(Date.parse(previous.updatedAt));
+        return row;
+      };
+      const renamed = await later(made, () =>
+        edit(made, { title: "Flight checklist" }, stack.lead),
+      );
+      const revised = await later(renamed, () =>
+        edit(renamed, { content: "Check the logs." }, stack.lead),
+      );
+      const typed = await later(revised, () =>
+        edit(revised, { documentTypeId: type.id }, stack.lead),
+      );
+
+      const read = () => stack.call<Layout>(200, template(made.id), stack.lead);
+      expect((await read()).updatedAt).toBe(typed.updatedAt);
+      expect((await list(stack.lead)).items.find(({ id }) => id === made.id)?.updatedAt).toBe(
+        typed.updatedAt,
+      );
+      await stack.post(
+        "/documents",
+        { title: "Launch", home: projectHome(project.id), templateId: made.id },
+        stack.lead,
+        201,
+      );
+      expect((await read()).updatedAt).toBe(typed.updatedAt);
+
+      const archived = await later(typed, () =>
+        stack.post<Layout>(`${template(made.id)}/archive`, undefined, stack.lead),
+      );
+      await later(archived, () =>
+        stack.post<Layout>(`${template(made.id)}/unarchive`, undefined, stack.lead),
+      );
     });
   });
 }

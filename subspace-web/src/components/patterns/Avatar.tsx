@@ -82,7 +82,7 @@ export function Avatar({
       aria-hidden={decorative ? true : undefined}
       title={decorative ? undefined : (label ?? names.title)}
       className={cn(
-        "relative inline-flex shrink-0 items-center justify-center leading-none font-semibold select-none",
+        "relative inline-flex shrink-0 items-center justify-center leading-none font-semibold whitespace-nowrap select-none",
         trimmed === ""
           ? "border-[1.5px] border-dashed border-line"
           : "border border-(--avatar-border) bg-(--avatar-background) text-(--avatar-text)",

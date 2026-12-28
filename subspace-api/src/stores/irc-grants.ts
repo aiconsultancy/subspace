@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { SelectedDatabase } from "../db/selected";
-import { officerMessagingRoles } from "../fleet-access-schema";
+import { commandRoles } from "../fleet-access-schema";
 import type { Member } from "../identity";
 import { problem } from "../problems";
 import { postgresRows, sqliteRows } from "./fleet-reads/queries";
@@ -11,7 +11,7 @@ type Account = {
   account: string;
   subjectId: string;
 } & (
-  | { authority: "human"; role: "admiral" | "fleetAdmin" }
+  | { authority: "human"; role: (typeof commandRoles)[number] }
   | { authority: "agent"; role: "rearAdmiral" | "captain" }
 );
 
@@ -62,7 +62,7 @@ export function ircGrants(member: Member, fleet: string, nonce: string) {
         select u.username, u.id, 'human', g.role from fleet_access_grants g
           join users u on u.organisation_id = g.organisation_id and u.id = g.user_id
         where g.organisation_id = ${organisationId} and g.fleet_id = ${fleetId}
-          and g.role in ${officerMessagingRoles} and u.active
+          and g.role in ${commandRoles} and u.active
           and u.agent_rank is null and u.username is not null
       )
       select f.irc_host as host, f.irc_port as port, f.irc_tls as tls,

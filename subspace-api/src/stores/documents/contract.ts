@@ -257,7 +257,8 @@ export type ProjectDocumentEdits = ProjectDocumentReads &
     ) => Query<void>;
     readonly updateTemplate: (
       id: string,
-      changes: Partial<TemplateRow> & Pick<TemplateRow, "version">,
+      changes: Pick<TemplateRow, "version"> &
+        Partial<Pick<TemplateRow, "title" | "content" | "typeId" | "archivedAt">>,
     ) => Query<void>;
     readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
     readonly bumpProject: (projectId: string, version: number) => Query<void>;

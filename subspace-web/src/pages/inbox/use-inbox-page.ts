@@ -1,5 +1,3 @@
-import { toast } from "sonner";
-
 import { useWatchAllProjects } from "@/integrations/live/activity.ts";
 import { useChangeReadState } from "@/integrations/notifications/mutations.ts";
 import {
@@ -8,7 +6,7 @@ import {
   useUnreadCounts,
 } from "@/integrations/notifications/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { problemMessage, writeProblem } from "@/lib/api/messages.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import { unreadCount } from "./filters.ts";
 import { useInboxContext } from "./use-inbox-context.ts";
@@ -17,8 +15,7 @@ import { useOpenNotification } from "./use-open-notification.ts";
 
 /** Bind the URL, reads and actions without keeping a second copy of the inbox. */
 export function useInboxPage() {
-  const { search, people, navigate, changeFilters, scope, session } =
-    useInboxContext();
+  const { search, people, changeFilters, scope } = useInboxContext();
 
   useWatchAllProjects();
 
@@ -32,7 +29,7 @@ export function useInboxPage() {
   const breakdown = useUnreadCounts(onlyImportant ? { important: true } : {});
   const important = useUnreadCounts({ important: true });
   const write = useChangeReadState();
-  const open = useOpenNotification();
+  const opening = useOpenNotification(write);
 
   const refused = [
     list.error,
@@ -53,22 +50,11 @@ export function useInboxPage() {
   const writeError =
     write.error && writeProblem(toApiError(write.error), "notification");
 
-  const openError =
-    open.error && problemMessage(toApiError(open.error), "linked record");
-
   const filterCount = [
     filters.from !== undefined,
     Boolean(filters.types?.length),
     onlyImportant === true,
   ].filter(Boolean).length;
-
-  async function markOpened(id: string) {
-    try {
-      await write.mutateAsync({ id, read: true });
-    } catch {
-      toast.error("Could not mark the notification as read.");
-    }
-  }
 
   return {
     search,
@@ -86,14 +72,14 @@ export function useInboxPage() {
     people,
     rows,
     selection,
-    busy: write.isPending || open.isPending || selection.busy,
+    busy: opening.isPending || selection.busy,
     filterCount,
     filtered: filterCount > 0,
     error: failure && toApiError(failure),
-    actionError: writeError ?? openError,
+    actionError: writeError ?? opening.problem,
     changeFilters: (next: typeof search, clear = false) => {
       write.reset();
-      open.reset();
+      opening.reset();
 
       changeFilters(next, clear);
     },
@@ -104,25 +90,13 @@ export function useInboxPage() {
       void important.refetch({ cancelRefetch: false });
     },
     markMatchingRead: () => {
-      open.reset();
+      opening.reset();
       write.mutate({ filters });
     },
     changeReadState: (item: (typeof rows)[number]) => {
-      open.reset();
+      opening.reset();
       write.mutate({ id: item.id, read: !item.isRead });
     },
-    openTarget: (item: (typeof rows)[number], newTab: boolean) => {
-      write.reset();
-      open.mutate(item, {
-        onSuccess: (target) => {
-          if (!session.current) return;
-
-          // The read-only demo would refuse it, and the person did not ask.
-          if (!item.isRead && !import.meta.env.DEMO) void markOpened(item.id);
-
-          if (!newTab) void navigate(target);
-        },
-      });
-    },
+    openTarget: opening.open,
   };
 }
