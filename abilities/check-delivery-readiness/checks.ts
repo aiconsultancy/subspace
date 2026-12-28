@@ -51,7 +51,7 @@ const presubmits = [
   ],
   [
     "collection",
-    /^(abilities\/|abilities\.json$|agent-skills\/bin\/|subspace-api\/|\.github\/workflows\/suco-abilities\.yml$)/u,
+    /^(AGENTS\.md$|abilities\/|abilities\.json$|agent-skills\/bin\/|subspace-api\/|\.github\/workflows\/suco-abilities\.yml$)/u,
   ],
   [
     "Installer host capability tests",

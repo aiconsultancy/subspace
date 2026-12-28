@@ -24,7 +24,6 @@ export function PeoplePage() {
   return (
     <>
       <AdminHeader
-        current="/admin/people"
         title="People"
         description="Everyone who has signed in, and what they can reach."
         actions={

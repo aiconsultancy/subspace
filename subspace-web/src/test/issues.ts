@@ -8,12 +8,9 @@ import {
   keyOf,
 } from "@/mocks/handlers/issues-store.ts";
 
-/** How long a first page load may take when the whole suite runs at once. */
-const firstLoadMs = 4000;
-
 /** Waits for text that appears once the page's first data has loaded. */
 export async function loaded(text: string) {
-  return screen.findByText(text, {}, { timeout: firstLoadMs });
+  return screen.findByText(text);
 }
 
 /** The keys of the issue rows on screen, in order. */
