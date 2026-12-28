@@ -103,6 +103,17 @@ export function replace(id: string, change: Partial<FixtureSavedDocument>) {
   list[index] = { ...current, ...change, version: current.version + 1 };
 }
 
+/** Whether the persona follows a document. It is no change of the document. */
+export function setSubscription(
+  id: string,
+  subscription: FixtureSavedDocument["subscription"],
+) {
+  const { list, index } = placeOf(id);
+  const current = list[index];
+
+  if (current) list[index] = { ...current, subscription };
+}
+
 /** Moves a page under a parent, to the place in its list that `index` has now, or to the end. */
 export function putAt(id: string, parentId: string | null, index?: number) {
   replace(id, { parentId });

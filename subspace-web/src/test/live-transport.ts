@@ -43,10 +43,11 @@ export function liveTestTransport() {
         id: null,
       });
     },
-    documentChanged: (documentId?: string) => {
+    /** A new revision, or a change to the comment that is given. */
+    documentChanged: (documentId?: string, commentId: string | null = null) => {
       streams.at(-1)?.onEvent({
         event: "documentChanged",
-        data: JSON.stringify({ documentId }),
+        data: JSON.stringify({ documentId, commentId }),
         id: null,
       });
     },

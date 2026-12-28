@@ -94,21 +94,34 @@ export function useOnDecisionChange(listener: (id: string | null) => void) {
   );
 }
 
-/**
- * Runs `listener` with the project or initiative document that changed, or
- * with null when that is unknown: after a reconnection changes may have been
- * missed.
- */
-export function useOnDocumentChange(listener: (id: string | null) => void) {
+type DocumentListener = (documentId: string | null) => void;
+
+function useDocumentEvents(comments: boolean, listener: DocumentListener) {
   const { live } = useServices();
   const onChange = useEffectEvent(listener);
 
   useEffect(
     () =>
       live.subscribe((event) => {
-        if (event.type === "documentChanged") onChange(event.documentId);
-        else if (event.type === "ready" && event.reconnected) onChange(null);
+        if (event.type === "documentChanged") {
+          if ((event.commentId !== null) === comments)
+            onChange(event.documentId);
+        } else if (event.type === "ready" && event.reconnected) onChange(null);
       }),
-    [live],
+    [live, comments],
   );
+}
+
+/**
+ * Runs `listener` with the project or initiative document that has a new
+ * revision, or with null when that is unknown: after a reconnection changes
+ * may have been missed.
+ */
+export function useOnDocumentChange(listener: DocumentListener) {
+  useDocumentEvents(false, listener);
+}
+
+/** As `useOnDocumentChange`, for the comments on a document. */
+export function useOnDocumentComment(listener: DocumentListener) {
+  useDocumentEvents(true, listener);
 }

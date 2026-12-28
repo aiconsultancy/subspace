@@ -46,6 +46,8 @@ the public demo has no chat server, and unit tests start with empty channels.
 | Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
 | A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
 | Documents nested to the deepest level                         | "Billing questions" in `WEB`                      |
+| Comments on a document: on passages, resolved, on lost text   | **Customer portal brief** in `WEB`                |
+| A deleted comment with a reply                                | "How billing fits together" in `WEB`              |
 | Chat with a request that is done, reactions and issue tiles   | `#example-starbase`                               |
 | Chat with a request in progress, a thread, code and old pages | `#example-beacon`                                 |
 | Chat that is read to the end                                  | `#example-command`                                |
