@@ -36,6 +36,14 @@ export function useDecisionLog() {
   const counts = useDecisionCounts(filters);
   const projects = directory.data ?? [];
 
+  const project =
+    filters.project === null
+      ? undefined
+      : projectByKey(projects, filters.project);
+
+  const unnamed =
+    filters.project !== null && project === undefined && !directory.isPending;
+
   const watched =
     filters.project === null
       ? [...liveProjectKeys(projects)]
@@ -59,10 +67,11 @@ export function useDecisionLog() {
     list,
     counts,
     /** The one project the log is filtered to, once the directory names it. */
-    project:
-      filters.project === null
-        ? undefined
-        : projectByKey(projects, filters.project),
+    project,
+    /** The project asked for is not in the directory, or that did not load. */
+    unnamed,
+    /** This person can open no such project. */
+    projectMissing: unnamed && directory.data !== undefined,
     loggable: loggableProjects(identity, projects),
     viewOnly: viewOnlyInitiatives(identity),
     projectChoices: projectChoices(projects),

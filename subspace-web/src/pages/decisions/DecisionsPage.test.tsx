@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
+import { HttpResponse, http } from "msw";
 import { axe } from "jest-axe";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -213,6 +213,71 @@ describe("the decisions log", () => {
       );
       await expect(rows()).resolves.not.toHaveLength(0);
       expect(router.state.location.searchStr).toBe("?project=MOB");
+      expect(
+        screen.getByRole("region", { name: "Decision log" }),
+      ).toHaveFocus();
+    });
+
+    it.each([
+      ["?project=MOB", ""],
+      ["?project=NOPE&q=nothing-like-this", "?q=nothing-like-this"],
+    ])(
+      "leads a viewer on from %s, which they cannot open",
+      async (search, left) => {
+        const user = userEvent.setup();
+
+        const { container, router } = await renderApp(`/decisions${search}`, {
+          persona: "viewer",
+        });
+
+        await expect(
+          screen.findByRole("heading", { name: "Project not found" }),
+        ).resolves.toBeVisible();
+        await expect(axe(container)).resolves.toHaveNoViolations();
+        await user.click(
+          screen.getByRole("button", { name: "Show all projects" }),
+        );
+        await waitFor(() => {
+          expect(router.state.location.searchStr).toBe(left);
+        });
+        expect(
+          screen.getByRole("region", { name: "Decision log" }),
+        ).toHaveFocus();
+        expect(
+          screen.queryByRole("heading", { name: "Project not found" }),
+        ).toBeNull();
+      },
+    );
+
+    it("shows a project that is not in the select by its key", async () => {
+      await renderApp("/decisions?project=NOPE");
+
+      await expect(
+        screen.findByRole("option", { name: "NOPE", selected: true }),
+      ).resolves.toBeVisible();
+    });
+
+    it("names a project by its key, with a way out, when the projects do not load", async () => {
+      const user = userEvent.setup();
+
+      server.use(
+        http.get("*/api/v1/projects", () =>
+          HttpResponse.json({}, { status: 503 }),
+        ),
+      );
+
+      const { router } = await renderApp(
+        "/decisions?project=MOB&status=superseded",
+      );
+
+      await expect(
+        screen.findByText("Superseded decisions in MOB appear here."),
+      ).resolves.toBeVisible();
+      await user.click(
+        await screen.findByRole("button", { name: "Show all projects" }),
+      );
+      await expect(rows()).resolves.not.toHaveLength(0);
+      expect(router.state.location.searchStr).toBe("?status=superseded");
     });
 
     it("shows a failed read with Try again", async () => {

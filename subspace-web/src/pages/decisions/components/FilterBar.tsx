@@ -130,6 +130,9 @@ export function FilterBar({
             }}
           >
             <option value="">All projects</option>
+            {filters.project !== null && keys.length === 0 ? (
+              <option value={filters.project}>{filters.project}</option>
+            ) : null}
             {projects.map((project) => (
               <option key={project.key} value={project.key}>
                 {project.name}

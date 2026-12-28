@@ -1,5 +1,5 @@
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
@@ -18,6 +18,7 @@ export function DecisionsPage() {
   const log = useDecisionLog();
   const { filters, list, counts, change } = log;
   const [logging, setLogging] = useState(false);
+  const results = useRef<HTMLElement>(null);
 
   const decisions = list.data?.pages.flatMap((page) => page.items);
 
@@ -78,24 +79,44 @@ export function DecisionsPage() {
         />
       </div>
       <RefreshNotice failed={list.data !== undefined && list.isRefetchError} />
-      <DecisionList
-        filters={filters}
-        projectName={log.project?.name}
-        decisions={countsError === null ? decisions : undefined}
-        error={listError ?? countsError}
-        showProject={filters.project === null && log.severalProjects}
-        hasMore={list.hasNextPage}
-        loadingMore={list.isFetchingNextPage}
-        moreError={list.isFetchNextPageError ? list.error : null}
-        onMore={() => {
-          void list.fetchNextPage();
-        }}
-        onRetry={() => {
-          void list.refetch();
-          void counts.refetch();
-        }}
-        onClearFilters={log.handleClearFilters}
-      />
+      {/* Focus lands here from a button that goes with the empty state. */}
+      <section
+        ref={results}
+        aria-label="Decision log"
+        tabIndex={-1}
+        className="rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        <DecisionList
+          filters={filters}
+          projectName={log.project?.name}
+          projectMissing={log.projectMissing}
+          decisions={countsError === null ? decisions : undefined}
+          error={listError ?? countsError}
+          showProject={filters.project === null && log.severalProjects}
+          hasMore={list.hasNextPage}
+          loadingMore={list.isFetchingNextPage}
+          moreError={list.isFetchNextPageError ? list.error : null}
+          onMore={() => {
+            void list.fetchNextPage();
+          }}
+          onRetry={() => {
+            void list.refetch();
+            void counts.refetch();
+          }}
+          onClearFilters={() => {
+            results.current?.focus();
+            log.handleClearFilters();
+          }}
+          onAllProjects={
+            log.unnamed
+              ? () => {
+                  results.current?.focus();
+                  change({ project: null }, { replace: false });
+                }
+              : undefined
+          }
+        />
+      </section>
       {logging ? (
         <LogDecisionDrawer
           projects={log.loggable}
