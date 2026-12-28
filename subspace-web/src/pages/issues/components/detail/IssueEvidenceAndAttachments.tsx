@@ -44,11 +44,12 @@ export function IssueEvidenceAndAttachments({
   const evidenceLoading = evidence.status === "loading" && !evidence.retrying;
   const filesLoading = files.view === "loading";
 
-  const noEvidence =
-    canEdit &&
+  const evidenceEmpty =
     evidence.status === "ready" &&
     evidence.entries.length === 0 &&
     editor?.kind !== "edit";
+
+  const noEvidence = canEdit && evidenceEmpty;
 
   // Hidden, not removed: confirming the last entry's removal ends after it has gone.
   const evidenceClosed = noEvidence && editor === null;
@@ -57,7 +58,7 @@ export function IssueEvidenceAndAttachments({
   const evidenceVisible =
     !evidenceLoading &&
     evidence.status !== "unsupported" &&
-    (evidence.status !== "ready" || canEdit || evidence.entries.length > 0);
+    (canEdit || !evidenceEmpty);
 
   useLinkedScroll(evidenceId, evidenceLoading, filesLoading);
 
@@ -89,7 +90,7 @@ export function IssueEvidenceAndAttachments({
       />
       <RefreshNotice
         failed={
-          (noEvidence && evidence.refreshFailed) ||
+          (evidenceEmpty && evidence.refreshFailed) ||
           (files.view === "empty" && files.attachments.isRefetchError)
         }
       />
