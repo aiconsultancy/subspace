@@ -12,7 +12,7 @@ import { findReadable, projectOf } from "./decisions-store.ts";
 import type { DecisionComment } from "@/integrations/decisions/comments.ts";
 import type { FixtureDecision } from "@/mocks/fixtures/decision-seeds.ts";
 
-const rootsPath = "/api/v1/decisions/:id/comments";
+const rootsPath = "*/api/v1/decisions/:id/comments";
 const itemPath = `${rootsPath}/:commentId`;
 const store = new Map<string, DecisionComment[]>();
 

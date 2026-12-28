@@ -15,7 +15,7 @@ import { issueById } from "./issues-store.ts";
 
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 
-const path = "/api/v1/notifications";
+const path = "*/api/v1/notifications";
 const reads = new Map<string, Map<string, boolean>>();
 
 onMockReset(() => {
