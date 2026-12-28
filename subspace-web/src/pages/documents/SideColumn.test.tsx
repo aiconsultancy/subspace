@@ -54,8 +54,10 @@ describe("following a document", () => {
   });
 
   it("begins with a comment", async () => {
-    // Rui has said nothing there yet.
-    await openComments(`/projects/WEB/documents/${webDocumentIds.billing}`);
+    // Rui has neither written nor said anything there yet.
+    await openComments(
+      `/projects/WEB/documents/${webDocumentIds.supportGuide}`,
+    );
     await click("Details");
     expect(screen.getByRole("button", { name: "Follow" })).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: /^Comments/u }));

@@ -110,18 +110,22 @@ export function chooseToFollow(documentId: string, subscribed: boolean) {
   choices.set(choiceKey(documentId), subscribed);
 }
 
-/** Whether the persona follows a document: as they chose, or since they commented on it. */
+/** Whether the persona follows a document: as they chose, or since they saved it or commented on it. */
 export function subscriptionTo(id: string) {
   const me = signedInPerson().id;
   const choice = choices.get(choiceKey(id));
+  const document = savedDocuments().find((item) => item.id === id);
+
+  const revisions = document ? [document, ...document.earlier] : [];
 
   return {
     subscribed:
       choice ??
-      comments.some(
-        ({ documentId, actualAuthor }) =>
-          documentId === id && actualAuthor.userId === me,
-      ),
+      (revisions.some(({ lastSavedBy }) => lastSavedBy?.userId === me) ||
+        comments.some(
+          ({ documentId, actualAuthor }) =>
+            documentId === id && actualAuthor.userId === me,
+        )),
     explicitChoice: choice !== undefined,
   };
 }
