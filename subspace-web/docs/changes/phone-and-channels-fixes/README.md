@@ -18,9 +18,10 @@ Fixes for faults that later reviews found in
 
 ## At every width
 
-- **The top bar covers nothing that has the focus.** A control reached with the
-  Tab key, or a section opened by a link, stops below the bar. One rule in
-  `app.css` replaces a margin that four sections each set for themselves.
+- **The top bar no longer covers what the Tab key reaches.** A control, or a
+  section opened by a link, stops below the bar. One rule in `app.css` replaces
+  a margin that four sections each set for themselves. Chromium does not apply
+  it to text boxes with several lines, so the bar can still cover one of those.
 
 ## Administration
 
@@ -28,7 +29,8 @@ Fixes for faults that later reviews found in
 - **The number of people waiting for access** goes when the person stops being
   an administrator.
 - **The old address of the document types** opens the list while Projects is
-  already open, and again after it is closed.
+  already open, and again after it is closed. It also brings the list into view
+  when the page is scrolled down.
 - **The installer names Admin > Initiatives** when it asks for an initiative to
   be assigned. It named a menu link that is gone.
 
