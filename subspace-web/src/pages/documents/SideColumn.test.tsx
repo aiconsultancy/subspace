@@ -35,10 +35,10 @@ describe("following a document", () => {
     replace(webDocumentIds.brief, { archivedAt: "2026-12-04T09:00:00Z" });
     await openComments(briefPath, { persona: "viewer" });
     await click("Details");
-    await click("Stop following");
     await click("Follow");
+    await click("Stop following");
     await expect(
-      screen.findByRole("button", { name: "Stop following" }),
+      screen.findByRole("button", { name: "Follow" }),
     ).resolves.toBeVisible();
   });
 
@@ -54,10 +54,11 @@ describe("following a document", () => {
   });
 
   it("begins with a comment", async () => {
-    replace(webDocumentIds.brief, {
-      subscription: { subscribed: false, explicitChoice: false },
-    });
-    await openComments();
+    // Rui has said nothing there yet.
+    await openComments(`/projects/WEB/documents/${webDocumentIds.billing}`);
+    await click("Details");
+    expect(screen.getByRole("button", { name: "Follow" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /^Comments/u }));
     await userEvent.type(box(), "Hello");
     await click("Comment");
     await threadOf("Hello");

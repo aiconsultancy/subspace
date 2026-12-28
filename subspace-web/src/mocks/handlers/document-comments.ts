@@ -23,15 +23,17 @@ import {
 import { emitLive } from "@/mocks/state.ts";
 
 import {
+  chooseToFollow,
   comments,
   contextLength,
   locate,
   mentionsIn,
+  subscriptionTo,
   thread,
   view,
 } from "./document-comments-store.ts";
 import { archivedProject } from "./document-pages-rules.ts";
-import { readableSavedDocument, setSubscription } from "./documents-store.ts";
+import { readableSavedDocument } from "./documents-store.ts";
 
 import type { Passage, Stored } from "./document-comments-store.ts";
 import type { FixtureHeldDocument } from "@/mocks/fixtures/document-seeds.ts";
@@ -173,11 +175,6 @@ function add(
   };
 
   comments.push(comment);
-
-  // A choice not to follow stands.
-  if (!document.subscription.explicitChoice)
-    setSubscription(document.id, { subscribed: true, explicitChoice: false });
-
   announce(comment, "created");
 
   return HttpResponse.json(view(comment), { status: 201 });
@@ -325,11 +322,11 @@ export const handlers = [
 
       if (!found) return noDocument();
 
-      const choice = { subscribed, explicitChoice: true };
+      const { id } = found.document;
 
-      setSubscription(found.document.id, choice);
+      chooseToFollow(id, subscribed);
 
-      return HttpResponse.json({ documentId: found.document.id, ...choice });
+      return HttpResponse.json({ documentId: id, ...subscriptionTo(id) });
     }),
   ),
 ];

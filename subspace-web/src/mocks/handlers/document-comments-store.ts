@@ -2,6 +2,7 @@
 import { documentCommentSeeds } from "@/mocks/fixtures/document-comments.ts";
 import { everyone, people, personOf } from "@/mocks/fixtures/people.ts";
 import { problem } from "@/mocks/http.ts";
+import { signedInPerson } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
 import { savedDocuments } from "./documents-store.ts";
@@ -94,9 +95,36 @@ const seeds = () => documentCommentSeeds.map((seed) => seeded(seed));
 
 export const comments = seeds();
 
+/** Who chose to follow a document, or not to, by person and document. */
+const choices = new Map<string, boolean>();
+
+const choiceKey = (documentId: string) =>
+  `${signedInPerson().id} ${documentId}`;
+
 onMockReset(() => {
   comments.splice(0, comments.length, ...seeds());
+  choices.clear();
 });
+
+export function chooseToFollow(documentId: string, subscribed: boolean) {
+  choices.set(choiceKey(documentId), subscribed);
+}
+
+/** Whether the persona follows a document: as they chose, or since they commented on it. */
+export function subscriptionTo(id: string) {
+  const me = signedInPerson().id;
+  const choice = choices.get(choiceKey(id));
+
+  return {
+    subscribed:
+      choice ??
+      comments.some(
+        ({ documentId, actualAuthor }) =>
+          documentId === id && actualAuthor.userId === me,
+      ),
+    explicitChoice: choice !== undefined,
+  };
+}
 
 export function mentionsIn(body: string) {
   return [...body.matchAll(/@\[[^\]]*\]\(member:([^)]+)\)/gu)].flatMap(

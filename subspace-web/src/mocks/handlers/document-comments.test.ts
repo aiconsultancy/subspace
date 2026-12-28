@@ -325,4 +325,19 @@ describe("following a document in the mock", () => {
       body: { version: 1, subscription: choice },
     });
   });
+
+  it("is each person's own choice", async () => {
+    const path = `/documents/${launchPrinciplesId}`;
+
+    await put(`${path}/subscription`, { subscribed: true });
+    setPersona("viewer");
+    await expect(call(path)).resolves.toMatchObject({
+      body: { subscription: { subscribed: false, explicitChoice: false } },
+    });
+    await put(`${path}/subscription`, { subscribed: false });
+    setPersona("admin");
+    await expect(call(path)).resolves.toMatchObject({
+      body: { subscription: { subscribed: true, explicitChoice: true } },
+    });
+  });
 });
