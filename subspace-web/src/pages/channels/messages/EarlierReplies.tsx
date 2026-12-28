@@ -14,7 +14,7 @@ export interface EarlierRepliesProps {
 /** Stands for the replies to a message further back than what is loaded. */
 export function EarlierReplies({ root, replies }: EarlierRepliesProps) {
   return (
-    <p className="flex min-h-[26px] flex-wrap items-center gap-x-3 px-2 pl-[50px] text-[13px] text-muted-foreground">
+    <p className="flex min-h-6.5 flex-wrap items-center gap-x-3 px-2 pl-[50px] text-[13px] text-muted-foreground">
       <span>
         Replies to an earlier message ·{" "}
         <ThreadLink
