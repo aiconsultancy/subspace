@@ -101,3 +101,27 @@ test("shows current search context and opens Inbox from the keyboard", async ({
   await input.press("Enter");
   await expect(page).toHaveURL(/\/inbox$/u);
 });
+
+for (const [name, viewport] of [
+  ["the narrowest phone", { width: 320, height: 700 }],
+  ["a phone turned sideways", { width: 667, height: 375 }],
+] as const) {
+  test(`fits ${name}, and shows the last row`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto(start, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Search workspace" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "Global search" });
+    const last = dialog.getByRole("option", { name: /^Organisation/u });
+
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(async () =>
+        dialog.evaluate((element) => element.scrollWidth - element.clientWidth),
+      )
+      .toBe(0);
+    await page.keyboard.press("ArrowUp");
+    await expect(last).toHaveAttribute("aria-selected", "true");
+    await expect(last).toBeInViewport({ ratio: 1 });
+  });
+}

@@ -2,21 +2,20 @@ import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useEffect, useId, useState } from "react";
 
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { useGlobalSearch } from "@/integrations/search/queries.ts";
-import { recentSearches, rememberSearch } from "@/lib/search-recents.ts";
+import { rememberSearch } from "@/lib/search-recents.ts";
 
 import { SearchField } from "./SearchField.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { SearchRows } from "./SearchRows.tsx";
 import { resultGroups } from "./groups.ts";
+import { usePaletteStart } from "./use-palette-start.ts";
 
 import type { KeyboardEvent } from "react";
 import type { SearchFilter, SearchRow } from "./groups.ts";
 
 interface SearchPaletteProps {
   readonly user: string;
-  readonly projectEvidence: boolean;
   readonly onClose: () => void;
   readonly restoreFocus: (event: Event) => void;
 }
@@ -45,7 +44,6 @@ function searchStatus(
 
 export function SearchPalette({
   user,
-  projectEvidence,
   onClose,
   restoreFocus,
 }: SearchPaletteProps) {
@@ -57,14 +55,7 @@ export function SearchPalette({
   const [project, setProject] = useState("");
   const [selected, setSelected] = useState(0);
 
-  const projects = (useProjectDirectory().data ?? []).filter(
-    ({ archived }) => !archived,
-  );
-
-  const recent = recentSearches(user).filter((row) =>
-    projects.some((entry) => entry.key === row.projectKey),
-  );
-
+  const { projects, recent, pages } = usePaletteStart(user);
   const input = text.trim();
   const waiting = input !== term;
 
@@ -88,7 +79,7 @@ export function SearchPalette({
     project === ""
       ? recent
       : recent.filter((record) => record.projectKey === project),
-    projectEvidence,
+    pages,
     project !== "",
   );
 
@@ -119,7 +110,7 @@ export function SearchPalette({
     onClose();
 
     if (row.type === "page") {
-      void navigate({ to: row.to });
+      void navigate({ to: row.to, search: { outcome: row.outcome } });
 
       return;
     }

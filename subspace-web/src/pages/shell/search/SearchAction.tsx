@@ -39,7 +39,6 @@ export function SearchAction() {
         <Suspense fallback={null}>
           <SearchPalette
             user={me.userId}
-            projectEvidence={me.features.includes("projectEvidence")}
             onClose={() => {
               onOpenChange(false);
             }}

@@ -89,7 +89,7 @@ export function SearchRows({
                   <span className="block truncate">
                     {highlightedText(rowTitle(row), text)}
                   </span>
-                  {row.type === "record" && row.context ? (
+                  {row.type !== "open" && row.context ? (
                     <span className="block text-xs text-foreground">
                       {row.context}
                     </span>

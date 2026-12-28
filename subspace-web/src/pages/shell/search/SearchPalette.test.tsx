@@ -1,10 +1,12 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
+import { openSearch } from "@/test/search.ts";
 
 describe("Global search", () => {
   it("distinguishes identical titles and still shows older results without context", async () => {
@@ -130,5 +132,24 @@ describe("Global search", () => {
     expect(
       screen.queryByRole("option", { name: /Navigation checklist/u }),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens without asking again who awaits access", async () => {
+    const { services } = await renderApp("/issues/mine");
+    const asked = countRequests(server.events, "/api/v1/users");
+
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    // As old as after half a minute, when a new reader would ask again.
+    await services.queryClient.invalidateQueries({ refetchType: "none" });
+
+    const before = asked();
+
+    await openSearch();
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    expect(asked()).toBe(before);
   });
 });
