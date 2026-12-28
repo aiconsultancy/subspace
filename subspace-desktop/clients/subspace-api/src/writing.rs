@@ -2,7 +2,8 @@
 use crate::{Client, Error, model::Comment, transport};
 use ureq::http::StatusCode;
 
-const MAX_COMMENT_LENGTH: usize = 50_000;
+/// Comment length, in UTF-16 code units, as the API counts it.
+pub const MAX_COMMENT_LENGTH: usize = 50_000;
 pub(crate) const MAX_RETRY_SECONDS: u64 = 300;
 
 #[derive(Clone)]
@@ -80,6 +81,8 @@ pub enum WriteError {
     InvalidBody,
     #[error("Sign in under Settings › Account, then reload Issues. Your draft is still here.")]
     SignInNeeded,
+    #[error("This device has been revoked. Pair it again. Your draft is still here.")]
+    DeviceRevoked,
     #[error("The comment was not sent. Your draft is still here.")]
     NotSent,
     #[error("The service refused this comment ({status}). Your draft is still here.")]
@@ -133,15 +136,18 @@ impl Client {
             .max_redirects_will_error(false)
             .build()
             .send(body.to_string().as_bytes())
-            .map_err(|error| {
-                if crate::route::proxy_refused(&error) {
-                    WriteError::NotSent
-                } else {
-                    WriteError::Unclear {
-                        status: None,
-                        retry_after: 0,
-                    }
-                }
+            .map_err(|error| match crate::route::blocking_failure(&error) {
+                Error::DeviceRevoked => WriteError::DeviceRevoked,
+                Error::SignInNeeded => WriteError::SignInNeeded,
+                Error::ProxyRefused
+                | Error::MissingRoot
+                | Error::RootMismatch
+                | Error::SigningFailed
+                | Error::InvalidRequest => WriteError::NotSent,
+                _ => WriteError::Unclear {
+                    status: None,
+                    retry_after: 0,
+                },
             })?;
         comment_response(self, response)
     }

@@ -155,6 +155,7 @@ fn client(origin: &str, route: Route) -> crate::Client {
         base,
         access_jwt: None,
         device_account: None,
+        device: None,
         live: true,
         native_lease: None,
         backend: crate::Backend::Subspace,

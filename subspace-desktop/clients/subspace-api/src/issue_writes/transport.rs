@@ -61,12 +61,15 @@ impl Client {
             .max_redirects_will_error(false)
             .build()
             .send(body.to_string().as_bytes())
-            .map_err(|error| {
-                if crate::route::proxy_refused(&error) {
-                    IssueSaveError::NotSent
-                } else {
-                    IssueSaveError::Unconfirmed
-                }
+            .map_err(|error| match crate::route::blocking_failure(&error) {
+                Error::DeviceRevoked => IssueSaveError::DeviceRevoked,
+                Error::SignInNeeded => IssueSaveError::SignIn,
+                Error::ProxyRefused
+                | Error::MissingRoot
+                | Error::RootMismatch
+                | Error::SigningFailed
+                | Error::InvalidRequest => IssueSaveError::NotSent,
+                _ => IssueSaveError::Unconfirmed,
             })?;
         decode(self, response, reference)
     }

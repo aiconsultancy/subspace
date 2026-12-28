@@ -112,7 +112,7 @@ pub(crate) fn list_status(status: &HubStatus, loading: bool) -> Status {
 
 /// The hub's groups as the board draws them. A project's group takes its
 /// workflow state's name; a state type's takes Subspace API's default name.
-pub(crate) fn groups(
+pub fn groups(
     list: &IssueGroups,
     projects: &[Project],
     pages: impl Fn(usize) -> (bool, bool),
@@ -153,7 +153,7 @@ fn group_name(group: &subspace_api_client::model::IssueGroup, projects: &[Projec
 }
 
 /// What lies past a group's loaded rows, as the hub's `load_more` reads it.
-pub(crate) fn more(
+pub fn more(
     group: &subspace_api_client::model::IssueGroup,
     (loading, failed): (bool, bool),
 ) -> More {
