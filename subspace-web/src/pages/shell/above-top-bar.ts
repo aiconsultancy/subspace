@@ -11,6 +11,6 @@ export function aboveTopBar(padding: string): CSSProperties {
     position: "relative",
     zIndex: 21,
     paddingTop: `max(${padding}, env(safe-area-inset-top))`,
-    marginBottom: "min(0px, 8px - env(safe-area-inset-top))",
+    marginBottom: "min(0px, 0.5rem - env(safe-area-inset-top))",
   };
 }

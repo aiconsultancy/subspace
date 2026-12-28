@@ -22,10 +22,10 @@ const entryClass =
  * The phone's bar at the bottom of the screen: the pages people go to most,
  * Search and Menu. It has its own room at the end of the page, so it never
  * covers the last row; `--bottom-bar` in `app.css` is its height, so its text
- * does not grow with a browser's larger text, as in a phone's own tab bars. The Tab key
- * reaches it before the page, as it does the menu on a wide screen. It is out
- * of the way while the on-screen keyboard is open, and comes back a moment
- * after, so as not to take the tap that ended the typing.
+ * does not grow with a browser's larger text, as in a phone's own tab bars. The
+ * Tab key reaches it before the page, as it does the menu on a wide screen. It
+ * is out of the way while the on-screen keyboard is open, and comes back a
+ * moment after, so as not to take the tap that ended the typing.
  */
 export function BottomBar({ menuOpen, onMenu, menuRef }: BottomBarProps) {
   const { pages, current, searchable } = useBottomBar();

@@ -12,7 +12,7 @@ export function DemoBanner() {
   return (
     <aside
       aria-label="About this demo"
-      style={aboveTopBar("6px")}
+      style={aboveTopBar("0.375rem")}
       className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 border-b border-line bg-sidebar px-4 py-1.5 text-[13px] text-sidebar-foreground sm:px-6"
     >
       <p>
