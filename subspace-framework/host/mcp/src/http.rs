@@ -103,6 +103,9 @@ impl Endpoint {
             tokio::select! {
                 accepted = self.listener.accept() => {
                     if let Ok((stream, _)) = accepted {
+                        // Without this, a small event waits for the client's
+                        // delayed acknowledgement of the one before it.
+                        let _ = stream.set_nodelay(true);
                         tokio::spawn(connection(stream, self.mcp.clone(), self.token.clone(), self.rate.clone(), self.cancel.child_token()));
                     }
                 }
