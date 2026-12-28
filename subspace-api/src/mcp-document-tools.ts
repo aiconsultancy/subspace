@@ -40,7 +40,7 @@ const ChildDocument = Schema.Struct({ ...text, parentId: Uuid });
 
 export const documentTools = {
   subspace_list_documents: tool(
-    "List documents attached to an issue when issue is provided. Otherwise list project and initiative documents. Use parentId (a UUID or none) and sort=position to browse sibling pages. q searches their titles and text, and each item's snippet has the text around the first match, or null.",
+    "List documents attached to an issue when issue is provided. Otherwise list project and initiative documents. In that list, use parentId (a UUID or none) and sort=position to browse sibling pages, or q to search titles and text: each item's snippet then has the text around the first match, or null. An issue's list has no q or snippet.",
     true,
     Schema.Union([Schema.Struct({ ...issue, ...DocumentQuery.fields }), CoreDocumentQuery]),
     (member, args): Effect.Effect<unknown, unknown, SelectedDatabase> => {
