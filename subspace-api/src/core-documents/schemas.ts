@@ -80,6 +80,14 @@ const ListItem = Schema.Struct({ ...Summary, usedIn: Uses }).annotate({
   identifier: "DocumentListItem",
 });
 export const CoreDocumentList = Schema.Struct({ ...pageOf(ListItem).fields, totalCount: Count });
+const SearchListItem = Schema.Struct({
+  ...ListItem.fields,
+  snippet: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "DocumentSearchListItem" });
+export const CoreDocumentSearchList = Schema.Struct({
+  ...pageOf(SearchListItem).fields,
+  totalCount: Count,
+});
 
 const RevisionSummary = Schema.Struct({
   id: Uuid,
@@ -166,6 +174,8 @@ export const ArchiveDocumentQuery = Schema.Struct({
 export const ReferenceQuery = Schema.Struct({
   ...PageQuery,
   ...Sorted,
+  /** Searches titles and the current text, as in CoreDocumentQuery. It wins over `query`. */
+  q: CoreDocumentQuery.fields.q,
   query: Schema.optional(Schema.Trim.pipe(Schema.decodeTo(Paragraph(200)))),
 });
 export const CandidateQuery = Schema.Struct({

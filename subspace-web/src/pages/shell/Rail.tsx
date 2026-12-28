@@ -7,7 +7,7 @@ import { useProjectEvidenceSupport } from "@/integrations/project-evidence/suppo
 import { RailBadge } from "./RailBadge.tsx";
 import { RailBrand } from "./RailBrand.tsx";
 import { RailItem } from "./RailItem.tsx";
-import { activeRailItem, homePath } from "./rail-active.ts";
+import { activeRailItem } from "./rail-active.ts";
 import { useRailAccess } from "./use-rail-access.ts";
 
 import type { Ref } from "react";
@@ -43,8 +43,8 @@ function headingClass(collapsed: boolean) {
 }
 
 /**
- * The left rail: brand, Work, Your initiatives, available administration
- * links. On phones it is a drawer.
+ * The left rail: brand, Work, Your initiatives and, for whoever can open an
+ * administration page, Admin. On phones it is a drawer.
  */
 export function Rail({
   collapsed: collapsedSetting,
@@ -54,11 +54,12 @@ export function Rail({
   onNavigate,
   closeRef,
 }: RailProps) {
-  const { identity, admin, fleetAccess, pending } = useRailAccess();
+  const { identity, adminPages, pending } = useRailAccess();
   const projectEvidence = useProjectEvidenceSupport();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
+  const [adminPage] = adminPages;
   const project = location.search["project"];
 
   const projectScope =
@@ -115,7 +116,7 @@ export function Rail({
         <RailItem
           collapsed={collapsed}
           onNavigate={onNavigate}
-          to={homePath}
+          to="/issues/mine"
           label="My issues"
           icon="myIssues"
           active={active === "myIssues"}
@@ -199,53 +200,18 @@ export function Rail({
         </>
       ) : null}
 
-      {admin || fleetAccess ? (
-        <>
-          <p id="rail-admin" className={headingClass(collapsed)}>
-            Admin
-          </p>
-          <ul aria-labelledby="rail-admin" className="flex flex-col gap-0.5">
-            {admin ? (
-              <>
-                <RailItem
-                  collapsed={collapsed}
-                  onNavigate={onNavigate}
-                  to="/admin/people"
-                  label="People"
-                  icon="people"
-                  active={active === "people"}
-                  badge={badge}
-                />
-                <RailItem
-                  collapsed={collapsed}
-                  onNavigate={onNavigate}
-                  to="/admin/access"
-                  label="Initiatives and access"
-                  icon="access"
-                  active={active === "access"}
-                />
-                <RailItem
-                  collapsed={collapsed}
-                  onNavigate={onNavigate}
-                  to="/admin/fleet-activity"
-                  label="Fleet activity"
-                  icon="live"
-                  active={active === "fleetActivity"}
-                />
-              </>
-            ) : null}
-            {fleetAccess ? (
-              <RailItem
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-                to="/admin/fleet-access"
-                label="Fleet access"
-                icon="access"
-                active={active === "fleetAccess"}
-              />
-            ) : null}
-          </ul>
-        </>
+      {adminPage ? (
+        <ul className="mt-3 border-t border-line pt-3">
+          <RailItem
+            collapsed={collapsed}
+            onNavigate={onNavigate}
+            to={adminPage.to}
+            label="Admin"
+            icon="access"
+            active={active === "admin"}
+            badge={badge}
+          />
+        </ul>
       ) : null}
     </nav>
   );

@@ -18,7 +18,7 @@ import { fleets as postgresFleets } from "../../schema";
 import { fleetReferenceQuery } from "../fleet-lookup/query";
 import type { AgentRow, FleetReadPage, FleetSummary, ShipRow } from "./reads";
 
-type ReadRows = <Row extends Record<string, unknown>>(
+export type ReadRows = <Row extends Record<string, unknown>>(
   statement: SQL,
 ) => Effect.Effect<readonly Row[], EffectDrizzleQueryError>;
 
@@ -110,8 +110,8 @@ export function readFleetShips(read: ReadRows, org: string, fleetId: string) {
 
 function fleetReadStore(
   snapshot: Snapshot,
-  // PostgreSQL's ship endpoint has no encompassing transaction; SQLite uses its read snapshot.
-  shipRead: Snapshot,
+  // PostgreSQL's single reads have no encompassing transaction; SQLite uses its read snapshot.
+  singleRead: Snapshot,
   fleets: Parameters<typeof fleetReferenceQuery>[0],
   timeKey: SQL,
   seek: (anchor: CursorPosition) => SQL,
@@ -153,7 +153,17 @@ function fleetReadStore(
           return result ?? null;
         }),
       ),
-    ships: (org: string, fleetId: string) => shipRead((read) => readFleetShips(read, org, fleetId)),
+    ships: (org: string, fleetId: string) =>
+      singleRead((read) => readFleetShips(read, org, fleetId)),
+    /** The IRC WebSocket addresses of the deployment's fleets, in every organisation. */
+    websocketUrls: singleRead((read) =>
+      Effect.map(
+        read<{ url: string }>(sql`
+          select distinct irc_websocket_url as url from fleets
+          where irc_websocket_url is not null`),
+        (rows) => rows.map(({ url }) => url),
+      ),
+    ),
   };
 }
 

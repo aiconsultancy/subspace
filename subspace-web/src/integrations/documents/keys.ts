@@ -1,6 +1,10 @@
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
-import { documentReads, projectDocumentKey } from "./read-keys.ts";
+import {
+  documentPlaceKey,
+  documentReads,
+  projectDocumentKey,
+} from "./read-keys.ts";
 
 import type { DraftTarget } from "./types.ts";
 
@@ -17,8 +21,13 @@ export const documentKeys = {
   catalogue: (projectKey: string) =>
     [...projectKeys.project(projectKey), "document-catalogue"] as const,
   projectDocument: projectDocumentKey,
+  /** The documents the person can read, by the text searched for. */
+  search: (q: string) => [...documentReads, "search", q] as const,
+  allUses: [...documentReads, "uses"] as const,
+  uses: (documentId: string) => [...documentKeys.allUses, documentId] as const,
   document: (reference: string) =>
     ["document", reference.toUpperCase()] as const,
+  place: documentPlaceKey,
   latest: (reference: string) =>
     ["document", reference.toUpperCase(), "latest"] as const,
   revisions: (reference: string) =>

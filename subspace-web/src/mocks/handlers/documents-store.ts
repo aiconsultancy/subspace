@@ -1,19 +1,26 @@
 import {
+  initiativeDocuments,
   issueDocuments as issues,
   projectDocuments as projects,
 } from "@/mocks/fixtures/documents.ts";
+import { initiatives } from "@/mocks/fixtures/initiatives.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
 import {
   canEditProject,
+  initiativeAccess,
   readableProject,
   signedInPerson,
 } from "@/mocks/scope.ts";
-import { onMockReset } from "@/mocks/state.ts";
+import { emitLive, onMockReset } from "@/mocks/state.ts";
 
 import { liveChange } from "./issues-rules.ts";
 import { findIssue } from "./issues-store.ts";
 
-import type { DraftState } from "@/integrations/documents/types.ts";
+import type {
+  DocumentHome,
+  DraftState,
+} from "@/integrations/documents/types.ts";
+import type { FixtureHeldDocument } from "@/mocks/fixtures/document-seeds.ts";
 
 export type Draft = NonNullable<DraftState["draft"]>;
 
@@ -28,20 +35,97 @@ onMockReset(() => {
   drafts.clear();
 });
 
-/** A project's document by its ID, if the persona can open the project. */
-export function readableProjectDocument(id: string) {
-  const document = projectDocuments.find((item) => item.id === id);
-  const project = document && readableProject(document.projectKey);
+/** The ID of one revision of a document. */
+export function revisionId(documentId: string, number: number) {
+  return String(number).padStart(8, "0") + documentId.slice(8);
+}
 
-  return project && { document, project };
+/** Every project's and initiative's document. */
+export function savedDocuments(): readonly FixtureHeldDocument[] {
+  return [...projectDocuments, ...initiativeDocuments];
+}
+
+/** A document's home, if the persona can open it: its home decides who reads it. */
+export function readableHome({
+  projectKey,
+  initiativeId,
+}: FixtureHeldDocument): DocumentHome | undefined {
+  if (projectKey !== undefined) {
+    const project = readableProject(projectKey);
+
+    return project && { kind: "project", id: project.id, name: project.name };
+  }
+
+  const initiative = initiatives.find(({ id }) => id === initiativeId);
+
+  return initiative && initiativeAccess(initiative.id)
+    ? { kind: "initiative", id: initiative.id, name: initiative.name }
+    : undefined;
+}
+
+/** Whether a project links to a document. A home project always does. */
+export function isLinkedToProject(
+  { projectKey, linkedProjectKeys }: FixtureHeldDocument,
+  key: string,
+) {
+  return projectKey === key || linkedProjectKeys?.includes(key) === true;
+}
+
+/** A document by its ID, if the persona can open the project or initiative that holds it. */
+export function readableSavedDocument(id: string) {
+  const document = savedDocuments().find((item) => item.id === id);
+  const home = document && readableHome(document);
+
+  return home && { document, home };
+}
+
+/** One line of a document's text around the first match, cut as the API cuts it. */
+export function snippetOf(content: string, query: string): string | null {
+  const folded = content.toLowerCase();
+  const start = folded.indexOf(query);
+
+  if (start === -1 || folded.length !== content.length) return null;
+
+  const end = start + query.length;
+  const before = Array.from(content.slice(0, start));
+  const after = Array.from(content.slice(end));
+  const cutStart = before.length > 60;
+  const cutEnd = after.length > 100;
+  const leading = before.slice(-60).join("");
+  const trailing = after.slice(0, 100).join("");
+
+  const prefix =
+    cutStart && /\S/u.test(before.at(-61) ?? "")
+      ? leading.replace(/^\S{1,20}(?=\s)/u, "")
+      : leading;
+
+  const suffix =
+    cutEnd && /\S/u.test(after[100] ?? "")
+      ? trailing.replace(/(?<=\s)\S{1,20}$/u, "")
+      : trailing;
+
+  const line = `${prefix}${content.slice(start, end)}${suffix}`
+    .replaceAll(/\s+/gu, " ")
+    .trim();
+
+  return `${cutStart ? "…" : ""}${line}${cutEnd ? "…" : ""}`;
 }
 
 export type Params = Record<"project" | "kind" | "documentId", string>;
 
-export function resolveTarget({ project, kind, documentId }: Params) {
-  const host = readableProject(project);
+/** A project whose documents the persona can change. */
+function editableProject(reference: string) {
+  const project = readableProject(reference);
 
-  if (!host || host.archived || !canEditProject(host)) return;
+  return project && !project.archived && canEditProject(project)
+    ? project
+    : undefined;
+}
+
+export function resolveTarget({ project, kind, documentId }: Params) {
+  const host = editableProject(project);
+
+  if (!host) return;
 
   const key = [signedInPerson().id, kind, documentId].join("/");
 
@@ -65,10 +149,12 @@ export function resolveTarget({ project, kind, documentId }: Params) {
   if (kind !== "project") return;
 
   const current = projectDocuments.find(
-    (item) => item.id === documentId && item.projectKey === host.key,
+    (item) => item.id === documentId && isLinkedToProject(item, host.key),
   );
 
-  if (!current || current.archivedAt) return;
+  // A link lets nobody edit a document that they cannot edit at its home.
+  if (!current || current.archivedAt || !editableProject(current.projectKey))
+    return;
 
   return { key, current, latestRevision: current.revisionNumber };
 }
@@ -92,7 +178,7 @@ export function appendRevision(target: Target, { title, content }: Draft) {
       ...record,
       revisions: [...record.revisions, next],
     };
-    liveChange(issue, "document.revised");
+    liveChange(issue, "issueUpdated");
   } else {
     const doc = target.current;
 
@@ -106,6 +192,15 @@ export function appendRevision(target: Target, { title, content }: Draft) {
       lastSavedAt: createdAt,
       lastSavedBy: personOf(author),
     };
+    emitLive({
+      event: "documentChanged",
+      data: {
+        documentId: doc.id,
+        commentId: null,
+        action: "revision.created",
+        actorType: author.kind,
+      },
+    });
   }
 
   return number;

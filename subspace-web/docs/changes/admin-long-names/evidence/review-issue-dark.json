@@ -1,0 +1,11 @@
+{
+  "title": "An issue with a long-named owner and assignee, 1280 px wide · dark theme",
+  "panels": [
+    {
+      "image": "issue-dark-before.png"
+    },
+    {
+      "image": "issue-dark-after.png"
+    }
+  ]
+}

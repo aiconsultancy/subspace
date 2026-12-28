@@ -18,6 +18,8 @@ import {
   keyOf,
 } from "./issues-store.ts";
 
+import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
+
 import type { IssueRecord } from "./issues-store.ts";
 
 function lineProblem(value: unknown, max: number, label: string) {
@@ -162,7 +164,7 @@ export function editProblem(
 }
 
 /** Tells open live streams that the issue changed. */
-export function liveChange(issue: IssueRecord, action: string) {
+export function liveChange(issue: IssueRecord, action: IssueChangeAction) {
   const parent = issueById(issue.parentId);
 
   emitLive({

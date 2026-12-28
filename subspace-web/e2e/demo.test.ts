@@ -48,6 +48,24 @@ function strip(page: Page) {
   return page.getByRole("complementary", { name: "About this demo" });
 }
 
+/** Waits for a toast beside the test, because one soon goes again. */
+function watchToasts(page: Page) {
+  const seen: string[] = [];
+  const toast = page.locator("[data-sonner-toast]").first();
+
+  async function watch() {
+    try {
+      seen.push((await toast.textContent({ timeout: 0 })) ?? "");
+    } catch {
+      // The test has ended and its page is closed.
+    }
+  }
+
+  void watch();
+
+  return seen;
+}
+
 const pages = [
   ["inbox", "Inbox"],
   ["channels/comms", "Channels"],
@@ -68,6 +86,7 @@ const pages = [
   ["admin/access", "Initiatives and access"],
   ["admin/fleet-activity", "Fleet activity"],
   ["admin/fleet-access", "Fleet access"],
+  ["admin/document-types", "Organisation"],
 ] as const;
 
 test.describe("the demo", () => {
@@ -86,10 +105,10 @@ test.describe("the demo", () => {
   test("starts at the folder with or without its slash", async ({ page }) => {
     for (const address of ["/subspace/demo", "/subspace/demo/"]) {
       await page.goto(address);
-      await expect(page).toHaveURL(/\/subspace\/demo\/issues\/mine$/u);
       await expect(
-        page.getByRole("heading", { level: 1, name: "My issues" }),
+        page.getByRole("heading", { level: 1, name: "Needs you" }),
       ).toBeVisible();
+      await expect(page).toHaveURL(/\/subspace\/demo\/?$/u);
     }
   });
 
@@ -210,6 +229,8 @@ test.describe("the demo", () => {
     page,
   }) => {
     await page.goto("inbox");
+    const toasts = watchToasts(page);
+
     await page
       .getByRole("main")
       .getByRole("link", { name: "You were mentioned in PLAT-31" })
@@ -223,7 +244,24 @@ test.describe("the demo", () => {
         name: "Mark read: You were mentioned in PLAT-31",
       }),
     ).toBeVisible();
-    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(toasts).toStrictEqual([]);
+  });
+
+  test("opens a mention from Needs you without trying to mark it read", async ({
+    page,
+  }) => {
+    const mention = page.getByRole("link", { name: /^Mention · PLAT-31/u });
+
+    await page.goto("/subspace/demo/");
+    const toasts = watchToasts(page);
+
+    await mention.click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "PLAT-31" }),
+    ).toBeVisible();
+    await page.goBack();
+    await expect(mention).toBeVisible();
+    expect(toasts).toStrictEqual([]);
   });
 
   test("signs out and in again, as another of its people", async ({ page }) => {

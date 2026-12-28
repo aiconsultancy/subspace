@@ -83,3 +83,56 @@ test.describe("an issue document by keyboard", () => {
     ).toBeVisible();
   });
 });
+
+test("opens a project's document from its ID alone", async ({ page }) => {
+  const id = "00000000-0000-4000-8000-000000000902";
+
+  await page.goto("about:blank");
+  await page.goto(`/documents/${id}?${asAdmin}`);
+
+  // The first load can be slow.
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Release checklist" }),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(page).toHaveURL(
+    new RegExp(`/projects/PLAT/documents/${id}`, "u"),
+  );
+  await expect(page).toHaveTitle("Release checklist · Subspace");
+
+  // The address by ID leaves no step of its own to go back through.
+  await page.goBack();
+  await expect(page).toHaveURL("about:blank");
+});
+
+test("the question about a draft gives focus back, and then to the page", async ({
+  page,
+}) => {
+  await page.goto(`/documents/PLAT-DOC-4?${asAdmin}`);
+  await page.getByRole("button", { name: "Edit document" }).click();
+
+  const discard = page.getByRole("button", { name: "Discard draft" });
+  const question = page.getByRole("alertdialog");
+
+  // The button waits while a save runs.
+  const ask = async () =>
+    expect(async () => {
+      await discard.press("Enter");
+      await expect(question).toBeVisible({ timeout: 1000 });
+    }).toPass();
+
+  await page
+    .getByRole("textbox", { name: "Markdown content" })
+    .fill("Half a thought.");
+  await ask();
+  await page.keyboard.press("Escape");
+  await expect(question).toBeHidden();
+  await expect(page.getByText("Saved privately")).toBeVisible();
+  await expect(discard).toBeFocused();
+
+  await ask();
+  await question.getByRole("button", { name: "Discard" }).press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Edit document" }),
+  ).toBeVisible();
+  await expect(page.getByRole("main")).toBeFocused();
+});

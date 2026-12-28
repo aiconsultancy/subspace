@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router";
 
-import { Markdown } from "@/components/content/index.ts";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import {
@@ -11,6 +10,7 @@ import {
 import { isApiError, toApiError } from "@/lib/api/errors.ts";
 import { revisionSearch } from "@/lib/document-search.ts";
 
+import { DocumentColumns } from "./DocumentColumns.tsx";
 import { ProjectRevisionLine } from "./ProjectRevisionLine.tsx";
 import { ProjectRevisionList } from "./ProjectRevisionList.tsx";
 
@@ -80,30 +80,25 @@ export function ProjectRevisionReader({
     );
 
   return (
-    <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
-      <div className="flex min-w-0 flex-col gap-4">
-        <ProjectRevisionLine
+    <DocumentColumns
+      document={document}
+      shown={record}
+      revisions={
+        <ProjectRevisionList
+          params={params}
           shown={shown}
           latest={latest}
-          savedAt={savedAt}
-          savedBy={savedBy}
+          page={page}
         />
-        {shown === latest ? null : <p>{latestLink}</p>}
-        <article aria-label={record.title} className={panelClass}>
-          <h2 className="sr-only">{record.title}</h2>
-          {record.content.trim() === "" ? (
-            <p className="text-muted-foreground">This document is empty.</p>
-          ) : (
-            <Markdown source={record.content} />
-          )}
-        </article>
-      </div>
-      <ProjectRevisionList
-        params={params}
+      }
+    >
+      <ProjectRevisionLine
         shown={shown}
         latest={latest}
-        page={page}
+        savedAt={savedAt}
+        savedBy={savedBy}
       />
-    </div>
+      {shown === latest ? null : <p>{latestLink}</p>}
+    </DocumentColumns>
   );
 }

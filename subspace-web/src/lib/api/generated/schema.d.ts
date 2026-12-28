@@ -4580,6 +4580,8 @@ export interface components {
             isDraft: boolean;
             headBranch: string;
             baseBranch: string;
+            githubUpdatedAt: string;
+            lastObservedAt: string;
             /** @enum {string} */
             referenceKind: "closes" | "mentions";
             referenceSources: string[];
@@ -4587,8 +4589,6 @@ export interface components {
             completion: string;
             mergedAt: string | null;
             closedAt: string | null;
-            githubUpdatedAt: string;
-            lastObservedAt: string;
         };
         IssueDocumentReview: {
             /** Format: uuid */
@@ -4801,6 +4801,7 @@ export interface components {
             title: string;
             documentTypeId: string | null;
             version: number;
+            updatedAt: string;
             archivedAt: string | null;
             canManage: boolean;
             content: string;
@@ -4820,6 +4821,7 @@ export interface components {
             title: string;
             documentTypeId: string | null;
             version: number;
+            updatedAt: string;
             archivedAt: string | null;
             canManage: boolean;
         };
@@ -4873,6 +4875,33 @@ export interface components {
                 subscribed: boolean;
                 explicitChoice: boolean;
             };
+        };
+        DocumentSearchListItem: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+            version: number;
+            revisionNumber: number;
+            lastSavedAt: string;
+            lastSavedBy: components["schemas"]["Person"] | null;
+            archivedAt: string | null;
+            documentType: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                isActive: boolean;
+            } | null;
+            home: {
+                /** @enum {string} */
+                kind: "project" | "initiative";
+                /** Format: uuid */
+                id: string;
+                name: string;
+            } | null;
+            parentId: string | null;
+            childCount: number;
+            usedIn: components["schemas"]["DocumentUses"];
+            snippet: string | null;
         };
         CoreDocumentRevision: {
             /** Format: uuid */
@@ -5377,9 +5406,9 @@ export interface components {
             isDraft: boolean;
             headBranch: string;
             baseBranch: string;
-            review: ("approved" | "changesRequested") | null;
             githubUpdatedAt: string;
             lastObservedAt: string;
+            review: ("approved" | "changesRequested") | null;
         };
         ChatUpload: {
             /** Format: uuid */
@@ -18064,6 +18093,7 @@ export interface operations {
                                 /** Format: uuid */
                                 id: string;
                                 title: string;
+                                snippet: string | null;
                             }[];
                             hasMore: boolean;
                         };
@@ -24355,7 +24385,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        items: components["schemas"]["DocumentListItem"][];
+                        items: components["schemas"]["DocumentSearchListItem"][];
                         nextCursor: string | null;
                         totalCount: number;
                     };
@@ -24977,6 +25007,7 @@ export interface operations {
                 cursor?: string;
                 sort?: "updatedAt" | "title";
                 direction?: "asc" | "desc";
+                q?: string;
                 query?: string;
             };
             header?: never;
@@ -25092,6 +25123,7 @@ export interface operations {
                 cursor?: string;
                 sort?: "updatedAt" | "title";
                 direction?: "asc" | "desc";
+                q?: string;
                 query?: string;
                 group?: "available" | "attached";
             };

@@ -18,6 +18,7 @@ import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { documentVisibility } from "./access";
 import { favouriteEdits } from "./favourites";
 import { templateQueries } from "./template-queries";
+import { readDocumentSnippets } from "./snippets";
 import { currentRevisionPostgres } from "./current-revision";
 import type {
   DocumentDiscussionReads,
@@ -135,6 +136,14 @@ function projectDocumentReadsPostgres(
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
+    snippets: (ids, text) =>
+      readDocumentSnippets(
+        "postgres",
+        (statement) => db.execute(statement, "objects"),
+        member.organisationId,
+        ids,
+        text,
+      ),
     path: (id) => db.execute(documentPath(member.organisationId, id), "objects"),
     countDocuments: (filter) =>
       db
@@ -251,7 +260,7 @@ function editsPostgres(
     updateTemplate: (id, changes) =>
       tx
         .update(templates)
-        .set(changes)
+        .set({ ...changes, updatedAt: sql`now()` })
         .where(and(eq(templates.organisationId, organisationId), eq(templates.id, id)))
         .pipe(Effect.asVoid),
     issueEdits: issueEditsPostgres(tx, member),

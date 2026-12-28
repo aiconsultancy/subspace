@@ -20,5 +20,5 @@ export async function renderWithRouter(ui: ReactNode, path = "/") {
 
   await router.load();
 
-  return render(<RouterProvider router={router} />);
+  return { ...render(<RouterProvider router={router} />), router };
 }

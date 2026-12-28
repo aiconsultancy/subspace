@@ -9,7 +9,12 @@ import {
 } from "@/mocks/scope.ts";
 
 import { allRecords, answerTime, canReadKey } from "./decisions-store.ts";
-import { projectDocuments } from "./documents-store.ts";
+import {
+  isLinkedToProject,
+  readableHome,
+  savedDocuments,
+  snippetOf,
+} from "./documents-store.ts";
 import {
   canRead,
   issueStore,
@@ -146,12 +151,14 @@ export const handlers = [
         : [];
 
       const documents = wants("documents")
-        ? projectDocuments
+        ? savedDocuments()
             .filter(
               (document) =>
                 !document.archivedAt &&
-                readableProject(document.projectKey) &&
-                scoped(document.projectKey) &&
+                readableHome(document) &&
+                (scopedKey === undefined
+                  ? !scope
+                  : isLinkedToProject(document, scopedKey)) &&
                 (matches(document.title) || matches(document.content)),
             )
             .toSorted(
@@ -160,7 +167,11 @@ export const handlers = [
                 right.lastSavedAt.localeCompare(left.lastSavedAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map(({ id, title }) => ({ id, title }))
+            .map(({ id, title, content }) => ({
+              id,
+              title,
+              snippet: snippetOf(content, text),
+            }))
         : [];
 
       return HttpResponse.json({

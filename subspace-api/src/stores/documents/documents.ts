@@ -196,6 +196,7 @@ function documentPage(
   });
 }
 
+/** A page of documents, each with the text around the first match of `q`, or null without one. */
 export function listDocumentsWith(
   store: ProjectDocumentStore,
   member: Member,
@@ -207,7 +208,7 @@ export function listDocumentsWith(
   return store.reads(member, (reads) =>
     Effect.gen(function* () {
       if (reads.policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-      return yield* documentPage(
+      const page = yield* documentPage(
         reads,
         {
           activeOnly: !query.includeArchived,
@@ -220,6 +221,14 @@ export function listDocumentsWith(
         limit,
         cursor,
       );
+      const snippets = yield* reads.snippets(
+        page.items.map(({ id }) => id),
+        query.q,
+      );
+      return {
+        ...page,
+        items: page.items.map((row) => ({ ...row, snippet: snippets.get(row.id) ?? null })),
+      };
     }),
   );
 }
@@ -352,7 +361,7 @@ export function documentReferencesWith(
   member: Member,
   kind: ReferenceKind,
   reference: string,
-  { query, group, sort, direction, limit = 20, cursor }: typeof CandidateQuery.Type,
+  { q, query, group, sort, direction, limit = 20, cursor }: typeof CandidateQuery.Type,
   candidates: boolean,
 ) {
   return store.reads(member, (reads) =>
@@ -366,7 +375,11 @@ export function documentReferencesWith(
         {
           activeOnly: candidates,
           host: { ...target, linked },
-          search: query ? { text: query, in: "title" } : undefined,
+          search: q
+            ? { text: q, in: "titleAndContent" }
+            : query
+              ? { text: query, in: "title" }
+              : undefined,
         },
         sortedBy({ sort, direction }),
         limit,
