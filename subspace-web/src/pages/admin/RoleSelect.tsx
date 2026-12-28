@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -21,7 +22,7 @@ export interface RolePanel {
   /** Counts the choices that wait, to ask about them before it closes. */
   readonly onWaiting: (count: (waiting: number) => number) => void;
   readonly onSaved: (message: string) => void;
-  /** False while it slides away, too briefly to read. */
+  /** False once this row was dropped, or slides away too briefly to read. */
   readonly isOpen: () => boolean;
 }
 
@@ -80,10 +81,11 @@ export function RoleSelect<Role extends string>({
   const [problem, setProblem] = useState<string | null>(null);
   const list = useRef<HTMLSelectElement>(null);
   const moveFocus = useRef(false);
+  const refusal = useRef<string | null>(null);
   const question = useId();
   const waiting = draft !== null && !saving;
   const off = disabled || saving;
-  const onWaiting = panel?.onWaiting;
+  const { onWaiting, isOpen } = panel ?? {};
 
   const listed = options.filter(
     (item) => !item.withheld || item.value === value || item.value === draft,
@@ -115,13 +117,30 @@ export function RoleSelect<Role extends string>({
       list.current?.focus();
   }, [saving]);
 
+  const tellRefusal = useEffectEvent(() => {
+    // Without a choice left, there is nothing to try again.
+    if (draft === null || refusal.current === null) return;
+
+    if (session.current && isOpen?.() !== false) toast.error(refusal.current);
+  });
+
+  // The reason goes with its row, as when someone else removed the person.
+  useEffect(
+    () => () => {
+      tellRefusal();
+    },
+    [],
+  );
+
   function choose(next: Role | null) {
+    refusal.current = null;
     setProblem(null);
     setDraft(next);
   }
 
   async function save(role: Role) {
     moveFocus.current = true;
+    refusal.current = null;
     setProblem(null);
     setSaving(true);
 
@@ -137,15 +156,16 @@ export function RoleSelect<Role extends string>({
 
     const reason = explain(error);
 
+    const message = mayHaveSaved(error)
+      ? `The change to ${subject} could not be confirmed. ${reason}`
+      : `${subject} was not changed. ${reason}`;
+
     setProblem(reason);
+    refusal.current = message;
 
     // Its row is gone, or going: say it on the page, to the same person.
-    if (session.current && (list.current === null || panel?.isOpen() === false))
-      toast.error(
-        mayHaveSaved(error)
-          ? `The change to ${subject} could not be confirmed. ${reason}`
-          : `${subject} was not changed. ${reason}`,
-      );
+    if (session.current && (list.current === null || isOpen?.() === false))
+      toast.error(message);
   }
 
   return (

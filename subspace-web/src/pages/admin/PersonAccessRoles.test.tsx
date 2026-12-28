@@ -1,7 +1,6 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { axe } from "jest-axe";
 import { http } from "msw";
-import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 
 import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
@@ -9,6 +8,7 @@ import { failNext } from "@/mocks/state.ts";
 import { holdRefusal } from "@/test/held-refusal.ts";
 import { server } from "@/test/msw-server.ts";
 import {
+  laterMessage,
   changeInitiativeRole,
   openProjectRole,
   openRole,
@@ -146,6 +146,19 @@ describe("an initiative role that is refused", () => {
     expect(drawer.queryByRole("alert")).toBeNull();
   });
 
+  it("is not told again once it is discarded", async () => {
+    const { user, drawer, role } = await openRole("Noor Haddad", "Payments");
+    failNext({ status: 403, path: "/members/", method: "PUT" });
+    await user.selectOptions(role, "Viewer");
+    await user.click(drawer.getByRole("button", change));
+    await drawer.findByRole("alert");
+    await user.click(drawer.getByRole("button", done));
+    await user.click(drawer.getByRole("button", { name: "Discard" }));
+    expect(role).not.toBeInTheDocument();
+    await laterMessage();
+    expect(screen.queryByText(/was not changed\./u)).toBeNull();
+  });
+
   it("asks again from the role someone else set, and is not sent by itself", async () => {
     const opened = await openRole("Noor Haddad", "Payments");
     const { user, drawer, role } = opened;
@@ -276,11 +289,7 @@ describe("a role refused once a person's panel is closed", () => {
     await waitFor(() => {
       expect(save?.state.status).toBe("error");
     });
-    // Messages show in order, so this one would come after it.
-    act(() => {
-      toast("The next message");
-    });
-    await screen.findByText("The next message");
+    await laterMessage();
     expect(
       screen.queryByText(/^Rui Barros’s role in Platform launch was not/u),
     ).toBeNull();

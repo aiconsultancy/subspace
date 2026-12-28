@@ -45,6 +45,7 @@ export function PersonAccessDrawer({
   const [waiting, setWaiting] = useState(0);
   const [round, setRound] = useState(0);
   const shown = useRef(open);
+  const dropped = useRef(-1);
 
   // The rows stay while the panel slides away.
   useEffect(() => {
@@ -55,6 +56,7 @@ export function PersonAccessDrawer({
     dirty: waiting > 0,
     // Leaving may lead to this page again, with the panel still open.
     onDiscard: () => {
+      dropped.current = round;
       setRound(round + 1);
     },
     onClose: () => {
@@ -79,7 +81,7 @@ export function PersonAccessDrawer({
       setStatus(message);
       onChanged(person.id, message);
     },
-    isOpen: () => shown.current,
+    isOpen: () => shown.current && dropped.current !== round,
   };
 
   return (

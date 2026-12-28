@@ -1,8 +1,9 @@
 /** Steps the tests of roles in a person's access panel share. */
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 
-import { get, json, send } from "./mock-requests.ts";
+import { get, json, request, send } from "./mock-requests.ts";
 import { renderApp } from "./render.tsx";
 
 import type { RenderAppOptions } from "./render.tsx";
@@ -14,16 +15,26 @@ export function stepRole(role: HTMLElement, value: string) {
   fireEvent.change(role, { target: { value } });
 }
 
-/** Someone else sets a role on an initiative, which makes a new version. */
+/** Someone else sets or, with null, removes a role: a new version. */
 export async function changeInitiativeRole(
   initiativeId: string,
   userId: string,
-  role: string,
+  role: string | null,
 ) {
   const path = `/initiatives/${initiativeId}/members`;
   const { version } = await json<{ version: number }>(await get(path));
 
-  await send("PUT", `${path}/${userId}`, { role, version });
+  if (role === null)
+    await request(`${path}/${userId}?version=${version}`, { method: "DELETE" });
+  else await send("PUT", `${path}/${userId}`, { role, version });
+}
+
+/** Messages show in order: once this one shows, so has any that was due. */
+export async function laterMessage() {
+  act(() => {
+    toast("The next message");
+  });
+  await screen.findByText("The next message");
 }
 
 /** The access panel of a person on People. */
