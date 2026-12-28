@@ -30,16 +30,13 @@ function moveInto(
 ): FavouriteChange | null {
   const from = items.findIndex(({ id }) => id === document.id);
   const next = items[gap];
-  const last = items.at(-1);
 
-  if (from === -1 || gap === from || gap === from + 1 || !last) return null;
+  if (from === -1 || gap === from || gap === from + 1) return null;
 
   return {
     document,
     action: "move",
-    place: next
-      ? { side: "before", anchorId: next.id }
-      : { side: "after", anchorId: last.id },
+    position: next ? { before: next.id } : { at: "last" },
   };
 }
 

@@ -50,6 +50,9 @@ export type DocumentTemplateSummary =
 /** `GET /document-templates/{templateId}`, with its Markdown. */
 export type DocumentTemplate = components["schemas"]["DocumentTemplate"];
 
+/** A place in a list: before or after another document, or at one of its ends. */
+export type DocumentPosition = components["schemas"]["DocumentPosition"];
+
 /** What `POST /document-templates` takes. */
 export type NewTemplate =
   operations["coreDocuments.createTemplate"]["requestBody"]["content"]["application/json"];

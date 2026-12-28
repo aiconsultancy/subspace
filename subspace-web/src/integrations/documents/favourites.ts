@@ -1,20 +1,16 @@
 /** The documents that the signed-in person keeps in their menu, in their own order. */
-import {
-  queryOptions,
-  useMutationState,
-  useQuery,
-} from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useOnDocumentChange } from "@/integrations/live/hooks.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { collectPages } from "@/lib/api/pages.ts";
+import { usePendingWrites } from "@/lib/hooks/use-pending-writes.ts";
 
 import { documentKeys } from "./keys.ts";
 
-import type { Mutation } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { DocumentListItem } from "./types.ts";
+import type { DocumentListItem, DocumentPosition } from "./types.ts";
 
 /** How often the menu reads the favourites again while the page is visible. */
 export const favouritesRefreshMs = 60_000;
@@ -25,16 +21,11 @@ export type Favourite = Pick<
   "id" | "title" | "archivedAt" | "home"
 >;
 
-/** A place in the list: before or after another favourite. */
-export interface FavouritePlace {
-  readonly side: "before" | "after";
-  readonly anchorId: string;
-}
-
 export type FavouriteChange = { readonly document: Favourite } & (
   | { readonly action: "add" }
   | { readonly action: "remove" }
-  | { readonly action: "move"; readonly place: FavouritePlace }
+  /** Before another favourite, or at the end. */
+  | { readonly action: "move"; readonly position: DocumentPosition }
 );
 
 /** The list after a change. Making the change again leaves it as it is. */
@@ -42,41 +33,33 @@ function changed(
   items: readonly Favourite[],
   change: FavouriteChange,
 ): readonly Favourite[] {
-  const { document } = change;
+  const { action, document } = change;
   const others = items.filter(({ id }) => id !== document.id);
 
-  switch (change.action) {
-    case "add": {
-      return others.length === items.length ? [...items, document] : items;
-    }
+  if (action === "remove") return others;
 
-    case "remove": {
-      return others;
-    }
+  if (action === "add")
+    return others.length === items.length ? [...items, document] : items;
 
-    case "move": {
-      const { side, anchorId } = change.place;
-      const anchor = others.findIndex(({ id }) => id === anchorId);
+  const next = others.findIndex(({ id }) => id === change.position.before);
 
-      return anchor === -1
-        ? items
-        : others.toSpliced(
-            side === "before" ? anchor : anchor + 1,
-            0,
-            document,
-          );
-    }
-  }
+  return others.toSpliced(next === -1 ? others.length : next, 0, document);
 }
 
-function favouritesQuery(api: ApiClient) {
-  return queryOptions({
+/**
+ * The favourites, with the changes on their way already made: one that fails
+ * goes back by itself. The items are undefined until the first answer.
+ */
+function useItems(refetchInterval: number | false = false) {
+  const { api } = useServices();
+
+  const query = useQuery({
     queryKey: documentKeys.favourites,
     queryFn: async ({ signal }): Promise<readonly Favourite[]> => {
-      const { items } = await collectPages(async (query) =>
+      const { items } = await collectPages(async (page) =>
         api.unwrap(
           api.client.GET("/api/v1/me/document-favourites", {
-            params: { query },
+            params: { query: page },
             signal,
           }),
         ),
@@ -84,34 +67,24 @@ function favouritesQuery(api: ApiClient) {
 
       return items;
     },
+    refetchInterval,
   });
-}
 
-/** The changes that the API has not answered yet, oldest first. */
-function usePendingChanges() {
-  return useMutationState({
-    filters: { mutationKey: documentKeys.favourites, status: "pending" },
-    select: ({ state }: Mutation<unknown, Error, FavouriteChange>) =>
-      state.variables,
-  }).filter((change) => change !== undefined);
+  const pending = usePendingWrites<FavouriteChange>(documentKeys.favourites);
+  let items = query.data;
+
+  for (const change of pending)
+    if (items && change) items = changed(items, change);
+
+  return { query, items };
 }
 
 /**
- * The person's favourites, with the changes on their way already made: one
- * that fails goes back by itself. No live event tells of a favourite that
+ * The person's favourites for the menu. No live event tells of one that
  * another device adds, so the list is read again while the page is visible.
  */
 export function useFavourites() {
-  const { api } = useServices();
-
-  const query = useQuery({
-    ...favouritesQuery(api),
-    refetchInterval: favouritesRefreshMs,
-  });
-
-  let items = query.data ?? [];
-
-  for (const change of usePendingChanges()) items = changed(items, change);
+  const { query, items = [] } = useItems(favouritesRefreshMs);
 
   useOnDocumentChange((id) => {
     if (id === null || query.data?.some((item) => item.id === id))
@@ -127,18 +100,7 @@ export function useFavourites() {
 
 /** Whether a document is a favourite; undefined until that is known. */
 export function useIsFavourite(documentId: string) {
-  const { api } = useServices();
-
-  const { data } = useQuery({
-    ...favouritesQuery(api),
-    select: (items) => items.some(({ id }) => id === documentId),
-  });
-
-  const last = usePendingChanges().findLast(
-    ({ action, document }) => document.id === documentId && action !== "move",
-  );
-
-  return last ? last.action === "add" : data;
+  return useItems().items?.some(({ id }) => id === documentId);
 }
 
 async function writeFavourite(api: ApiClient, change: FavouriteChange) {
@@ -151,22 +113,10 @@ async function writeFavourite(api: ApiClient, change: FavouriteChange) {
       }),
     );
 
-  if (change.action === "add")
-    return api.unwrap(
-      api.client.PUT("/api/v1/me/document-favourites/{documentId}", {
-        params,
-      }),
-    );
-
-  const { side, anchorId } = change.place;
-
   return api.unwrap(
     api.client.PUT("/api/v1/me/document-favourites/{documentId}", {
       params,
-      body: {
-        position:
-          side === "before" ? { before: anchorId } : { after: anchorId },
-      },
+      ...(change.action === "move" && { body: { position: change.position } }),
     }),
   );
 }
