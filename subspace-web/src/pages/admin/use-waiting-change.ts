@@ -14,6 +14,17 @@ import { mayHaveSaved } from "@/lib/api/errors.ts";
 
 import type { ApiError } from "@/lib/api/errors.ts";
 
+/** A failed change in full, for where its row does not say what it was. */
+export function describeRefusal(
+  subject: string,
+  error: ApiError,
+  reason: string,
+) {
+  return mayHaveSaved(error)
+    ? `The change to ${subject} could not be confirmed. ${reason}`
+    : `${subject} was not changed. ${reason}`;
+}
+
 /** The panel a change is in, which may close before it is saved. */
 export interface WaitingPanel {
   /** Counts the changes that wait, where closing asks about them first. */
@@ -68,14 +79,15 @@ export function useWaitingChange<Value>(
   }, [waiting, onWaiting]);
 
   useEffect(() => {
-    if (saving || !moveFocus.current) return;
+    // The row may be off a moment longer, until it hears of the answer.
+    if (saving || !moveFocus.current || list.current?.disabled === true) return;
 
     moveFocus.current = false;
 
     // Saving turned the row's controls off, unless the person has moved on.
     if (document.activeElement?.contains(list.current) === true)
       list.current?.focus();
-  }, [saving]);
+  });
 
   const tellRefusal = useEffectEvent(() => {
     // Without a change left, there is nothing to try again.
@@ -123,9 +135,7 @@ export function useWaitingChange<Value>(
 
     const reason = explain(error);
 
-    const message = mayHaveSaved(error)
-      ? `The change to ${subject} could not be confirmed. ${reason}`
-      : `${subject} was not changed. ${reason}`;
+    const message = describeRefusal(subject, error, reason);
 
     setProblem(reason);
     refusal.current = message;

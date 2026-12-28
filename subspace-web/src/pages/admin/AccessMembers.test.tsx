@@ -148,6 +148,27 @@ describe("an initiative's members", () => {
     expect(role).not.toBeInTheDocument();
   });
 
+  it("tells why when someone else removed the person while it saved", async () => {
+    const user = userEvent.setup();
+    const { started, release } = holdRefusal(membership, 403, "put");
+    const app = await renderApp(platform);
+    const table = await members("Platform launch");
+    const role = table.getByRole("combobox", { name: "Role for Rui Barros" });
+    await user.selectOptions(role, "Viewer");
+    await user.click(table.getByRole("button", change));
+    await started;
+    await removeElsewhere(app, people.rui.id);
+    await waitFor(() => {
+      expect(role).not.toBeInTheDocument();
+    });
+    release();
+    await expect(
+      screen.findByText(
+        "Rui Barros’s role in Platform launch was not changed. Refused.",
+      ),
+    ).resolves.toBeInTheDocument();
+  });
+
   it("does not tell it again to whoever removes the person here", async () => {
     const { user, role } = await refused("Rui Barros", "Viewer");
     await user.click(screen.getByRole("button", { name: "Remove Rui Barros" }));
@@ -168,7 +189,7 @@ describe("an initiative's members", () => {
       screen.getByRole("button", { name: "Remove Jane Adeyemi" }),
     );
     await user.click(screen.getByRole("button", { name: "Remove" }));
-    await screen.findByText(/^Something went wrong/u);
+    await screen.findByText(/could not be confirmed\. Something went wrong/u);
     await removeElsewhere(opened, people.jane.id);
     await expect(
       screen.findByText(/^Jane Adeyemi’s role .* You do not/u),

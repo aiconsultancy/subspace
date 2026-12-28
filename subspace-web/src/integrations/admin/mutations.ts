@@ -4,6 +4,8 @@ import { useCallback } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { reloadIdentity } from "@/integrations/identity/queries.ts";
 import { peopleKeys } from "@/integrations/people/keys.ts";
+import { writeInTurn } from "@/lib/api/write-in-turn.ts";
+import { usePendingWrites } from "@/lib/hooks/use-pending-writes.ts";
 
 import { changeMember, changeProjectMember } from "./api.ts";
 import { adminKeys } from "./keys.ts";
@@ -32,10 +34,17 @@ export function rosterAfter(
  * for the person to look at.
  */
 export function useMemberChange() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
   return useMutation({
-    mutationFn: async (change: MemberChange) => changeMember(api, change),
+    mutationKey: adminKeys.memberChange,
+    mutationFn: async (change: MemberChange) =>
+      writeInTurn(
+        sessionResets,
+        `initiatives/${change.initiativeId}`,
+        change.version,
+        async (version) => changeMember(api, { ...change, version }),
+      ),
     onSuccess: (result, change) => {
       queryClient.setQueryData<Roster>(
         adminKeys.roster(change.initiativeId),
@@ -53,6 +62,17 @@ export function useMemberChange() {
       void queryClient.invalidateQueries({ queryKey: peopleKeys.all });
     },
   });
+}
+
+/** Tells whether someone's role on an initiative is being saved. */
+export function useMemberSaving() {
+  const changes = usePendingWrites<MemberChange>(adminKeys.memberChange);
+
+  return (initiativeId: string, userId: string) =>
+    changes.some(
+      (change) =>
+        change?.initiativeId === initiativeId && change.userId === userId,
+    );
 }
 
 /**
@@ -101,11 +121,17 @@ export function useRosterRefresh() {
 }
 
 export function useProjectMemberChange() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
   return useMutation({
+    mutationKey: adminKeys.projectMemberChange,
     mutationFn: async (change: ProjectMemberChange) =>
-      changeProjectMember(api, change),
+      writeInTurn(
+        sessionResets,
+        `projects/${change.projectId}`,
+        change.version,
+        async (version) => changeProjectMember(api, { ...change, version }),
+      ),
     onSettled: async (_result, _error, change) => {
       await queryClient.invalidateQueries({
         queryKey: adminKeys.projectRoster(change.projectId),
@@ -113,4 +139,13 @@ export function useProjectMemberChange() {
       await queryClient.invalidateQueries({ queryKey: peopleKeys.all });
     },
   });
+}
+
+/** Whether someone's direct role on a project is being saved. */
+export function useProjectMemberSaving(projectId: string, userId: string) {
+  return usePendingWrites<ProjectMemberChange>(
+    adminKeys.projectMemberChange,
+  ).some(
+    (change) => change?.projectId === projectId && change.userId === userId,
+  );
 }

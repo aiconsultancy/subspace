@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { AppProviders } from "@/app/AppProviders.tsx";
 import { apiErrorFor } from "@/lib/api/errors.ts";
 import { renderWithProviders } from "@/test/render.tsx";
 
@@ -19,7 +20,7 @@ function dropFocus(button: HTMLElement) {
   });
 }
 
-function roleSelect(onSave: () => Promise<ApiError | null>) {
+function roleSelect(onSave: () => Promise<ApiError | null>, disabled = false) {
   return (
     <>
       <label htmlFor="role">Role</label>
@@ -27,6 +28,7 @@ function roleSelect(onSave: () => Promise<ApiError | null>) {
         id="role"
         subject="the role"
         value="viewer"
+        disabled={disabled}
         stale={false}
         options={roleOptions}
         onSave={onSave}
@@ -41,7 +43,9 @@ function roleSelect(onSave: () => Promise<ApiError | null>) {
 async function savingRole() {
   const { promise, resolve } = Promise.withResolvers<ApiError | null>();
 
-  renderWithProviders(roleSelect(async () => promise));
+  const { services, rerender } = renderWithProviders(
+    roleSelect(async () => promise),
+  );
 
   const role = screen.getByRole("combobox", { name: "Role" });
 
@@ -51,6 +55,13 @@ async function savingRole() {
 
   return {
     role,
+    turn: (on: boolean) => {
+      rerender(
+        <AppProviders services={services}>
+          {roleSelect(async () => promise, !on)}
+        </AppProviders>,
+      );
+    },
     finish: async (refused: ApiError | null = null) => {
       await act(async () => {
         resolve(refused);
@@ -98,6 +109,15 @@ describe("a role that is saving", () => {
     await finish(apiErrorFor(403, { detail: "Not allowed." }));
     expect(screen.getByRole("alert")).toHaveTextContent("Not allowed.");
     expect(role).toHaveValue("contributor");
+    expect(role).toHaveFocus();
+  });
+
+  it("goes back to its list once the row is on again, too", async () => {
+    const { role, turn, finish } = await savingRole();
+    turn(false);
+    await finish(apiErrorFor(403, { detail: "Not allowed." }));
+    expect(role).toBeDisabled();
+    turn(true);
     expect(role).toHaveFocus();
   });
 

@@ -2,7 +2,10 @@ import { useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
-import { useProjectMemberChange } from "@/integrations/admin/mutations.ts";
+import {
+  useProjectMemberChange,
+  useProjectMemberSaving,
+} from "@/integrations/admin/mutations.ts";
 import { useProjectRoster } from "@/integrations/admin/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
@@ -33,6 +36,7 @@ export function ProjectAccessEditor({
   const openId = useRef(initialProjectId);
   const roster = useProjectRoster(projectId);
   const change = useProjectMemberChange();
+  const saving = useProjectMemberSaving(projectId, personId);
   const projectInput = useId();
   const roleInput = useId();
 
@@ -103,6 +107,7 @@ export function ProjectAccessEditor({
             id={roleInput}
             subject={`${personName}’s direct role in ${project}`}
             value={current}
+            disabled={saving}
             options={[
               { value: "", label: "Use initiative access" },
               { value: "viewer", label: "Viewer", withheld: !canAssign },
@@ -119,7 +124,7 @@ export function ProjectAccessEditor({
             explain={(error) =>
               error.kind === "versionConflict"
                 ? "Someone else changed this project’s access while you were working. Check it and try again."
-                : writeProblem(error, "change project access")
+                : writeProblem(error, "project")
             }
             panel={{
               ...panel,

@@ -11,7 +11,7 @@ import { server } from "@/test/msw-server.ts";
 export function holdRefusal(
   path: string,
   status: 403 | 404,
-  method: "get" | "put" = "get",
+  method: "delete" | "get" | "put" = "get",
 ) {
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const { promise: started, resolve: start } = Promise.withResolvers<void>();
