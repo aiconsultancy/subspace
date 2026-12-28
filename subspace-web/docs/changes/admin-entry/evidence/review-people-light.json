@@ -1,0 +1,12 @@
+{
+  "title": "People, under one Admin entry · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "people-light-before.png"
+    },
+    {
+      "image": "people-light-after.png"
+    }
+  ]
+}
