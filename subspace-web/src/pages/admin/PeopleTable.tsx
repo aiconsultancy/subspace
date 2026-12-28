@@ -11,6 +11,7 @@ import { buildInitiativeIndex } from "./roster.ts";
 import {
   actionCellClass,
   cellClass,
+  emptyCellClass,
   headCellClass,
   lineCellClass,
   noteClass,
@@ -143,10 +144,7 @@ export function PeopleTable({
           })}
           {people.length === 0 ? (
             <tr className="stacked:block">
-              <td
-                colSpan={5}
-                className="border-t border-line px-3 py-2.5 stacked:block"
-              >
+              <td colSpan={5} className={emptyCellClass}>
                 Nobody matches that filter.
               </td>
             </tr>

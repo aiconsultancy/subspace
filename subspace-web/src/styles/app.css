@@ -7,7 +7,8 @@
 
 /* A table's rows stack where its region has less room than its columns need.
    Each region names its table (`@container/people-table`). In rem, that room
-   grows with the text. At the app's 14 px text it is 1024, 784 and 504 px. */
+   grows with the text. At the app's 14 px text it is 1024, 784, 504 and
+   560 px. */
 @custom-variant stacked {
   @container projects-table (width < 73.1rem) {
     @slot;
@@ -16,6 +17,9 @@
     @slot;
   }
   @container members-table (width < 36rem) {
+    @slot;
+  }
+  @container grants-table (width < 40rem) {
     @slot;
   }
 }

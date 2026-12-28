@@ -28,6 +28,9 @@ export const cellClass =
 /** A body cell with a line of its own in a stacked row. */
 export const lineCellClass = `${cellClass} stacked:col-span-full`;
 
+/** The only cell of a table without rows. It keeps its border and padding. */
+export const emptyCellClass = "border-t border-line px-3 py-2.5 stacked:block";
+
 /** The last cell: beside the name in a stacked row. */
 export const actionCellClass = `${cellClass} text-right stacked:col-start-2 stacked:row-start-1`;
 

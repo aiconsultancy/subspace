@@ -58,7 +58,7 @@ const pages: readonly (readonly [
     "Initiatives and access",
     "Members of Mobile client",
   ],
-  [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+  [`/admin/fleet-access?${asAdmin}`, "Fleet access", "Current fleet grants"],
   [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
   [`/admin/document-types?${asAdmin}`, "Organisation"],
 ];
@@ -259,6 +259,12 @@ test.describe("where a table starts to stack", () => {
       "Initiatives and access",
       "Members of Mobile client",
       504,
+    ],
+    [
+      `/admin/fleet-access?${asAdmin}`,
+      "Fleet access",
+      "Current fleet grants",
+      560,
     ],
   ] as const) {
     test(`${title} fits with just enough room and with just too little`, async ({
