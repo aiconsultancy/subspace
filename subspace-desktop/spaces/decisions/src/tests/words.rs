@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use chrono::NaiveDate;
+use chrono::{Local, NaiveDate, TimeZone as _};
 use subspace_api_client::model::{AgentRank, DecisionStatus};
 
 use super::{
@@ -88,6 +88,28 @@ fn a_row_shows_the_year_only_when_it_is_not_this_one() {
     let item = fixtures::item("d2");
     assert_eq!(decided_short(&item, day(2026, 11, 20)), "19 Nov");
     assert_eq!(decided_short(&item, day(2027, 1, 2)), "19 Nov 2026");
+}
+
+#[test]
+fn an_answered_decision_shows_the_day_it_was_answered() {
+    let mut item = fixtures::item("d2");
+    let today = day(2026, 12, 27);
+    let answered = Local.with_ymd_and_hms(2026, 12, 27, 12, 0, 0).unwrap();
+    item.answered_at = Some(answered.to_rfc3339());
+    assert_eq!(decided_short(&item, today), "27 Dec");
+    assert_eq!(
+        super::page_date(&item, today),
+        "Decided on 27 December 2026"
+    );
+    assert_eq!(
+        super::date_fact(&item),
+        ("Decided on", "27 December 2026".to_owned())
+    );
+    item.answered_at = None;
+    assert_eq!(
+        super::page_date(&item, today),
+        "Decided on 19 November 2026"
+    );
 }
 
 #[test]

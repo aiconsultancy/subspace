@@ -1,0 +1,10 @@
+{
+  "title": "An answered decision's date · light theme",
+  "description": "A design proposed on 30 November and sent back on 1 December now says so in its header and Properties, as its Outcome does.",
+  "layout": "stacked",
+  "crop": [420, 188, 2560, 1260],
+  "panels": [
+    { "image": "page-light-before.png" },
+    { "image": "page-light-after.png" }
+  ]
+}
