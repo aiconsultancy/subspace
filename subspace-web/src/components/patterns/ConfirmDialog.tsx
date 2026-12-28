@@ -75,7 +75,7 @@ export function ConfirmDialog({
             if (document.activeElement === document.body) focusPage();
           }}
         >
-          <AlertDialog.Title className="text-heading font-semibold text-strong">
+          <AlertDialog.Title className="text-heading font-semibold wrap-anywhere text-strong">
             {question}
           </AlertDialog.Title>
           <AlertDialog.Description className="text-[13px] text-foreground">
