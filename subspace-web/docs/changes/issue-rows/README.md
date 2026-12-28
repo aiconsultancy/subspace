@@ -15,6 +15,7 @@ nothing in a window of 980 px.
 - **The title comes first.** In one line, the title and its Tracker label keep
   13 rem, however deep the issue is nested. With less than 720 px the row leaves
   out its date, as a stacked row does, and details that still do not fit wrap.
+  A tracker's arrow stays beside its state icon when they do.
 - **Every list.** My issues, Issues, Trackers and an issue's own lists all use
   the same row. The board's cards have not changed: they still go by the window,
   and list rows no longer do.
@@ -26,8 +27,10 @@ the line of its sub-issues, and a stacked row no longer has a piece of it.
 the sub-issues of one issue, with a mouse and with touch. At window widths from
 320 to 1440 px, with the menu open and closed, it checks that every title keeps
 110 px or all of itself, and that nothing runs out of a row. It also checks where
-rows stack with each pointer, that a touch row names its people, how far a
-sub-issue is indented, and that the window does not decide which labels show.
+rows stack and lose their date with each pointer, that a touch row names its
+people, how far a sub-issue is indented, that a tracker four levels down keeps
+its title, arrow and line in place, and that the window does not decide which
+labels show.
 
 The captures are from mock mode in Chromium, before and after: a project's
 issues on a phone turned sideways, at 932 × 430 ([dark](evidence/card-sideways-dark.png),
