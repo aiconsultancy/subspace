@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+
 import { BesideText } from "./BesideText.tsx";
 import { SideColumn } from "./SideColumn.tsx";
 import { useDocumentComments } from "./use-document-comments.ts";
@@ -19,6 +21,13 @@ interface BesideDraftProps {
  */
 export function BesideDraft({ document, hidden, children }: BesideDraftProps) {
   const comments = useDocumentComments(document, false);
+  const editor = useRef<HTMLDivElement>(null);
+
+  // The comments can reach far below the editor, and a link may name one.
+  useLayoutEffect(() => {
+    if (editor.current && "scrollIntoView" in editor.current)
+      editor.current.scrollIntoView();
+  }, []);
 
   return (
     <BesideText
@@ -29,7 +38,7 @@ export function BesideDraft({ document, hidden, children }: BesideDraftProps) {
         </div>
       }
     >
-      {children}
+      <div ref={editor}>{children}</div>
     </BesideText>
   );
 }
