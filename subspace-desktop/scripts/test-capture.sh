@@ -9,8 +9,8 @@ cd "$root"
 source "$root/scripts/product-fixture.sh"
 setup_product_fixture ""
 host_platform="$(/usr/bin/uname -s)"
-cp "$root/scripts/"{capture.sh,github_test_server.py,subspace_api_test_server.py,fleet_api_test_server.py} "$fixture/scripts/"
-cp "$root/scripts/"subspace_api_fixture_*.py "$fixture/scripts/"
+cp "$root/scripts/"{capture.sh,subspace_api_test_server.py} "$fixture/scripts/"
+cp "$root/scripts/"{subspace_api_fixture,github,fleet}_*.py "$fixture/scripts/"
 
 # The capture launcher is macOS-only, but its shell contract is portable:
 # validate the generated plist without depending on macOS's plutil binary.
@@ -77,6 +77,17 @@ chmod 755 "$fixture/bin/open"
 mkdir -p "$fixture/tmp" "$fixture/shots"
 shots="$(cd "$fixture/shots" && pwd)"
 fail() { echo "capture: $*" >&2; exit 1; }
+# Check the actual listening endpoint; process listing is unavailable in some sandboxes.
+expect_stopped() {
+    # Allow a busy machine 20 seconds to stop it, each probe capped at
+    # what is left; a server left running fails below.
+    local address="$1" deadline=$((SECONDS + 20))
+    while ((SECONDS < deadline)); do
+        curl -s --max-time "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" -o /dev/null "$address" || break
+        sleep 0.1
+    done
+    if curl -s --max-time 1 -o /dev/null "$address"; then fail "a fixture server is still listening"; fi
+}
 # A package as tsx-package.sh names it, <app id>-<build>.nshpkg: NSHP, the
 # format and flags, the header length (little-endian u32) and the header,
 # here spaced and ordered unlike nsh's, then a payload with a decoy ID.
@@ -135,17 +146,7 @@ test "$(cat "$fixture/open/tsx.txt")" = dev.example.monitor.nshpkg ||
 test "$(jq -c '.' "$fixture/open/tsx-installs.json")" = '{"dev.example.monitor":["fixture-release","capture"]}' ||
     fail "CAPTURE_TSX_KEY did not record the install"
 test -z "$(ls -A "$fixture/tmp")" || fail "the fixture home was left behind"
-# Check the actual listening endpoints; process listing is unavailable in some sandboxes.
-while IFS= read -r address; do
-    # Allow a busy machine 20 seconds to stop them, each probe capped at
-    # what is left; a server left running fails below.
-    deadline=$((SECONDS + 20))
-    while ((SECONDS < deadline)); do
-        curl -s --max-time "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" -o /dev/null "$address" || break
-        sleep 0.1
-    done
-    if curl -s --max-time 1 -o /dev/null "$address"; then fail "a fixture server is still listening"; fi
-done <"$fixture/open/urls.txt"
+while IFS= read -r address; do expect_stopped "$address"; done <"$fixture/open/urls.txt"
 grep -Fxq hosts.yml "$fixture/open/gh.txt" || fail "the fixture gh accounts are missing"
 # Settings > Fleets: the aurora fleet's token is saved for the Fleet API fixture's address.
 fleet_address="$(jq -r '.webBoards["fleet-console"].settings.endpoint' "$fixture/open/config.json")"
@@ -209,10 +210,18 @@ fixture="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "$fixture/native"
 env >"$fixture/native/env.txt"
 ls "$GH_CONFIG_DIR" >"$fixture/native/gh.txt"
+gh auth token >"$fixture/native/gh-token.txt"
 for file in "$XDG_STATE_HOME/subspace/state.json" "$XDG_CONFIG_HOME/subspace/config.json"; do
     if [ -e "$file" ]; then cp "$file" "$fixture/native/"; fi
 done
-curl -s -o /dev/null -w 'github %{http_code}\n' "$SUBSPACE_GITHUB_API_URL/user" >"$fixture/native/servers.txt"
+# The saved Fleet API token opens the fleet it is saved for.
+tokens="$XDG_STATE_HOME/subspace/fleet-api-tokens.json"
+if [ -e "$tokens" ]; then
+    jq -r 'to_entries[0] | .key, (.value | fromjson | .endpoint, .token)' "$tokens" >"$fixture/native/fleet.txt"
+    { read -r _; read -r endpoint; read -r fleet_token; } <"$fixture/native/fleet.txt"
+    curl -s -H "Authorization: Bearer $fleet_token" "$endpoint/api/v1/fleet" | jq -r .name >>"$fixture/native/fleet.txt"
+fi
+curl -s -o "$fixture/native/github-user.json" -w 'github %{http_code}\n' "$SUBSPACE_GITHUB_API_URL/user" >"$fixture/native/servers.txt"
 curl -s -o /dev/null -w 'oauth %{http_code}\n' -d client_id=fixture "$SUBSPACE_GITHUB_OAUTH_URL/login/device/code" >>"$fixture/native/servers.txt"
 token=fixture-access
 curl -s -H "Authorization: Bearer $token" -o /dev/null -w 'subspace-api %{http_code}\n' "$SUBSPACE_API_URL/v1/me" >>"$fixture/native/servers.txt"
@@ -296,6 +305,58 @@ if FAKE_UNAME=Linux TMPDIR="$fixture/tmp" CAPTURE_FIRST_RUN=1 CAPTURE_THEME='One
     bash "$fixture/scripts/capture.sh" "$shots" 'wait:10;shot:main' >/dev/null 2>&1; then
     fail 'CAPTURE_FIRST_RUN took a theme'
 fi
+
+# The sample data replaces the Subspace API fixture. Before it builds, capture
+# refuses the fixture's options and says what the web app's server needs.
+refuse_sample_data() {
+    local reason="$1"
+    shift
+    rm -f "$fixture/cargo.log"
+    if env "$@" FAKE_UNAME=Linux TMPDIR="$fixture/tmp" CAPTURE_SAMPLE_DATA=1 \
+        bash "$fixture/scripts/capture.sh" "$shots" 'wait:10;shot:main' >/dev/null 2>"$fixture/sample-data.err"; then
+        fail "CAPTURE_SAMPLE_DATA started with $*"
+    fi
+    grep -Fq -- "$reason" "$fixture/sample-data.err" || fail "CAPTURE_SAMPLE_DATA with $* did not say: $reason"
+    test ! -e "$fixture/cargo.log" || fail "CAPTURE_SAMPLE_DATA with $* built the app first"
+}
+refuse_sample_data 'cannot take: CAPTURE_NO_EVIDENCE' CAPTURE_NO_EVIDENCE=1
+refuse_sample_data 'cannot take: CAPTURE_MANAGED_IRC CAPTURE_RELATIONS_UNAVAILABLE' CAPTURE_MANAGED_IRC=1 CAPTURE_RELATIONS_UNAVAILABLE=1
+refuse_sample_data 'cannot take: CAPTURE_FLEET_TICK CAPTURE_FLEET_ENGINEER CAPTURE_CREW_DETAIL_MODE=over-cap CAPTURE_FLEET_TOKEN=moved' \
+    CAPTURE_FLEET_API=1 CAPTURE_FLEET_TICK=0.5 CAPTURE_FLEET_ENGINEER=halted CAPTURE_CREW_DETAIL_MODE=over-cap CAPTURE_FLEET_TOKEN=moved
+refuse_sample_data 'run mise install and mise run deps in subspace-web' \
+    CAPTURE_FLEET_API=1 CAPTURE_FLEET_TICK=0 CAPTURE_FLEET_ENGINEER=omitted CAPTURE_CREW_DETAIL_MODE=full CAPTURE_FLEET_TOKEN=saved
+
+# With the packages there, capture starts the web app's server in that project,
+# points the app at it and stops it. The GitHub and Fleet API fixtures show the
+# same data, seen by ada. Static files stand in for the server here;
+# test-sample-data.py starts the real one with the same options.
+mkdir -p "$fixture_repo/subspace-web/node_modules" "$fixture/web-api/api/v1"
+echo '{}' >"$fixture/web-api/api/v1/me"
+cat >"$fixture/bin/mise" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+test "$1 $2 $3" = 'exec -- node'
+shift 3
+if [ "$1" = --version ]; then exit 0; fi
+printf '%s\n' "$(basename "$PWD")" "$@" >"$FIXTURE/web-server.txt"
+exec python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$FIXTURE/web-api"
+EOF
+chmod 755 "$fixture/bin/mise"
+rm -rf "$fixture/native"
+CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_IRC_PORT=16701 CAPTURE_FLEET_API=1 run_linux >/dev/null
+rm "$fixture/bin/mise"
+sample_fleet="$(cd "$fixture/scripts" && python3 -B -c 'from fleet_sample_data import FLEET_ID; print(FLEET_ID)')"
+fleet_address="$(sed -n 2p "$fixture/native/fleet.txt")"
+test "$(tr '\n' ' ' <"$fixture/native/fleet.txt")" = "fleet-api:$sample_fleet $fleet_address fixture-fleet Example fleet " ||
+    fail "the app did not get the Example fleet: $(cat "$fixture/native/fleet.txt")"
+test "$(tr '\n' ' ' <"$fixture/web-server.txt")" = \
+    "subspace-web scripts/serve-mock-api.ts --port 0 --fleet-irc-port 16701 --fleet-api-url $fleet_address " ||
+    fail "the sample data's server did not start as expected: $(cat "$fixture/web-server.txt")"
+grep -Eq '^subspace-api 200$' "$fixture/native/servers.txt" || fail "the app did not reach the sample data's server"
+test "$(jq -r .login "$fixture/native/github-user.json") $(cat "$fixture/native/gh-token.txt")" = 'ada fixture-ada' ||
+    fail 'the sample data is not seen by ada'
+test "$(jq -c .repos "$fixture/native/config.json")" = '["marsh/portal","marsh/tracker"]' || fail "the sample data's repositories are not configured"
+expect_stopped "$(sed -n 's/^SUBSPACE_API_URL=//p' "$fixture/native/env.txt")"
 
 # A caller's desktop connection must never reach the private capture display.
 rm "$fixture/xvfb-args.txt"

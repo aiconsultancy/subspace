@@ -347,7 +347,8 @@ until the server stops, and with `--read-only` they are refused as in the
 demo. `--port 0` takes any free port, and the line it prints gives the
 address. `--fleet-irc-port` puts the Example fleet's channels on an IRC
 server on this machine, and `--fleet-api-url` says where its Stargate Fleet
-API is.
+API is. The desktop's `make capture` starts this server for
+`CAPTURE_SAMPLE_DATA=1`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
