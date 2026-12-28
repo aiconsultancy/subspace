@@ -1,6 +1,7 @@
 //! What a person typed survives whatever happens to its editor.
 
 use std::{
+    path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -8,6 +9,7 @@ use std::{
 use gpui_kit::TestAppContext;
 use serde_json::json;
 use subspace_api_client::documents::CoreDocument;
+use subspace_framework::dashboard::Dashboard as _;
 
 use super::{
     Board, Kind, SHARED, Service, VisualTestContext, click, document, editing, editor, elsewhere,
@@ -101,15 +103,60 @@ fn a_change_of_access_closes_the_tab_and_offers_the_draft_again(cx: &mut TestApp
     assert!(resume(&board, view).contains("Rest first. "));
 }
 
-#[gpui_kit::test]
-fn text_that_cannot_be_stored_holds_its_tab_and_waits_for_the_account(cx: &mut TestAppContext) {
-    let _service = Service::start(Kind::Subspace);
+/// The document with text that did not get to the disk, as something is where
+/// the folder of drafts was.
+fn unkept(cx: &mut TestAppContext) -> (Board, &mut VisualTestContext, PathBuf) {
     let (board, view) = editing(cx);
     let blocker = DIRECTORY.with_borrow(Clone::clone).unwrap();
-    // A file where the folder of drafts was.
     std::fs::remove_dir_all(&blocker).unwrap();
     std::fs::write(&blocker, "").unwrap();
     write(&board, "Rest first. ", view);
+    (board, view, blocker)
+}
+
+fn warns(board: &Board, view: &VisualTestContext) -> bool {
+    board.read_with(view, |board, cx| !board.quit_warnings(cx).is_empty())
+}
+
+#[gpui_kit::test]
+fn quitting_warns_of_text_that_is_not_on_disk(cx: &mut TestAppContext) {
+    let _service = Service::start(Kind::Subspace);
+    let (board, view, blocker) = unkept(cx);
+    assert!(warns(&board, view));
+    board.update(view, |board, cx| {
+        board.select("another-project", cx);
+        assert_eq!(
+            (board.documents.open.iter().count(), board.resumes.len()),
+            (0, 1)
+        );
+        assert!(!board.quit_warnings(cx).is_empty(), "in the project before");
+        board.access_revision = board.access_revision.wrapping_add(1);
+        board.follow_account(cx);
+        assert_eq!(board.resumes.len(), 0);
+        assert!(!board.quit_warnings(cx).is_empty(), "after the sign-in");
+    });
+    std::fs::remove_file(&blocker).unwrap();
+    assert!(!warns(&board, view), "it is on disk now");
+}
+
+#[gpui_kit::test]
+fn text_stays_when_its_project_goes(cx: &mut TestAppContext) {
+    let _service = Service::start(Kind::Subspace);
+    let (board, view, _) = unkept(cx);
+    board.update(view, |board, cx| {
+        board.projects = Some(Ok(Vec::new()));
+        board.reconcile_selection(cx);
+        assert_eq!(board.selected, None);
+        assert_eq!(board.documents.open.iter().count(), 0);
+        assert!(!board.left_drafts.0.is_empty());
+    });
+    assert!(warns(&board, view));
+}
+
+#[gpui_kit::test]
+fn text_that_cannot_be_stored_holds_its_tab_and_waits_for_the_account(cx: &mut TestAppContext) {
+    let _service = Service::start(Kind::Subspace);
+    let (board, view, blocker) = unkept(cx);
     let error = editor(&board, view).read_with(view, |editor, _| editor.error.clone());
     assert!(error.is_some());
     close(&board, view);

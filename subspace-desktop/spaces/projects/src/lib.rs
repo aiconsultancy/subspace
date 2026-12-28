@@ -128,6 +128,12 @@ impl Dashboard for Projects {
 
     const SEARCHABLE: bool = true;
 
+    fn quit_warnings(&self, cx: &App) -> Vec<SharedString> {
+        let unkept = self.has_unkept_text(cx);
+        let warning = "Document text that could not be saved on this computer will be discarded.";
+        unkept.then(|| warning.into()).into_iter().collect()
+    }
+
     fn agent_tools(
         environment: &subspace_framework::agent_tools::ToolEnvironment,
     ) -> Vec<std::sync::Arc<dyn subspace_framework::agent_tools::AgentTool>> {

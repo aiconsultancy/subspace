@@ -26,7 +26,7 @@ use self::{
     editor::{DraftEditor, DraftEvent},
     keeper::{DraftResult, Keeper},
 };
-use super::{OpenDocument, published::Published};
+use super::{OpenDocument, OpenDocuments, published::Published};
 use crate::{Projects, editor::Editor, navigation::Shown, requests::ProjectScope};
 
 const KEPT: &str = "Your draft is kept. Open the document to go on with it.";
@@ -447,16 +447,28 @@ impl Projects {
         kept.is_some()
     }
 
-    /// Puts what was typed on disk before the drafts go with their account,
-    /// their window or the app.
-    pub(crate) fn leave_drafts(&mut self, cx: &App) {
+    /// The drafts that are open, also in the tabs of other projects, and those
+    /// that were left with text to put on disk.
+    fn drafts<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Arc<Keeper>> {
         let resumes = self.resumes.values().map(|resume| &resume.documents);
-        let open = resumes.chain([&self.documents.open]);
-        let left = open
-            .flat_map(|open| open.iter())
+        resumes
+            .chain([&self.documents.open])
+            .flat_map(OpenDocuments::iter)
             .filter_map(OpenDocument::editing)
-            .map(|editing| editing.editor.read(cx).keeper.clone())
-            .filter(|keeper| keeper.keep_now().is_err());
-        self.left_drafts.0.extend(left);
+            .map(|editing| &editing.editor.read(cx).keeper)
+            .chain(&self.left_drafts.0)
+    }
+
+    /// Whether text would go with the app because it cannot be put on disk.
+    pub(crate) fn has_unkept_text(&self, cx: &App) -> bool {
+        self.drafts(cx).any(|keeper| !keeper.is_kept())
+    }
+
+    /// Puts what was typed on disk before the drafts go with their project,
+    /// their account, their window or the app.
+    pub(crate) fn leave_drafts(&mut self, cx: &App) {
+        let drafts = self.drafts(cx);
+        let left = drafts.filter(|keeper| keeper.keep_now().is_err());
+        self.left_drafts = LeftDrafts(left.cloned().collect());
     }
 }

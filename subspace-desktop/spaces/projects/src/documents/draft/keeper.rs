@@ -120,6 +120,11 @@ impl Keeper {
         stored
     }
 
+    /// Whether the newest text is on disk, or can still get there.
+    pub(super) fn is_kept(&self) -> bool {
+        matches!(self.keep(), Ok(_) | Err(DocumentWriteError::DraftChanged))
+    }
+
     /// Puts the newest text on disk before its editor goes, whatever another
     /// window has stored.
     pub(super) fn keep_now(&self) -> DraftResult<DocumentDraft> {
