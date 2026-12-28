@@ -55,7 +55,8 @@ impl DocumentDraftSession {
         }
         match &staged.delivery {
             Delivery::Server { token } => {
-                let published = self.send(&staged, || self.finish_remote(Finish::Publish, token));
+                let published =
+                    self.publish_noted(&staged, || self.finish_remote(Finish::Publish, token));
                 if let Some(state) = self.available(published)? {
                     return Ok(state.latest_revision);
                 }
@@ -64,12 +65,12 @@ impl DocumentDraftSession {
             Delivery::Pending { .. } => return Err(DocumentWriteError::DraftChanged),
             Delivery::Device => {}
         }
-        self.send(&staged, || self.publish_device(&staged, version))
+        self.publish_noted(&staged, || self.publish_device(&staged, version))
     }
 
     /// Notes in the draft's file that its text is on its way to be published,
     /// until an answer says that it was not. A lost answer leaves the note.
-    fn send<T>(
+    fn publish_noted<T>(
         &self,
         draft: &DocumentDraft,
         publish: impl FnOnce() -> DraftResult<T>,

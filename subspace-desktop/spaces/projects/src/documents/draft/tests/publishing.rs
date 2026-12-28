@@ -61,7 +61,7 @@ fn a_refresh_after_a_lost_reply_ends_the_draft_too(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_lost_reply_is_known_after_the_app_starts_again(cx: &mut TestAppContext) {
+fn a_lost_reply_is_known_after_the_tab_opens_again(cx: &mut TestAppContext) {
     for kind in SHARED {
         let service = Service::start(kind);
         let (board, view) = unconfirmed(&service, cx);

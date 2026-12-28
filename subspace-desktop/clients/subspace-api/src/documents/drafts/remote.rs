@@ -14,7 +14,7 @@ use super::{
 use crate::{
     Error,
     documents::{
-        DocumentWriteError,
+        DocumentRefusal, DocumentWriteError,
         requests::{Request, WriteMethod},
     },
 };
@@ -45,23 +45,27 @@ pub(super) fn once_more<T>(attempt: impl Fn() -> DraftResult<T>) -> DraftResult<
 
 impl DocumentDraftSession {
     /// `None` if the service has no draft routes, unlike one that has no draft
-    /// now. One that has them refuses a document which cannot be edited, but
-    /// does not say if that is because it is archived.
+    /// now.
     pub(super) fn available<T>(&self, result: DraftResult<T>) -> DraftResult<Option<T>> {
         match result {
             Err(DocumentWriteError::Read(Error::Unsupported)) => Ok(None),
             Err(DocumentWriteError::Refused(refusal))
                 if refusal.status == StatusCode::NOT_FOUND =>
             {
-                let current = self.client.read_core_document(&self.document);
-                Err(match current {
-                    Ok(current) if current.archived_at.is_some() => DocumentWriteError::Archived {
-                        current: Box::new(current),
-                    },
-                    _ => refusal.into(),
-                })
+                Err(self.why_refused(refusal))
             }
             result => result.map(Some),
+        }
+    }
+
+    /// The service refuses a document that cannot be edited, but does not say if
+    /// that is because it is archived.
+    fn why_refused(&self, refusal: DocumentRefusal) -> DocumentWriteError {
+        match self.client.read_core_document(&self.document) {
+            Ok(current) if current.archived_at.is_some() => DocumentWriteError::Archived {
+                current: Box::new(current),
+            },
+            _ => refusal.into(),
         }
     }
 
