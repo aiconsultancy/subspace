@@ -1,27 +1,16 @@
 import { useRef, useState } from "react";
 
+import { carriesFiles } from "@/lib/files/stray-files.ts";
+
 import { openDialog } from "./open-dialog.ts";
 
 import type { DragEvent } from "react";
 
-function carriesFiles(event: DragEvent) {
-  return event.dataTransfer.types.includes("Files");
-}
-
-/** React also passes on events from a dialog opened inside the element. */
-function isForElement(event: DragEvent) {
-  const dialog = openDialog();
-
-  return (
-    carriesFiles(event) &&
-    (dialog === undefined || dialog.contains(event.currentTarget))
-  );
-}
-
 /**
  * Takes files dropped on an element while `enabled`, and says while files
  * are dragged over it. Entering and leaving its children fire too, so it
- * counts them.
+ * counts them. React also passes on events from a dialog opened inside the
+ * element, whose files are not for it. The app refuses what it leaves alone.
  */
 export function useFileDrop(
   enabled: boolean,
@@ -35,10 +24,20 @@ export function useFileDrop(
     setDragging(false);
   };
 
+  const takes = (event: DragEvent) => {
+    const dialog = openDialog();
+
+    return (
+      enabled &&
+      carriesFiles(event.dataTransfer) &&
+      (dialog === undefined || dialog.contains(event.currentTarget))
+    );
+  };
+
   return {
     dragging: enabled && dragging,
     handleDragEnter: (event: DragEvent) => {
-      if (!enabled || !isForElement(event)) return;
+      if (!takes(event)) return;
 
       event.preventDefault();
       depth.current += 1;
@@ -46,10 +45,10 @@ export function useFileDrop(
     },
     handleDragOver: (event: DragEvent) => {
       // Without this, here and on entering, the element gets no drop.
-      if (isForElement(event)) event.preventDefault();
+      if (takes(event)) event.preventDefault();
     },
     handleDragLeave: (event: DragEvent) => {
-      if (depth.current === 0 || !carriesFiles(event)) return;
+      if (depth.current === 0 || !carriesFiles(event.dataTransfer)) return;
 
       depth.current -= 1;
 
@@ -58,11 +57,10 @@ export function useFileDrop(
     handleDrop: (event: DragEvent) => {
       end();
 
-      if (!isForElement(event)) return;
+      if (!takes(event)) return;
 
       event.preventDefault();
-
-      if (enabled) onFiles([...event.dataTransfer.files]);
+      onFiles([...event.dataTransfer.files]);
     },
   };
 }

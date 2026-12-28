@@ -10,6 +10,8 @@ import { renderApp } from "./render.tsx";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
+export { refuseStrayFiles } from "@/lib/files/stray-files.ts";
+
 export { watchProjectEvidence } from "./project-evidence.ts";
 
 export const key = "PLAT-31";

@@ -1,29 +1,8 @@
 import { useEffect } from "react";
 
-/** Chrome asks on entering too: content that loads under the pointer gets no more. */
-const moments = ["dragenter", "dragover", "drop"] as const;
+import { refuseStrayFiles } from "@/lib/files/stray-files.ts";
 
-function refuse(event: DragEvent) {
-  const { dataTransfer } = event;
-
-  if (event.defaultPrevented || dataTransfer?.types.includes("Files") !== true)
-    return;
-
-  event.preventDefault();
-  dataTransfer.dropEffect = "none";
-}
-
-/**
- * Refuses files dropped where nothing takes them. The browser would open such
- * a file, perhaps in place of the app and its unsaved text.
- */
+/** Refuses files dropped where nothing in the app takes them. */
 export function useStrayFiles() {
-  useEffect(() => {
-    for (const moment of moments) document.addEventListener(moment, refuse);
-
-    return () => {
-      for (const moment of moments)
-        document.removeEventListener(moment, refuse);
-    };
-  }, []);
+  useEffect(() => refuseStrayFiles(document), []);
 }
