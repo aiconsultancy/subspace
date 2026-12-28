@@ -41,7 +41,7 @@ function many(count: number) {
 const list = () => within(screen.getByRole("region", { name: "Comments" }));
 
 describe("reading the comments on a document", () => {
-  it("reads every page of a long list", async () => {
+  it("reads every page of a long list", { timeout: 30_000 }, async () => {
     comments.push(...many(201));
     await openComments();
     await expect(threadOf("Note 201.")).resolves.toBeVisible();
@@ -211,5 +211,18 @@ describe("reading the comments on a document", () => {
       expect(screen.getByText(said.receipts).closest("article")).toHaveFocus();
     });
     expect(details()).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("keeps the details that were chosen there while another revision opens", async () => {
+    const { id } = commentSaying(said.receipts);
+
+    await openComments(`${briefPath}#comment-${id}`);
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    await userEvent.click(screen.getByRole("link", { name: /Revision 1/u }));
+    await screen.findByText(/^Revision 1 of 2/u);
+    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 });

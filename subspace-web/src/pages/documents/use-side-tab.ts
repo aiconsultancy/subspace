@@ -10,9 +10,14 @@ import type { Services } from "@/app/services.ts";
 
 type SideTab = "comments" | "details";
 
-const lastChoice = oncePer((_: Services) =>
-  externalStore<{ readonly page: string; readonly tab: SideTab } | null>(null),
-);
+interface Choice {
+  readonly documentId: string;
+  /** The entry in the browser's history where it was made. */
+  readonly visit: string | undefined;
+  readonly tab: SideTab;
+}
+
+const lastChoice = oncePer((_: Services) => externalStore<Choice | null>(null));
 
 /**
  * What the column beside a document shows. The choice outlasts the column,
@@ -25,17 +30,17 @@ export function useSideTab(documentId: string) {
   const last = useExternalStore(choice);
   const visit = useLocation({ select: ({ state }) => state.key });
 
-  const page =
-    useTargetComment() === undefined
-      ? documentId
-      : `${documentId} ${String(visit)}`;
+  const linked = useTargetComment() !== undefined;
 
   const setTab = useCallback(
     (tab: SideTab) => {
-      choice.set({ page, tab });
+      choice.set({ documentId, visit, tab });
     },
-    [choice, page],
+    [choice, documentId, visit],
   );
 
-  return [last?.page === page ? last.tab : "comments", setTab] as const;
+  const stands =
+    last?.documentId === documentId && (!linked || last.visit === visit);
+
+  return [stands ? last.tab : "comments", setTab] as const;
 }
