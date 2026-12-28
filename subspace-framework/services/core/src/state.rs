@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 mod private_json;
-pub(crate) use private_json::{lock_private_json, write_private_json};
+pub use private_json::{lock_private_json, write_private_json};
 
 /// `<directory>/state.json` in the platform state directory:
 /// `$XDG_STATE_HOME` on Linux, the local data directory elsewhere

@@ -27,10 +27,12 @@ pub enum Feature {
     /// The person's notification inbox with Subspace API's routes, unread
     /// counts and filters. NETT does not name it yet.
     NotificationInbox,
+    /// Archiving pages with child pages requires a choice.
+    DocumentNesting,
 }
 
 impl Feature {
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::InitiativeChannels,
         Self::ChatUploads,
         Self::Attachments,
@@ -39,6 +41,7 @@ impl Feature {
         Self::Repositories,
         Self::Updates,
         Self::NotificationInbox,
+        Self::DocumentNesting,
     ];
 
     /// The name NETT uses for the feature in its capability list.
@@ -52,10 +55,11 @@ impl Feature {
             Self::Repositories => "repositories",
             Self::Updates => "updates",
             Self::NotificationInbox => "notificationInbox",
+            Self::DocumentNesting => "documentNesting",
         }
     }
 
-    pub(super) fn bit(self) -> u8 {
+    pub(super) fn bit(self) -> u16 {
         1 << Self::ALL
             .iter()
             .position(|feature| *feature == self)

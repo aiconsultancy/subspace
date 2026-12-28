@@ -17,6 +17,7 @@ const Summary = Schema.Struct({
   title: Schema.String,
   documentTypeId: Schema.NullOr(Uuid),
   version: Version,
+  updatedAt: Timestamp,
   archivedAt: Schema.NullOr(Timestamp),
   canManage: Schema.Boolean,
 }).annotate({ identifier: "DocumentTemplateSummary" });

@@ -10,6 +10,7 @@ const sideways = { width: 667, height: 375 };
 const asAdmin = "as=admin&latency=0";
 const initiative = "00000000-0000-4000-8000-000000000101";
 const document = "00000000-0000-4000-8000-000000000901";
+const principles = "00000000-0000-4000-8000-000000000905";
 const fleet = "00000000-0000-4000-8000-000000000040";
 const channel = "00000000-0000-4000-8000-000000070001";
 
@@ -22,6 +23,7 @@ const pages: readonly (readonly [
   title: string,
   table?: string,
 ])[] = [
+  [`/?${asAdmin}`, "Needs you"],
   ["/inbox?as=contributor&latency=0", "Inbox"],
   [`/issues/mine?${asAdmin}`, "My issues"],
   [`/channels?${asAdmin}`, "Channels"],
@@ -47,6 +49,10 @@ const pages: readonly (readonly [
   ],
   [`/documents?project=PLAT&${asAdmin}`, "Documents"],
   [`/documents/PLAT-DOC-4?${asAdmin}`, "PLAT-DOC-4"],
+  [
+    `/documents/${principles}?revision=${"x".repeat(120)}&${asAdmin}`,
+    "Launch principles",
+  ],
   [`/project-evidence?project=PLAT&${asAdmin}`, "Project evidence"],
   [`/admin/people?${asAdmin}`, "People", "People table"],
   [

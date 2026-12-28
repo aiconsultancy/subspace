@@ -5,7 +5,7 @@ import type { NewTemplate, TemplateQuery } from "../../core-documents/template-s
 import { isAdministrator, type Member } from "../../identity";
 import { byKey, page } from "../../paging";
 import { problem } from "../../problems";
-import { dateTimeOrNull } from "../../validation";
+import { dateTime, dateTimeOrNull } from "../../validation";
 import { canManageProject, waitingForInitiative } from "../initiative-access/policy";
 import { requestedType } from "./changes";
 import type {
@@ -33,13 +33,14 @@ function summary(
   reads: ProjectDocumentReads,
   { template, project }: OwnedTemplate<Omit<TemplateRow, "content">>,
 ) {
-  const { id, projectId, title, typeId, version, archivedAt } = template;
+  const { id, projectId, title, typeId, version, updatedAt, archivedAt } = template;
   return {
     id,
     home: projectId ? { kind: "project" as const, projectId } : { kind: "organisation" as const },
     title,
     documentTypeId: typeId,
     version,
+    updatedAt: dateTime(updatedAt),
     archivedAt: dateTimeOrNull(archivedAt),
     canManage: canManage(reads, project),
   };
