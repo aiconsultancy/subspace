@@ -1,9 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 
-import { BesideText } from "@/pages/documents/BesideText.tsx";
-import { SideColumn } from "@/pages/documents/SideColumn.tsx";
-
-import { useDocumentComments } from "./use-document-comments.ts";
+import { BesideText } from "./BesideText.tsx";
+import { useDocumentComments } from "./comments/use-document-comments.ts";
+import { SideColumn } from "./SideColumn.tsx";
 
 import type { ReactNode } from "react";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";

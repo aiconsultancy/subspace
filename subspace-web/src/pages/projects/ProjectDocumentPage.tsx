@@ -3,7 +3,7 @@ import { getRouteApi, useLocation } from "@tanstack/react-router";
 import { revisionSearch } from "@/lib/document-search.ts";
 import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
 import { UnarchiveButton } from "@/pages/documents/UnarchiveButton.tsx";
-import { BesideDraft } from "@/pages/documents/comments/BesideDraft.tsx";
+import { BesideDraft } from "@/pages/documents/BesideDraft.tsx";
 import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
