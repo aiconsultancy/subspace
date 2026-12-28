@@ -1,8 +1,4 @@
-/**
- * The tabs of My issues. Apart from the list queries, so the route can
- * read its URL without loading them.
- */
-export type MyIssuesTab = "assigned" | "owned" | "following";
+import type { MyIssuesTab } from "./my-issues-tab.ts";
 
 export interface TabChoice {
   readonly id: MyIssuesTab;
@@ -10,6 +6,7 @@ export interface TabChoice {
   readonly empty: string;
 }
 
+/** The tabs of My issues, with their texts. */
 export const myIssuesTabs: readonly TabChoice[] = [
   {
     id: "assigned",
@@ -27,8 +24,3 @@ export const myIssuesTabs: readonly TabChoice[] = [
     empty: "Issues appear here when you follow them.",
   },
 ];
-
-/** The tab in a URL value, or undefined. */
-export function readTab(value: unknown): MyIssuesTab | undefined {
-  return myIssuesTabs.find((tab) => tab.id === value)?.id;
-}
