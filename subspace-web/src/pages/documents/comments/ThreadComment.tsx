@@ -2,11 +2,7 @@ import { useState } from "react";
 
 import { CommentRow } from "@/components/patterns/comments/CommentRow.tsx";
 import { DeleteCommentDialog } from "@/components/patterns/comments/DeleteCommentDialog.tsx";
-import {
-  commentDraftKey,
-  useCommentDraft,
-  useCommentDrafts,
-} from "@/integrations/documents/comment-drafts.ts";
+import { useDraft } from "@/integrations/documents/comment-drafts.ts";
 import { chipPerson } from "@/pages/issues/components/people.ts";
 
 import { DraftForm } from "./DraftForm.tsx";
@@ -29,9 +25,8 @@ export function ThreadComment({
 }: ThreadCommentProps) {
   const { id, body, version, actualAuthor } = comment;
   const target = { on: "edit", comment: id } as const;
-  const key = commentDraftKey(comments.documentId, target);
-  const drafts = useCommentDrafts();
-  const editing = useCommentDraft(key) !== undefined;
+  const edit = useDraft(comments.documentId, target);
+  const editing = edit.draft !== undefined;
   const [opened, setOpened] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const writable = comments.readOnly === null && !editing;
@@ -45,7 +40,7 @@ export function ThreadComment({
         onEdit={
           writable && own
             ? () => {
-                drafts.change(key, { text: body, original: body, version });
+                edit.change({ text: body, original: body, version });
                 setOpened(true);
               }
             : null
@@ -62,15 +57,7 @@ export function ThreadComment({
         <DraftForm
           comments={comments}
           target={target}
-          label="Edit comment"
-          submitLabel="Save"
           focusOnOpen={opened}
-          toWrite={(draft) => ({
-            action: "edit",
-            id,
-            version: draft.version,
-            body: draft.text,
-          })}
           onClose={writes.handleClosed}
         />
       ) : null}

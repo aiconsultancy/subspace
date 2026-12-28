@@ -1,11 +1,7 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import {
-  commentDraftKey,
-  useCommentDraft,
-  useCommentDrafts,
-} from "@/integrations/documents/comment-drafts.ts";
+import { useDraft } from "@/integrations/documents/comment-drafts.ts";
 
 import { DraftForm } from "./DraftForm.tsx";
 
@@ -26,9 +22,8 @@ export function ThreadActions({
   writes,
 }: ThreadActionsProps) {
   const target = { on: "reply", comment: id } as const;
-  const key = commentDraftKey(comments.documentId, target);
-  const drafts = useCommentDrafts();
-  const replying = useCommentDraft(key) !== undefined;
+  const reply = useDraft(comments.documentId, target);
+  const replying = reply.draft !== undefined;
   const [opened, setOpened] = useState(false);
   const writable = comments.readOnly === null && deletedAt === null;
 
@@ -49,7 +44,7 @@ export function ThreadActions({
               size="xs"
               variant="ghost"
               onClick={() => {
-                drafts.change(key, {});
+                reply.change({});
                 setOpened(true);
               }}
             >
@@ -81,10 +76,7 @@ export function ThreadActions({
         <DraftForm
           comments={comments}
           target={target}
-          label="Reply"
-          submitLabel="Reply"
           focusOnOpen={opened}
-          toWrite={({ text }) => ({ action: "reply", root: id, body: text })}
           onClose={writes.handleClosed}
         />
       ) : null}

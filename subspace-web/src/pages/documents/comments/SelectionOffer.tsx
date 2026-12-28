@@ -1,16 +1,13 @@
 import { useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import {
-  commentDraftKey,
-  useCommentDraft,
-} from "@/integrations/documents/comment-drafts.ts";
+import { useDraft } from "@/integrations/documents/comment-drafts.ts";
 import { passageOf } from "@/lib/markdown/passages.ts";
 
 import { useSelectedText } from "./use-selected-text.ts";
 
 import type { RefObject } from "react";
-import type { Passage, PassageProblem } from "@/lib/markdown/passages.ts";
+import type { PassageProblem } from "@/lib/markdown/passages.ts";
 import type { SourcePositions } from "@/lib/markdown/source-positions.ts";
 import type { SelectedText } from "./selected-text.ts";
 
@@ -47,23 +44,24 @@ interface SelectionOfferProps {
   readonly text: RefObject<HTMLElement | null>;
   readonly positions: SourcePositions;
   readonly documentId: string;
-  /** Null when the comment can only be on the whole document. */
-  readonly onComment: (passage: Passage | null) => void;
+  /** The revision of the text. */
+  readonly revision: number;
+  /** Moves to the form, which has the passage. */
+  readonly onComment: () => void;
 }
 
-/** Offers a comment on what is selected in the text. */
+/** Offers a comment on what is selected in the text, or else on the whole document. */
 export function SelectionOffer({
   text,
   positions,
   documentId,
+  revision,
   onComment,
 }: SelectionOfferProps) {
   const offer = useRef<HTMLDivElement>(null);
   const [selected, clear] = useSelectedText(text, offer);
 
-  const draft = useCommentDraft(
-    commentDraftKey(documentId, { on: "document" }),
-  );
+  const { draft, change } = useDraft(documentId, { on: "document" });
 
   if (selected === null) return null;
 
@@ -94,7 +92,14 @@ export function SelectionOffer({
         }}
         onClick={() => {
           clear();
-          onComment(typeof passage === "string" ? null : passage);
+          // What was typed stays.
+          change({
+            passage:
+              typeof passage === "string"
+                ? null
+                : { ...passage, revisionNumber: revision },
+          });
+          onComment();
         }}
       >
         {problem === null ? "Comment" : "Comment on the document"}

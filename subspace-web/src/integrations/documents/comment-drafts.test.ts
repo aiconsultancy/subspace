@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ApiError } from "@/lib/api/errors.ts";
 
-import { commentDraftKey, createCommentDrafts } from "./comment-drafts.ts";
+import { createCommentDrafts } from "./comment-drafts.ts";
 
 import type { DocumentComment } from "./comments.ts";
 
-const key = commentDraftKey("document-1", { on: "document" });
+const key = "a comment";
 const passage = { revisionNumber: 2, quote: "a limit", before: "", after: "" };
 
 /** As much of a saved comment as the drafts look at. */
@@ -44,8 +44,8 @@ describe("comment drafts", () => {
   afterEach(drafts.clear);
 
   it("keeps each text apart", () => {
-    const reply = commentDraftKey("document-1", { on: "reply", comment: "a" });
-    const edit = commentDraftKey("document-1", { on: "edit", comment: "a" });
+    const reply = "a reply";
+    const edit = "an edit";
 
     drafts.change(key, { text: "About all of it", passage });
     drafts.change(reply, { text: "A reply" });

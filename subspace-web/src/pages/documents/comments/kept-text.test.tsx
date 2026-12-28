@@ -155,6 +155,19 @@ describe("a comment on its way", () => {
 });
 
 describe("a comment that is not finished", () => {
+  it("is apart from a reply and an edit in the same thread", async () => {
+    await openComments();
+    await userEvent.type(box(), "About all of it");
+    await press(said.welcome, "Reply");
+    await userEvent.type(box("Reply"), "A reply");
+    await press(said.welcome, "Edit");
+    await userEvent.type(box("Edit comment"), " An edit");
+    expect(box()).toHaveValue("About all of it");
+    expect(box("Reply")).toHaveValue("A reply");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await expect(threadOf("An edit")).resolves.toHaveTextContent(said.welcome);
+  });
+
   it("stays through a change of access", async () => {
     const { services } = await openComments();
 

@@ -1,9 +1,5 @@
 import { Button } from "@/components/ui/button.tsx";
-import {
-  commentDraftKey,
-  useCommentDraft,
-  useCommentDrafts,
-} from "@/integrations/documents/comment-drafts.ts";
+import { useDraft } from "@/integrations/documents/comment-drafts.ts";
 import { quoteText } from "@/lib/markdown/quote-text.ts";
 
 import { DraftForm } from "./DraftForm.tsx";
@@ -21,9 +17,7 @@ export function NewComment({
   readonly comments: DocumentComments;
 }) {
   const { documentId, readOnly, rendered, showThread } = comments;
-  const key = commentDraftKey(documentId, target);
-  const drafts = useCommentDrafts();
-  const draft = useCommentDraft(key);
+  const { draft, change } = useDraft(documentId, target);
   const passage = draft?.passage ?? null;
 
   if (readOnly !== null && (draft?.text ?? "").trim() === "")
@@ -40,7 +34,7 @@ export function NewComment({
             variant="ghost"
             disabled={draft?.sending}
             onClick={() => {
-              drafts.change(key, { passage: null });
+              change({ passage: null });
             }}
           >
             Remove quote
@@ -50,19 +44,11 @@ export function NewComment({
       <DraftForm
         comments={comments}
         target={target}
-        label="Add a comment"
-        submitLabel="Comment"
         hint={
           rendered && passage === null
             ? "Select text to comment on a passage."
             : undefined
         }
-        stays
-        toWrite={({ text, passage: about }) => ({
-          action: "add",
-          body: text,
-          passage: about,
-        })}
         onClose={(saved) => {
           if (saved && focusIsLost()) showThread(saved.id);
         }}

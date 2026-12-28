@@ -2,10 +2,6 @@ import { useCallback } from "react";
 import { flushSync } from "react-dom";
 
 import {
-  commentDraftKey,
-  useCommentDrafts,
-} from "@/integrations/documents/comment-drafts.ts";
-import {
   focusInView,
   useCommentChoice,
   useTargetComment,
@@ -16,7 +12,6 @@ import { useCommenting } from "./use-commenting.ts";
 import { usePlacedThreads } from "./use-placed-threads.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
-import type { Passage } from "@/lib/markdown/passages.ts";
 
 function focusFound(selector: string, block: ScrollLogicalPosition) {
   const element = document.querySelector<HTMLElement>(selector);
@@ -31,7 +26,6 @@ function focusFound(selector: string, block: ScrollLogicalPosition) {
  */
 export function useDocumentComments(record: ProjectDocument, latest: boolean) {
   const { id: documentId, revisionNumber: revision } = record;
-  const drafts = useCommentDrafts();
   const placed = usePlacedThreads(record, latest);
   const commenting = useCommenting(record);
   const [tab, setTab] = useSideTab(documentId);
@@ -69,12 +63,9 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
     showMark: (id: string) => {
       focusFound(`[data-mark="${id}"]`, "center");
     },
-    /** Begins a comment on a passage, or on the whole document. What was typed stays. */
-    handleStart: (passage: Passage | null) => {
+    /** Moves to the form, for a comment begun from the text. */
+    handleStart: () => {
       flushSync(() => {
-        drafts.change(commentDraftKey(documentId, { on: "document" }), {
-          passage: passage && { ...passage, revisionNumber: revision },
-        });
         setTab("comments");
       });
       focusFound("#new-comment textarea", "center");

@@ -1,18 +1,15 @@
 import { CommentForm } from "@/components/patterns/comments/CommentForm.tsx";
-import {
-  commentDraftKey,
-  useCommentDraft,
-  useCommentDrafts,
-} from "@/integrations/documents/comment-drafts.ts";
-import { useWriteDocumentComment } from "@/integrations/documents/comment-writes.ts";
+import { useDraft } from "@/integrations/documents/comment-drafts.ts";
 
-import type {
-  CommentDraft,
-  CommentTarget,
-} from "@/integrations/documents/comment-drafts.ts";
-import type { DocumentCommentWrite } from "@/integrations/documents/comment-writes.ts";
+import type { CommentTarget } from "@/integrations/documents/comment-drafts.ts";
 import type { DocumentComment } from "@/integrations/documents/comments.ts";
 import type { DocumentComments } from "./use-document-comments.ts";
+
+const words = {
+  document: { label: "Add a comment", submitLabel: "Comment" },
+  reply: { label: "Reply", submitLabel: "Reply" },
+  edit: { label: "Edit comment", submitLabel: "Save" },
+} as const;
 
 interface DraftFormProps {
   readonly comments: Pick<
@@ -20,44 +17,33 @@ interface DraftFormProps {
     "documentId" | "mentionable" | "readOnly"
   >;
   readonly target: CommentTarget;
-  readonly label: string;
-  readonly submitLabel: string;
   readonly hint?: string | undefined;
   readonly focusOnOpen?: boolean;
-  /** A new comment's form is always there, so it has no Cancel while it can be sent. */
-  readonly stays?: boolean;
-  readonly toWrite: (draft: CommentDraft) => DocumentCommentWrite;
   /** After it was saved, with nothing typed since, or cancelled. */
   readonly onClose: (saved: DocumentComment | null) => void;
 }
 
 /**
- * The form for one draft in the store. When the person may no longer comment,
- * what they wrote stays, to be copied.
+ * The form for one draft. When the person may no longer comment, what they
+ * wrote stays, to be copied.
  */
 export function DraftForm({
   comments: { documentId, mentionable, readOnly },
   target,
-  label,
-  submitLabel,
   hint,
   focusOnOpen = false,
-  stays = false,
-  toWrite,
   onClose,
 }: DraftFormProps) {
-  const key = commentDraftKey(documentId, target);
-  const drafts = useCommentDrafts();
-  const draft = useCommentDraft(key);
-  const write = useWriteDocumentComment(documentId);
+  const { draft, change, close, send } = useDraft(documentId, target);
+  const { label, submitLabel } = words[target.on];
   const sending = draft?.sending === true;
+  // It is always there, so it has no Cancel while it can be sent.
+  const stays = target.on === "document";
 
-  const send = async () => {
-    const saved = await drafts.send(key, async (sent) =>
-      write.mutateAsync(toWrite(sent)),
-    );
+  const submit = async () => {
+    const saved = await send();
 
-    if (saved && drafts.get(key) === undefined) onClose(saved);
+    if (saved) onClose(saved);
   };
 
   return (
@@ -77,16 +63,16 @@ export function DraftForm({
       focusOnOpen={focusOnOpen}
       canCancel={!sending}
       onChange={(text) => {
-        drafts.change(key, { text });
+        change({ text });
       }}
       onSubmit={() => {
-        void send();
+        void submit();
       }}
       onCancel={
         stays && readOnly === null
           ? undefined
           : () => {
-              drafts.close(key);
+              close();
               onClose(null);
             }
       }

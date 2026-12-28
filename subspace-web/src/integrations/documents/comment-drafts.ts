@@ -13,7 +13,10 @@ import { externalStore } from "@/lib/external-store.ts";
 import { oncePer } from "@/lib/once-per.ts";
 import { createUnloadWarning } from "@/lib/unload-warning.ts";
 
+import { useWriteDocumentComment } from "./comment-writes.ts";
+
 import type { Services } from "@/app/services.ts";
+import type { DocumentCommentWrite } from "./comment-writes.ts";
 import type { DocumentComment } from "./comments.ts";
 
 export interface CommentDraft {
@@ -37,17 +40,37 @@ const empty: CommentDraft = {
   problem: null,
 };
 
+/** What is being written: a new comment, a reply, or a comment's edit. */
 export type CommentTarget =
   | { readonly on: "document" }
   | { readonly on: "edit" | "reply"; readonly comment: string };
 
-/** Names what is being written: a new comment, a reply, or a comment's edit. */
-export function commentDraftKey(documentId: string, target: CommentTarget) {
+function draftKey(documentId: string, target: CommentTarget) {
   return [
     documentId,
     target.on,
     target.on === "document" ? "" : target.comment,
   ].join(" ");
+}
+
+/** The write that saves a draft. */
+function writeOf(
+  target: CommentTarget,
+  { text: body, passage, version }: CommentDraft,
+): DocumentCommentWrite {
+  switch (target.on) {
+    case "document": {
+      return { action: "add", body, passage };
+    }
+
+    case "reply": {
+      return { action: "reply", root: target.comment, body };
+    }
+
+    case "edit": {
+      return { action: "edit", id: target.comment, version, body };
+    }
+  }
 }
 
 const isUnsaved = ({ text, original, sending }: CommentDraft) =>
@@ -90,9 +113,9 @@ export function createCommentDrafts() {
     },
     close,
     /**
-     * Sends the draft, closes it and gives what was saved. What was typed in
-     * the meantime stays, as does everything after a refusal, which gives
-     * null.
+     * Sends the draft, and closes it and gives what was saved. It gives null
+     * when the draft is still there: with what was typed in the meantime, or
+     * with everything after a refusal.
      */
     send: async (
       key: string,
@@ -108,10 +131,15 @@ export function createCommentDrafts() {
         const saved = await deliver(draft);
         const { version } = saved;
 
-        if (drafts.get().get(key)?.text === draft.text) close(key);
-        else settle(key, { original: draft.text, passage: null, version });
+        if (drafts.get().get(key)?.text === draft.text) {
+          close(key);
 
-        return saved;
+          return saved;
+        }
+
+        settle(key, { original: draft.text, passage: null, version });
+
+        return null;
       } catch (error) {
         const failure = toApiError(error);
 
@@ -138,13 +166,24 @@ const commentDraftsFor = oncePer((services: Services) => {
   return drafts;
 });
 
-export function useCommentDrafts() {
-  return commentDraftsFor(useServices());
-}
+/** What the person is writing at `target`, which alone decides how it is saved. */
+export function useDraft(documentId: string, target: CommentTarget) {
+  const drafts = commentDraftsFor(useServices());
+  const write = useWriteDocumentComment(documentId);
+  const key = draftKey(documentId, target);
 
-/** The draft of `key` as it changes, and undefined while there is none. */
-export function useCommentDraft(key: string) {
-  const drafts = useCommentDrafts();
-
-  return useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
+  return {
+    /** Undefined while nothing is being written there. */
+    draft: useSyncExternalStore(drafts.subscribe, () => drafts.get(key)),
+    change: (changes: Parameters<typeof drafts.change>[1]) => {
+      drafts.change(key, changes);
+    },
+    close: () => {
+      drafts.close(key);
+    },
+    send: async () =>
+      drafts.send(key, async (sent) =>
+        write.mutateAsync(writeOf(target, sent)),
+      ),
+  };
 }

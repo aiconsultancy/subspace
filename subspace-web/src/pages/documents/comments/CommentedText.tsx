@@ -55,6 +55,7 @@ export function CommentedText({ rendered, comments }: CommentedTextProps) {
           text={text}
           positions={rendered.positions}
           documentId={comments.documentId}
+          revision={comments.revision}
           onComment={comments.handleStart}
         />
       ) : null}
