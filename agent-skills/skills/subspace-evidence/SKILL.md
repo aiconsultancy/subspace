@@ -95,7 +95,7 @@ pull request.
 
 - **Desktop app**: from `subspace-desktop/`, run `make capture` (which runs
   `scripts/capture.sh`), for example
-  `make capture CAPTURE_SAMPLE_DATA=1 OUT=dist/capture STEPS='wait:5000;shot:main'`.
+  `make capture CAPTURE_SAMPLE_DATA=1 OUT=dist/capture STEPS='wait:8000;shot:main'`.
   It starts the app with fictional accounts against loopback fixture APIs, and
   `CAPTURE_SAMPLE_DATA=1` makes the Subspace API one serve the shared sample
   data; on Linux it uses a private Xvfb display and D-Bus session. Follow
