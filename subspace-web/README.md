@@ -520,7 +520,7 @@ If you sign in with direct Contributor access and no initiative membership,
 Subspace opens your last accessible project or your only active project.
 If you can choose between several projects, select one to save it as your
 default. **All projects** opens [Needs you](docs/changes/needs-you/README.md),
-the page other people see at sign-in: what waits for you, newest first. See the
+the page other people see at sign-in: what waits for you. See the
 [contributor landing change record](docs/changes/contributor-landing/README.md).
 
 Open **Filters** to select several assignees or owners. Assignee includes

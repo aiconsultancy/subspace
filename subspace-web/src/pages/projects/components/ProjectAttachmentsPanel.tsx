@@ -15,6 +15,8 @@ export interface ProjectAttachmentsPanelProps {
   readonly projectKey: string;
   /** The person may add and delete the project's files. */
   readonly canEdit: boolean;
+  /** The level of the panel's heading (default 3). */
+  readonly headingLevel?: 2 | 3;
 }
 
 /**
@@ -28,6 +30,7 @@ export interface ProjectAttachmentsPanelProps {
 export function ProjectAttachmentsPanel({
   projectKey,
   canEdit,
+  headingLevel = 3,
 }: ProjectAttachmentsPanelProps) {
   const { me } = useIdentity();
   const { attachments, uploads } = useProjectFiles(projectKey, canEdit);
@@ -42,6 +45,7 @@ export function ProjectAttachmentsPanel({
   return (
     <Panel
       title="Files"
+      headingLevel={headingLevel}
       count={items.length > 0 ? String(items.length) : undefined}
       className="mb-4"
     >
