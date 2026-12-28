@@ -1,7 +1,5 @@
 import { useMemo } from "react";
 
-import { LinkTabIndexContext } from "@/components/content/link-tab-index.ts";
-
 import { readMessage } from "./message-parts.ts";
 import { MessagePiece } from "./MessagePiece.tsx";
 
@@ -11,16 +9,14 @@ export interface MessageTextProps {
   readonly fleet: FleetChannels;
   /** The message as it was sent. */
   readonly text: string;
-  /** The message's own, as its links follow it in the order of Tab. */
-  readonly tabIndex: -1 | 0;
 }
 
 /** What a message says. Long lines of code wrap, so nothing scrolls sideways. */
-export function MessageText({ fleet, text, tabIndex }: MessageTextProps) {
+export function MessageText({ fleet, text }: MessageTextProps) {
   const blocks = useMemo(() => readMessage(text), [text]);
 
   return (
-    <LinkTabIndexContext value={tabIndex}>
+    <>
       {blocks.map((block) =>
         block.type === "code" ? (
           <pre
@@ -40,6 +36,6 @@ export function MessageText({ fleet, text, tabIndex }: MessageTextProps) {
           </p>
         ),
       )}
-    </LinkTabIndexContext>
+    </>
   );
 }

@@ -1,5 +1,7 @@
 import { cn } from "cn";
+import { use } from "react";
 
+import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
 import { ReplyLink } from "./ReplyLink.tsx";
@@ -25,8 +27,6 @@ export interface MessageActionsProps {
   /** The reactions the message has. */
   readonly groups: readonly ReactionGroup[];
   readonly onReact: OnReact;
-  /** The message's own, as its actions follow it in the order of Tab. */
-  readonly tabIndex: number;
 }
 
 /**
@@ -39,7 +39,6 @@ export function MessageActions({
   thread,
   groups,
   onReact,
-  tabIndex,
 }: MessageActionsProps) {
   // No reaction can be sent just now.
   const isOffline = !conversation.view.joined;
@@ -58,7 +57,7 @@ export function MessageActions({
         onClick={() => {
           if (!isOffline) onReact(thumbsUp, !liked);
         }}
-        tabIndex={tabIndex}
+        tabIndex={use(ContentTabIndexContext)}
         className={cn(
           actionClass,
           "aria-disabled:opacity-50",
@@ -72,7 +71,6 @@ export function MessageActions({
           conversation={conversation}
           sender={sender}
           thread={thread}
-          tabIndex={tabIndex}
           className={actionClass}
         />
       )}

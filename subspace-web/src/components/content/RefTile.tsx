@@ -18,7 +18,6 @@ export interface RefTileProps {
   readonly label: string;
   /** The document revision the text names, if any. */
   readonly revision: number | null;
-  readonly tabIndex?: number | undefined;
 }
 
 const TILE_CLASSES =
@@ -39,7 +38,7 @@ const WRAPPING =
  * mouse or pen, or focusing it from the keyboard, opens its card; a tap
  * opens the card as a sheet instead of following the link.
  */
-export function RefTile({ target, label, revision, tabIndex }: RefTileProps) {
+export function RefTile({ target, label, revision }: RefTileProps) {
   const tile = useId();
 
   const { mode, triggerRef } = useHoverCardTrigger(refCards, tile, REF_CARD_ID);
@@ -119,7 +118,6 @@ export function RefTile({ target, label, revision, tabIndex }: RefTileProps) {
         describedBy={
           mode === "focus" || mode === "hover" ? REF_CARD_ID : undefined
         }
-        tabIndex={tabIndex}
         className={cn(
           TILE_CLASSES,
           target.kind === "pullRequest" ? WRAPPING : ONE_LINE,

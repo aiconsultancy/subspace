@@ -1,6 +1,6 @@
 import { use } from "react";
 
-import { LinkTabIndexContext } from "@/components/content/link-tab-index.ts";
+import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 import { RefMark } from "@/components/content/RefMark.tsx";
 import { textLinkClass } from "@/components/patterns/classes.ts";
 import { useRefPattern } from "@/integrations/refs/queries.ts";
@@ -15,7 +15,7 @@ export function MessageLink({ address }: { readonly address: string }) {
       href={address}
       target="_blank"
       rel="noopener noreferrer"
-      tabIndex={use(LinkTabIndexContext)}
+      tabIndex={use(ContentTabIndexContext)}
       className={textLinkClass}
     >
       {address}

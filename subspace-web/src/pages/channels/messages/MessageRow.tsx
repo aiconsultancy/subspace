@@ -1,6 +1,5 @@
-import { cn } from "cn";
-
 import { MessageActions } from "./MessageActions.tsx";
+import { MessageArticle } from "./MessageArticle.tsx";
 import { MessageGutter } from "./MessageGutter.tsx";
 import { MessageHeading } from "./MessageHeading.tsx";
 import { MessageText } from "./MessageText.tsx";
@@ -49,16 +48,11 @@ export function MessageRow({
         };
 
   return (
-    <article
-      aria-label={`Message from ${sender.name}`}
-      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The arrow keys go from message to message.
+    <MessageArticle
+      from={sender.name}
+      continues={continues}
+      inThread={inThread}
       tabIndex={tabIndex}
-      className={cn(
-        "group/message relative flex gap-2.5 rounded-md px-2 hover:bg-foreground/4 focus:bg-foreground/4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring",
-        continues ? "py-0.5" : "py-[7px]",
-        // In line with the headings of its panel.
-        inThread && "-mx-2",
-      )}
     >
       <MessageGutter sender={sender} time={time} continues={continues} />
       <div className="min-w-0 flex-1">
@@ -69,28 +63,22 @@ export function MessageRow({
             thread={inThread ? null : id}
             groups={groups}
             onReact={onReact}
-            tabIndex={tabIndex}
           />
         )}
         {continues ? null : <MessageHeading sender={sender} time={time} />}
-        <div className={cn(line.kind === "action" && "italic")}>
-          <MessageText fleet={fleet} text={line.text} tabIndex={tabIndex} />
+        <div className={line.kind === "action" ? "italic" : undefined}>
+          <MessageText fleet={fleet} text={line.text} />
         </div>
         <Reactions
           officers={fleet.officers}
           groups={groups}
           onReact={onReact}
           isOffline={!view.joined}
-          tabIndex={tabIndex}
         />
         {inThread ? null : (
-          <RequestLine
-            conversation={conversation}
-            line={line}
-            tabIndex={tabIndex}
-          />
+          <RequestLine conversation={conversation} line={line} />
         )}
       </div>
-    </article>
+    </MessageArticle>
   );
 }

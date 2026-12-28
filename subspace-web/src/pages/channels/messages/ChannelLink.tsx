@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { use } from "react";
 
-import { LinkTabIndexContext } from "@/components/content/link-tab-index.ts";
+import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 import { textLinkClass } from "@/components/patterns/classes.ts";
 import { foldName } from "@/lib/irc/names.ts";
+import { channelsOf } from "@/pages/channels/channels.ts";
 
 import type { FleetChannels } from "@/pages/channels/channels.ts";
 
@@ -15,9 +16,9 @@ export interface ChannelLinkProps {
 
 /** A channel that a message names: a link when this page can open it. */
 export function ChannelLink({ fleet, name }: ChannelLinkProps) {
-  const tabIndex = use(LinkTabIndexContext);
+  const tabIndex = use(ContentTabIndexContext);
 
-  const channel = [fleet.starbase, fleet.command, ...fleet.ships].find(
+  const channel = channelsOf(fleet).find(
     (known) => foldName(known.name) === foldName(name),
   );
 

@@ -1,6 +1,9 @@
 import { Link, useRouter } from "@tanstack/react-router";
+import { use } from "react";
 
 import { refPath } from "@/lib/refs/ref-route.ts";
+
+import { ContentTabIndexContext } from "./content-tab-index.ts";
 
 import type { ReactNode, Ref } from "react";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
@@ -13,7 +16,6 @@ export interface RefLinkProps {
   readonly className: string;
   readonly children: ReactNode;
   readonly describedBy?: string | undefined;
-  readonly tabIndex?: number | undefined;
   readonly linkRef?: Ref<HTMLAnchorElement>;
   readonly onClick?: () => void;
 }
@@ -31,10 +33,11 @@ export function RefLink({
   className,
   children,
   describedBy,
-  tabIndex,
   linkRef,
   onClick,
 }: RefLinkProps) {
+  const tabIndex = use(ContentTabIndexContext);
+
   // Null outside a router.
   const router = useRouter({ warn: false }) as ReturnType<
     typeof useRouter

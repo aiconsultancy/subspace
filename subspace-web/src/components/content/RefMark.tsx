@@ -1,8 +1,5 @@
-import { use } from "react";
-
 import { useResolvedRef } from "@/integrations/refs/queries.ts";
 
-import { LinkTabIndexContext } from "./link-tab-index.ts";
 import { showsAsTile } from "./ref-card-content.ts";
 import { RefTile } from "./RefTile.tsx";
 
@@ -33,7 +30,6 @@ export function RefMark({
   link = label,
 }: RefMarkProps): ReactNode {
   const target = useResolvedRef({ kind, key: refKey });
-  const tabIndex = use(LinkTabIndexContext);
 
   if (target === undefined || target === null || !showsAsTile(target, revision))
     return link;
@@ -43,7 +39,6 @@ export function RefMark({
       target={target}
       label={kind === "pullRequest" ? refKey : label}
       revision={revision}
-      tabIndex={tabIndex}
     />
   );
 }

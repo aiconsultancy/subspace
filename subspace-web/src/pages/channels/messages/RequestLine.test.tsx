@@ -20,12 +20,7 @@ const show = async (opened: OpenedConversation) =>
     conversation.view.lines
       .slice(0, 1)
       .map((line) => (
-        <RequestLine
-          key={line.id}
-          conversation={conversation}
-          line={line}
-          tabIndex={0}
-        />
+        <RequestLine key={line.id} conversation={conversation} line={line} />
       )),
   );
 

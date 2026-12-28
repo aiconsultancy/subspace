@@ -15,19 +15,13 @@ import type { Conversation } from "./conversation.ts";
 export interface RequestLineProps {
   readonly conversation: Conversation;
   readonly line: ChatLine;
-  /** The message's own, as this follows it in the order of Tab. */
-  readonly tabIndex: -1 | 0;
 }
 
 /**
  * What came of a message: how the request in it stands, its replies, and
  * those of the reader that are not known to have arrived.
  */
-export function RequestLine({
-  conversation,
-  line,
-  tabIndex,
-}: RequestLineProps) {
+export function RequestLine({ conversation, line }: RequestLineProps) {
   const id = line.id ?? "";
   const replies = readThreads(conversation.view.lines).get(id)?.length ?? 0;
   const { reports, state } = useOfficerReports(conversation, line);
@@ -52,7 +46,6 @@ export function RequestLine({
   return (
     <ThreadLink
       thread={id}
-      tabIndex={tabIndex}
       className={cn(
         "mt-1 inline-flex min-h-[26px] max-w-full items-center gap-2 rounded-md text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11",
         isWaiting ? "text-warning" : "text-muted-foreground",

@@ -1,4 +1,7 @@
 import { Link } from "@tanstack/react-router";
+import { use } from "react";
+
+import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 
 import type { ReactNode } from "react";
 
@@ -7,7 +10,6 @@ export interface ThreadLinkProps {
   readonly thread: string;
   /** What to call the link when its content does not say it all. */
   readonly label?: string;
-  readonly tabIndex?: number;
   readonly onClick?: () => void;
   readonly className: string;
   readonly children: ReactNode;
@@ -17,7 +19,6 @@ export interface ThreadLinkProps {
 export function ThreadLink({
   thread,
   label,
-  tabIndex,
   onClick,
   className,
   children,
@@ -33,7 +34,7 @@ export function ThreadLink({
       })}
       resetScroll={false}
       aria-label={label}
-      tabIndex={tabIndex}
+      tabIndex={use(ContentTabIndexContext)}
       onClick={onClick}
       className={className}
     >

@@ -1,4 +1,7 @@
 import { cn } from "cn";
+import { use } from "react";
+
+import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 
 import { nameList } from "./name-list.ts";
 import { isStopSignal, reactionText } from "./reaction-text.ts";
@@ -23,8 +26,6 @@ export interface ReactionsProps {
   readonly onReact: OnReact | null;
   /** No reaction can be sent just now. */
   readonly isOffline: boolean;
-  /** The message's own, as these follow it in the order of Tab. */
-  readonly tabIndex: -1 | 0;
 }
 
 /** The reactions on a message. Pressing one adds the reader's, or takes it back. */
@@ -33,8 +34,8 @@ export function Reactions({
   groups,
   onReact,
   isOffline,
-  tabIndex,
 }: ReactionsProps) {
+  const tabIndex = use(ContentTabIndexContext);
   const shown = groups.filter(({ reaction }) => reactionText(reaction) !== "");
 
   if (shown.length === 0) return null;

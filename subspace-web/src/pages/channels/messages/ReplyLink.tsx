@@ -10,7 +10,6 @@ export interface ReplyLinkProps {
   readonly sender: string;
   /** The thread to reply in. */
   readonly thread: string;
-  readonly tabIndex: number;
   readonly className: string;
 }
 
@@ -19,7 +18,6 @@ export function ReplyLink({
   conversation,
   sender,
   thread,
-  tabIndex,
   className,
 }: ReplyLinkProps) {
   const chatDrafts = chatDraftsFor(useServices());
@@ -28,7 +26,6 @@ export function ReplyLink({
     <ThreadLink
       thread={thread}
       label={`Reply to ${sender}`}
-      tabIndex={tabIndex}
       onClick={() => {
         chatDrafts.askFocus(chatDraftKey(conversation, thread));
       }}
