@@ -22,12 +22,18 @@ Fixes for faults that later reviews found in
 ## Channels
 
 - **An open history stays open.** When a new status arrives, the history adds
-  the one that it replaced. Before, it went back to its first page.
+  the one that it replaced. Before, it went back to its first page. It reads
+  every five seconds until it has the new entry, so one failed read is not the
+  end of it, and it lets a page of older revisions finish loading first.
+- **A withdrawn status takes its history with it.** The API gives no history
+  without a current status, for example after a ship's captain changes. The
+  page then says so at once.
 - **Older revisions keeps the keyboard focus** while it loads, as does **Show
   more** in decisions and project evidence. It is now the same button.
 - **The history does not deny earlier statuses.** The API leaves out a revision
   whose records have changed, so a page can be empty while an older one is not.
-- **Try again in Comms** reads every fleet that failed, not only the first.
+- **Try again in Comms** reads every fleet that failed, not only the first. It
+  is also offered when the first of them has nothing for the person to read.
 - **Failures use the shared wording.** A status that could not be refreshed
   shows the same notice as other pages, and a screen reader announces it. A
   history that did not load says why, and offers another try only where one can
@@ -37,8 +43,9 @@ Fixes for faults that later reviews found in
 
 `e2e/phone-layout.test.ts` opens the account menu on every signed-in page at
 320 px and checks that all of it is on the screen. It also checks a long action,
-and links to both sections. `e2e/channels.test.ts` checks the button's focus,
-and that no Channels page scrolls sideways at 320 px.
+and that a link to either section scrolls there by itself.
+`e2e/channels.test.ts` checks the button's focus, and that no Channels page
+scrolls sideways at 320 px.
 
 ## Evidence
 
