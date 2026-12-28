@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
 import { holdNextRequest } from "@/test/hold-request.ts";
+import { goOffline } from "@/test/offline.ts";
 import { openPages, pick } from "@/test/page-tree.ts";
 
 import type { UserEvent } from "@testing-library/user-event";
@@ -76,5 +77,23 @@ describe("a change to the page tree that is on its way", () => {
     await expect(within(dialog).findByRole("alert")).resolves.toHaveTextContent(
       "You do not have permission to do that.",
     );
+  });
+});
+
+describe("a change to the page tree without a network", () => {
+  it.each([
+    ["move", chooseMove],
+    ["archiving", askArchive],
+  ])("fails the %s at once, and lets the person close it", async (_, open) => {
+    const { user } = await openPages();
+    const { dialog, confirm } = await open(user);
+
+    goOffline();
+    await user.click(confirm);
+    await expect(
+      within(dialog).findByText(/Check your connection/u),
+    ).resolves.toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(dialog).not.toBeInTheDocument();
   });
 });

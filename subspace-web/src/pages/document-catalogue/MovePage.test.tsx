@@ -185,6 +185,10 @@ describe("moving a page under another", () => {
         `“${brief}” changed before your move, so it was not moved. Check it, then move it again.`,
       ),
     ).resolves.toBeVisible();
+    // Another try has to send the version that the page has now.
+    await waitFor(() => {
+      expect(move).toBeEnabled();
+    });
     await user.click(move);
     await expect(
       screen.findByText(`“${brief}” moved under “${billing}”.`),
@@ -238,7 +242,7 @@ describe("moving a page up or down", () => {
   });
 
   it("changes nothing after a conflict, and says what happened", async () => {
-    const { user } = await openPages();
+    const { user, services } = await openPages();
 
     saveElsewhere(webDocumentIds.supportGuide);
     await pick(user, guide, "Move up");
@@ -246,7 +250,10 @@ describe("moving a page up or down", () => {
       `“${guide}” changed before your move, so it was not moved. Check it, then move it again.`,
     );
     expect(pageTitles()).toStrictEqual([brief, billing, guide]);
-    // The tree was read again, so the next try sends the new version.
+    // Once the tree has been read again, the next try sends the new version.
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
     await pick(user, guide, "Move up");
     await waitFor(() => {
       expect(pageTitles()).toStrictEqual([brief, guide, billing]);

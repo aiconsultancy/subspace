@@ -78,9 +78,14 @@ function useTreeWrite<Data, Variables>(
   };
 
   return useSessionMutation(sessionResets, {
+    // Without a network it fails and says so. It must not go out later.
+    networkMode: "always",
     mutationFn: async (variables: Variables) => write(api, variables),
     onSuccess: refresh,
-    onError: refresh,
+    // Nobody waits for the lists to learn that a write failed.
+    onError: () => {
+      void refresh();
+    },
   });
 }
 

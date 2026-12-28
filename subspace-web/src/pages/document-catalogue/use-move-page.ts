@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useMoveDocument } from "@/integrations/documents/tree.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 
 import { activePagesBelow, moveProblem } from "./page-tree.ts";
 
@@ -26,6 +27,11 @@ export function useMovePage(
   const chosen = target !== null || choice === topChoice;
   const problem = chosen ? moveProblem(pages, page, target) : null;
 
+  // After a conflict, the page has to be read again before another try.
+  const outdated =
+    isApiError(move.error, "versionConflict") &&
+    move.variables?.document.version === page.version;
+
   return {
     page,
     places,
@@ -34,7 +40,7 @@ export function useMovePage(
     problem,
     /** How many pages move with it. */
     along: activePagesBelow(pages, page.id).length,
-    ready: chosen && problem === null && !move.isPending,
+    ready: chosen && problem === null && !move.isPending && !outdated,
     moving: move.isPending,
     error: move.error,
     /** Closes the drawer, unless a move is on its way: that shows how it went. */

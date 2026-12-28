@@ -180,9 +180,9 @@ describe("archiving a page", () => {
     await expect(within(dialog).findByRole("alert")).resolves.toHaveTextContent(
       "Someone added a page below it, so nothing was archived. Choose what should happen to it.",
     );
-    expect(
-      within(dialog).getByRole("radio", { name: "Move it up a level" }),
-    ).toBeChecked();
+    await expect(
+      within(dialog).findByRole("radio", { name: "Move it up a level" }),
+    ).resolves.toBeChecked();
     await user.click(confirm);
     await waitFor(() => {
       expect(pageTitles()).toStrictEqual(["Late fees", billing, guide]);
