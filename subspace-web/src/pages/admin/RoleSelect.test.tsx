@@ -1,5 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { apiErrorFor } from "@/lib/api/errors.ts";
@@ -58,6 +59,17 @@ async function savingRole() {
     },
   };
 }
+
+describe("a role that appears", () => {
+  it("leaves focus alone", () => {
+    // In development, React runs every effect twice at first.
+    renderWithProviders(
+      <StrictMode>{roleSelect(async () => null)}</StrictMode>,
+    );
+    expect(screen.getByRole("combobox")).toBeEnabled();
+    expect(document.body).toHaveFocus();
+  });
+});
 
 describe("a role that is saving", () => {
   it("has a question that was in the page before it was asked", async () => {

@@ -79,6 +79,7 @@ export function RoleSelect<Role extends string>({
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const list = useRef<HTMLSelectElement>(null);
+  const moveFocus = useRef(false);
   const question = useId();
   const waiting = draft !== null && !saving;
   const off = disabled || saving;
@@ -104,9 +105,13 @@ export function RoleSelect<Role extends string>({
     return () => onWaiting?.((count) => count - 1);
   }, [waiting, onWaiting]);
 
-  // Saving turns the row's controls off, which loses focus.
   useEffect(() => {
-    if (!saving && document.activeElement?.contains(list.current) === true)
+    if (saving || !moveFocus.current) return;
+
+    moveFocus.current = false;
+
+    // Saving turned the row's controls off, unless the person has moved on.
+    if (document.activeElement?.contains(list.current) === true)
       list.current?.focus();
   }, [saving]);
 
@@ -116,6 +121,7 @@ export function RoleSelect<Role extends string>({
   }
 
   async function save(role: Role) {
+    moveFocus.current = true;
     setProblem(null);
     setSaving(true);
 
