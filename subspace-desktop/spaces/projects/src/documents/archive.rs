@@ -145,7 +145,13 @@ pub(super) fn button(
             this.unarchive_document(target.clone(), window, cx);
         }))
     } else {
-        let (title, below) = (document.title.clone(), document.child_count);
+        let nested = this
+            .documents
+            .open
+            .active()
+            .is_some_and(|tab| tab.details.nested());
+        let below = if nested { document.child_count } else { 0 };
+        let title = document.title.clone();
         action_button(
             "document-archive",
             Intent::Neutral,

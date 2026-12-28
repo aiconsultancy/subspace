@@ -5,6 +5,7 @@ mod docks;
 mod documents;
 mod editor;
 mod evidence;
+mod favourites;
 mod initiative;
 mod members;
 mod menus;
@@ -96,6 +97,7 @@ pub struct Projects {
     section: ProjectSection,
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
+    favourites: favourites::Favourites,
     /// The pages that show the ones below them, in every project.
     open_pages: HashSet<String>,
     unkept_drafts: documents::draft::UnkeptDrafts,
@@ -210,6 +212,7 @@ impl Dashboard for Projects {
             section: ProjectSection::Overview,
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
+            favourites: Default::default(),
             open_pages: HashSet::new(),
             unkept_drafts: documents::draft::UnkeptDrafts::default(),
             evidence: evidence::Evidence::default(),

@@ -2,7 +2,6 @@
 //! page of its project or at the top level.
 
 use gpui_kit::component::{
-    Disableable as _,
     select::{SearchableVec, SelectState},
     v_flex,
 };
@@ -10,11 +9,11 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, IntoElement as _,
     ParentElement as _, Styled as _, Subscription, Task, Window,
 };
-use subspace_api_client::documents::{CoreDocument, DocumentPage};
+use subspace_api_client::documents::{CoreDocument, DocumentHomeRef, DocumentPage};
 use subspace_framework::dashboard::{Tokens, action::Intent, anchored, feedback, fields};
 use subspace_framework::lucide::IconName;
 
-use super::{Branches, LEVELS, Line, Placed, lines, read_branches};
+use super::{Branches, LEVELS, Line, Placed, lines};
 use crate::{
     Projects, confirm::Confirm, documents::form::Choice, editor::Editor, requests::ProjectScope,
 };
@@ -56,8 +55,13 @@ impl Place {
 
 impl Move {
     #[cfg(test)]
-    pub(super) fn select(&self) -> &Entity<SelectState<SearchableVec<Choice>>> {
-        &self.places.as_ref().unwrap().as_ref().ok().unwrap().select
+    pub(super) fn select(&self) -> Option<Entity<SelectState<SearchableVec<Choice>>>> {
+        Some(self.places.as_ref()?.as_ref().ok()?.select.clone())
+    }
+
+    /// Why the chosen place does not do.
+    pub(super) fn problem(&self, cx: &App) -> Option<&str> {
+        self.chosen(cx)?.problem.as_deref()
     }
 
     fn chosen(&self, cx: &App) -> Option<&Place> {
@@ -69,7 +73,9 @@ impl Move {
 
 /// Every page that was read under `parent`, with its level below it.
 fn below(branches: &Branches, parent: Option<&str>) -> Vec<Placed> {
-    let lines = lines(branches, parent, &|page| page.child_count > 0);
+    let lines = lines(branches, parent, &|page| {
+        branches.contains_key(&Some(page.id.clone()))
+    });
     let pages = lines.into_iter().filter_map(|line| match line {
         Line::Page(page) => Some(*page),
         Line::Unread { .. } => None,
@@ -115,12 +121,12 @@ impl Projects {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.error = None;
-        self.editor = Some(Editor::Move(Move {
+        self.editor = Some(Editor::Move(Box::new(Move {
             page,
             focus,
             places: None,
             task: None,
-        }));
+        })));
         self.read_places(window, cx);
     }
 
@@ -131,9 +137,14 @@ impl Projects {
         };
         let task = scope.spawn_in(
             |client, project| {
-                read_branches(&client, &project, Branches::new(), |page| {
-                    page.child_count > 0
-                })
+                let mut branches = Branches::new();
+                for page in client.document_tree(DocumentHomeRef::Project(&project))? {
+                    branches
+                        .entry(page.parent_id.clone())
+                        .or_default()
+                        .push(page);
+                }
+                Ok::<_, subspace_api_client::Error>(branches)
             },
             |this, result, window, cx| {
                 let Some(Editor::Move(moving)) = &mut this.editor else {
@@ -214,7 +225,10 @@ impl Places {
         cx: &mut Context<Projects>,
     ) -> Self {
         let under_it = below(branches, Some(&moving.id));
-        let pages = below(branches, None).into_iter().map(Some);
+        let pages = below(branches, None)
+            .into_iter()
+            .filter(|row| row.page.archived_at.is_none())
+            .map(Some);
         let offered: Vec<_> = std::iter::once(None)
             .chain(pages)
             .map(|page| Place {
@@ -252,10 +266,12 @@ pub(crate) fn render(
     let body = match &moving.places {
         None => feedback::loading_line(tokens, "move-loading", "Loading the pages…"),
         Some(Err(error)) => fields::field_error(tokens, "move-error", error),
-        Some(Ok(places)) => {
-            let problem = chosen.and_then(|place| place.problem.as_deref());
-            offered(places, problem, this.write_task.is_some(), tokens)
-        }
+        Some(Ok(places)) => offered(
+            places,
+            moving.problem(cx),
+            this.write_task.is_some(),
+            tokens,
+        ),
     };
     let confirm = Confirm {
         title: format!("Move “{}”", moving.page.title),

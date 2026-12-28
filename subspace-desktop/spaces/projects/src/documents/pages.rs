@@ -1,6 +1,7 @@
 //! The project's documents as a tree: child pages under their parent, in the
 //! order people chose. Each branch is read once its parent is open.
 
+mod keys;
 mod menu;
 mod place;
 mod view;
@@ -27,7 +28,7 @@ use crate::{
 };
 
 /// How many levels a page tree has at most.
-const LEVELS: usize = 5;
+pub(super) const LEVELS: usize = 5;
 
 /// The pages that were read, by the page they are under; `None` for the top.
 pub(super) type Branches = HashMap<Option<String>, Vec<DocumentPage>>;
@@ -77,6 +78,7 @@ impl Pages {
             (page.id.clone(), kept.unwrap_or_else(|| cx.focus_handle()))
         });
         self.focus = focus.collect();
+        self.task = None;
         self.branches = branches;
         self.error = None;
     }
@@ -116,33 +118,30 @@ fn lines(
     opens: &dyn Fn(&DocumentPage) -> bool,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
-    add_lines(branches, (parent, 1), opens, &mut lines);
-    lines
-}
-
-fn add_lines(
-    branches: &Branches,
-    (parent, level): (Option<&str>, usize),
-    opens: &dyn Fn(&DocumentPage) -> bool,
-    lines: &mut Vec<Line>,
-) {
-    let Some(pages) = branches.get(&parent.map(str::to_owned)) else {
-        lines.push(Line::Unread { level });
-        return;
-    };
-    let id = |page: &DocumentPage| page.id.clone();
-    for (at, page) in pages.iter().enumerate() {
+    let mut pending = vec![(parent, 1, 0usize)];
+    while let Some((parent, level, at)) = pending.pop() {
+        let Some(pages) = branches.get(&parent.map(str::to_owned)) else {
+            lines.push(Line::Unread { level });
+            continue;
+        };
+        let Some(page) = pages.get(at) else { continue };
+        let id = |page: &DocumentPage| page.id.clone();
+        let after = pages.get(at + 1).map(id);
+        if after.is_some() {
+            pending.push((parent, level, at + 1));
+        }
         lines.push(Line::Page(Box::new(Placed {
             page: page.clone(),
             level,
-            before: at.checked_sub(1).and_then(|at| pages.get(at)).map(id),
-            after: pages.get(at + 1).map(id),
+            before: at.checked_sub(1).and_then(|i| pages.get(i)).map(id),
+            after,
         })));
-        // A move between two reads can leave a page below itself.
+        // A move between reads can leave a page below itself.
         if opens(page) && level < LEVELS {
-            add_lines(branches, (Some(&page.id), level + 1), opens, lines);
+            pending.push((Some(page.id.as_str()), level + 1, 0));
         }
     }
+    lines
 }
 
 fn is_open(page: &DocumentPage, open: &HashSet<String>) -> bool {
@@ -269,7 +268,10 @@ impl Projects {
                 let watched = this.update_in(cx, |this, window, cx| {
                     let seen = this.active && window.is_window_active();
                     if seen && refresh::enabled(Self::ID, cx) {
-                        this.refresh_pages(cx);
+                        this.read_favourites(cx);
+                        if !this.editing_held() {
+                            this.refresh_pages(cx);
+                        }
                     }
                 });
                 if watched.is_err() {
@@ -283,8 +285,14 @@ impl Projects {
     /// service does not answer.
     fn refresh_pages(&mut self, cx: &mut Context<Self>) {
         let docs = &self.documents;
+        if let Some(tab) = docs.open.active() {
+            if tab.editing().is_none() && tab.older.is_none() && !docs.reading() {
+                self.read_open_document(cx);
+            }
+            return;
+        }
         let reading = docs.busy() || docs.pages.task.is_some();
-        if reading || !self.shows_documents_list() || !docs.shows_tree() || docs.form.is_some() {
+        if reading || !self.shows_documents_list() || !docs.shows_tree() {
             return;
         }
         let open = self.open_pages.clone();
@@ -331,4 +339,4 @@ impl Projects {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

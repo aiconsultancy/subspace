@@ -121,8 +121,9 @@ impl Projects {
 
     /// Reads what the section lists again. A read of it that is running may
     /// bring what there was before the write.
-    fn reread_section(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reread_section(&mut self, cx: &mut Context<Self>) {
         self.documents.task = None;
+        self.read_favourites(cx);
         self.read_section(cx);
     }
 

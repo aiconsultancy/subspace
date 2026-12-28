@@ -76,6 +76,7 @@ impl Projects {
         self.milestone_pages = milestone_page::Pages::default();
         self.documents = Default::default();
         self.open_pages.clear();
+        self.favourites = Default::default();
         self.evidence.reset(cx);
         self.menu_expired |= self.menu.take().is_some();
         if self.active {

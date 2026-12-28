@@ -36,7 +36,7 @@ pub(super) enum Editor {
     Project(Box<project_editor::Form>),
     Delete(delete::Delete),
     Archive(archive::Archive),
-    Move(pages::Move),
+    Move(Box<pages::Move>),
     /// Asks before the draft on show is discarded.
     Discard(FocusHandle),
 }

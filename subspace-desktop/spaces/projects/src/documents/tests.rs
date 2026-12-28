@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{Entity, VisualTestContext, test::TestWindowExt as _};
 use subspace_api_client::documents::{DocumentContent, ProjectDocument};
+use subspace_framework::dashboard::DashboardEvent;
 
 use super::*;
 use crate::view::tests::{settle, writable_record};

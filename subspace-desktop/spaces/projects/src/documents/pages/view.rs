@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use subspace_api_client::documents::ProjectDocument;
 use subspace_framework::dashboard::{
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, Tokens,
+    Tokens,
     action::{Intent, action_button, icon_button},
     anchored::{self, AnchoredContextMenuExt as _},
     feedback,
@@ -19,6 +19,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
+use super::keys::{beside, list_keys};
 use super::{Line, Placed, is_open, is_outside, menu::Commands};
 use crate::{Projects, documents::row::open_button, view::section};
 
@@ -80,38 +81,6 @@ fn tree(this: &Projects, lines: Vec<Line>, tokens: &Tokens, cx: &Context<Project
         .into_any_element()
 }
 
-/// The rows that the list keys go to from the one `at`: the page before it,
-/// the one after it and the last.
-fn beside(lines: &[Line], at: usize) -> [usize; 3] {
-    let page = |line: &Line| matches!(line, Line::Page(_));
-    let before = lines.iter().take(at).rposition(page);
-    let after = lines.iter().skip(at + 1).position(page);
-    let last = lines.iter().rposition(page);
-    [
-        before.unwrap_or(at),
-        after.map_or(at, |beyond| at + 1 + beyond),
-        last.unwrap_or(at),
-    ]
-}
-
-/// The list keys, from a row and everything in it.
-fn list_keys(
-    row: Stateful<Div>,
-    [before, after, last]: [usize; 3],
-    cx: &Context<Projects>,
-) -> Stateful<Div> {
-    row.on_action(cx.listener(move |this, _: &SelectNext, window, cx| {
-        this.focus_page(after, window, cx);
-    }))
-    .on_action(cx.listener(move |this, _: &SelectPrevious, window, cx| {
-        this.focus_page(before, window, cx);
-    }))
-    .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.focus_page(0, window, cx)))
-    .on_action(cx.listener(move |this, _: &SelectLast, window, cx| {
-        this.focus_page(last, window, cx);
-    }))
-}
-
 fn indent(level: usize, tokens: &Tokens) -> Pixels {
     let levels = u8::try_from(level.saturating_sub(1)).unwrap_or_default();
     tokens.indent * f32::from(levels)
@@ -148,6 +117,7 @@ fn page_row(
         row,
         button,
         &page.title,
+        crate::favourites::view::star(this, &page.clone().into(), cx),
         Commands::of_page(this, placed, cx),
     )
 }
@@ -206,7 +176,13 @@ fn outside_row(
     let button = open_button("project-document", document, tokens, cx);
     let row = h_flex().id(format!("project-other:{}", document.id));
     let menu = Commands::of_archived(this, document, cx);
-    with_menu(row, button, &document.title, menu)
+    with_menu(
+        row,
+        button,
+        &document.title,
+        crate::favourites::view::star(this, document, cx),
+        menu,
+    )
 }
 
 /// The row's button and, at its end, the menu that a right-click opens too.
@@ -214,6 +190,7 @@ fn with_menu(
     row: Stateful<Div>,
     button: IconButton,
     title: &str,
+    star: Option<IconButton>,
     menu: Option<Commands>,
 ) -> AnyElement {
     let row = row
@@ -221,7 +198,8 @@ fn with_menu(
         .w_full()
         .min_w_0()
         .gap_1()
-        .child(div().flex_1().min_w_0().child(button));
+        .child(div().flex_1().min_w_0().child(button))
+        .children(star);
     let Some(commands) = menu else {
         return row.into_any_element();
     };

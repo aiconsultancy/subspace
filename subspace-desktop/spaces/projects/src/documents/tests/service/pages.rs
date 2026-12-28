@@ -8,8 +8,8 @@ use super::{DOCUMENT, ORG, Reply, Stored, page, person};
 const PROJECT: &str = "project-sub";
 
 pub(crate) struct ServicePage {
-    pub(crate) id: &'static str,
-    pub(crate) title: &'static str,
+    pub(crate) id: String,
+    pub(crate) title: String,
     pub(crate) parent: Option<String>,
     pub(crate) version: u32,
     pub(crate) archived: bool,
@@ -18,10 +18,10 @@ pub(crate) struct ServicePage {
 }
 
 impl ServicePage {
-    pub(crate) fn new(id: &'static str, title: &'static str, parent: Option<&str>) -> Self {
+    pub(crate) fn new(id: &str, title: &str, parent: Option<&str>) -> Self {
         Self {
-            id,
-            title,
+            id: id.to_owned(),
+            title: title.to_owned(),
             parent: parent.map(str::to_owned),
             version: 1,
             archived: false,
@@ -34,7 +34,7 @@ impl ServicePage {
             "id": self.id, "title": self.title, "version": self.version, "revisionNumber": 1,
             "lastSavedAt": "2026-12-18T10:00:00Z", "documentType": null,
             "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "parentId": self.parent, "childCount": service.child_count(self.id),
+            "parentId": self.parent, "childCount": service.child_count(&self.id),
             "home": {"kind": "project", "id": self.home, "name": self.home}
         })
     }
@@ -68,7 +68,7 @@ impl Stored {
         self.child_count(DOCUMENT).max(self.below as usize)
     }
 
-    fn page(&self, id: &str) -> Option<&ServicePage> {
+    pub(super) fn page(&self, id: &str) -> Option<&ServicePage> {
         self.pages.iter().find(|page| page.id == id)
     }
 
@@ -79,16 +79,16 @@ impl Stored {
         };
         let page = self.page(id);
         let mut path = self.path(page.and_then(|page| page.parent.as_deref()));
-        let title = page.map_or(self.revisions.last().unwrap().0.as_str(), |page| page.title);
+        let title = page.map_or(&self.revisions.last().unwrap().0, |page| &page.title);
         path.push(json!({"id": id, "title": title}));
         path
     }
 
     /// The titles under `parent`, in their order.
-    pub(crate) fn under(&self, parent: Option<&str>) -> Vec<&'static str> {
+    pub(crate) fn under(&self, parent: Option<&str>) -> Vec<String> {
         let pages = self.pages.iter().filter(|page| !page.archived);
         let pages = pages.filter(|page| page.parent.as_deref() == parent);
-        pages.map(|page| page.title).collect()
+        pages.map(|page| page.title.clone()).collect()
     }
 
     /// `None` for what belongs to the one document.
@@ -100,6 +100,9 @@ impl Stored {
     ) -> Option<Reply> {
         if (method, route) == ("GET", "/documents") {
             return Some(self.branch(query));
+        }
+        if (method, route) == ("POST", "/documents") {
+            return Some(self.refusal.take().unwrap_or_else(|| self.create(body)));
         }
         let route = route.strip_prefix("/documents/")?;
         let (id, action) = route.split_once('/').unwrap_or((route, ""));
@@ -113,7 +116,9 @@ impl Stored {
         if let Some(refusal) = self.refusal.take() {
             return Some(refusal);
         }
-        if body["version"] != json!(self.pages[at].version) {
+        // Archiving names no version.
+        let version = body.get("version").and_then(Value::as_u64);
+        if version.is_some_and(|version| version != u64::from(self.pages[at].version)) {
             return Some((409, json!({"detail": "Someone else saved this document."})));
         }
         self.pages[at].version += 1;
@@ -123,11 +128,30 @@ impl Stored {
             self.pages[at].archived = action.starts_with("archive");
             at
         };
-        let page = self.pages[at].document(self);
+        let mut page = self.pages[at].document(self);
+        if action == "parent" {
+            page = json!({"document": page, "outcome": "updated"});
+        }
         if std::mem::take(&mut self.loses_reply) {
             return Some((0, Value::Null));
         }
         Some((200, page))
+    }
+
+    /// Keeps a new page, last under its parent.
+    fn create(&mut self, body: &Value) -> Reply {
+        if let Some(reply) = self.template_refusal(body) {
+            return reply;
+        }
+        let title = body["title"].as_str().unwrap();
+        let page = ServicePage::new(&format!("new-{title}"), title, body["parentId"].as_str());
+        self.created.push(body.clone());
+        self.pages.push(page);
+        if std::mem::take(&mut self.loses_reply) {
+            return (0, Value::Null);
+        }
+        let page = self.pages.last().unwrap().document(self);
+        (201, json!({"document": page, "outcome": "created"}))
     }
 
     /// The pages of a home under one parent.
@@ -137,6 +161,15 @@ impl Stored {
             parts.find(|(key, _)| *key == name).map(|(_, value)| value)
         };
         let home = asked("homeId").unwrap();
+        if asked("includeArchived") == Some("true") && asked("parentId").is_none() {
+            let pages = self.pages.iter().filter(|page| page.home == home);
+            let one = (home == PROJECT && !self.gone).then(|| self.row());
+            let rows: Vec<_> = one
+                .into_iter()
+                .chain(pages.map(|page| page.row(self)))
+                .collect();
+            return page(&rows, query);
+        }
         let parent = asked("parentId").filter(|parent| *parent != "none");
         let pages = self
             .pages

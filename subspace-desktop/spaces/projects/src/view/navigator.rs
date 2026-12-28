@@ -9,7 +9,7 @@ use crate::{ProjectSection, Projects, navigation::Destination::Page};
 
 pub(super) fn render(this: &Projects, cx: &Context<Projects>) -> Navigator {
     let sections = this.navigator_has_sections(cx);
-    let mut navigator = Navigator::new("Projects");
+    let mut navigator = crate::favourites::view::section(this, Navigator::new("Projects"), cx);
     if this.visible_projects().next().is_some() {
         navigator = navigator.section("Projects");
     }
@@ -59,7 +59,7 @@ fn section_row(this: &Projects, section: ProjectSection, cx: &Context<Projects>)
     )
     .icon(section.icon())
     .indent(1)
-    .selected(this.shown_section() == section)
+    .selected(this.shown_section() == section && !crate::favourites::view::on_show(this))
     .on_click(cx.listener(move |this, _, _, cx| this.show_page(Page(section), cx)))
 }
 

@@ -21,7 +21,7 @@ fn a_refused_move_says_why_and_shows_the_pages_as_they_are(cx: &mut TestAppConte
         let said = toasts(&board, view);
         service.record().refusal = Some((status, json!({"detail": words})));
         menu("checklist", view);
-        service.record().pages[0].title = "Handbook, second edition";
+        service.record().pages[0].title = "Handbook, second edition".into();
         choose("Move up", view);
         let said = said.take();
         assert!(
@@ -44,7 +44,7 @@ fn a_page_that_changed_under_the_open_menu_is_not_moved(cx: &mut TestAppContext)
     {
         let mut record = service.record();
         record.pages[4].version = 7;
-        record.pages[4].title = "Release checklist";
+        record.pages[4].title = "Release checklist".into();
     }
     choose("Move up", view);
     assert!(said.take()[0].starts_with("The document changed meanwhile."));
@@ -67,7 +67,8 @@ fn the_move_dialog_goes_on_with_a_page_that_changed(cx: &mut TestAppContext) {
     super::moving::put_under(&board, "handbook", view);
     service.record().pages[4].version = 7;
     click("confirm-action", view);
-    assert!(shows("confirm-dialog", view) && shows("confirm-error", view));
+    assert!(shows("confirm-dialog", view));
+    board.read_with(view, |board, _| assert!(board.error.is_some()));
     super::moving::put_under(&board, "handbook", view);
     click("confirm-action", view);
     assert!(!shows("confirm-dialog", view));
@@ -123,7 +124,11 @@ fn a_late_answer_changes_nothing_in_another_project(cx: &mut TestAppContext) {
 }
 
 /// Shows the list to a person with `access` to the project.
-fn as_person_with(board: &Board, access: serde_json::Value, view: &mut VisualTestContext) {
+pub(super) fn as_person_with(
+    board: &Board,
+    access: serde_json::Value,
+    view: &mut VisualTestContext,
+) {
     board.update(view, |board, cx| {
         let record = board.record.as_mut().unwrap().as_mut().ok().unwrap();
         record.project.access = Some(serde_json::from_value(access).unwrap());
@@ -150,7 +155,13 @@ fn a_row_offers_only_what_the_person_may_do(cx: &mut TestAppContext) {
         json!({"canEditWork": true, "canManageSettings": true}),
         view,
     );
-    let all = ["Move up", "Move down", "Move…", "Archive…"];
+    let all = [
+        "New child page",
+        "Move up",
+        "Move down",
+        "Move…",
+        "Archive…",
+    ];
     assert_eq!(menu("handbook", view), all);
     press("escape", view);
     assert!(shows("document-actions:old", view));

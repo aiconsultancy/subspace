@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::Reply;
+use super::{DOCUMENT, Reply};
 
 pub(super) fn person(name: &str) -> Value {
     json!({"userId": name.to_lowercase(), "displayName": name})
@@ -28,7 +28,7 @@ pub(super) fn kind(id: &str) -> Value {
 }
 
 pub(super) fn types() -> Value {
-    json!({"items": [kind("guide"), kind("plan")], "canManage": false, "nextCursor": null})
+    json!({"items": [kind("guide"), kind("plan"), {"id":"retired","name":"Type retired","version":1,"isActive":false}], "canManage": false, "nextCursor": null})
 }
 
 /// An issue that is being worked on.
@@ -70,4 +70,45 @@ pub(super) fn sent((status, reply): Reply) -> (u16, Vec<(String, String)>, Strin
     let kind = if status < 400 { "json" } else { "problem+json" };
     let kind = ("content-type".to_owned(), format!("application/{kind}"));
     (status, vec![kind], reply.to_string())
+}
+
+impl super::Stored {
+    pub(super) fn read(&self, action: &str, query: &str) -> Reply {
+        match action {
+            "" => (200, self.document()),
+            "/revisions" => {
+                let numbers = (1..=self.revisions.len()).rev();
+                let items: Vec<_> = numbers.map(|number| self.summary(number)).collect();
+                page(&items, query)
+            }
+            "/references" => page(&self.uses, query),
+            _ => {
+                let number = action.strip_prefix("/revisions/revision-").unwrap();
+                (200, self.revision(number.parse().unwrap()))
+            }
+        }
+    }
+
+    fn summary(&self, number: usize) -> Value {
+        let (_, _, by) = &self.revisions[number - 1];
+        json!({
+            "id": format!("revision-{number}"), "number": number,
+            "savedAt": "2025-12-09T10:00:00Z", "savedBy": person(by),
+            "isCurrent": number == self.revisions.len(),
+            "restoredFromRevisionId": null, "restoredFromRevisionNumber": null
+        })
+    }
+
+    fn revision(&self, number: usize) -> Value {
+        let (title, content, _) = &self.revisions[number - 1];
+        let mut revision = self.summary(number);
+        let text = json!({
+            "title": title, "content": content, "documentId": DOCUMENT,
+            "documentVersion": self.version, "currentRevisionNumber": self.revisions.len(),
+            "isArchived": self.archived, "olderRevisionId": null, "newerRevisionId": null
+        });
+        let text = text.as_object().unwrap().clone();
+        revision.as_object_mut().unwrap().extend(text);
+        revision
+    }
 }

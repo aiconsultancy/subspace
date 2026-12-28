@@ -1,5 +1,6 @@
 //! The tree of pages in the Documents list.
 
+mod below;
 mod moving;
 mod refusals;
 
@@ -11,10 +12,10 @@ use crate::documents::tests::service::{DOCUMENT, Kind, SHARED, Service, ServiceP
 use crate::view::tests::{Page, settle, wide, writable_record};
 use crate::{PAGES_WATCH, ProjectSection, Projects};
 
-type Board = Entity<Projects>;
+pub(crate) type Board = Entity<Projects>;
 
 /// A handbook with pages below it, beside the runbook and a checklist.
-fn handbook(kind: Kind) -> Service {
+pub(crate) fn handbook(kind: Kind) -> Service {
     let service = Service::start(kind);
     service.record().pages = vec![
         ServicePage::new("handbook", "Handbook", None),
@@ -27,7 +28,7 @@ fn handbook(kind: Kind) -> Service {
 }
 
 /// The Documents list of the fixture project.
-fn list(cx: &mut TestAppContext) -> (Board, &mut VisualTestContext) {
+pub(crate) fn list(cx: &mut TestAppContext) -> (Board, &mut VisualTestContext) {
     let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     view.update(|_, cx| dashboard::bind_keys(cx));
     board.update(view, |board, cx| {
@@ -43,12 +44,12 @@ fn list(cx: &mut TestAppContext) -> (Board, &mut VisualTestContext) {
     (board, view)
 }
 
-fn click(id: impl Into<SharedString>, view: &mut VisualTestContext) {
+pub(crate) fn click(id: impl Into<SharedString>, view: &mut VisualTestContext) {
     view.update(|window, cx| window.click(id.into(), cx));
     settle(view);
 }
 
-fn shows(id: impl Into<SharedString>, view: &mut VisualTestContext) -> bool {
+pub(crate) fn shows(id: impl Into<SharedString>, view: &mut VisualTestContext) -> bool {
     view.update(|window, _| window.try_find(id.into()).is_some())
 }
 
@@ -70,8 +71,11 @@ fn tree(board: &Board, view: &VisualTestContext) -> Vec<String> {
 }
 
 /// The entries of the menu that the row's button opens.
-fn menu(page: &str, view: &mut VisualTestContext) -> Vec<String> {
+pub(crate) fn menu(page: &str, view: &mut VisualTestContext) -> Vec<String> {
     click(format!("document-actions:{page}"), view);
+    menu_of(view)
+}
+pub(crate) fn menu_of(view: &mut VisualTestContext) -> Vec<String> {
     view.update(|window, _| {
         let menu = window.within("popup-menu");
         (0usize..12)
@@ -81,7 +85,7 @@ fn menu(page: &str, view: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
-fn choose(label: &str, view: &mut VisualTestContext) {
+pub(crate) fn choose(label: &str, view: &mut VisualTestContext) {
     view.update(|window, cx| {
         let mut menu = window.within("popup-menu");
         let index = (0usize..12).find(|index| {
@@ -95,7 +99,7 @@ fn choose(label: &str, view: &mut VisualTestContext) {
 
 fn focused(id: &str, view: &mut VisualTestContext) -> bool {
     let id: SharedString = format!("project-document:{id}").into();
-    view.update(|window, _| window.find(id).focused())
+    view.update(|window, _| window.find(id).focused() == Some(true))
 }
 
 #[gpui_kit::test]
@@ -191,10 +195,10 @@ fn a_branch_that_does_not_load_says_so_and_can_be_read_again(cx: &mut TestAppCon
     let (board, view) = list(cx);
     service.record().offline = true;
     click("project-page-fold:handbook", view);
-    assert!(shows("project-pages-error", view) && shows("project-document:checklist", view));
+    assert!(shows("project-pages-retry", view) && shows("project-document:checklist", view));
     service.record().offline = false;
     click("project-pages-retry", view);
-    assert!(!shows("project-pages-error", view));
+    assert!(!shows("project-pages-retry", view));
     assert!(tree(&board, view).contains(&"-- Releases".to_owned()));
 }
 
@@ -226,9 +230,6 @@ fn the_list_keys_go_from_page_to_page(cx: &mut TestAppContext) {
     let _service = handbook(Kind::Subspace);
     let (board, view) = list(cx);
     click("project-page-fold:handbook", view);
-    board.read_with(view, |board, _| {
-        board.documents.pages.focus["handbook"].clone()
-    });
     board.update_in(view, |board, window, cx| board.focus_page(1, window, cx));
     settle(view);
     assert!(focused("handbook", view));
@@ -265,7 +266,9 @@ fn the_window_in_front_reads_the_pages_again_each_minute(cx: &mut TestAppContext
     view.executor().advance_clock(PAGES_WATCH);
     settle(view);
     assert_eq!(tree(&board, view).len(), 3);
-    assert!(!shows("project-documents-error", view), "it is tried again");
+    board.read_with(view, |board, _| {
+        assert_eq!(board.documents.error, None, "it is tried again");
+    });
     service.record().offline = false;
     view.deactivate_window();
     let before = service.requests();

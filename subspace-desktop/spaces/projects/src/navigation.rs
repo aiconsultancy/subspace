@@ -140,6 +140,9 @@ impl Projects {
 
     /// Back's name, while something is open over the section.
     pub(crate) fn back_label(&self) -> Option<String> {
+        if self.documents.stays_open() {
+            return None;
+        }
         let under = match self.shown() {
             Shown::Section(_) => return None,
             Shown::Milestone(_) if self.documents.open.active().is_some() => "document",
@@ -151,6 +154,9 @@ impl Projects {
     /// Back: from a milestone to what it was opened over, or from a document,
     /// which keeps its tab, to the section.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.documents.stays_open() {
+            return;
+        }
         if self.milestone_pages.detail.take().is_some() {
             self.read_open_document(cx);
         } else {

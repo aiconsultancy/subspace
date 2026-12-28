@@ -12,7 +12,7 @@ pub(super) fn put_under(board: &Board, id: &str, view: &mut VisualTestContext) {
         let Some(Editor::Move(moving)) = &board.editor else {
             panic!("no dialog");
         };
-        let select = moving.select().clone();
+        let select = moving.select().unwrap();
         select.update(cx, |select: &mut SelectState<_>, cx| {
             select.set_selected_value(&id.to_owned(), window, cx);
             cx.notify();
@@ -22,10 +22,10 @@ pub(super) fn put_under(board: &Board, id: &str, view: &mut VisualTestContext) {
 }
 
 /// Why the chosen place does not do.
-fn problem(view: &mut VisualTestContext) -> Option<String> {
-    view.update(|window, _| {
-        let line = window.try_find("move-problem")?;
-        line.text().map(|text| text.to_string())
+fn problem(board: &Board, view: &VisualTestContext) -> Option<String> {
+    board.read_with(view, |board, cx| match &board.editor {
+        Some(Editor::Move(moving)) => moving.problem(cx).map(str::to_owned),
+        _ => panic!("no dialog"),
     })
 }
 
@@ -65,11 +65,11 @@ fn move_puts_a_page_and_those_below_it_where_it_was_told(cx: &mut TestAppContext
         click("project-page-fold:handbook", view);
         menu("releases", view);
         choose("Move…", view);
-        assert!(shows("confirm-dialog", view) && shows("move-along", view));
+        assert!(shows("confirm-dialog", view));
         click("confirm-action", view);
         assert!(service.writes().is_empty(), "no place is chosen");
         put_under(&board, "checklist", view);
-        assert_eq!(problem(view), None);
+        assert_eq!(problem(&board, view), None);
         click("confirm-action", view);
         assert!(!shows("confirm-dialog", view));
         assert_eq!(said.take(), ["“Releases” moved under “Checklist”."]);
@@ -122,14 +122,37 @@ fn move_says_first_why_a_place_does_not_do(cx: &mut TestAppContext) {
     ];
     for (id, why) in places {
         put_under(&board, id, view);
-        assert_eq!(problem(view).as_deref(), Some(why));
+        assert_eq!(problem(&board, view).as_deref(), Some(why));
         click("confirm-action", view);
         assert!(service.writes().is_empty() && shows("confirm-dialog", view));
     }
     put_under(&board, "two", view);
-    assert_eq!(problem(view), None);
+    assert_eq!(problem(&board, view), None);
     click("confirm-action", view);
     assert_eq!(service.record().under(Some("two")), ["Three", "Handbook"]);
+}
+
+#[gpui_kit::test]
+fn an_archived_descendant_counts_towards_the_limit(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = handbook(kind);
+        let mut old = ServicePage::new("old", "History", Some("checklist"));
+        old.archived = true;
+        service
+            .record()
+            .pages
+            .extend([old, ServicePage::new("four", "Four", Some("signing"))]);
+        let (board, view) = list(cx);
+        menu("checklist", view);
+        choose("Move…", view);
+        put_under(&board, "four", view);
+        assert_eq!(
+            problem(&board, view).as_deref(),
+            Some("That would put “History” six levels down. Five is the most.")
+        );
+        click("confirm-action", view);
+        assert!(service.writes().is_empty());
+    }
 }
 
 #[gpui_kit::test]

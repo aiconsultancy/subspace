@@ -2,6 +2,7 @@ mod access;
 pub(crate) mod archive;
 mod catalogue;
 mod compare;
+mod create;
 mod details;
 pub(crate) mod draft;
 mod form;
@@ -14,6 +15,7 @@ mod published;
 mod recent;
 mod row;
 pub(crate) mod settings;
+mod start;
 mod view;
 mod write;
 
@@ -22,13 +24,9 @@ pub(crate) use recent::Recent;
 pub(crate) use row::open_row;
 pub(crate) use view::render;
 
-use gpui_kit::{AppContext as _, Context, Task, Window};
-use subspace_api_client::{
-    Client, Error,
-    documents::{DocumentWriteError, ProjectDocuments},
-    signed_in_generation,
-};
-use subspace_framework::dashboard::{DashboardEvent, ReturnLocation, Toast};
+use gpui_kit::{Context, Task, Window};
+use subspace_api_client::{Client, Error, documents::ProjectDocuments, signed_in_generation};
+use subspace_framework::dashboard::ReturnLocation;
 
 use crate::{
     ProjectSection, Projects,
@@ -69,6 +67,33 @@ impl Documents {
 
     pub(crate) fn stays_open(&self) -> bool {
         self.form.is_some() || (self.writing && self.busy()) || self.open.locked()
+    }
+
+    fn accept_page(&mut self, mut page: ProjectDocuments, candidates: bool, more: bool) {
+        let current = if candidates {
+            &mut self.candidates
+        } else {
+            &mut self.list
+        };
+        if more && let Some(previous) = current.as_mut() {
+            if previous.version != page.version {
+                self.error =
+                    Some("The project changed. Reload the documents and try again.".into());
+                return;
+            }
+            previous.items.append(&mut page.items);
+            previous.next_cursor = page.next_cursor;
+        } else {
+            if !candidates
+                && page.can_change_references
+                && let Some(form) = self.form.as_mut()
+            {
+                form.follow_project(page.version);
+            }
+            if current.as_ref() != Some(&page) {
+                *current = Some(page);
+            }
+        }
     }
 
     fn failed_page(&mut self, candidates: bool, error: Error) {
@@ -250,126 +275,15 @@ impl Projects {
             move |this, result, cx| {
                 let docs = &mut this.documents;
                 match result {
-                    Ok((mut page, tree)) => {
+                    Ok((page, tree)) => {
                         if whole {
                             docs.pages.show(tree, cx);
                         }
-                        let current = if candidates {
-                            &mut docs.candidates
-                        } else {
-                            &mut docs.list
-                        };
-                        if more && let Some(previous) = current.as_mut() {
-                            if previous.version != page.version {
-                                docs.error = Some(
-                                    "The project changed. Reload the documents and try again."
-                                        .into(),
-                                );
-                                return;
-                            }
-                            previous.items.append(&mut page.items);
-                            previous.next_cursor = page.next_cursor;
-                        } else {
-                            if !candidates
-                                && page.can_change_references
-                                && let Some(form) = docs.form.as_mut()
-                            {
-                                form.version = Some(page.version);
-                            }
-                            if current.as_ref() != Some(&page) {
-                                *current = Some(page);
-                            }
-                        }
+                        docs.accept_page(page, candidates, more);
                     }
                     Err(error) => docs.failed_page(candidates, error),
                 }
                 this.read_open_branches(cx);
-            },
-            cx,
-        );
-    }
-
-    fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.documents.list.as_ref() else {
-            return;
-        };
-        if !page.can_change_references {
-            return;
-        }
-        let version = page.version;
-        let selected = self.selected.clone();
-        let account = self.account;
-        self.documents.error = None;
-        self.documents.uncertain = false;
-        let read = cx.background_spawn(async move {
-            let client = Client::new()?;
-            if signed_in_generation() != account {
-                return Err(Error::SignInNeeded);
-            }
-            client.all_document_types(false)
-        });
-        self.documents.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let types = read.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                if this.selected != selected || signed_in_generation() != account {
-                    return;
-                }
-                this.documents.task = None;
-                cx.notify();
-                // An open form holds every move and takes the keyboard, so it
-                // must not open out of sight or over another Space.
-                if !this.active || !this.shows_documents_list() {
-                    return;
-                }
-                let choices = match &types {
-                    Ok(list) => Some(list.items.as_slice()),
-                    Err(Error::NotFound) => None,
-                    Err(error) => {
-                        this.documents.error =
-                            Some(format!("Couldn’t load document types. {error}"));
-                        None
-                    }
-                };
-                this.documents.form = Some(form::Form::new(version, choices, window, cx));
-            });
-        }));
-        cx.notify();
-    }
-
-    fn create_document(&mut self, cx: &mut Context<Self>) {
-        if self.documents.uncertain || self.documents.task.is_some() {
-            return;
-        }
-        let Some(form) = self.documents.form.as_ref() else {
-            return;
-        };
-        let input = match form.payload(cx) {
-            Ok(input) => input,
-            Err(error) => {
-                self.documents.error = Some(error.to_owned());
-                cx.notify();
-                return;
-            }
-        };
-        self.documents.writing = true;
-        self.document_io(
-            move |client, project| client.create_project_document(&project, &input),
-            |this, result, cx| match result {
-                Ok(_) => {
-                    this.documents.form = None;
-                    this.read_record(cx);
-                    this.read_documents(false, false, cx);
-                    cx.emit(DashboardEvent::Toast(Toast::info("Document created.")));
-                }
-                Err(error) => {
-                    if error.is_conflict()
-                        && let Some(form) = this.documents.form.as_mut()
-                    {
-                        form.version = None;
-                    }
-                    this.documents.uncertain = matches!(error, DocumentWriteError::Unconfirmed);
-                    this.documents.error = Some(error.to_string());
-                }
             },
             cx,
         );

@@ -8,13 +8,17 @@ use subspace_api_client::{
 use subspace_framework::dashboard::row_menu::{GroupedMenu, MenuCommand, MenuGroup};
 use subspace_framework::lucide::IconName;
 
-use super::Placed;
-use crate::{Projects, documents::write::Target};
+use super::{LEVELS, Placed};
+use crate::{
+    Projects,
+    documents::{form::Parent, write::Target},
+};
 
 /// The menu of a row. It reads what the person may do as it opens.
 #[derive(Clone)]
 pub(super) struct Commands {
     owner: WeakEntity<Projects>,
+    scope: crate::requests::ProjectScope,
     row: Row,
 }
 
@@ -34,8 +38,10 @@ enum Way {
 impl Commands {
     /// `None` for a person who may not change the project's pages.
     pub(super) fn of_page(this: &Projects, page: &Placed, cx: &Context<Projects>) -> Option<Self> {
+        let scope = crate::requests::ProjectScope::selected(this)?;
         this.shown_project()?.can_edit_work().then(|| Self {
             owner: cx.weak_entity(),
+            scope,
             row: Row::Page(Box::new(page.clone())),
         })
     }
@@ -52,8 +58,10 @@ impl Commands {
             id: document.id.clone(),
             version: document.version?,
         };
+        let scope = crate::requests::ProjectScope::selected(this)?;
         home.can_manage_settings().then(|| Self {
             owner: cx.weak_entity(),
+            scope,
             row: Row::Archived(target),
         })
     }
@@ -90,6 +98,17 @@ impl Commands {
 
     fn of_placed(&self, page: &Placed, project: &PlanningProject) -> Vec<MenuCommand> {
         let mut commands = Vec::new();
+        if project.can_manage_settings() {
+            let parent = Parent {
+                project: project.id.clone(),
+                id: page.page.id.clone(),
+                title: page.page.title.clone(),
+            };
+            let add = self.command("New child page", IconName::Plus, move |this, window, cx| {
+                this.new_child_page(parent.clone(), window, cx);
+            });
+            commands.push(add.disabled(page.level >= LEVELS, "Five levels is the most"));
+        }
         if project.can_edit_work() {
             commands.push(self.order(page, Way::Up));
             commands.push(self.order(page, Way::Down));
@@ -120,10 +139,11 @@ impl Commands {
         icon: IconName,
         run: impl Fn(&mut Projects, &mut Window, &mut Context<Projects>) + 'static,
     ) -> MenuCommand {
+        let scope = self.scope.clone();
         let owner = self.owner.clone();
         MenuCommand::new(MenuGroup::Act, label, icon, move |window, cx| {
             _ = owner.update(cx, |this, cx| {
-                if !this.editing_held() {
+                if scope.current(this) && this.shows_documents_list() && !this.editing_held() {
                     run(this, window, cx);
                 }
             });

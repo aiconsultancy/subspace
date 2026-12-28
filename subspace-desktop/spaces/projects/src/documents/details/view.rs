@@ -84,7 +84,11 @@ pub(crate) fn sections(
 
 /// `None` for a list that is not there at all. Otherwise what to say under
 /// it, if anything: that it is being read, or why it could not be.
-fn shown<T>(listing: &Listing<T>, id: &'static str, tokens: &Tokens) -> Option<Option<Div>> {
+pub(super) fn shown<T>(
+    listing: &Listing<T>,
+    id: &'static str,
+    tokens: &Tokens,
+) -> Option<Option<Div>> {
     let note = match (&listing.value, &listing.error) {
         (_, Some(error)) => Some(error.clone()),
         (None, None) if listing.task.is_some() => Some("Loading…".to_owned()),

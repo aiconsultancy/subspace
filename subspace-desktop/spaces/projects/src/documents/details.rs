@@ -1,6 +1,7 @@
 //! What the service lists of an open document: where it is used, and its
 //! revisions. Each list is read on its own once the text has come.
 
+pub(super) mod children;
 pub(super) mod uses;
 pub(super) mod view;
 
@@ -17,6 +18,7 @@ use crate::{
 
 #[derive(Default)]
 pub(super) struct Details {
+    children: Listing<children::Children>,
     uses: Listing<Uses>,
     /// Newest first.
     revisions: Listing<Revisions>,
@@ -63,8 +65,12 @@ impl<T> Listing<T> {
 }
 
 impl Details {
+    pub(super) fn nested(&self) -> bool {
+        self.children.value.is_some()
+    }
+
     pub(super) fn reading(&self) -> bool {
-        self.uses.task.is_some() || self.revisions.task.is_some()
+        self.children.task.is_some() || self.uses.task.is_some() || self.revisions.task.is_some()
     }
 
     #[cfg(test)]
@@ -75,6 +81,7 @@ impl Details {
 
     /// Leaves no read running, as its reply would come to the wrong project.
     pub(super) fn stop(&mut self) {
+        self.children.task = None;
         self.uses.task = None;
         self.revisions.task = None;
         self.states.clear();
@@ -113,6 +120,7 @@ impl Projects {
     pub(super) fn read_details(&mut self, id: &str, cx: &mut Context<Self>) {
         let tab = self.documents.open.get_mut(id);
         if tab.is_some_and(|tab| tab.record().is_some()) {
+            self.read_children(id, cx);
             self.read_uses(id, cx);
             self.read_revisions(id, false, cx);
         }
