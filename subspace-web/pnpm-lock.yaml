@@ -110,6 +110,9 @@ importers:
       '@axe-core/playwright':
         specifier: 4.14.1
         version: 4.14.1(playwright-core@1.65.2)
+      '@mswjs/interceptors':
+        specifier: 0.41.9
+        version: 0.41.9
       '@oxlint/plugins':
         specifier: 1.94.0
         version: 1.94.0

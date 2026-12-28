@@ -3,8 +3,8 @@
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, TestSupportExt as _,
 };
 use subspace_api_client::documents::CoreDocument;
 use subspace_framework::dashboard::{
@@ -17,19 +17,28 @@ use subspace_framework::dashboard::{
 
 /// The inspector's sections after the properties.
 pub(crate) use super::details::view::sections;
-use super::{OpenDocument, archive, history, row::type_label};
+use super::{OpenDocument, archive, draft, history, row::type_label};
 use crate::{
     Projects,
     view::{failure, heading, page_facts},
 };
 
-/// The document's type, home and last save. A service that says less gives
-/// its revision, and its last edit once a read has said.
-pub(crate) fn properties(this: &Projects, document: &OpenDocument) -> Vec<(&'static str, String)> {
+const TYPE: &str = "Type";
+
+fn kind(document: &OpenDocument) -> Option<String> {
+    let record = document.record();
+    type_label(match record {
+        Some(record) => record.document_type.as_ref(),
+        None => document.row.document_type.as_ref(),
+    })
+}
+
+/// The document's home and last save. A service that says less gives its
+/// revision, and its last edit once a read has said.
+fn properties(this: &Projects, document: &OpenDocument) -> Vec<(&'static str, String)> {
     let facts = match document.record() {
         Some(record) => record_facts(this, record),
         None => vec![
-            ("Type", type_label(document.row.document_type.as_ref())),
             ("Revision", Some(document.revision().to_string())),
             ("Updated", this.documents.edited(document).map(day)),
         ],
@@ -47,7 +56,6 @@ fn record_facts(this: &Projects, record: &CoreDocument) -> Vec<(&'static str, Op
         None => saved,
     };
     vec![
-        ("Type", type_label(record.document_type.as_ref())),
         ("Home", this.home_label(record)),
         ("Updated", Some(updated)),
         ("Archived", record.archived_at.map(day)),
@@ -76,14 +84,18 @@ pub(crate) fn footer(
     archive::button(this, document.record()?, cx)
 }
 
-/// The properties in the inspector.
+/// The facts in the inspector, with the type to pick while a draft shows.
 pub(crate) fn facts(
     this: &Projects,
     document: &OpenDocument,
-    cx: &Context<Projects>,
+    cx: &mut Context<Projects>,
 ) -> Vec<AnyElement> {
-    properties(this, document)
+    let kind = draft::type_picker(this, document, cx)
+        .or_else(|| kind(document).map(IntoElement::into_any_element));
+    let properties = properties(this, document).into_iter();
+    kind.map(|kind| (TYPE, kind))
         .into_iter()
+        .chain(properties.map(|(label, value)| (label, value.into_any_element())))
         .map(|(label, value)| {
             let fact = workspace::fact(label, value, cx).test_support();
             fact.into_any_element()
@@ -91,13 +103,14 @@ pub(crate) fn facts(
         .collect()
 }
 
-/// The document's title and text, or the older revision on show. What the
-/// inspector would say is in the page while the inspector does not show.
+/// The document's title and text, its draft, or the older revision on show.
+/// What the inspector would say is in the page while the inspector does not
+/// show: above the text to read, and under the draft to edit.
 pub(crate) fn render(
     this: &Projects,
     document: &OpenDocument,
     tokens: &Tokens,
-    cx: &Context<Projects>,
+    cx: &mut Context<Projects>,
 ) -> AnyElement {
     let page = v_flex()
         .id("project-document")
@@ -107,17 +120,29 @@ pub(crate) fn render(
     let error = document.error.as_ref();
     let error = error.map(|error| failure(error, tokens, cx));
     let alone = !this.shown_docks(cx).inspector;
-    let older = document.older.as_ref();
-    let title = older
-        .is_none()
-        .then(|| heading(document.title().to_owned(), tokens));
-    let page = page
-        .children(title)
-        .children(alone.then(|| page_facts(properties(this, document), tokens)))
-        .children(error);
-    let page = match older {
-        Some(older) => page.child(history::render(this, document, older, tokens, cx)),
-        None => page.children(text(document, tokens)),
+    let page = if let Some(draft) = document.draft_view() {
+        page.children(error)
+            .child(draft)
+            .children(alone.then(|| v_flex().gap_2().children(facts(this, document, cx))))
+    } else {
+        let older = document.older.as_ref();
+        let title = older
+            .is_none()
+            .then(|| heading(document.title().to_owned(), tokens));
+        let page = page
+            .children(title)
+            .children(alone.then(|| {
+                let kind = kind(document).map(|kind| (TYPE, kind));
+                let facts = kind.into_iter().chain(properties(this, document));
+                page_facts(facts, tokens)
+            }))
+            .children(error);
+        match older {
+            Some(older) => page.child(history::render(this, document, older, tokens, cx)),
+            None => page
+                .children(draft::offer(document, tokens, cx))
+                .children(text(document, tokens)),
+        }
     };
     if !alone {
         return page.into_any_element();

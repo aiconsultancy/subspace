@@ -1,4 +1,4 @@
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{AppContext as _, Context, Task, Window};
 use subspace_api_client::{Client, Error, search_cache::access_revision, signed_in_generation};
 
 use crate::Projects;
@@ -73,6 +73,30 @@ impl ProjectScope {
             _ = board.update(cx, |board, cx| {
                 if self.current(board) {
                     done(board, result, cx);
+                }
+            });
+        })
+    }
+
+    /// Like `spawn`, for a reply that needs the window.
+    pub(crate) fn spawn_in<T, E>(
+        self,
+        work: impl FnOnce(Client, String) -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&mut Projects, Result<T, E>, &mut Window, &mut Context<Projects>) + 'static,
+        window: &Window,
+        cx: &Context<Projects>,
+    ) -> Task<()>
+    where
+        T: Send + 'static,
+        E: From<Error> + Send + 'static,
+    {
+        let target = self.clone();
+        let pending = cx.background_spawn(async move { target.run_scoped(work) });
+        cx.spawn_in(window, async move |board, cx| {
+            let result = pending.await;
+            _ = board.update_in(cx, |board, window, cx| {
+                if self.current(board) {
+                    done(board, result, window, cx);
                 }
             });
         })

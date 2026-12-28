@@ -1,6 +1,7 @@
 use super::{
     Change, CoreDocument, Delivery, DocumentDraft, DocumentDraftSession, DraftResult,
-    remote::{Finish, available, once_more},
+    remote::{Finish, once_more},
+    storage,
 };
 use crate::documents::{DocumentEdit, DocumentWriteError};
 
@@ -10,22 +11,30 @@ impl DocumentDraftSession {
     /// The screen must lock the editor until this call returns.
     pub fn publish(&self, edit: &mut DocumentDraft) -> DraftResult<u32> {
         self.with_delivery_lock(|| {
-            let draft = self.queue(self.stage_edit(edit, Change::Text)?);
+            let draft = self.stage_edit(edit, Change::Text)?;
             edit.clone_from(&draft);
             let result = once_more(|| self.publish_staged(&draft));
             match &result {
-                Ok(_) => self.clear_if_current(&draft)?,
-                // Until the person chooses, refreshing must not take the other text.
-                Err(DocumentWriteError::OtherDraft { .. }) => {
-                    self.set_delivery(&draft, draft.delivery.clone().pending())?;
+                Ok(_) => {
+                    self.clear_if_current(&draft)?;
                 }
-                Err(_) => {}
+                Err(error) => {
+                    // Until the person chooses, refreshing must not take the other text.
+                    if matches!(error, DocumentWriteError::OtherDraft { .. }) {
+                        self.set_delivery(&draft, draft.delivery.clone().pending())?;
+                    }
+                    // It may have been delivered before the failure.
+                    if let Ok(Some(kept)) = self.retained_draft()
+                        && kept.generation == draft.generation
+                    {
+                        *edit = kept;
+                    }
+                }
             }
             result
         })
     }
 
-    // qual:allow(iosp) reason: "Publication checks current text, delivers the private draft, and publishes in that order under one delivery lock."
     fn publish_staged(&self, draft: &DocumentDraft) -> DraftResult<u32> {
         let current = self.client.read_core_document(&self.document)?;
         if current.archived_at.is_none()
@@ -46,7 +55,9 @@ impl DocumentDraftSession {
         }
         match &staged.delivery {
             Delivery::Server { token } => {
-                if let Some(state) = available(self.finish_remote(Finish::Publish, token))? {
+                let published =
+                    self.publish_noted(&staged, || self.finish_remote(Finish::Publish, token));
+                if let Some(state) = self.available(published)? {
                     return Ok(state.latest_revision);
                 }
                 self.keep_on_device(&staged)?;
@@ -54,7 +65,32 @@ impl DocumentDraftSession {
             Delivery::Pending { .. } => return Err(DocumentWriteError::DraftChanged),
             Delivery::Device => {}
         }
-        self.publish_device(&staged, version)
+        self.publish_noted(&staged, || self.publish_device(&staged, version))
+    }
+
+    /// Notes in the draft's file that its text is on its way to be published,
+    /// until an answer says that it was not. A lost answer leaves the note.
+    fn publish_noted<T>(
+        &self,
+        draft: &DocumentDraft,
+        publish: impl FnOnce() -> DraftResult<T>,
+    ) -> DraftResult<T> {
+        self.note_publication(draft, true)?;
+        let result = publish();
+        if result.as_ref().is_err_and(|error| !error.retryable()) {
+            self.note_publication(draft, false)?;
+        }
+        result
+    }
+
+    fn note_publication(&self, sent: &DocumentDraft, maybe_published: bool) -> DraftResult<()> {
+        self.with_storage_lock(|| match storage::read(&self.file)? {
+            Some(mut draft) if draft.generation == sent.generation => {
+                draft.maybe_published = maybe_published;
+                storage::write(&self.file, &draft)
+            }
+            _ => Ok(()),
+        })
     }
 
     // qual:allow(iosp) reason: "Retry only a metadata version change, using the current version from that write's conflict."

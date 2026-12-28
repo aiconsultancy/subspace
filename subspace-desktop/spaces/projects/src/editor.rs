@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::{Disableable as _, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
 };
@@ -20,7 +20,11 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Write, documents::archive, initiative, project_editor};
+use crate::{
+    Projects, Write,
+    documents::{archive, draft},
+    initiative, project_editor,
+};
 
 const DESCRIPTION_MIN_ROWS: usize = 5;
 const DESCRIPTION_MAX_ROWS: usize = 10;
@@ -32,6 +36,8 @@ pub(super) enum Editor {
     Project(Box<project_editor::Form>),
     Delete(delete::Delete),
     Archive(archive::Archive),
+    /// Asks before the draft on show is discarded.
+    Discard(FocusHandle),
 }
 
 pub(super) struct Form {
@@ -186,7 +192,7 @@ impl Projects {
             Some(Editor::Form(form)) => form.write(cx),
             Some(Editor::Project(form)) => form.write(cx).map(Write::Project),
             Some(Editor::Delete(delete)) => Ok(delete.write()),
-            Some(Editor::Archive(_)) | None => return,
+            Some(Editor::Archive(_) | Editor::Discard(_)) | None => return,
         };
         match write {
             Ok(write) => self.send(write, window, cx),
@@ -208,6 +214,7 @@ pub(super) fn render(
         Editor::Project(form) => project_editor::render(this, form, tokens, cx),
         Editor::Delete(delete) => delete::render(this, delete, tokens, cx),
         Editor::Archive(archive) => archive::render(this, archive, tokens, cx),
+        Editor::Discard(focus) => draft::render_discard(this, focus, tokens, cx),
     })
 }
 

@@ -1,0 +1,12 @@
+{
+  "title": "The board on a phone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "board-dark-before.png"
+    },
+    {
+      "image": "board-dark-after.png"
+    }
+  ]
+}

@@ -195,9 +195,12 @@ for (const [name, theme, width, height] of [
     const role = drawer.getByRole("combobox", { name: "Example fleet" });
 
     await expect(role).toHaveValue("fleetAdmin");
-    // Each arrow key changes a closed list; none of them may write.
-    await role.press("ArrowUp");
-    await role.press("ArrowUp");
+    // Each letter changes a closed list, and on some systems an arrow key
+    // does too; none of them may write. Two choices start with this one, and
+    // it goes from one to the next.
+    await role.press("o");
+    await expect(role).toHaveValue("");
+    await role.press("o");
     await expect(role).toHaveValue("observer");
     await expect(
       drawer.getByText(/^Change Rui Barros’s access to Example fleet from /u),

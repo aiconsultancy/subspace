@@ -1,5 +1,3 @@
-import { readString } from "@/lib/search-params.ts";
-
 import type { ProjectEvidenceFilters } from "@/integrations/project-evidence/types.ts";
 
 export const evidenceStates = [
@@ -26,23 +24,3 @@ export const defaultEvidenceFilters: ProjectEvidenceFilters = {
   addedBy: "anyone",
   q: "",
 };
-
-interface ProjectEvidenceSearch {
-  readonly project?: string | undefined;
-  readonly state?: ProjectEvidenceFilters["state"] | undefined;
-  readonly groupBy?: ProjectEvidenceFilters["groupBy"] | undefined;
-  readonly addedBy?: ProjectEvidenceFilters["addedBy"] | undefined;
-  readonly q?: string | undefined;
-}
-
-export function readProjectEvidenceSearch(
-  search: Record<string, unknown>,
-): ProjectEvidenceSearch {
-  return {
-    project: readString(search["project"]),
-    state: evidenceStates.find(({ id }) => id === search["state"])?.id,
-    groupBy: evidenceGroupings.find(({ id }) => id === search["groupBy"])?.id,
-    addedBy: evidenceAuthors.find(({ id }) => id === search["addedBy"])?.id,
-    q: readString(search["q"])?.slice(0, 200),
-  };
-}

@@ -1,6 +1,6 @@
 //! Writes to the open document itself, and what they leave on show.
 
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::{Context, Window};
 use subspace_api_client::{
     Client, Error,
     documents::{CoreDocument, DocumentWriteError},
@@ -78,28 +78,23 @@ impl Projects {
             return;
         };
         let id = target.id.clone();
-        let running = scope.clone();
-        let result =
-            cx.background_spawn(
-                async move { running.run_scoped(|client, _| write(&client, &target)) },
-            );
         self.error = None;
-        self.write_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = result.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                if scope.current(this) {
-                    this.write_task = None;
-                    match result {
-                        Ok(document) => {
-                            cx.emit(DashboardEvent::Toast(Toast::info(said(&document))));
-                            this.close_dialog(window, cx);
-                            this.document_written(&id, document, cx);
-                        }
-                        Err(error) => this.document_refused(&id, error, cx),
+        self.write_task = Some(scope.spawn_in(
+            move |client, _| write(&client, &target),
+            move |this, result, window, cx| {
+                this.write_task = None;
+                match result {
+                    Ok(document) => {
+                        cx.emit(DashboardEvent::Toast(Toast::info(said(&document))));
+                        this.close_dialog(window, cx);
+                        this.document_written(&id, document, cx);
                     }
+                    Err(error) => this.document_refused(&id, error, cx),
                 }
-            });
-        }));
+            },
+            window,
+            cx,
+        ));
         cx.notify();
     }
 
@@ -132,23 +127,26 @@ impl Projects {
             }
             self.follow_text(id, cx);
         }
-        let mut refusal = None;
-        if asks && self.editor.is_some() {
-            self.ask_about_pages();
-        } else if self.editor.is_some() {
-            self.error = Some(message);
-        } else if self.documents.open.shows(id) {
-            refusal = Some(message);
-        } else {
+        let in_document = match &self.editor {
+            Some(_) if asks => {
+                self.ask_about_pages();
+                None
+            }
+            Some(_) => {
+                self.error = Some(message);
+                None
+            }
+            None if self.documents.open.shows(id) => Some(message),
             // Back has left the document, where it would not be seen.
-            cx.emit(DashboardEvent::Toast(Toast::error(message)));
-        }
+            None => {
+                cx.emit(DashboardEvent::Toast(Toast::error(message)));
+                None
+            }
+        };
         if out_of_reach {
-            self.reread_document(id.to_owned(), refusal, cx);
-        } else if refusal.is_some()
-            && let Some(tab) = self.documents.open.get_mut(id)
-        {
-            tab.error = refusal;
+            self.reread_document(id.to_owned(), in_document, cx);
+        } else if let (Some(message), Some(tab)) = (in_document, self.documents.open.get_mut(id)) {
+            tab.error = Some(message);
         }
         cx.notify();
     }

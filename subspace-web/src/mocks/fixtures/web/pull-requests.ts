@@ -45,12 +45,28 @@ export const portalPullRequests = {
     at: "2026-11-20T15:08:00Z",
     completion: "merged",
   }),
+  testedBuild: portalPull(18, {
+    title: "Release the build that passed the checks",
+    headBranch: "release-tested-build",
+    author: "moss",
+    state: "merged",
+    at: "2026-11-24T15:12:00Z",
+    completion: "merged",
+  }),
   usageTotals: portalPull(21, {
     title: "Read daily totals for the usage chart",
     headBranch: "usage-daily-totals",
     author: "rui",
     state: "merged",
     at: "2026-11-26T14:42:00Z",
+    completion: "merged",
+  }),
+  rollBack: portalPull(22, {
+    title: "Go back to the last release with one command",
+    headBranch: "roll-back",
+    author: "moss",
+    state: "merged",
+    at: "2026-12-01T11:40:00Z",
     completion: "merged",
   }),
   receipts: portalPull(23, {
@@ -82,6 +98,14 @@ export const portalPullRequests = {
     state: "open",
     at: "2026-12-03T15:04:00Z",
   }),
+  customerList: portalPull(27, {
+    title: "Release to a list of customers first",
+    headBranch: "release-to-some",
+    author: "moss",
+    state: "merged",
+    at: "2026-12-03T16:48:00Z",
+    completion: "merged",
+  }),
 } as const;
 
 export const webIssuePullRequests: Readonly<
@@ -95,4 +119,7 @@ export const webIssuePullRequests: Readonly<
   "WEB-9": [portalPullRequests.invoicePdf],
   "WEB-11": [portalPullRequests.usageWarning],
   "WEB-22": [portalPullRequests.paymentCard],
+  "WEB-29": [portalPullRequests.testedBuild],
+  "WEB-30": [portalPullRequests.rollBack],
+  "WEB-31": [portalPullRequests.customerList],
 };

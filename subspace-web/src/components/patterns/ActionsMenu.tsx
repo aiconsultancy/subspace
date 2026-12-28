@@ -17,7 +17,7 @@ export interface ActionsMenuProps {
   readonly busy?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   /** The button has the focus again once the menu closes, unless this prevents it. */
-  readonly onCloseAutoFocus: (event: Event) => void;
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
   /** `ActionsMenuItem`s, with a label or a line between them if needed. */
   readonly children: ReactNode;
 }

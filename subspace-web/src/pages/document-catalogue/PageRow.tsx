@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Icon } from "@/components/patterns/Icon.tsx";
+import { FavouriteButton } from "@/pages/documents/FavouriteButton.tsx";
 import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
 
 import { PageMenu } from "./PageMenu.tsx";
@@ -39,7 +40,7 @@ export function PageRow({
     <li aria-level={level}>
       <div
         className={cn(
-          "relative flex min-h-10 items-center gap-2 pr-1.5 hover:bg-pane",
+          "relative flex min-h-10 pointer-coarse:min-h-[44px] items-center gap-2 pr-1.5 hover:bg-pane",
           indentOf(level),
         )}
       >
@@ -48,7 +49,7 @@ export function PageRow({
             type="button"
             aria-expanded={open}
             aria-label={`Child pages of ${page.title}`}
-            className="relative z-10 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground after:absolute after:-inset-x-0.5 after:-inset-y-2.5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+            className="relative z-10 flex size-5 min-h-0 shrink-0 items-center justify-center rounded-sm text-muted-foreground after:absolute after:-inset-x-0.5 after:-inset-y-2.5 pointer-coarse:after:-inset-y-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
             onClick={() => {
               catalogueTrail.setOpen(page.id, !open);
             }}
@@ -83,6 +84,7 @@ export function PageRow({
         <span className="hidden shrink-0 text-sm text-muted-foreground sm:block">
           <DateText value={page.lastSavedAt} />
         </span>
+        <FavouriteButton document={page} />
         <PageMenu
           tree={tree}
           page={page}

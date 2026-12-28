@@ -81,8 +81,9 @@ impl Comparison {
         }
     }
 
+    /// What changed, or a whole version, the new one first.
     fn switch(&self, tokens: &Tokens, cx: &Context<Self>) -> impl IntoElement {
-        let choices = [Choice::Changes, Choice::Whole(0), Choice::Whole(1)];
+        let choices = [Choice::Changes, Choice::Whole(1), Choice::Whole(0)];
         let segments = choices.map(|choice| match choice {
             Choice::Changes => Segment::new("Changes"),
             Choice::Whole(version) => Segment::new(self.versions[version].name.clone()),

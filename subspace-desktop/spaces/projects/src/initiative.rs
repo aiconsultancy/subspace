@@ -35,7 +35,7 @@ pub(crate) fn open(this: &mut Projects, window: &mut Window, cx: &mut Context<Pr
     else {
         return;
     };
-    menus::follow(this, Some(menu), cx, move |this, value, cx| {
+    menus::follow(this, Some(menu), window, cx, move |this, value, _, cx| {
         this.initiatives.update(cx, |catalog, cx| {
             if catalog.revision() == revision {
                 catalog.pick(value, cx);

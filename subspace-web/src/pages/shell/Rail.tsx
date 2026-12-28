@@ -2,32 +2,38 @@ import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Suspense, lazy } from "react";
 
-import { RailBadge } from "./RailBadge.tsx";
+import { useIdentity } from "@/integrations/identity/queries.ts";
+
 import { RailBrand } from "./RailBrand.tsx";
 import { RailItem } from "./RailItem.tsx";
 import { activeRailItem } from "./rail-active.ts";
-import { useRailAccess } from "./use-rail-access.ts";
+import { railHeadingClass } from "./rail-classes.ts";
 import { workPages } from "./work-pages.ts";
 
 import type { Ref } from "react";
 
-/** The items with a count load together, so that the menu moves only once. */
-const countedItems = async () =>
-  Promise.all([
-    import("./InboxRailItem.tsx"),
-    import("./ChannelsRailItem.tsx"),
-  ]);
+/**
+ * The items with a count, and what follows Work. They load together, so that
+ * the menu moves only once.
+ */
+const parts = async () => import("./rail-parts.ts");
 
 const InboxRailItem = lazy(async () => {
-  const [{ InboxRailItem: Item }] = await countedItems();
+  const { InboxRailItem: Item } = await parts();
 
   return { default: Item };
 });
 
 const ChannelsRailItem = lazy(async () => {
-  const [, { ChannelsRailItem: Item }] = await countedItems();
+  const { ChannelsRailItem: Item } = await parts();
 
   return { default: Item };
+});
+
+const RailSections = lazy(async () => {
+  const { RailSections: Sections } = await parts();
+
+  return { default: Sections };
 });
 
 export interface RailProps {
@@ -42,16 +48,7 @@ export interface RailProps {
   readonly closeRef: Ref<HTMLButtonElement>;
 }
 
-function headingClass(collapsed: boolean) {
-  return collapsed
-    ? "mx-2 my-3 h-px shrink-0 overflow-hidden bg-line text-transparent"
-    : "mx-2 mt-3.5 mb-1 text-xs font-semibold tracking-[.04em] text-muted-foreground uppercase";
-}
-
-/**
- * The left rail: brand, Work, Your initiatives and, for whoever can open an
- * administration page, Admin. On phones it is a drawer.
- */
+/** The left rail: brand, Work and `RailSections`. On phones it is a drawer. */
 export function Rail({
   collapsed: collapsedSetting,
   phone,
@@ -60,11 +57,10 @@ export function Rail({
   onNavigate,
   closeRef,
 }: RailProps) {
-  const { identity, adminPages, pending } = useRailAccess();
+  const { me } = useIdentity();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
-  const [adminPage] = adminPages;
   const project = location.search["project"];
 
   const projectScope =
@@ -72,13 +68,6 @@ export function Rail({
     typeof project === "string"
       ? { project }
       : undefined;
-
-  const badge =
-    pending && pending.count > 0 ? (
-      <RailBadge label="awaiting access">
-        {pending.more ? `${pending.count}+` : pending.count}
-      </RailBadge>
-    ) : undefined;
 
   return (
     <nav
@@ -102,11 +91,11 @@ export function Rail({
         onClose={onClose}
       />
 
-      <p id="rail-work" className={headingClass(collapsed)}>
+      <p id="rail-work" className={railHeadingClass(collapsed)}>
         Work
       </p>
       <ul aria-labelledby="rail-work" className="flex flex-col gap-0.5">
-        {workPages(identity.me).map(({ id, to, title }) => {
+        {workPages(me).map(({ id, to, title }) => {
           // The logo links to it.
           if (id === "needsYou") return null;
 
@@ -143,46 +132,13 @@ export function Rail({
         })}
       </ul>
 
-      {identity.initiatives.length > 0 ? (
-        <>
-          <p id="rail-initiatives" className={headingClass(collapsed)}>
-            Your initiatives
-          </p>
-          <ul
-            aria-labelledby="rail-initiatives"
-            className="flex flex-col gap-0.5"
-          >
-            {identity.initiatives.map((initiative) => (
-              <RailItem
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-                key={initiative.id}
-                to="/projects"
-                search={{ initiative: initiative.id }}
-                label={initiative.name}
-                icon="initiative"
-                active={active === `initiative:${initiative.id}`}
-              />
-            ))}
-          </ul>
-        </>
-      ) : null}
-
-      {adminPage ? (
-        <ul className="mt-3 border-t border-line pt-3">
-          <RailItem
-            collapsed={collapsed}
-            onNavigate={onNavigate}
-            to={adminPage.to}
-            label="Admin"
-            icon="access"
-            active={adminPages.some(({ to }) =>
-              location.pathname.startsWith(to),
-            )}
-            badge={badge}
-          />
-        </ul>
-      ) : null}
+      <Suspense fallback={null}>
+        <RailSections
+          collapsed={collapsed}
+          active={active}
+          onNavigate={onNavigate}
+        />
+      </Suspense>
     </nav>
   );
 }

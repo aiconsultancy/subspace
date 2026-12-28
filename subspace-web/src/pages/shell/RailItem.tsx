@@ -3,6 +3,8 @@ import { cn } from "cn";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 
+import { railLinkClass } from "./rail-classes.ts";
+
 import type { ReactNode } from "react";
 import type { IconName } from "@/components/patterns/Icon.tsx";
 
@@ -42,7 +44,8 @@ export function RailItem({
         title={collapsed ? (collapsedLabel ?? label) : undefined}
         onClick={onNavigate}
         className={cn(
-          "flex h-8 items-center gap-2.5 rounded-md px-2 text-foreground no-underline hover:bg-foreground/8 hover:no-underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring",
+          railLinkClass,
+          "h-8",
           active && "bg-select font-semibold text-strong hover:bg-select",
           collapsed && "justify-center",
         )}

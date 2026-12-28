@@ -123,7 +123,7 @@ fn a_list_item_that_moves_a_level_is_taken_out_and_put_in() {
             "in",
             "- Prepare\n- Verify",
             "- Prepare\n  - Verify",
-            "- Prepare\n- [-Verify-]\n  - {+Verify+}",
+            "- Prepare\n  - {+Verify+}\n- [-Verify-]",
         ),
         (
             "a paragraph out of its item",

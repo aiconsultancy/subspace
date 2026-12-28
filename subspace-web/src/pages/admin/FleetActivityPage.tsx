@@ -1,3 +1,4 @@
+import { DateText } from "@/components/patterns/DateText.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -7,11 +8,6 @@ import { AdminHeader } from "./AdminHeader.tsx";
 import { FleetActivityFilters } from "./FleetActivityFilters.tsx";
 import { FleetSelect } from "./FleetSelect.tsx";
 import { outcomes, useFleetActivity } from "./use-fleet-activity.ts";
-
-const eventTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
 
 /** A filterable fleet maintenance and audit timeline for organisation administrators. */
 export function FleetActivityPage() {
@@ -119,9 +115,7 @@ export function FleetActivityPage() {
                   ) : null}
                 </div>
                 <div className="min-w-0 text-xs break-words text-muted-foreground sm:text-right">
-                  <time dateTime={entry.occurredAt}>
-                    {eventTime.format(new Date(entry.occurredAt))}
-                  </time>
+                  <DateText value={entry.occurredAt} format="age" />
                   <p>{entry.actorName ?? entry.actorId}</p>
                 </div>
               </li>

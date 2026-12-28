@@ -23,6 +23,14 @@ pub(super) fn page(items: &[Value], query: &str) -> Reply {
     (200, page)
 }
 
+pub(super) fn kind(id: &str) -> Value {
+    json!({"id": id, "name": format!("Type {id}"), "isActive": true, "version": 1})
+}
+
+pub(super) fn types() -> Value {
+    json!({"items": [kind("guide"), kind("plan")], "canManage": false, "nextCursor": null})
+}
+
 /// An issue that is being worked on.
 pub(super) fn issue(route: &str) -> Reply {
     let key = route.trim_start_matches("/issues/");
@@ -51,4 +59,15 @@ pub(crate) fn used_by_project(id: &str, label: &str) -> Value {
         "target": {"kind": "project", "id": id}, "label": label, "archived": false,
         "project": null
     })
+}
+
+/// The reply as it is sent. By its type the client knows the service's own
+/// refusals.
+pub(super) fn sent((status, reply): Reply) -> (u16, Vec<(String, String)>, String) {
+    if reply.is_null() {
+        return (status, Vec::new(), String::new());
+    }
+    let kind = if status < 400 { "json" } else { "problem+json" };
+    let kind = ("content-type".to_owned(), format!("application/{kind}"));
+    (status, vec![kind], reply.to_string())
 }

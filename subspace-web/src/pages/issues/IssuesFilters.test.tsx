@@ -113,7 +113,7 @@ describe("Issues address filters", () => {
 
     const { router } = await renderApp(`/issues?${address}`);
 
-    await screen.findByText("Write the rate-limit guide");
+    await screen.findByText("Index issue titles and summaries");
     expect(router.state.matches.at(-1)?.search).toMatchObject({
       assignee,
       owner,

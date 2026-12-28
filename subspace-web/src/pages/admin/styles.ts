@@ -12,7 +12,7 @@ export const scrollRegionClass = "relative overflow-x-auto rounded-b-lg";
 
 /** A table's header cell: small, upper case and muted. */
 export const headCellClass =
-  "px-3 py-2 text-left text-[11px] font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase";
+  "px-3 py-2 text-left text-[11px] pointer-coarse:text-xs font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase";
 
 /**
  * A table's row; add its padding when stacked. The action wraps at half the

@@ -8,7 +8,7 @@ import { myIssuesTabs } from "./my-issues-tabs.ts";
 import { isFiltered } from "./query.ts";
 
 import type { IssueListSectionProps } from "./components/list/IssueListSection.tsx";
-import type { MyIssuesTab } from "./my-issues-tabs.ts";
+import type { MyIssuesTab } from "./my-issues-tab.ts";
 import type { MyIssues } from "./use-my-issues.ts";
 
 interface MyIssuesListProps extends Pick<

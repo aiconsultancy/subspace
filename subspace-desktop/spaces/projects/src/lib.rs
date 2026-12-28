@@ -92,6 +92,7 @@ pub struct Projects {
     section: ProjectSection,
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
+    unkept_drafts: documents::draft::UnkeptDrafts,
     evidence: evidence::Evidence,
     editor: Option<editor::Editor>,
     membership_admin: Option<subspace_api_client::model::Me>,
@@ -106,6 +107,8 @@ pub struct Projects {
     pending_record_cache: ProjectCacheUpdate,
     _account_task: Task<()>,
     _initiative_changes: Subscription,
+    /// The app and the window can close with typed text on its way to disk.
+    _closing: [Subscription; 2],
 }
 
 impl EventEmitter<DashboardEvent> for Projects {}
@@ -124,6 +127,12 @@ impl Dashboard for Projects {
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
     const SEARCHABLE: bool = true;
+
+    fn quit_warnings(&self, cx: &App) -> Vec<SharedString> {
+        let unkept = self.has_unkept_text(cx);
+        let warning = "Document text that could not be saved on this computer will be discarded.";
+        unkept.then(|| warning.into()).into_iter().collect()
+    }
 
     fn agent_tools(
         environment: &subspace_framework::agent_tools::ToolEnvironment,
@@ -194,6 +203,7 @@ impl Dashboard for Projects {
             section: ProjectSection::Overview,
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
+            unkept_drafts: documents::draft::UnkeptDrafts::default(),
             evidence: evidence::Evidence::default(),
             editor: None,
             membership_admin: None,
@@ -215,6 +225,7 @@ impl Dashboard for Projects {
                 }
             }),
             _initiative_changes: changes,
+            _closing: documents::draft::keep_on_closing(cx),
         }
     }
 
@@ -274,8 +285,13 @@ impl Dashboard for Projects {
             || self.documents.reading()
     }
 
-    fn status(&self, _: &App) -> Option<SharedString> {
+    fn status(&self, cx: &App) -> Option<SharedString> {
         let service = subspace_api_client::service_name();
+        if let navigation::Shown::Document(document) = self.shown()
+            && let Some(draft) = document.draft_status(cx)
+        {
+            return Some(format!("{service} · {draft}").into());
+        }
         if let Some(summary) = self.evidence_summary()
             && let Some(record) = self.visible_record()
         {

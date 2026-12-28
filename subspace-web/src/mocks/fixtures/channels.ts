@@ -1,7 +1,7 @@
 /**
  * Sample channel statuses: one ship with a decision for the reader, one with
- * nothing to ask and a long history, one overdue, one with no status, and a
- * training ship that asks for many things at once.
+ * nothing to ask and a long history, one overdue, one whose tracker is
+ * completed, and a training ship that asks for many things at once.
  */
 import { decisionId } from "./decision-seeds.ts";
 import { exampleFleet, ships, trainingFleet } from "./fleets.ts";
@@ -68,7 +68,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         author: "Rowan",
         updatedAt: "2026-12-03T17:24:00Z",
         headline: "The customer portal comes first until 18 December.",
-        body: "Rui and Jane have signed off the release plan, D-00023-WEB; yours is the last approval. WEB-4 and WEB-11 are in review. marsh/tracker#43 is approved and can merge.",
+        body: "Rui and Jane have signed off the release plan, D-00023-WEB; yours is the last approval. WEB-4 and WEB-11 are in review, and Anvil has completed everything on WEB-28. marsh/tracker#43 is approved and can merge.",
         nextStep:
           "Next: Beacon finishes WEB-3, and Harbour writes the rate-limit guide in PLAT-24.",
       }),
@@ -209,7 +209,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
     briefings: [
       briefing({
         revision: 24,
-        author: "Sable",
+        author: people.sable.displayName,
         updatedAt: "2026-12-02T09:22:00Z",
         headline: "The comment limit is holding under load",
         body: "The trial limit has run for a day without refusing a person. PLAT-14 asks to keep it for good.",
@@ -240,10 +240,36 @@ export const fixtureChannels: readonly FixtureChannel[] = [
   {
     fleetId: exampleFleet.id,
     shipId: ships.anvil,
-    enabled: false,
-    confirmed: false,
-    freshness: "empty",
-    briefings: [],
+    enabled: true,
+    confirmed: true,
+    freshness: "current",
+    briefings: [
+      briefing({
+        revision: 4,
+        author: people.moss.displayName,
+        updatedAt: "2026-12-03T16:54:00Z",
+        headline: "Everything on the tracker is completed.",
+        body: "Everything on WEB-28 is done: WEB-29, WEB-30 and WEB-31, with evidence on each. We release the build that we tested, to a list of customers first, and the last release is back in 40 seconds.",
+        nextStep:
+          "Next: the first step of the release plan on 14 December, once D-00023-WEB has its last approval.",
+      }),
+      briefing({
+        revision: 3,
+        author: people.moss.displayName,
+        updatedAt: "2026-12-01T13:05:00Z",
+        headline: "Two of three are done on WEB-28",
+        body: "WEB-30 puts the last release back with one command. I tried it five times, and the slowest took 48 seconds.",
+        nextStep: "Next: release to a list of customers first, in WEB-31.",
+      }),
+      briefing({
+        revision: 2,
+        author: people.moss.displayName,
+        updatedAt: "2026-11-24T15:20:00Z",
+        headline: "A release is now the build we tested",
+        body: "marsh/portal#18 finishes WEB-29. A release takes 3 minutes, down from 11.",
+        nextStep: "Next: WEB-30, going back with one command.",
+      }),
+    ],
     requests: [],
   },
   {
@@ -258,7 +284,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         author: "Hazel",
         updatedAt: "2026-12-02T08:15:00Z",
         headline: "Skiff has questions on the offline work",
-        body: "MOB-3 is in progress, and MOB-4 comes next.",
+        body: "Skiff works on MOB-3 with Ada, and MOB-4 comes next.",
         generated: true,
       }),
     ],
@@ -273,10 +299,10 @@ export const fixtureChannels: readonly FixtureChannel[] = [
     briefings: [
       briefing({
         revision: 9,
-        author: "Finch",
+        author: people.finch.displayName,
         updatedAt: "2026-12-02T08:10:00Z",
         headline: "Offline comments queue, but the order needs settling.",
-        body: "MOB-3 stores a comment and sends it later. MOB-4 is next.",
+        body: "Finch works on MOB-3 with Ada: it stores a comment and sends it later. MOB-4 is next.",
         nextStep: "Next: start the sync in MOB-4.",
       }),
     ],

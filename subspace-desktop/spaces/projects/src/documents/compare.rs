@@ -1,5 +1,6 @@
-//! Two versions of a document as one text. What only one version has is marked.
-//! The result is Markdown, so the shared rich text draws it.
+//! Two versions of a document as one text, for an older revision and for a
+//! draft whose document someone published meanwhile. What only one version has
+//! is marked. The result is Markdown, so the shared rich text draws it.
 
 mod blocks;
 mod merged;

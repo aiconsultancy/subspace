@@ -2,6 +2,8 @@ mod archive;
 mod history;
 pub(crate) mod service;
 
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{Entity, VisualTestContext, test::TestWindowExt as _};
 use subspace_api_client::documents::{DocumentContent, ProjectDocument};
 
@@ -69,6 +71,24 @@ pub(crate) fn open_served(board: &Entity<Projects>, view: &mut VisualTestContext
         board.open_project_document(row(service::DOCUMENT, "Runbook"), cx);
     });
     settle(view);
+}
+
+/// What the Space says in toasts from here on.
+pub(crate) fn toasts(
+    board: &Entity<Projects>,
+    view: &mut VisualTestContext,
+) -> Rc<RefCell<Vec<String>>> {
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let heard = said.clone();
+    let toasts = view.update(|_, cx| {
+        cx.subscribe(board, move |_, event, _| {
+            if let DashboardEvent::Toast(toast) = event {
+                heard.borrow_mut().push(toast.text.to_string());
+            }
+        })
+    });
+    toasts.detach();
+    said
 }
 
 pub(crate) fn click(id: &'static str, view: &mut VisualTestContext) {

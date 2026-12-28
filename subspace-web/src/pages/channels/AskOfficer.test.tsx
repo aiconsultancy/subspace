@@ -10,6 +10,7 @@ import {
   main,
   openChannels,
 } from "@/test/channels-page.ts";
+import { forgetStatus } from "@/test/harbour-status.ts";
 
 const findBox = async () =>
   screen.findByRole("textbox", { name: "Message #example-harbour" });
@@ -38,12 +39,11 @@ describe("from Status to Messages", () => {
 
   it("opens the messages of a channel without a status", async () => {
     const user = userEvent.setup();
-    await openChannels(channelPath(ships.anvil));
+    await forgetStatus();
+    await openChannels(channelPath(ships.harbour));
     await findHeadline("No status yet");
     await user.click(main().getByRole("link", { name: "Open messages" }));
 
-    await expect(
-      screen.findByRole("textbox", { name: "Message #example-anvil" }),
-    ).resolves.toBeVisible();
+    await expect(findBox()).resolves.toBeVisible();
   });
 });

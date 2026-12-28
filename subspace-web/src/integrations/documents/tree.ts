@@ -6,7 +6,6 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import {
@@ -17,8 +16,8 @@ import {
   unarchiveDocument,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
+import { useDocumentWrite } from "./writes.ts";
 
-import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   ArchivedChildren,
   DocumentListItem,
@@ -54,38 +53,21 @@ export function useChildDocuments(
 /**
  * One write can change the lists, paths and counts of many pages, so all are
  * read again, with the lists that an issue links documents from and shows
- * them in: an archived page leaves the one and is marked in the other.
+ * them in: an archived page leaves the one and is marked in the other. The
+ * menu marks a favourite too, and nothing that opens next waits for that.
  */
-function useTreeWrite<Data, Variables>(
-  write: (api: ApiClient, variables: Variables) => Promise<Data>,
-) {
-  const { api, queryClient, sessionResets } = useServices();
-
-  const refresh = async () => {
-    await Promise.all(
-      [
-        projectKeys.perProject,
-        documentKeys.allSearches,
-        documentKeys.allPlaces,
-        issueKeys.details,
-      ].map(async (queryKey) => queryClient.invalidateQueries({ queryKey })),
-    );
-  };
-
-  return useSessionMutation(sessionResets, {
-    // Without a network it fails and says so. It must not go out later.
-    networkMode: "always",
-    mutationFn: async (variables: Variables) => write(api, variables),
-    onSuccess: refresh,
-    // Nobody waits for the lists to learn that a write failed.
-    onError: () => {
-      void refresh();
-    },
-  });
-}
+const tree = {
+  keys: [
+    projectKeys.perProject,
+    documentKeys.allSearches,
+    documentKeys.allPlaces,
+    issueKeys.details,
+  ],
+  later: [documentKeys.favourites],
+};
 
 export function useCreateDocument() {
-  return useTreeWrite(async (api, body: NewDocument) =>
+  return useDocumentWrite(tree, async (api, body: NewDocument) =>
     createDocument(api, body),
   );
 }
@@ -96,7 +78,8 @@ type MoveVariables = Omit<DocumentMove, "version"> & {
 
 /** Moves a page, with every page below it: under another one, to the top, or past a page beside it. */
 export function useMoveDocument() {
-  return useTreeWrite(
+  return useDocumentWrite(
+    tree,
     async (
       api,
       { document: { id, version }, parentId, ...place }: MoveVariables,
@@ -106,7 +89,8 @@ export function useMoveDocument() {
 
 /** Archives a page; `children` says what becomes of the pages below it. */
 export function useArchiveDocument() {
-  return useTreeWrite(
+  return useDocumentWrite(
+    tree,
     async (
       api,
       {
@@ -122,7 +106,7 @@ export function useArchiveDocument() {
 
 /** Unarchives one page. The pages below it stay as they are. */
 export function useUnarchiveDocument() {
-  return useTreeWrite(async (api, documentId: string) =>
+  return useDocumentWrite(tree, async (api, documentId: string) =>
     unarchiveDocument(api, documentId),
   );
 }

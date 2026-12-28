@@ -1,0 +1,11 @@
+{
+  "title": "Anvil says that its tracker is completed · light theme",
+  "panels": [
+    {
+      "image": "anvil-status-light-before.png"
+    },
+    {
+      "image": "anvil-status-light-after.png"
+    }
+  ]
+}

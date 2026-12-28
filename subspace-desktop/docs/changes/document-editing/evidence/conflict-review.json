@@ -1,0 +1,10 @@
+{
+  "title": "A revision published while the draft was open",
+  "description": "The draft stays as it is until the person picks a text. The other text is kept beside the draft.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "conflict.png"
+    }
+  ]
+}
