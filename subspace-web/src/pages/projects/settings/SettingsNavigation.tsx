@@ -2,7 +2,9 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
+import { textLinkClass } from "@/components/patterns/classes.ts";
 import { roleNames } from "@/integrations/identity/identity.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
 
@@ -21,6 +23,7 @@ interface Props {
 }
 
 export function SettingsNavigation({ editable, project, sections }: Props) {
+  const { me } = useIdentity();
   const { access } = project;
   const hash = useLocation({ select: (location) => location.hash });
 
@@ -34,17 +37,36 @@ export function SettingsNavigation({ editable, project, sections }: Props) {
 
   return (
     <div className="flex flex-col gap-2 text-sm">
-      {access ? (
-        <p
-          id="access"
-          className="scroll-mt-20 text-muted-foreground max-lg:scroll-mt-36"
-        >
-          <span className="font-medium text-strong">Your access</span>
-          {" · "}
-          {access.role ? `${roleNames[access.role]} · ` : null}
-          {sources[access.source]}
-        </p>
-      ) : null}
+      <div className="flex flex-wrap gap-x-4 gap-y-2 empty:hidden">
+        {access ? (
+          <p id="access" className="text-muted-foreground">
+            <span className="font-medium text-strong">Your access</span>
+            {" · "}
+            {access.role ? `${roleNames[access.role]} · ` : null}
+            {sources[access.source]}
+          </p>
+        ) : null}
+        {me.isAdmin && project.initiativeId ? (
+          <Link
+            to="/admin/access"
+            search={{ initiative: project.initiativeId }}
+            className={textLinkClass}
+          >
+            Initiative access
+          </Link>
+        ) : null}
+        {me.isAdmin &&
+        access?.canManageMembers &&
+        me.features.includes("projectMembershipRoles") ? (
+          <Link
+            to="/admin/people"
+            search={{ project: project.id }}
+            className={textLinkClass}
+          >
+            Project access
+          </Link>
+        ) : null}
+      </div>
       <nav
         aria-label="Project settings sections"
         className="flex flex-wrap gap-x-4 gap-y-2"

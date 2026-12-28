@@ -2,6 +2,7 @@
 //! framing, reconnection, project scope and the reads that hints trigger.
 mod catalogue;
 mod decisions;
+mod documents;
 mod during_load;
 mod hints;
 mod logging;

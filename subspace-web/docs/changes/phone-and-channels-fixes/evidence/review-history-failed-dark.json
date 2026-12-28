@@ -1,0 +1,12 @@
+{
+  "title": "A status history that did not load, 390 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "history-failed-dark-before.png"
+    },
+    {
+      "image": "history-failed-dark-after.png"
+    }
+  ]
+}

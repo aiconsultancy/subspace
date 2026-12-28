@@ -1,0 +1,7 @@
+{
+  "title": "Decisions on an issue · Issues",
+  "description": "The accepted decision shows the day of its answer. The one logged once already decided keeps the date it was given.",
+  "layout": "stacked",
+  "crop": [300, 590, 1060, 850],
+  "panels": [{ "image": "issue-before.png" }, { "image": "issue-after.png" }]
+}

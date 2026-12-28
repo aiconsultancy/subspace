@@ -120,6 +120,9 @@ export function usePrimaryIssue(
         ? (found ?? (await find()))
         : (candidates.find((issue) => issue.id === choice) ?? null);
 
+    // Cancelled, or the page left, while it looked the issue up.
+    if (select.current === null) return;
+
     if (chosen === null) {
       if (choice === "") editor.invalid(choosePrimaryIssue);
 

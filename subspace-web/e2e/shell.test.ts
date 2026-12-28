@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations, signOut } from "./helpers.ts";
+import { expectBelowTopBar, expectNoViolations, signOut } from "./helpers.ts";
+
+import type { Locator } from "@playwright/test";
 
 const asAdmin = "?as=admin&latency=0";
 
@@ -153,6 +155,87 @@ test.describe("keyboard paths", () => {
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     await expect(page.locator("html")).toHaveClass(/\blight\b/u);
   });
+});
+
+/** Scrolls the page down until the top bar covers `control`. */
+async function scrollUnderTopBar(control: Locator) {
+  const page = control.page();
+
+  await expect(async () => {
+    const bar = await page.getByRole("banner").boundingBox();
+    const box = await control.boundingBox();
+    const barEnd = (bar?.y ?? 0) + (bar?.height ?? 0);
+    const boxEnd = (box?.y ?? barEnd) + (box?.height ?? 1);
+    const below = Math.ceil(boxEnd - barEnd);
+
+    await page.locator("html").evaluate((root, by) => {
+      root.scrollTop += by;
+    }, below);
+    expect(below).toBeLessThanOrEqual(0);
+  }).toPass();
+}
+
+/* At 1000 px the bar has one row. At 800 px it has two and a description. */
+for (const [width, path, ready, role, before, name] of [
+  [
+    1000,
+    "/admin/people?as=admin&latency=0",
+    /^Dismiss Mei/u,
+    "button",
+    /^Account:/u,
+    "People",
+  ],
+  [
+    800,
+    "/projects?as=contributor&latency=0",
+    "Archived projects",
+    "region",
+    "Projects",
+    "Platform API",
+  ],
+] as const)
+  test(`the top bar does not cover the link “${name}” reached by keyboard`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 400 });
+    await page.goto(path);
+    await expect(page.getByRole("button", { name: ready })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    const control = page.getByRole("link", { name }).first();
+
+    // Down until the bar covers the link, then on from what comes before it.
+    await scrollUnderTopBar(control);
+    await page
+      .getByRole(role, { name: before, exact: true })
+      .evaluate((element) => {
+        element.focus({ preventScroll: true });
+      });
+    await page.keyboard.press("Tab");
+    await expect(control).toBeFocused();
+    await expectBelowTopBar(control);
+  });
+
+test("the top bar does not cover an issue's labels reached by keyboard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 400 });
+  await page.goto(`/issues/PLAT-12${asAdmin}`);
+  await page.getByRole("button", { name: "Edit labels" }).press("Enter");
+
+  const label = page
+    .getByRole("group", { name: "Labels" })
+    .getByRole("checkbox", { name: "web", exact: true });
+
+  await expect(label).toBeVisible();
+  await scrollUnderTopBar(label);
+  await page.getByRole("button", { name: "Close labels" }).evaluate((close) => {
+    close.focus({ preventScroll: true });
+  });
+  await page.keyboard.press("Shift+Tab");
+  await expect(label).toBeFocused();
+  await expectBelowTopBar(label);
 });
 
 test("the account button is marked until live updates are back", async ({

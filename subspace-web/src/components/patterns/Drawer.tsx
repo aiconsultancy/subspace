@@ -74,8 +74,6 @@ export function Drawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
-        side="right"
-        showCloseButton={false}
         onOpenAutoFocus={(event) => {
           // Still the opener, unless a field inside has already taken focus.
           const active = focusedElement();

@@ -1,0 +1,10 @@
+{
+  "title": "Answered decisions in the log · light theme",
+  "description": "Each row shows the day the decision was answered. Three of the four rejected ones were answered the day after they were proposed.",
+  "layout": "stacked",
+  "crop": [420, 188, 2560, 880],
+  "panels": [
+    { "image": "log-light-before.png" },
+    { "image": "log-light-after.png" }
+  ]
+}

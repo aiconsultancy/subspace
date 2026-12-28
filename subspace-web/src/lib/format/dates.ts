@@ -74,6 +74,21 @@ export function formatDate(
   }
 }
 
+/**
+ * The date to show for a decision, a list item or a search hit: when its
+ * proposal was answered. Without an answer it is the date given when it was
+ * logged, which for one logged once already decided is the day it was made.
+ */
+export function decisionDate({
+  answeredAt,
+  decidedOn,
+}: {
+  readonly answeredAt?: string | null | undefined;
+  readonly decidedOn: string;
+}) {
+  return answeredAt ?? decidedOn;
+}
+
 const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;

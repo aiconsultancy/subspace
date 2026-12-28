@@ -1,8 +1,7 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-
 import { NewIssueAction } from "./components/NewIssueAction.tsx";
 import { ProjectIssuesSection } from "./components/ProjectIssuesSection.tsx";
 import { EvidenceFilterChip } from "./components/list/EvidenceFilterChip.tsx";
+import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
 import { useIssueLayout } from "./use-issue-layout.ts";
@@ -49,7 +48,9 @@ export function ProjectWorkPage({
 
   return (
     <>
-      <PageHeader
+      <ProjectPageHeader
+        project={trackersOnly ? undefined : project}
+        current="Issues"
         title={trackersOnly ? "Trackers" : "Issues"}
         width="full"
         description={trackersOnly ? undefined : issueDescription}

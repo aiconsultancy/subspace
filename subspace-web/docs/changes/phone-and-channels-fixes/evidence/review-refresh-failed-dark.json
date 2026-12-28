@@ -1,0 +1,12 @@
+{
+  "title": "A status that could not be refreshed, 390 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "refresh-failed-dark-before.png"
+    },
+    {
+      "image": "refresh-failed-dark-after.png"
+    }
+  ]
+}

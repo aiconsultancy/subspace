@@ -1,7 +1,12 @@
 @import "tailwindcss" source("../");
 @import "tw-animate-css";
 @import "./theme.css";
-@import "./content.css";
+
+/*
+ * Plain words in the code that are also Tailwind classes. Nothing uses the
+ * classes, and their rules would load with the app.
+ */
+@source not inline("{blur,container,filter,transform}");
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -114,17 +119,34 @@
      on one line beside the title (`@max-issue-date:`). */
   --container-issue-date: 720px;
 
+  /* The room a decision's row needs to put its ID and status beside the title.
+     With less, they go above it (`@min-decision-row:`). */
+  --container-decision-row: 480px;
+
   /* The room a page needs to show its filters. With less, they fold behind a
      button (`@max-filters:`). */
   --container-filters: 720px;
 }
 
-/* Twilight Two density and the page widths. */
+/* The top bar's actions take a row of their own where they would squeeze the
+   title out: several of them with less than 640px of room, one with less than
+   340px. */
+@custom-variant own-row {
+  @container (width < 640px) {
+    &:has(> :nth-child(2)) {
+      @slot;
+    }
+  }
+
+  @container (width < 340px) {
+    &:has(> *) {
+      @slot;
+    }
+  }
+}
+
+/* The page widths. */
 :root {
-  --row-h: 32px;
-  --nav-w: 240px;
-  --chrome-h: 38px;
-  --toolbar-h: 36px;
   --page-wide: 1180px;
   --page-narrow: 960px;
 }
@@ -151,6 +173,13 @@
 
   ::selection {
     background-color: var(--select);
+  }
+}
+
+@layer components {
+  /* A reference tile with the punctuation touching it: never split. */
+  .ref-group {
+    white-space: nowrap;
   }
 }
 
