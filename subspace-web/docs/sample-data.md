@@ -81,10 +81,12 @@ when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.
 
-The desktop's captures play a conversation of their own in `#example-beacon`,
-not the one in `fixtures/chat.ts`. It names people, captains, channels, issues
-and decisions from here, and the web app's own checks do not compare them.
+The desktop's captures add what this data does not hold: the diffs and checks
+of pull requests, and the crew's work on the Example fleet. In
+`#example-beacon` they play a conversation of their own, not the one in
+`fixtures/chat.ts`. They name people, captains, channels, issues, decisions and
+pull requests from here, and the web app's own checks do not compare them.
 After you change one of those, run `python3 -I scripts/test-sample-data.py` in
-`subspace-desktop/`, and bring `scripts/irc_sample_conversation.py` into line
-when it fails. The test compares keys and names, not what a line says about a
-record, so read the lines about it too.
+`subspace-desktop/`, and bring the desktop's fixtures into line when it fails.
+The test compares keys, names and the fields of pull requests, not what a line
+says about a record, so read the lines about it too.

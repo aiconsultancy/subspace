@@ -1,18 +1,26 @@
 //! Document reads on the configured service. Issue documents have revisions
 //! and are independent of the issue's uploaded files.
 
+mod drafts;
 mod links;
 mod older;
 #[cfg(feature = "gpui")]
 pub mod previews;
 mod projects;
 mod requests;
+mod shared;
+pub use drafts::{DocumentDraft, DocumentDraftLocation, DocumentDraftSession, ServerDocumentDraft};
 pub use links::{DocumentLink, link_markdown, linked_markdown};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,
     ProjectDocuments, TypeChange,
 };
 pub use requests::{DocumentRefusal, DocumentWriteError};
+pub use shared::{
+    ArchiveChildren, CoreDocument, DocumentEdit, DocumentHome, DocumentHomeKind, DocumentPerson,
+    DocumentReferenceProject, DocumentReferenceTarget, DocumentRevision, DocumentRevisionSummary,
+    DocumentUse, DocumentUses,
+};
 
 use crate::{
     Backend, Client, Error, PageRequest,
