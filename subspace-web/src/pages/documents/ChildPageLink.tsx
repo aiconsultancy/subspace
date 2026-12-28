@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
-import { documentCaption } from "@/components/content/index.ts";
 import { Icon } from "@/components/patterns/Icon.tsx";
+import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
 
 import { pageAddress } from "./use-document-path.ts";
 
@@ -43,10 +43,7 @@ export function ChildPageLink({
         </span>
         <span className="text-sm text-muted-foreground">
           {childPages(page.childCount)}
-          {documentCaption({
-            typeName: page.documentType?.name ?? null,
-            revision: page.revisionNumber,
-          })}
+          {projectDocumentCaption(page)}
         </span>
       </span>
     </Link>

@@ -1,8 +1,8 @@
 import { Link } from "@tanstack/react-router";
 
-import { documentCaption } from "@/components/content/index.ts";
 import { UnarchiveButton } from "@/pages/documents/UnarchiveButton.tsx";
 import { useDocumentHome } from "@/pages/documents/use-document-home.ts";
+import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
 
 import { CatalogueRowContents } from "./CatalogueRowContents.tsx";
 import { catalogueRowClass } from "./catalogue-classes.ts";
@@ -22,14 +22,10 @@ interface DocumentRowProps {
  * archived one can be brought back here.
  */
 export function DocumentRow({ project, document, search }: DocumentRowProps) {
-  const { id, title, home, documentType, revisionNumber } = document;
+  const { id, title, home, revisionNumber } = document;
   const { label } = useDocumentHome(home);
   const elsewhere = home !== null && home.id !== project.id;
-
-  const caption = documentCaption({
-    typeName: documentType?.name ?? null,
-    revision: revisionNumber,
-  });
+  const caption = projectDocumentCaption(document);
 
   return (
     <li className="flex items-center pr-1.5 hover:bg-pane">

@@ -1,5 +1,6 @@
 import { NativeSelect } from "@/components/ui/input.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
+import { RadioChoice } from "@/components/patterns/RadioChoice.tsx";
 import { membershipRoles, roleHelp, roleLabels } from "./roster.ts";
 
 import type { GrantForm, GrantPerson } from "./use-grant-form.ts";
@@ -97,31 +98,17 @@ export function GrantFields({
       >
         <legend className="mb-1.5 font-medium">Role</legend>
         {membershipRoles.map((option) => (
-          <div key={option} className="flex items-start gap-2.5">
-            <input
-              id={`grant-role-${option}`}
-              type="radio"
-              name="grant-role"
-              value={option}
-              checked={form.role === option}
-              aria-describedby={`grant-role-${option}-help`}
-              className="mt-1 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
-              onChange={() => {
-                form.chooseRole(option);
-              }}
-            />
-            <div className="flex flex-col">
-              <label htmlFor={`grant-role-${option}`} className="font-semibold">
-                {roleLabels[option]}
-              </label>
-              <p
-                id={`grant-role-${option}-help`}
-                className="text-xs text-muted-foreground"
-              >
-                {roleHelp[option]}
-              </p>
-            </div>
-          </div>
+          <RadioChoice
+            key={option}
+            name="grant-role"
+            value={option}
+            label={roleLabels[option]}
+            help={roleHelp[option]}
+            checked={form.role === option}
+            onChoose={() => {
+              form.chooseRole(option);
+            }}
+          />
         ))}
         {form.roleError === null ? null : (
           <p id="grant-role-error" className="text-xs text-danger">

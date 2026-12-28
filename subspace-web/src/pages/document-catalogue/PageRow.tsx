@@ -3,12 +3,12 @@ import { cn } from "cn";
 import { useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { documentCaption } from "@/components/content/index.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Icon } from "@/components/patterns/Icon.tsx";
+import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
 
 import { PageMenu } from "./PageMenu.tsx";
-import { indentOf } from "./page-indent.ts";
+import { indentOf } from "./catalogue-classes.ts";
 
 import type { ReactNode } from "react";
 import type { PageMenuProps } from "./PageMenu.tsx";
@@ -77,10 +77,7 @@ export function PageRow({
             {page.title}
           </Link>
           <span className="text-sm text-muted-foreground">
-            {documentCaption({
-              typeName: page.documentType?.name ?? null,
-              revision: page.revisionNumber,
-            })}
+            {projectDocumentCaption(page)}
           </span>
         </div>
         <span className="hidden shrink-0 text-sm text-muted-foreground sm:block">

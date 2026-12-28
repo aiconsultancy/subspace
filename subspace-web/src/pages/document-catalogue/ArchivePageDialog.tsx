@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
+import { RadioChoice } from "@/components/patterns/RadioChoice.tsx";
 import { useArchiveDocument } from "@/integrations/documents/tree.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
@@ -91,34 +92,17 @@ export function ArchivePageDialog({ tree, page }: ArchivePageDialogProps) {
         <fieldset className="flex flex-col gap-2.5 text-[13px]">
           <legend className="sr-only">Pages below it</legend>
           {choices.map(({ value, label, help }) => (
-            <div key={value} className="flex items-start gap-2.5">
-              <input
-                id={`archive-children-${value}`}
-                type="radio"
-                name="archive-children"
-                value={value}
-                checked={children === value}
-                aria-describedby={`archive-children-${value}-help`}
-                className="mt-1 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
-                onChange={() => {
-                  setChildren(value);
-                }}
-              />
-              <div className="flex min-w-0 flex-col">
-                <label
-                  htmlFor={`archive-children-${value}`}
-                  className="font-semibold"
-                >
-                  {label}
-                </label>
-                <p
-                  id={`archive-children-${value}-help`}
-                  className="text-xs wrap-anywhere text-muted-foreground"
-                >
-                  {help}
-                </p>
-              </div>
-            </div>
+            <RadioChoice
+              key={value}
+              name="archive-children"
+              value={value}
+              label={label}
+              help={help}
+              checked={children === value}
+              onChoose={() => {
+                setChildren(value);
+              }}
+            />
           ))}
         </fieldset>
       ) : null}
