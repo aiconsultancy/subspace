@@ -85,6 +85,8 @@ describe("the pages search offers", () => {
     ],
     ["fleets", ["Fleet access", "Fleet activity"]],
     ["document types", ["Organisation"]],
+    // Only the start of “Admin” counts.
+    ["min", []],
   ])("include the administration pages found by “%s”", async (text, titles) => {
     await renderApp("/issues/mine");
 
