@@ -192,9 +192,9 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
   [Sample data](subspace-web/docs/sample-data.md) lists the records to use and
   how each client is given them. When a screen needs something the data lacks,
   add it to the shared data in the same pull request. Use an app's own test
-  fixture only for a state the shared data cannot hold, such as a failure, an
-  empty account or a client the page says cannot show it yet, and say which in
-  the pull request.
+  fixture only for a state the shared data cannot hold, such as a failure or
+  an empty account, or for a client the page says cannot show it yet, and say
+  which in the pull request.
 - Give cards, tiles, panels, callouts, notices and popovers even borders:
   the same width and colour on every side. Never mark one with a thicker or
   coloured left edge (a side stripe or accent bar), whether it is a border, an

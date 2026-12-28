@@ -34,7 +34,7 @@ type Review = typeof Receipt.Type;
 type Row = typeof Coverage.Type;
 type Requirement = Review["requirement"];
 // Pin complete policy files rather than guessing requirements from arbitrary prose.
-export const qualityDigest = "f840402c45920bd0f1af85244ab874091385c8c96ebddeccf4edb5b1068ed71e";
+export const qualityDigest = "87f1154ab87f452e48ff6bc9c212f93eb9164e86fd0c9b209169104d9ce26475";
 export const pairedDigest = "c318230f46fe5c3ac083f4e8b7c122a4e83c0436830981e25b923ef06d589dd3";
 const policies = new Map<string, readonly Requirement[]>([
   [qualityDigest, ["thermo"]],

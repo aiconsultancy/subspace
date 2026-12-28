@@ -90,7 +90,8 @@ shows. Never make up data for one capture. Pick a record from
 `subspace-web/docs/sample-data.md`, and when the screen needs something the
 data lacks, add it there in the same pull request. Use an app's own test
 fixture only for a state the shared data cannot hold, such as a failure or an
-empty account, and say so in the pull request.
+empty account, or for the iOS app, which cannot show it yet, and say so in the
+pull request.
 
 - **Desktop app**: from `subspace-desktop/`, run `make capture` (which runs
   `scripts/capture.sh`), for example

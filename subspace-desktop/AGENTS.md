@@ -350,7 +350,8 @@ request, run the `doctor` preflight in
   `XDG_CONFIG_HOME` alone exposes the real gh accounts even with an isolated
   `HOME`. The script builds the debug-only capture build and starts it in the
   background from an empty environment with a new `HOME` and XDG folders, the
-  fictional `octo-dev` gh accounts, and the fictional GitHub
+  fictional `octo-dev` gh accounts (`ada` and `ada_work` with the sample
+  data), and the fictional GitHub
   (`scripts/github_test_server.py`) and Subspace API servers on loopback, so no real
   API or Keychain session is used. Options are in the script's header:
   `CAPTURE_THEME`, `CAPTURE_STATE`, `CAPTURE_CONFIG` (such as enabled boards),
