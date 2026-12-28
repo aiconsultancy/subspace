@@ -1,4 +1,5 @@
 import { startSampleClock } from "./clock.ts";
+import { removeIrcServers } from "./fixtures/fleets.ts";
 import { installInPageApi } from "./in-page-api.ts";
 import { mockBuildMarker } from "./markers.ts";
 import { signInForMock } from "./sign-in.ts";
@@ -14,6 +15,8 @@ import type { AuthSession } from "@/lib/auth/session.ts";
 export async function startDemo(auth: AuthSession) {
   startSampleClock(new URLSearchParams(globalThis.location.search));
   applyMockParams(new URLSearchParams({ latency: "0" }));
+
+  removeIrcServers();
   installInPageApi();
   document.documentElement.dataset["mockApi"] = mockBuildMarker;
   await signInForMock(auth);

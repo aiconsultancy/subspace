@@ -20,6 +20,7 @@
     "typecheck:tsc": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:irc": "vitest run --mode irc",
     "check:dist": "pnpm build && node scripts/conventions/check-dist.ts && pnpm build:mock && node scripts/conventions/check-dist.ts --expect-mock && SUBSPACE_DEMO_BASE=/subspace/demo/ pnpm check:demo",
     "check:demo": "pnpm build:demo && node scripts/check-demo.ts",
     "check": "pnpm lint && pnpm conventions && pnpm typecheck && pnpm test && pnpm check:dist",

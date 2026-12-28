@@ -9,71 +9,52 @@ import {
 } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fleetChannels, requestChannel } from "./channels.ts";
+import { operatedChannels, requestChannel } from "./channels.ts";
 import { openRequests } from "./requests.ts";
 
-import type { FleetStatuses } from "@/integrations/channels/queries.ts";
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
 import type { Channel, FleetChannels } from "./channels.ts";
 
-const route = getRouteApi("/_shell/channels");
-
-/** While Channels is open, its statuses are read this often. */
-const refreshMs = 15_000;
-
-/** Something a fleet needs from the person, and the channel that asks. */
+/** A request, with the channel that shows it. */
 export interface FleetRequest {
   readonly fleet: FleetChannels;
   readonly channel: Channel;
   readonly request: ChannelRequest;
 }
 
-/** The fleets the person operates, with their channels, and their statuses read every `intervalMs`. */
-export function useOperatedChannels(intervalMs: number) {
+/** What needs the person in these fleets, fleet by fleet. */
+export const fleetRequests = (fleets: readonly FleetChannels[]) =>
+  fleets.flatMap((fleet) =>
+    openRequests(fleet.statuses?.items ?? []).map((request): FleetRequest => ({
+      fleet,
+      channel: requestChannel(fleet, request),
+      request,
+    })),
+  );
+
+const route = getRouteApi("/_shell/channels");
+
+/** While Channels is open, its statuses are read this often. */
+const refreshMs = 15_000;
+
+/** The fleets the person operates, with their channels and statuses, for every Channels page. */
+export function useChannels() {
   const { api } = useServices();
+  const { initiatives } = useIdentity();
+  const { initiative: selected } = route.useSearch();
+  const directory = useQuery(fleetDirectoryQuery(api));
   const operated = useQuery(operatedFleetsQuery(api));
 
-  const directory = useQuery({
-    ...fleetDirectoryQuery(api),
-    // Most people operate no fleet, and need no names.
-    enabled: (operated.data?.length ?? 0) > 0,
-  });
-
-  const statuses = useChannelStatuses(operated.data ?? [], intervalMs);
+  const statuses = useChannelStatuses(
+    operated.data?.map(({ id }) => id) ?? [],
+    refreshMs,
+  );
 
   // Undefined until both the roles and the directory are known.
   const fleets =
     operated.data &&
-    directory.data
-      ?.filter(({ id }) => operated.data.includes(id))
-      .map((fleet) => fleetChannels(fleet));
-
-  return { directory, operated, fleets, statuses };
-}
-
-/** What needs the person in these fleets, fleet by fleet. */
-export function fleetRequests(
-  fleets: readonly FleetChannels[],
-  statuses: ReadonlyMap<string, FleetStatuses>,
-): FleetRequest[] {
-  return fleets.flatMap((fleet) => {
-    const items = statuses.get(fleet.id)?.items ?? [];
-
-    return openRequests(items).map((request) => ({
-      fleet,
-      channel: requestChannel(fleet, items, request),
-      request,
-    }));
-  });
-}
-
-/** The operated fleets and the list's initiative filter, for every Channels page. */
-export function useChannels() {
-  const { initiatives } = useIdentity();
-  const { initiative: selected } = route.useSearch();
-
-  const { directory, operated, fleets, statuses } =
-    useOperatedChannels(refreshMs);
+    directory.data &&
+    operatedChannels(directory.data, operated.data, statuses);
 
   // An initiative names fleets, not ships, so it can narrow the list only by fleet.
   const filters =
@@ -98,12 +79,13 @@ export function useChannels() {
     failure: operated.error ?? directory.error,
     retry: async () => Promise.all([operated.refetch(), directory.refetch()]),
     fleets,
+    /** When the person's roles were last read, which an access change repeats. */
+    readAt: operated.dataUpdatedAt,
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
-    requests: fleetRequests(listed ?? [], statuses),
+    requests: fleetRequests(listed ?? []),
     filters,
     filter,
-    statuses,
   };
 }

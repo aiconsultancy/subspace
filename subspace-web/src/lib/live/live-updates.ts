@@ -1,4 +1,5 @@
 import { AuthenticationRequiredError } from "@/lib/auth/adapter.ts";
+import { backoffMs } from "@/lib/backoff.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -49,7 +50,6 @@ export type LiveEvent =
 export const maxWatchedProjects = 64;
 
 const keyChangeDebounceMs = 250;
-const backoffFirstMs = 1000;
 const backoffMaxMs = 30_000;
 const unauthorisedLimit = 3;
 
@@ -549,12 +549,11 @@ export class LiveUpdates {
   }
 
   private nextBackoff() {
-    const base = Math.min(backoffMaxMs, backoffFirstMs * 2 ** this.failures);
-    const random = this.options.random ?? Math.random;
+    const wait = backoffMs(this.failures, backoffMaxMs, this.options.random);
 
     this.failures += 1;
 
-    return Math.round(base * (0.8 + random() * 0.4));
+    return wait;
   }
 
   private emit(event: LiveEvent) {

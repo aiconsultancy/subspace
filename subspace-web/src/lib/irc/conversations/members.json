@@ -1,0 +1,125 @@
+{
+  "about": "Who is in the channel, as people come and go.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 353 mira = #ops :@aurora-lark mira",
+        ":irc.test 353 mira = #ops :+tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test BATCH +h1 chathistory #ops",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "receive": [
+        "@account=oren;msgid=j1;time=2026-11-13T09:01:00.000Z :oren!u@fleet.test JOIN #ops",
+        "@account=corvin;msgid=j2;time=2026-11-13T09:02:00.000Z :corvin!u@fleet.test JOIN #ops",
+        "@account=tavi;msgid=p1;time=2026-11-13T09:03:00.000Z :tavi!u@fleet.test PART #ops",
+        "@account=oren;msgid=n1;time=2026-11-13T09:04:00.000Z :oren!u@fleet.test NICK oren-2",
+        "@account=corvin;msgid=q1;time=2026-11-13T09:05:00.000Z :corvin!u@fleet.test QUIT :Bye",
+        "@account=aurora-lark;msgid=k1;time=2026-11-13T09:06:00.000Z :aurora-lark!u@fleet.test KICK #ops oren-2 :Moved",
+        "@account=aurora-lark;msgid=t1;time=2026-11-13T09:07:00.000Z :aurora-lark!u@fleet.test TOPIC #ops :A new topic",
+        "@account=aurora-lark;msgid=o1;time=2026-11-13T09:08:00.000Z :aurora-lark!u@fleet.test MODE #ops +v mira"
+      ]
+    },
+    {
+      "expect": {
+        "sent": ["JOIN #ops", "CHATHISTORY LATEST #ops * 100"],
+        "topic": "A new topic",
+        "people": ["aurora-lark", "mira"],
+        "lines": [
+          {
+            "id": "j1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "join",
+            "from": "oren",
+            "text": "joined",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "j2",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "join",
+            "from": "corvin",
+            "text": "joined",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "p1",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "part",
+            "from": "tavi",
+            "text": "left",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "n1",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "nick",
+            "from": "oren",
+            "text": "is now known as oren-2",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "q1",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "quit",
+            "from": "corvin",
+            "text": "quit (Bye)",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "k1",
+            "time": "2026-11-13T09:06:00.000Z",
+            "kind": "kick",
+            "from": "aurora-lark",
+            "text": "kicked oren-2 (Moved)",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "t1",
+            "time": "2026-11-13T09:07:00.000Z",
+            "kind": "topic",
+            "from": "aurora-lark",
+            "text": "changed the topic to: A new topic",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "o1",
+            "time": "2026-11-13T09:08:00.000Z",
+            "kind": "mode",
+            "from": "aurora-lark",
+            "text": "sets mode +v mira",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 0,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    }
+  ]
+}

@@ -34,14 +34,12 @@ import {
   createChatUpload,
   chatUpload,
   readChatUpload,
-  resolveReferences,
   deleteChat,
   attachChatUpload,
 } from "./media";
 import {
   ChatUploadId,
   ChatUploadInput,
-  ResolveInput,
   attachmentFields,
   ProjectAttachmentQuery,
 } from "./media-contract";
@@ -53,6 +51,7 @@ import {
   projectAttachment,
   readProjectAttachmentContent,
 } from "./project-media";
+import { resolveReferences, ResolveInput } from "./references";
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
 import {

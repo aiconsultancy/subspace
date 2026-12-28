@@ -11,7 +11,7 @@ import {
   type FleetRole,
   type FleetServicesSpec,
   type InitialFleetGrants,
-  officerMessagingRoles,
+  hasAdmiralAccess,
   roleOrder,
   validGrant,
 } from "../fleet-access-schema";
@@ -19,13 +19,14 @@ import { isAdministrator, type Member, requestRole } from "../identity";
 import type { OpenCodeOfficer } from "../opencode-pairing-roster";
 import { problem } from "../problems";
 import { auditLogs } from "../schema";
+import { publishAccessChangedPostgres } from "../updates/access-change";
 import { auditInput, type AuditFields } from "./audit/contract";
+import { postgresRows, type ReadRows, sqliteRows } from "./fleet-reads/queries";
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
-type Rows = <Row extends Record<string, unknown>>(statement: SQL) => Query<readonly Row[]>;
 type AuditActor = Member | { readonly organisationId: string };
 type WriteStore = {
-  readonly rows: Rows;
+  readonly rows: ReadRows;
   readonly lock: SQL;
   readonly organisationLock: SQL;
   readonly changed: (organisationId: string) => Query<void>;
@@ -62,15 +63,6 @@ type AuthorityRow = FleetRoleRow & {
   opencode_roster: string | null;
 };
 
-const postgresRows =
-  (db: Pick<Postgres, "execute">): Rows =>
-  (statement) =>
-    db.execute(statement, "objects");
-const sqliteRows =
-  (db: Pick<Sqlite, "all">): Rows =>
-  (statement) =>
-    db.all(statement);
-
 const roleColumns = sql`f.organisation_id, u.role, u.token_role, a.all_members_observer,
   g.role AS fleet_role`;
 const roleTables = sql`
@@ -106,15 +98,7 @@ function postgresWriter(db: Postgres): WriteStore {
     rows: postgresRows(db),
     lock: sql`FOR UPDATE`,
     organisationLock: sql`FOR KEY SHARE`,
-    changed: (organisationId) =>
-      db
-        .execute(
-          sql`
-      SELECT pg_notify('subspace_issues', ${JSON.stringify({ organisationId, accessChanged: true })})
-    `,
-          "objects",
-        )
-        .pipe(Effect.asVoid),
+    changed: (organisationId) => publishAccessChangedPostgres(db, organisationId),
     audit: (member, fields, source) =>
       db
         .insert(auditLogs)
@@ -140,7 +124,7 @@ function sqliteWriter(
   };
 }
 
-export function readAuthority(rows: Rows, fleetId: string, actor: Actor) {
+export function readAuthority(rows: ReadRows, fleetId: string, actor: Actor) {
   const credentialJoin =
     "device" in actor
       ? sql`JOIN agent_credentials d
@@ -208,9 +192,9 @@ export function effectiveFleetRole(
   return isAdministrator(member) && role === "admin" ? "fleetAdmin" : access.role;
 }
 
-export function readMyFleets(read: Rows, member: Member) {
+export function readMyFleets(read: ReadRows, member: Member) {
   return Effect.gen(function* () {
-    if (member.agentRank || member.service) return { items: [] };
+    if (member.agentRank) return { items: [] };
     const statement = sql`
       SELECT f.id, f.name, ${roleColumns}
       ${roleTables}
@@ -221,9 +205,7 @@ export function readMyFleets(read: Rows, member: Member) {
     const items = rows.flatMap((row) => {
       const { id, name, fleet_role: grant } = row;
       const role = effectiveFleetRole(member, mapFleetRole(row));
-      return role
-        ? [{ id, name, role, canMessage: grant !== null && officerMessagingRoles.includes(grant) }]
-        : [];
+      return role ? [{ id, name, role, canMessage: hasAdmiralAccess({ role: grant }) }] : [];
     });
     return { items };
   });
@@ -235,7 +217,7 @@ export const listMyFleets = (member: Member) =>
     sqlite: ({ db }) => readMyFleets(sqliteRows(db), member),
   });
 
-function eligiblePeople(rows: Rows, organisationId: string) {
+function eligiblePeople(rows: ReadRows, organisationId: string) {
   return rows<{ id: string; name: string }>(sql`
     SELECT id, display_name AS name FROM users
     WHERE organisation_id = ${organisationId} AND active = true AND agent_rank IS NULL
@@ -244,7 +226,7 @@ function eligiblePeople(rows: Rows, organisationId: string) {
 }
 
 const notFound = () => problem(404, "Fleet not found.");
-function readFleetAccess(rows: Rows, member: Member, fleetId: string) {
+function readFleetAccess(rows: ReadRows, member: Member, fleetId: string) {
   return Effect.gen(function* () {
     const access = yield* readAuthority(rows, fleetId, { user: member.id });
     if (!access || access.organisationId !== member.organisationId || member.agentRank)
@@ -296,7 +278,7 @@ export const getFleetAccess = (member: Member, fleetId: string) =>
     sqlite: ({ db }) => readFleetAccess(sqliteRows(db), member, fleetId),
   });
 
-function saveGrant(rows: Rows, organisationId: string, fleetId: string, input: GrantInput) {
+function saveGrant(rows: ReadRows, organisationId: string, fleetId: string, input: GrantInput) {
   if (input.subject === "all")
     return rows(sql`
       UPDATE fleet_access SET all_members_observer = ${input.role === "observer"}
@@ -320,16 +302,16 @@ function saveGrant(rows: Rows, organisationId: string, fleetId: string, input: G
   `);
 }
 
-const ensureAccess = (rows: Rows, fleetId: string) =>
+const ensureAccess = (rows: ReadRows, fleetId: string) =>
   rows(sql`
   INSERT INTO fleet_access (fleet_id) VALUES (${fleetId}) ON CONFLICT (fleet_id) DO NOTHING
 `);
-const bumpVersion = (rows: Rows, fleetId: string, humanGrants = false) =>
+const bumpVersion = (rows: ReadRows, fleetId: string, humanGrants = false) =>
   rows(sql`
   UPDATE fleet_access SET version = version + 1, grants_initialised = grants_initialised OR ${humanGrants}
   WHERE fleet_id = ${fleetId}
 `);
-const human = (rows: Rows, organisationId: string, userId: string) =>
+const human = (rows: ReadRows, organisationId: string, userId: string) =>
   rows<{ id: string }>(sql`
   SELECT id FROM users
   WHERE organisation_id = ${organisationId} AND id = ${userId} AND active = true AND agent_rank IS NULL
@@ -383,10 +365,9 @@ export const withFleetAccessLock = <A, E, R>(fleetId: string, work: Effect.Effec
   });
 
 // Preserve an omitted opt-in for older clients only while the person stays eligible.
-function resolveOfficerCode(rows: Rows, fleetId: string, subject: string, input: GrantUpdate) {
+function resolveOfficerCode(rows: ReadRows, fleetId: string, subject: string, input: GrantUpdate) {
   if (input.officerCode !== undefined) return Effect.succeed(input.officerCode);
-  if (subject === "all" || (input.role !== "admiral" && input.role !== "fleetAdmin"))
-    return Effect.succeed(false);
+  if (subject === "all" || !hasAdmiralAccess(input)) return Effect.succeed(false);
   return Effect.map(
     rows<{ officer_code: DbBoolean }>(sql`
     SELECT officer_code FROM fleet_access_grants WHERE fleet_id = ${fleetId} AND user_id = ${subject}
@@ -461,7 +442,7 @@ export const updateFleetAccess = (member: Member, fleetId: string, input: GrantU
       ),
   });
 
-function saveServices(rows: Rows, fleetId: string, services: FleetServicesSpec) {
+function saveServices(rows: ReadRows, fleetId: string, services: FleetServicesSpec) {
   return rows(sql`
     INSERT INTO fleet_service_catalogue (fleet_id, stargate_origin, agentsview_origin, officer_code, providers, opencode_roster)
     VALUES (${fleetId}, ${services.stargate ?? null}, ${services.agentsview ?? null},

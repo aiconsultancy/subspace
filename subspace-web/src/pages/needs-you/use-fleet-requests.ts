@@ -1,10 +1,14 @@
+import { useQuery } from "@tanstack/react-query";
+
 import { useServices } from "@/app/services-context.ts";
 import { channelKeys } from "@/integrations/channels/keys.ts";
-import { operatedFleetsQuery } from "@/integrations/fleets/queries.ts";
+import { useChannelStatuses } from "@/integrations/channels/queries.ts";
 import {
-  fleetRequests,
-  useOperatedChannels,
-} from "@/pages/channels/use-channels.ts";
+  fleetDirectoryQuery,
+  operatedFleetsQuery,
+} from "@/integrations/fleets/queries.ts";
+import { operatedChannels } from "@/pages/channels/channels.ts";
+import { fleetRequests } from "@/pages/channels/use-channels.ts";
 
 import { useReadRefused, useRefusedReads } from "./use-read-refused.ts";
 
@@ -21,12 +25,22 @@ const refreshMs = 60_000;
 export function useFleetRequests(leftAt: ReadonlyMap<string, number>) {
   const { api } = useServices();
 
-  const {
-    directory,
-    operated,
-    fleets = [],
+  const operated = useQuery(operatedFleetsQuery(api));
+  const operatedIds = operated.data?.map(({ id }) => id) ?? [];
+
+  const directory = useQuery({
+    ...fleetDirectoryQuery(api),
+    // This is everyone's home page, and most people operate no fleet.
+    enabled: operatedIds.length > 0,
+  });
+
+  const statuses = useChannelStatuses(operatedIds, refreshMs);
+
+  const fleets = operatedChannels(
+    directory.data ?? [],
+    operated.data ?? [],
     statuses,
-  } = useOperatedChannels(refreshMs);
+  );
 
   const rolesRefused = useReadRefused(
     operatedFleetsQuery(api).queryKey,
@@ -46,9 +60,9 @@ export function useFleetRequests(leftAt: ReadonlyMap<string, number>) {
 
   const requests = new Map<string, FleetRequest>();
 
-  for (const asked of fleetRequests(fleets, statuses)) {
+  for (const asked of fleetRequests(fleets)) {
     const { id } = asked.request;
-    const readAt = statuses.get(asked.fleet.id)?.dataUpdatedAt ?? 0;
+    const readAt = asked.fleet.statuses?.dataUpdatedAt ?? 0;
 
     if (readAt > (leftAt.get(id) ?? 0)) requests.set(id, asked);
   }
