@@ -53,7 +53,7 @@ export function ProjectDocumentPage() {
           key={JSON.stringify([key, document.id, search.revision])}
           kind="project"
           hidden={hidden}
-          startEditing={created && document.content === ""}
+          startEditing={created && document.revisionNumber === 1}
           documentId={document.id}
           project={page.project}
           latest={document}

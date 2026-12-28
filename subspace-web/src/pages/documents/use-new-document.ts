@@ -3,9 +3,10 @@ import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useCreateDocument } from "@/integrations/documents/tree.ts";
-import { toApiError } from "@/lib/api/errors.ts";
-import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 import { createdState } from "@/lib/document-history.ts";
+
+import { placeProblem } from "./place-problem.ts";
+import { useStartFrom } from "./use-start-from.ts";
 
 import type { DocumentListItem } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -30,25 +31,12 @@ export type NewDocumentTarget =
 
 export type NewDocumentForm = ReturnType<typeof useNewDocument>;
 
-/** Where a refused creation shows: beside its field, or above the form. */
-function placeProblem(cause: Error | null) {
-  if (cause === null) return { fields: {}, summary: null };
-
-  const error = toApiError(cause);
-
-  const { fields, others } = splitFieldErrors(error, {
-    title: "title",
-    documentTypeId: "type",
-  });
-
-  if (others.length > 0) return { fields, summary: others.join(" ") };
-
-  return {
-    fields,
-    summary:
-      Object.keys(fields).length > 0 ? null : writeProblem(error, "document"),
-  };
-}
+/** The form's name for each field that the API can refuse. */
+const fieldNames = {
+  title: "title",
+  templateId: "template",
+  documentTypeId: "type",
+} as const;
 
 /** A new document's fields. Once it is created, `onCreated` runs and its page opens, ready to write. */
 export function useNewDocument(
@@ -60,23 +48,33 @@ export function useNewDocument(
   const create = useCreateDocument();
   const [home, setHome] = useState(target.project);
   const [title, setTitle] = useState("");
-  const [typeId, setTypeId] = useState("");
   const [unnamed, setUnnamed] = useState(false);
-  const { fields, summary } = placeProblem(create.error);
+  const start = useStartFrom(home);
+
+  const { fields, summary } = placeProblem(
+    create.error,
+    "document",
+    fieldNames,
+  );
+
   const name = title.trim();
 
   return {
     home,
     title,
-    typeId,
+    start,
     titleError: unnamed ? "Enter a title." : fields.title,
+    templateError: fields.template,
     typeError: fields.type,
     /** What went wrong, when no field shows it. */
     summary,
-    dirty: title !== "" || typeId !== "",
+    dirty: title !== "" || start.chosen,
     saving: create.isPending,
-    setHome,
-    setTypeId,
+    /** Another home offers other templates, so that choice starts again. */
+    setHome: (next: Project) => {
+      setHome(next);
+      start.handleTemplate(null);
+    },
     setTitle: (next: string) => {
       setTitle(next);
       setUnnamed(false);
@@ -92,7 +90,7 @@ export function useNewDocument(
       create.mutate(
         {
           title: name,
-          ...(typeId !== "" && { documentTypeId: typeId }),
+          ...start.body,
           ...(target.kind === "child"
             ? { parentId: target.parent.id }
             : { home: { kind: "project", projectId: home.id } }),
@@ -115,6 +113,7 @@ export function useNewDocument(
               state: createdState,
             });
           },
+          onError: start.refresh,
         },
       );
     },

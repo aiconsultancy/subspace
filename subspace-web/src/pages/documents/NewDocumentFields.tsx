@@ -4,8 +4,9 @@ import { Callout } from "@/components/patterns/Callout.tsx";
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
-import { useDocumentTypes } from "@/integrations/projects/document-types.ts";
 
+import { NewDocumentType } from "./NewDocumentType.tsx";
+import { StartFrom } from "./StartFrom.tsx";
 import { projectLabel } from "./use-document-home.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -19,16 +20,14 @@ interface NewDocumentFieldsProps {
 
 const homeId = "new-document-home";
 const titleId = "new-document-title";
-const typeId = "new-document-type";
 
-/** The new document's home, title and type. The title has the focus when they open. */
+/** The new document's home, what it starts from, its title and its type. The title has the focus when they open. */
 export function NewDocumentFields({
   formId,
   form,
   homes,
 }: NewDocumentFieldsProps) {
-  const types = useDocumentTypes();
-  const { titleError, typeError } = form;
+  const { titleError } = form;
   const titleInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -70,6 +69,7 @@ export function NewDocumentFields({
           </NativeSelect>
         </FormField>
       )}
+      <StartFrom start={form.start} error={form.templateError} />
       <FormField id={titleId} label="Title" error={titleError}>
         <Input
           id={titleId}
@@ -84,26 +84,7 @@ export function NewDocumentFields({
           }}
         />
       </FormField>
-      <FormField id={typeId} label="Type" error={typeError}>
-        <NativeSelect
-          id={typeId}
-          value={form.typeId}
-          aria-invalid={invalidWith(typeError)}
-          aria-describedby={describedBy(typeError && `${typeId}-error`)}
-          onChange={(event) => {
-            form.setTypeId(event.target.value);
-          }}
-        >
-          <option value="">No type</option>
-          {types.data?.items
-            .filter(({ isActive }) => isActive)
-            .map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-        </NativeSelect>
-      </FormField>
+      <NewDocumentType start={form.start} error={form.typeError} />
     </form>
   );
 }

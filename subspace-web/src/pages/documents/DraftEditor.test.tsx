@@ -55,7 +55,7 @@ describe("private document editing", () => {
       const full = "界".repeat(199_998) + "🚀";
       edit(full + "!");
       expect(
-        screen.getByText("Keep the document to 200,000 characters or fewer."),
+        screen.getByText("Keep the text to 200,000 characters or fewer."),
       ).toBeVisible();
       expect(save).toBeDisabled();
       expect(publish).toBeDisabled();
