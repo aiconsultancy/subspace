@@ -21,4 +21,7 @@ because the API filters decisions by assignee alone. If one of your fleets asks
 you for it, it is listed as a fleet request. A decision that is both assigned
 to you and asked for shows once.
 
+Messages for you in **Channels** are not listed. The web app reads a fleet's
+messages only while Channels is open, and the menu counts them only then.
+
 Review cards from mock mode in Chromium are in the [evidence folder](evidence).
