@@ -92,7 +92,9 @@ type applies to the published document at once.
 
 You can close the tab or the app at any time. The next time you open the
 document it offers **Resume draft**. A lost connection or an error leaves your
-text where it is, and Subspace tries again.
+text where it is, and Subspace tries again. If the connection fails while you
+publish, select **Publish revision** again. If the text was published after
+all, that only closes the draft.
 
 If someone publishes a revision while you are editing, the page shows how the
 two texts differ. **Keep my edits** goes on with your text, and **Use

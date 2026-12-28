@@ -18,11 +18,15 @@ project is supplied, the document can use its project home. Read the
 on-device copy with `retained_draft` before refreshing with `read`. With no
 draft to resume, start from the published text with `DocumentDraft::new`.
 Retain each edit to disk and use the returned draft for the next call.
-Retaining an edit queues delivery with backoff for temporary failures.
-`read` delivers it at once and reports a refusal, including after sign-in
-or a restart. Every stored change makes earlier copies of the draft out of
+Retaining sends nothing. An open editor calls `read` once typing rests, which
+delivers the draft and reports a refusal, including after sign-in or a restart.
+`deliver_in_background` goes on for an editor that has gone: it tries at once
+and then with backoff, until the draft gets through, is refused or is changed
+by anybody else. Every stored change makes earlier copies of the draft out of
 date. A second window that still shows one gets `DraftChanged` and has to
-load `retained_draft` before it can write.
+take up the stored draft with `follow` before it can write. If the draft has
+ended there, `follow` returns the same text without a stored draft, and
+retaining it starts another.
 
 A missing project or draft route leaves the text and its base on the device.
 Such a draft publishes from the device and does not return to the server. An
@@ -51,7 +55,8 @@ so call them off the UI thread, like every call except `retained_draft` and
 `retain`. If the rebase needs a new server draft, the replacement can resume
 from disk after an interruption. Lock the editor while publishing. Publication first retains the supplied text, updates
 the caller's draft to that copy, and can recover a lost reply when the current
-revision contains that text. Device drafts use the current metadata version
+revision contains that text. After a failure the caller has the copy that is
+stored, with what was delivered before it. Device drafts use the current metadata version
 and keep document type changes.
 
 The client tests exercise shared routes against both backends, older API
