@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Checks the conversations that the IRC fixture plays, and that the sample
+data's one tells the web app's data as it is.
+
+For that it asks `subspace-web/scripts/serve-mock-api.ts` for every record the
+conversation names. Skipped before `mise run deps` in that project.
+"""
+
+import importlib.util
+import json
+import re
+import socket
+import subprocess
+import sys
+import threading
+import unittest
+from dataclasses import asdict
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+
+from irc_aurora_conversation import AURORA
+from irc_sample_conversation import SAMPLE
+
+IRC_FIXTURE = SCRIPTS / 'irc-history-fixture.py'
+WEB = SCRIPTS.parents[1] / 'subspace-web'
+KEY = re.compile(r'(?<![\w-])(?:D-\d{5}-(?:WEB|PLAT|MOB)|(?:WEB|PLAT|MOB)-(?:DOC-)?\d+)(?![\w-])')
+
+
+class IrcFixtureTests(unittest.TestCase):
+    def test_only_people_and_agents_who_are_there_speak(self):
+        for talk in (AURORA, SAMPLE):
+            replies = [reply for thread in talk.threads for reply in thread.replies]
+            said = talk.lines + talk.late + talk.comms + talk.repeats + talk.late_repeats
+            nicks = {nick for nick, *_ in (*said, *replies)} | {nick for _, nick, _ in talk.reactions}
+            self.assertLessEqual(nicks | {talk.captain, talk.asker} | set(talk.ship_channels), set(talk.speakers))
+            for nick in nicks:
+                self.assertIn(talk.channel, talk.channels_for(nick), nick)
+            self.assertEqual(talk.ship_channels[talk.captain], talk.channel)
+            self.assertLess(max(index for index, _, _ in talk.reactions), len(talk.lines))
+
+    def test_the_sample_data_refuses_what_its_conversation_lacks(self):
+        flags = ['--late-after', '1', '--comms', '--repeats', '--attributed', '--decision']
+        result = subprocess.run([sys.executable, '-B', IRC_FIXTURE, '--sample-data', *flags], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('has nothing for --late-after, --comms, --repeats, --attributed, --decision', result.stderr)
+
+    def test_the_fixture_waits_for_a_server_that_is_still_starting(self):
+        spec = importlib.util.spec_from_file_location('irc_history_fixture', IRC_FIXTURE)
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with socket.socket() as server:
+            server.bind(('127.0.0.1', 0))
+            starting = threading.Timer(0.5, server.listen)
+            starting.start()
+            self.addCleanup(starting.join)
+            fixture.dial(f'127.0.0.1:{server.getsockname()[1]}').close()
+
+
+@unittest.skipUnless((WEB / 'node_modules').exists(), "the web app's packages are not installed")
+class SampleDataTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # mise gives Node to the web app's project, not to this one.
+        cls.server = subprocess.Popen(['mise', 'exec', '--', 'node', 'scripts/serve-mock-api.ts', '--port', '0',
+                                       '--fleet-irc-port', '16701'],
+                                      cwd=WEB, stdout=subprocess.PIPE, text=True)
+        cls.addClassCleanup(cls.stop)
+        cls.origin = re.search(r'http://[\d.:]+', cls.server.stdout.readline())[0]
+
+    @classmethod
+    def stop(cls):
+        cls.server.terminate()
+        cls.server.wait()
+        cls.server.stdout.close()
+
+    def read(self, path):
+        with urlopen(Request(f'{self.origin}/api/v1/{path}', headers={'Authorization': 'Bearer fixture'}),
+                     timeout=30) as response:
+            return json.load(response)
+
+    def test_every_record_named_exists(self):
+        named = set(KEY.findall(json.dumps(asdict(SAMPLE))))
+        self.assertGreaterEqual(len(named), 4)
+        for key in sorted(named):
+            kind = 'decisions' if key.startswith('D-') else 'documents' if '-DOC-' in key else 'issues'
+            with self.subTest(key=key):
+                try:
+                    self.read(f'{kind}/{key}')
+                except HTTPError as error:
+                    self.fail(f'The sample data has no {key} ({error.code}).')
+
+    def test_the_channels_are_the_example_fleets(self):
+        fleet = next(fleet for fleet in self.read('fleets')['items'] if fleet['name'] == 'Example fleet')
+        self.assertEqual((fleet['ircHost'], fleet['ircPort']), ('127.0.0.1', 16701))
+        captains = {agent['ircNick']: agent['shipChannel'] for agent in fleet['agents'] if agent['shipChannel']}
+        self.assertEqual(SAMPLE.ship_channels, captains)
+        self.assertEqual(set(SAMPLE.topics), {fleet['starbaseChannel'], fleet['commandChannel'], *captains.values()})
+        agents = {nick for nick in SAMPLE.speakers if SAMPLE.is_agent(nick)}
+        self.assertEqual(agents, {agent['ircNick'] for agent in fleet['agents']})
+
+    def test_the_people_are_in_the_data(self):
+        people = {person['displayName'].split()[0].lower() for person in self.read('users?limit=100')['items']}
+        self.assertLessEqual({nick for nick in SAMPLE.speakers if not SAMPLE.is_agent(nick)}, people)
+
+
+if __name__ == '__main__':
+    unittest.main()

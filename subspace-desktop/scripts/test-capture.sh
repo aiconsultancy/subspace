@@ -77,6 +77,17 @@ chmod 755 "$fixture/bin/open"
 mkdir -p "$fixture/tmp" "$fixture/shots"
 shots="$(cd "$fixture/shots" && pwd)"
 fail() { echo "capture: $*" >&2; exit 1; }
+# Check the actual listening endpoint; process listing is unavailable in some sandboxes.
+expect_stopped() {
+    # Allow a busy machine 20 seconds to stop it, each probe capped at
+    # what is left; a server left running fails below.
+    local address="$1" deadline=$((SECONDS + 20))
+    while ((SECONDS < deadline)); do
+        curl -s --max-time "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" -o /dev/null "$address" || break
+        sleep 0.1
+    done
+    if curl -s --max-time 1 -o /dev/null "$address"; then fail "a fixture server is still listening"; fi
+}
 # A package as tsx-package.sh names it, <app id>-<build>.nshpkg: NSHP, the
 # format and flags, the header length (little-endian u32) and the header,
 # here spaced and ordered unlike nsh's, then a payload with a decoy ID.
@@ -135,17 +146,7 @@ test "$(cat "$fixture/open/tsx.txt")" = dev.example.monitor.nshpkg ||
 test "$(jq -c '.' "$fixture/open/tsx-installs.json")" = '{"dev.example.monitor":["fixture-release","capture"]}' ||
     fail "CAPTURE_TSX_KEY did not record the install"
 test -z "$(ls -A "$fixture/tmp")" || fail "the fixture home was left behind"
-# Check the actual listening endpoints; process listing is unavailable in some sandboxes.
-while IFS= read -r address; do
-    # Allow a busy machine 20 seconds to stop them, each probe capped at
-    # what is left; a server left running fails below.
-    deadline=$((SECONDS + 20))
-    while ((SECONDS < deadline)); do
-        curl -s --max-time "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" -o /dev/null "$address" || break
-        sleep 0.1
-    done
-    if curl -s --max-time 1 -o /dev/null "$address"; then fail "a fixture server is still listening"; fi
-done <"$fixture/open/urls.txt"
+while IFS= read -r address; do expect_stopped "$address"; done <"$fixture/open/urls.txt"
 grep -Fxq hosts.yml "$fixture/open/gh.txt" || fail "the fixture gh accounts are missing"
 # Settings > Fleets: the aurora fleet's token is saved for the Fleet API fixture's address.
 fleet_address="$(jq -r '.webBoards["fleet-console"].settings.endpoint' "$fixture/open/config.json")"
@@ -310,10 +311,33 @@ refuse_sample_data() {
     grep -Fq -- "$reason" "$fixture/sample-data.err" || fail "CAPTURE_SAMPLE_DATA with $* did not say: $reason"
     test ! -e "$fixture/cargo.log" || fail "CAPTURE_SAMPLE_DATA with $* built the app first"
 }
-refuse_sample_data 'cannot take: --no-evidence' CAPTURE_NO_EVIDENCE=1
-refuse_sample_data 'cannot take: --fleet CAPTURE_RELATIONS_UNAVAILABLE' CAPTURE_FLEET=1 CAPTURE_RELATIONS_UNAVAILABLE=1
+refuse_sample_data 'cannot take: CAPTURE_NO_EVIDENCE' CAPTURE_NO_EVIDENCE=1
+refuse_sample_data 'cannot take: CAPTURE_MANAGED_IRC CAPTURE_RELATIONS_UNAVAILABLE' CAPTURE_MANAGED_IRC=1 CAPTURE_RELATIONS_UNAVAILABLE=1
 refuse_sample_data 'cannot take: CAPTURE_FLEET_API' CAPTURE_FLEET_API=1
 refuse_sample_data 'run mise install and mise run deps in subspace-web' CAPTURE_NO_GH=1
+
+# With the packages there, capture starts the web app's server in that project,
+# points the app at it and stops it. Static files stand in for the server here;
+# test-sample-data.py starts the real one with the same options.
+mkdir -p "$fixture_repo/subspace-web/node_modules" "$fixture/web-api/api/v1"
+echo '{}' >"$fixture/web-api/api/v1/me"
+cat >"$fixture/bin/mise" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+test "$1 $2 $3" = 'exec -- node'
+shift 3
+if [ "$1" = --version ]; then exit 0; fi
+printf '%s\n' "$(basename "$PWD")" "$@" >"$FIXTURE/web-server.txt"
+exec python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$FIXTURE/web-api"
+EOF
+chmod 755 "$fixture/bin/mise"
+rm -rf "$fixture/native"
+CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_IRC_PORT=16701 run_linux >/dev/null
+rm "$fixture/bin/mise"
+test "$(tr '\n' ' ' <"$fixture/web-server.txt")" = 'subspace-web scripts/serve-mock-api.ts --port 0 --fleet-irc-port 16701 ' ||
+    fail "the sample data's server did not start as expected: $(cat "$fixture/web-server.txt")"
+grep -Eq '^subspace-api 200$' "$fixture/native/servers.txt" || fail "the app did not reach the sample data's server"
+expect_stopped "$(sed -n 's/^SUBSPACE_API_URL=//p' "$fixture/native/env.txt")"
 
 # A caller's desktop connection must never reach the private capture display.
 rm "$fixture/xvfb-args.txt"
