@@ -3,7 +3,7 @@ use gpui_kit::Context;
 use subspace_api_client::signed_in_generation;
 use subspace_framework::dashboard::full_text::Hit;
 
-use crate::{Projects, Tab, navigation};
+use crate::{ProjectSection, Projects, navigation};
 
 pub(super) struct Destination {
     project: String,
@@ -58,7 +58,7 @@ impl Projects {
                     self.search_destination = Some(destination);
                 }
             } else {
-                self.show_page(navigation::Destination::Page(Tab::Overview), cx);
+                self.show_page(navigation::Destination::Page(ProjectSection::Overview), cx);
             }
             return;
         }

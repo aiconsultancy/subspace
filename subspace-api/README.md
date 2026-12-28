@@ -2377,7 +2377,7 @@ belongs to a project, or to an initiative.
 | `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
 | `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
-| `subspace_list_documents`                                     | `issue`, or nothing for project and initiative documents. With `q`, each has a `snippet`. Use `parentId` and `sort=position` for sibling pages.    |
+| `subspace_list_documents`                                     | `issue`. Or, for project and initiative documents, `q` (each then has a `snippet`), or `parentId` and `sort=position` for sibling pages.           |
 | `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
 | `subspace_set_document_parent`                                | `document` (UUID), its current `version`, a `parentId` UUID or null, and an optional `position`.                                                   |
 | `subspace_update_document`                                    | An issue document's reference or UUID as `document`, `baseRevision`, and the fields to change.                                                     |

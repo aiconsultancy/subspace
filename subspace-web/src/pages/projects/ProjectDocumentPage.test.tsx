@@ -4,6 +4,8 @@ import { axe } from "jest-axe";
 import { HttpResponse, delay, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { supportPageIds, webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
+import { replace } from "@/mocks/handlers/documents-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { changeAnswer, server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -28,11 +30,7 @@ describe("a project document", () => {
       within(screen.getByRole("navigation", { name: "Breadcrumb" }))
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toStrictEqual([
-      "Projects",
-      "PLAT · Platform API",
-      "Platform API architecture",
-    ]);
+    ).toStrictEqual(["PLAT · Platform API", "Platform API architecture"]);
     await waitFor(() => {
       expect(document.title).toBe("Platform API architecture · Subspace");
     });
@@ -44,9 +42,6 @@ describe("a project document", () => {
 
     const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
 
-    expect(
-      within(trail).getByRole("link", { name: "Projects" }),
-    ).not.toHaveAttribute("aria-current");
     expect(
       within(trail).getByRole("link", { name: "PLAT · Platform API" }),
     ).not.toHaveAttribute("aria-current");
@@ -63,6 +58,39 @@ describe("a project document", () => {
     await expect(
       screen.findByText("This document is archived."),
     ).resolves.toBeVisible();
+  });
+
+  it("unarchives a document, which can then be edited", async () => {
+    await renderApp(
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000903",
+      { persona: "admin" },
+    );
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Unarchive" }));
+    // A toast is in the page, hidden, just before it shows.
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "“Old onboarding notes” unarchived. It is back at the top level.",
+        ),
+      ).toBeVisible();
+    });
+    await expect(
+      screen.findByRole("button", { name: "Edit document" }),
+    ).resolves.toBeVisible();
+    expect(screen.queryByText("This document is archived.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Unarchive" })).toBeNull();
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
+  it("offers no Unarchive to someone who may not archive", async () => {
+    await renderApp(
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000903",
+      { persona: "contributor" },
+    );
+    await screen.findByText("This document is archived.");
+    expect(screen.queryByRole("button", { name: "Unarchive" })).toBeNull();
   });
 
   it("says an empty document is empty", async () => {
@@ -170,6 +198,81 @@ describe("a project document", () => {
     await expect(
       screen.findByText("Loading the document"),
     ).resolves.toBeInTheDocument();
+  });
+});
+
+describe("the path above a project document's title", () => {
+  const { partMonth, sum } = supportPageIds;
+
+  async function findPath() {
+    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+    await screen.findByRole("article");
+
+    return within(trail)
+      .getAllByRole("listitem")
+      .map((item) => [
+        item.textContent,
+        within(item).queryByRole("link")?.getAttribute("href") ?? null,
+      ]);
+  }
+
+  it("leads from the home through each page above, and keeps the way back to Documents", async () => {
+    await renderApp(`/projects/WEB/documents/${sum}?catalogueProject=WEB`);
+    await expect(findPath()).resolves.toStrictEqual([
+      ["WEB · Customer portal", "/projects/WEB"],
+      [
+        "Billing questions: a guide for support",
+        `/projects/WEB/documents/${webDocumentIds.supportGuide}?catalogueProject=WEB`,
+      ],
+      [
+        "Part-month charges",
+        `/projects/WEB/documents/${partMonth}?catalogueProject=WEB`,
+      ],
+      ["How the sum is worked out", null],
+    ]);
+  });
+
+  it("starts at the project that is its home, whichever project it was opened in", async () => {
+    replace(partMonth, { linkedProjectKeys: ["MOB"] });
+    await renderApp(`/projects/MOB/documents/${partMonth}`);
+    await expect(findPath()).resolves.toStrictEqual([
+      ["WEB · Customer portal", "/projects/WEB"],
+      [
+        "Billing questions: a guide for support",
+        `/projects/WEB/documents/${webDocumentIds.supportGuide}`,
+      ],
+      ["Part-month charges", null],
+    ]);
+  });
+
+  it.each([
+    {
+      start: "the initiative that is its home",
+      home: { kind: "initiative", id: "launch", name: "Platform launch" },
+      first: ["Platform launch initiative", "/projects?initiative=launch"],
+    },
+    {
+      start: "the name of a home that the person can't open",
+      home: { kind: "project", id: "payments", name: "Payments" },
+      first: ["Payments", null],
+    },
+    {
+      start: "the project it was opened in when it has no home",
+      home: null,
+      first: ["WEB", "/projects/WEB"],
+    },
+  ] as const)("starts at $start", async ({ home, first }) => {
+    await changeAnswer(`/documents/${partMonth}`, () => ({ home }));
+    await renderApp(`/projects/WEB/documents/${partMonth}`);
+    await expect(findPath()).resolves.toStrictEqual([
+      first,
+      [
+        "Billing questions: a guide for support",
+        `/projects/WEB/documents/${webDocumentIds.supportGuide}`,
+      ],
+      ["Part-month charges", null],
+    ]);
   });
 });
 

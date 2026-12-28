@@ -52,7 +52,15 @@ describe("the document picker", () => {
     expect(
       dialog.getAllByRole("listitem").map((row) => row.textContent),
     ).toStrictEqual([
+      "Receipts that do not arriveRunbook, WEB · Customer portal",
+      "The same words in PortugueseWEB · Customer portal",
+      "What the invoice says when a customer changes plan twice in the same monthWEB · Customer portal",
+      "Part-month chargesRunbook, WEB · Customer portal",
+      "How the sum is worked outArchitecture, WEB · Customer portal",
       "Platform API architectureArchitecture, PLAT · Platform API",
+      "Who can approve a refundWEB · Customer portal",
+      "When to give a credit noteWEB · Customer portal",
+      "Refunds and credit notesWEB · Customer portal",
       `${launchGuide}Runbook, Platform launch initiative`,
       "Release checklistPLAT · Platform API",
       "Billing questions: a guide for supportRunbook, WEB · Customer portal",

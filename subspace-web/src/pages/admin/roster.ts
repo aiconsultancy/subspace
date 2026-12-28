@@ -56,6 +56,11 @@ export const membershipRoles: readonly MembershipRole[] = [
   "contributor",
 ];
 
+export const roleOptions = membershipRoles.map((value) => ({
+  value,
+  label: roleLabels[value],
+}));
+
 export const roleHelp: Readonly<Record<MembershipRole, string>> = {
   viewer: "Reads issues, trackers, projects and decisions.",
   contributor:
@@ -555,7 +560,7 @@ export function describeChangedMembership(
 
 /** A write met a newer roster. */
 export const staleRoster =
-  "Someone else changed this initiative’s access while you were working. The latest members are shown: check them and try again.";
+  "Someone else changed this initiative’s access while you were working. Check it and try again.";
 
 /** A roster read kept meeting changes, so nothing is shown to check. */
 export const busyRoster =

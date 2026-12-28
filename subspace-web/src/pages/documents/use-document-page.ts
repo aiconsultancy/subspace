@@ -15,6 +15,7 @@ import {
 } from "@/integrations/projects/directory.ts";
 
 import { useDocumentReads } from "./use-document-reads.ts";
+import { useKeptRecord } from "./use-kept-record.ts";
 
 import type { RequestedRevision } from "./document-view.ts";
 
@@ -66,6 +67,8 @@ export function useDocumentPage(
 
   return {
     ...reads,
+    /** The document that an editor is open for, also while it is read again. */
+    kept: useKeptRecord(reference, reads.record, reads.document.error),
     project,
     readOnly:
       project !== undefined &&

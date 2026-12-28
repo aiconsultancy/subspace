@@ -42,14 +42,17 @@ export function useDraftWrite(path: DraftTarget) {
         current.setState({ data: undefined, dataUpdatedAt: 0 });
       }
 
-      if (toApiError(error).status === 409) {
-        if (path.kind === "project")
-          void queryClient.invalidateQueries({ queryKey });
-        refresh();
-      }
+      // A refusal can mean that the document was archived.
+      if (toApiError(error).status !== 409 && !draftDenied(error)) return;
+
+      if (path.kind === "project")
+        void queryClient.invalidateQueries({ queryKey });
+
+      refresh();
     },
     onSuccess: (state, write, previous) => {
       // A late response must never recreate private data after an access reset.
+      // An editor that is still open asks for the draft again.
       const current = queryClient.getQueryCache().find({ queryKey });
 
       if (
@@ -59,7 +62,7 @@ export function useDraftWrite(path: DraftTarget) {
       ) {
         void queryClient.cancelQueries({ queryKey });
         queryClient.setQueryData(queryKey, state);
-      }
+      } else void queryClient.invalidateQueries({ queryKey });
 
       if (write.action === "publish") refresh();
     },

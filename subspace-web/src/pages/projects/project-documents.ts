@@ -12,15 +12,23 @@ type Captioned = Pick<
   "documentType" | "revisionNumber"
 >;
 
+/** "Architecture · Revision 3", or "Revision 3" without a type. */
+export function projectDocumentCaption({
+  documentType,
+  revisionNumber,
+}: Captioned) {
+  return documentCaption({
+    typeName: documentType?.name ?? null,
+    revision: revisionNumber,
+  });
+}
+
 /** The document page's description: "Platform API · Architecture · Revision 3". */
 export function projectDocumentDescription(
   projectName: string,
   document: Captioned,
 ) {
-  return `${projectName} · ${documentCaption({
-    typeName: document.documentType?.name ?? null,
-    revision: document.revisionNumber,
-  })}`;
+  return `${projectName} · ${projectDocumentCaption(document)}`;
 }
 
 /** Who saved a revision. The oldest revisions have no recorded author. */

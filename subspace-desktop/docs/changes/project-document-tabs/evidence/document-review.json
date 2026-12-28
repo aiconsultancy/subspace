@@ -1,0 +1,13 @@
+{
+  "title": "A document opens in its own tab",
+  "description": "Before, a document replaced the list. After, it has a tab beside the section, its place in the toolbar and its properties in the inspector.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "document-before.png"
+    },
+    {
+      "image": "document-after.png"
+    }
+  ]
+}

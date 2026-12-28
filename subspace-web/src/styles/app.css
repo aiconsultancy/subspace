@@ -101,9 +101,13 @@
   --color-tone-cyan: var(--tone-cyan);
   --color-tone-magenta: var(--tone-magenta);
 
-  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  /* The first of each is in `fonts.css`, the second in `all-fonts.css`. */
+  --font-sans:
+    "Inter Latin", "Inter Variable", "Inter", ui-sans-serif, system-ui,
+    sans-serif;
   --font-mono:
-    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+    "JetBrains Mono Latin", "JetBrains Mono Variable", "JetBrains Mono",
+    ui-monospace, monospace;
 
   --text-body: 14px;
   --text-heading: 16px;

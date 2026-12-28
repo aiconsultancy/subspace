@@ -33,6 +33,7 @@ export function SharedDocument({ place, query, search }: SharedDocumentProps) {
     return (
       <UnplacedDocument
         document={place.document}
+        search={search}
         missing={missingRevision(
           parseRevision(search.revision?.toString()),
           place.document.revisionNumber,

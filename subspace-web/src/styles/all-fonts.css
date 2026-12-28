@@ -1,0 +1,3 @@
+/* Loads once the app has started; see `fonts.css`. */
+@import "@fontsource-variable/inter/index.css";
+@import "@fontsource-variable/jetbrains-mono/index.css";

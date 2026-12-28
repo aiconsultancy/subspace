@@ -1,0 +1,16 @@
+{
+  "title": "The view menu with the navigator hidden",
+  "description": "The toolbar starts with a menu of the project's sections, then the projects. The open document belongs to Documents.",
+  "background": "#141413",
+  "crop": [
+    0,
+    40,
+    1244,
+    480
+  ],
+  "panels": [
+    {
+      "image": "view-menu.png"
+    }
+  ]
+}

@@ -1,9 +1,9 @@
-import { EllipsisIcon } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useRef, useState } from "react";
 
+import { ActionsMenu } from "@/components/patterns/ActionsMenu.tsx";
+import { ActionsMenuItem } from "@/components/patterns/ActionsMenuItem.tsx";
 import { StateIcon } from "@/components/patterns/StateIcon.tsx";
-import { Button } from "@/components/ui/button.tsx";
 import { usePreviewHold } from "@/pages/issues/components/preview/use-preview-hold.ts";
 
 import type {
@@ -42,58 +42,36 @@ export function MoveMenu({
   usePreviewHold(open);
 
   return (
-    <DropdownMenu.Root
-      modal={false}
-      open={open}
-      onOpenChange={(next) => {
-        if (!next || !busy) setOpen(next);
+    <ActionsMenu
+      id={issue.id}
+      label={`Move ${issue.identifier} to…`}
+      container={container}
+      busy={busy}
+      onOpenChange={setOpen}
+      onCloseAutoFocus={(event) => {
+        // The board focuses the card where it lands.
+        if (picked.current) event.preventDefault();
+
+        picked.current = false;
       }}
     >
-      <DropdownMenu.Trigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Move ${issue.identifier} to…`}
-          aria-disabled={busy || undefined}
-          data-move-for={issue.id}
-          className="relative z-10 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:size-10"
-        >
-          <EllipsisIcon aria-hidden="true" />
-        </Button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal container={container}>
-        <DropdownMenu.Content
-          align="end"
-          sideOffset={4}
-          collisionPadding={8}
-          onCloseAutoFocus={(event) => {
-            // The board focuses the card where it lands.
-            if (picked.current) event.preventDefault();
-
-            picked.current = false;
+      <DropdownMenu.Label className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
+        Move to
+      </DropdownMenu.Label>
+      {targets.map((state) => (
+        <ActionsMenuItem
+          key={state.id}
+          onSelect={() => {
+            picked.current = true;
+            onMove(state);
           }}
-          className="z-50 min-w-[8rem] rounded-md border border-line bg-popover p-1 text-[13px] text-popover-foreground shadow-lg"
         >
-          <DropdownMenu.Label className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
-            Move to
-          </DropdownMenu.Label>
-          {targets.map((state) => (
-            <DropdownMenu.Item
-              key={state.id}
-              onSelect={() => {
-                picked.current = true;
-                onMove(state);
-              }}
-              className="flex items-center gap-2 rounded-sm px-2 py-1.5 outline-none hover:bg-select data-[highlighted]:bg-select"
-            >
-              <span aria-hidden="true" className="flex">
-                <StateIcon type={state.type} name={state.name} />
-              </span>
-              {state.name}
-            </DropdownMenu.Item>
-          ))}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+          <span aria-hidden="true" className="flex">
+            <StateIcon type={state.type} name={state.name} />
+          </span>
+          {state.name}
+        </ActionsMenuItem>
+      ))}
+    </ActionsMenu>
   );
 }

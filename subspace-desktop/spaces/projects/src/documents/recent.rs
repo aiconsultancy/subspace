@@ -1,7 +1,7 @@
 use gpui_kit::{AppContext as _, Context, Task};
 use subspace_api_client::{Client, Error, documents::ProjectDocument, signed_in_generation};
 
-use crate::{Projects, Tab, requests::transient_read};
+use crate::{ProjectSection, Projects, requests::transient_read};
 
 #[derive(Default)]
 pub(crate) struct Recent {
@@ -15,7 +15,11 @@ impl Projects {
         if self.documents.recent.task.is_some() {
             return;
         }
-        let Some(project) = self.selected.clone().filter(|_| self.tab == Tab::Overview) else {
+        let Some(project) = self
+            .selected
+            .clone()
+            .filter(|_| self.section == ProjectSection::Overview)
+        else {
             return;
         };
         let account = self.account;

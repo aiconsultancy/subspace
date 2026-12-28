@@ -1,55 +1,102 @@
-//! The pane's toolbar is its strip. Back leads when a milestone is open. The initiative and project views
-//! move into the overflow menu as the pane narrows.
+//! The pane's toolbar, on one line under the tab strip. Back and the view
+//! menu keep their places at its start. Then come the initiative picker and
+//! the evidence filters, which move into the overflow menu as the pane
+//! narrows, or the open document's breadcrumb.
 
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::{App, Context, ParentElement as _, Styled as _, WeakEntity, div};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _,
+    WeakEntity, div,
+};
 use subspace_framework::dashboard::{
-    action::{Intent, action_button, icon_button},
-    overflow_toolbar::{OverflowToolbar, OverflowUnit, PopupEntry},
-    workspace,
+    Tokens,
+    action::{Intent, icon_button},
+    icon_button::IconButton,
+    overflow_toolbar::{OverflowToolbar, OverflowUnit},
+    truncated,
+    workspace::Toolbar,
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Tab, initiative, navigation::Destination};
+use super::project_label;
+use crate::{ProjectSection, Projects, initiative, menus, navigation::Shown};
 
-pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspace::Toolbar {
+pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> Toolbar {
+    let view_menu = this
+        .needs_view_menu(cx)
+        .then(|| menus::view_button(this, cx));
+    let content = match this.shown() {
+        Shown::Document(_) => document_breadcrumb(this, view_menu.is_none(), cx),
+        Shown::Section(_) | Shown::Milestone(_) => controls(this, cx),
+    };
+    Toolbar::new("projects-toolbar")
+        .one_line()
+        .when_some(back_button(this, cx), Toolbar::fixed)
+        .when_some(view_menu, Toolbar::fixed)
+        .leading(content)
+}
+
+fn back_button(this: &Projects, cx: &Context<Projects>) -> Option<IconButton> {
+    let id = match this.shown() {
+        Shown::Document(_) => "project-document-back",
+        Shown::Section(_) | Shown::Milestone(_) => "milestone-back",
+    };
+    this.back_label().map(|label| {
+        icon_button(id, Intent::Quiet, IconName::ArrowLeft, label)
+            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+    })
+}
+
+/// Where the open document is: its project, then Documents, unless the view
+/// menu before it says so.
+fn document_breadcrumb(this: &Projects, section: bool, cx: &App) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    let project = this
+        .directory_projects()
+        .find(|project| Some(&project.id) == this.selected.as_ref())
+        .map(project_label)
+        .unwrap_or_default();
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .text_size(tokens.secondary_size())
+        .text_color(tokens.muted)
+        .child(truncated::text("projects-breadcrumb-project", project))
+        .when(section, |breadcrumb| {
+            breadcrumb
+                .child(Icon::from(IconName::ChevronRight).xsmall())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tokens.fg_strong)
+                        .child(ProjectSection::Documents.label()),
+                )
+        })
+        .into_any_element()
+}
+
+/// The controls that move into the overflow menu as the pane narrows.
+fn controls(this: &mut Projects, cx: &mut Context<Projects>) -> AnyElement {
     let units = leading_units(this, cx);
     let leading = OverflowToolbar::sync(&mut this.leading, units, cx);
     // A hidden initiative picker opens from the overflow menu's chevron.
     this.menu_anchors.set_toolbar(&leading);
-    let mut bar = workspace::Toolbar::new("projects-toolbar").strip();
-    if this.milestone_pages.detail.is_some() {
-        let label = match this.tab {
-            Tab::Overview => "Back to overview",
-            Tab::Milestones => "Back to milestones",
-            Tab::Documents => "Back to documents",
-            Tab::Evidence => "Back to project evidence",
-        };
-        bar = bar.leading(
-            icon_button("milestone-back", Intent::Quiet, IconName::ArrowLeft, label)
-                .on_click(cx.listener(|this, _, _, cx| this.close_milestone(cx))),
-        );
-    }
-    bar.leading(div().min_w_0().max_w_full().child(leading))
+    div()
+        .min_w_0()
+        .max_w_full()
+        .child(leading)
+        .into_any_element()
 }
 
-/// The initiative and the open project's views, in that order.
-fn leading_units(this: &Projects, cx: &mut Context<Projects>) -> Vec<OverflowUnit> {
+/// The initiative, then the evidence filters while they apply.
+fn leading_units(this: &Projects, cx: &Context<Projects>) -> Vec<OverflowUnit> {
     let owner = cx.entity().downgrade();
-    let initiative = initiative_unit(this, owner.clone(), cx);
-    initiative
+    let filters = crate::evidence::view::filter_units(this, &owner);
+    initiative_unit(this, owner, cx)
         .into_iter()
-        .chain(
-            [
-                Tab::Overview,
-                Tab::Milestones,
-                Tab::Documents,
-                Tab::Evidence,
-            ]
-            .into_iter()
-            .filter_map(|tab| page_unit(this, tab, owner.clone())),
-        )
+        .chain(filters.into_iter().flatten())
         .collect()
 }
 
@@ -73,49 +120,5 @@ fn initiative_unit(this: &Projects, owner: WeakEntity<Projects>, cx: &App) -> Op
         move |window, cx| {
             _ = opener.update(cx, |this, cx| initiative::open(this, window, cx));
         },
-    ))
-}
-
-/// Project pages, with the current view latched.
-fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<OverflowUnit> {
-    this.selected.as_ref()?;
-    if this.available_page(tab) != tab {
-        return None;
-    }
-    let blocked = this.editing_held();
-    let label = match tab {
-        Tab::Overview => "Overview",
-        Tab::Milestones => "Milestones",
-        Tab::Documents => "Documents",
-        Tab::Evidence => "Project evidence",
-    };
-    let active = if this.milestone_pages.detail.is_some() {
-        Tab::Milestones
-    } else {
-        this.tab
-    };
-    let open = tab == active;
-    let show = move |owner: &WeakEntity<Projects>, cx: &mut App| {
-        _ = owner.update(cx, |this, cx| this.show_page(Destination::Page(tab), cx));
-    };
-    let menu_owner = owner.clone();
-    let entry = PopupEntry::new(move || {
-        let owner = menu_owner.clone();
-        PopupMenuItem::new(label)
-            .checked(open)
-            .disabled(blocked)
-            .on_click(move |_, _, cx| show(&owner, cx))
-    });
-    Some(OverflowUnit::inline(
-        label,
-        OverflowUnit::UNMEASURED_WIDTH,
-        move |_, _| {
-            let owner = owner.clone();
-            action_button(label, Intent::Quiet, None, label)
-                .latched(open)
-                .disabled(blocked)
-                .on_click(move |_, _, cx| show(&owner, cx))
-        },
-        vec![entry],
     ))
 }
