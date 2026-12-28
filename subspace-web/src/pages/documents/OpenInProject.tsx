@@ -16,7 +16,8 @@ interface OpenInProjectProps {
 
 /**
  * Moves on to the document's page in a project, in place of this address. The
- * document goes with it, so that page does not read it again.
+ * document goes with it, so that page does not read it again. It renders
+ * nothing: show that the document is loading until the page takes over.
  */
 export function OpenInProject({
   projectKey,

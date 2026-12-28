@@ -1,9 +1,17 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { documentKeys } from "@/integrations/documents/keys.ts";
 import {
+  answerDocument,
   checklistId as id,
   holdInInitiative,
   issueDocument,
@@ -13,6 +21,15 @@ import {
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
+
+import type { Services } from "@/app/services.ts";
+
+/** Reads the place of the document again, as returning to the tab does. */
+async function refresh({ queryClient }: Services) {
+  await act(async () =>
+    queryClient.invalidateQueries({ queryKey: documentKeys.place(id) }),
+  );
+}
 
 describe("a document opened by its ID", () => {
   it("opens in its home project at the revision asked for", async () => {
@@ -54,6 +71,23 @@ describe("a document opened by its ID", () => {
     expect(router.state.location.pathname).toBe(
       `/projects/LEG/documents/${id}`,
     );
+  });
+
+  it("shows that it is loading until the project's page takes over", async () => {
+    const shown: (string | null | undefined)[] = [];
+    const { router } = await renderApp(`/documents/${id}`);
+
+    router.subscribe("onBeforeNavigate", () => {
+      shown.push(
+        screen.queryByRole("heading", { level: 1 })?.textContent,
+        screen.queryByText("Loading the document")?.textContent,
+      );
+    });
+    await screen.findByRole("article", { name: "Release checklist" });
+    expect(shown.slice(0, 2)).toStrictEqual([
+      "Document",
+      "Loading the document",
+    ]);
   });
 
   it("reads a document that no project links to where it is", async () => {
@@ -130,6 +164,37 @@ describe("a document opened by its ID", () => {
         `/projects/MOB/documents/${id}`,
       );
     });
+  });
+
+  it("offers to try again when the document does not load", async () => {
+    const { body } = await call<object>(`/documents/${id}`);
+
+    answerDocument(id, {}, { status: 503 });
+    await renderApp(`/documents/${id}`);
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+
+    answerDocument(id, body);
+    fireEvent.click(retry);
+    await expect(
+      screen.findByRole("article", { name: "Release checklist" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("keeps a document read where it is when a refresh fails, and says so", async () => {
+    await holdInInitiative([]);
+
+    const { services } = await renderApp(`/documents/${id}`);
+
+    await screen.findByRole("article", { name: "Release checklist" });
+    answerDocument(id, {}, { status: 503 });
+    await refresh(services);
+    await expect(
+      screen.findByText(/the latest could not be read/u),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("article", { name: "Release checklist" }),
+    ).toBeVisible();
   });
 
   it("has no accessibility violations where it is read alone", async () => {

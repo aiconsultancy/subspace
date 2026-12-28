@@ -10,12 +10,32 @@ import {
   checklistId,
   countReads,
   issueDocument,
+  projectIdOf,
 } from "@/test/document-by-id.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
+import type { ProjectDocument } from "@/integrations/documents/types.ts";
+
 const issueHeading = { name: "Session storage design Design" };
+
+/** Opens the checklist by its ID, a minute after reading it in PLAT as this. */
+async function openAgain(document: ProjectDocument) {
+  const { router, services } = await renderApp("/inbox");
+
+  await screen.findByRole("heading", { level: 1, name: "Inbox" });
+  services.queryClient.setQueryData(
+    documentKeys.place(checklistId),
+    { kind: "shared", document, projectId: projectIdOf("PLAT") },
+    { updatedAt: Date.now() - 60_000 },
+  );
+  act(() => {
+    router.history.push(`/documents/${checklistId}`);
+  });
+
+  return router;
+}
 
 describe("reading a document opened by its ID", () => {
   it("reads a project's document once", async () => {
@@ -49,6 +69,30 @@ describe("reading a document opened by its ID", () => {
     expect(router.state.location.pathname).toBe(
       `/projects/PLAT/documents/${checklistId}`,
     );
+  });
+
+  it("opens in the project that a document has moved to since", async () => {
+    const body = await checklist();
+    const home = { ...body.home, id: projectIdOf("MOB") };
+
+    answerDocument(checklistId, { ...body, home });
+
+    const router = await openAgain(body);
+
+    await screen.findByRole("article", { name: "Release checklist" });
+    expect(router.state.location.pathname).toBe(
+      `/projects/MOB/documents/${checklistId}`,
+    );
+  });
+
+  it("reads an old copy again on the project's page", async () => {
+    const body = await checklist();
+
+    answerDocument(checklistId, {}, { status: 400, once: true });
+    await openAgain({ ...body, title: "Old checklist" });
+    await expect(
+      screen.findByRole("article", { name: "Release checklist" }),
+    ).resolves.toBeVisible();
   });
 
   it("reads an issue's document once", async () => {
