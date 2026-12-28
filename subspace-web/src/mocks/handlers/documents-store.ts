@@ -1,10 +1,13 @@
 import {
+  initiativeDocuments,
   issueDocuments as issues,
   projectDocuments as projects,
 } from "@/mocks/fixtures/documents.ts";
+import { initiatives } from "@/mocks/fixtures/initiatives.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
 import {
   canEditProject,
+  initiativeAccess,
   readableProject,
   signedInPerson,
 } from "@/mocks/scope.ts";
@@ -13,7 +16,12 @@ import { onMockReset } from "@/mocks/state.ts";
 import { liveChange } from "./issues-rules.ts";
 import { findIssue } from "./issues-store.ts";
 
-import type { DraftState } from "@/integrations/documents/types.ts";
+import type {
+  DraftState,
+  ProjectDocument,
+} from "@/integrations/documents/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+import type { FixtureSavedDocument } from "@/mocks/fixtures/document-seeds.ts";
 
 export type Draft = NonNullable<DraftState["draft"]>;
 
@@ -33,12 +41,43 @@ export function revisionId(documentId: string, number: number) {
   return String(number).padStart(8, "0") + documentId.slice(8);
 }
 
-/** A project's document by its ID, if the persona can open the project. */
-export function readableProjectDocument(id: string) {
-  const document = projectDocuments.find((item) => item.id === id);
-  const project = document && readableProject(document.projectKey);
+interface SavedDocument {
+  readonly document: FixtureSavedDocument;
+  readonly home: NonNullable<ProjectDocument["home"]>;
+  /** The project that has it, if one does. */
+  readonly project: Project | null;
+}
 
-  return project && { document, project };
+export function homeOf({ id, name }: Project): SavedDocument["home"] {
+  return { kind: "project", id, name };
+}
+
+/** A document by its ID, if the persona can open the project or initiative that holds it. */
+export function readableSavedDocument(id: string): SavedDocument | undefined {
+  const ofProject = projectDocuments.find((item) => item.id === id);
+  const project = ofProject && readableProject(ofProject.projectKey);
+
+  if (project) {
+    const { projectKey: _key, ...document } = ofProject;
+
+    return { document, home: homeOf(project), project };
+  }
+
+  const held = initiativeDocuments.find((item) => item.id === id);
+
+  const initiative =
+    held && initiatives.find((item) => item.id === held.initiativeId);
+
+  if (!initiative || !initiativeAccess(initiative.id)) return;
+
+  const { initiativeId, ...document } = held;
+  const { name } = initiative;
+
+  return {
+    document,
+    home: { kind: "initiative", id: initiativeId, name },
+    project: null,
+  };
 }
 
 export type Params = Record<"project" | "kind" | "documentId", string>;

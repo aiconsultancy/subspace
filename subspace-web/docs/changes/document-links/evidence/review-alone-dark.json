@@ -1,0 +1,13 @@
+{
+  "title": "A document that only an initiative holds, asked for at revision 7 · dark theme",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "alone-dark-before.png"
+    },
+    {
+      "image": "alone-dark-after.png"
+    }
+  ],
+  "crop": [420, 64, 2200, 880]
+}

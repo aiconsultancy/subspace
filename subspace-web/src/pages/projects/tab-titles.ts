@@ -3,12 +3,19 @@
  * the pages load the data, and `useTabTitle` reloads the route once it is
  * there.
  */
-import { projectDocumentKey } from "@/integrations/documents/read-keys.ts";
+import {
+  documentPlaceKey,
+  projectDocumentKey,
+} from "@/integrations/documents/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
-import type { ProjectDocument } from "@/integrations/documents/types.ts";
+import type {
+  DocumentPlace,
+  ProjectDocument,
+} from "@/integrations/documents/types.ts";
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
@@ -48,4 +55,22 @@ export function projectDocumentTitle(
   );
 
   return document?.title ?? "Document";
+}
+
+/** What the tab calls a document opened by its ID: an issue's goes by its key. */
+export function placeTitle(place: DocumentPlace | undefined) {
+  if (place === undefined) return "Document";
+
+  return place.kind === "issue"
+    ? place.document.reference
+    : place.document.title;
+}
+
+/** `placeTitle` of the document with this ID, gone after a 403 or 404. */
+export function documentTitle(queryClient: QueryClient, documentId: string) {
+  const state = queryClient.getQueryState<DocumentPlace>(
+    documentPlaceKey(documentId),
+  );
+
+  return placeTitle(unlessGone(state?.data, state?.error));
 }

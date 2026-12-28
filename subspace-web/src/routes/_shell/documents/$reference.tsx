@@ -1,11 +1,21 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { titleHead } from "@/lib/page-title.ts";
-import { readDocumentSearch } from "@/lib/document-search.ts";
-import { DocumentPage } from "@/pages/documents/DocumentPage.tsx";
+import { isDocumentId, readDocumentSearch } from "@/lib/document-search.ts";
+import { AnyDocumentPage } from "@/pages/documents/AnyDocumentPage.tsx";
+import { documentTitle } from "@/pages/projects/tab-titles.ts";
 
 export const Route = createFileRoute("/_shell/documents/$reference")({
-  head: ({ params }) => titleHead(params.reference.trim().toUpperCase()),
   validateSearch: readDocumentSearch,
-  component: DocumentPage,
+  loader: ({ context, params }) => {
+    const reference = params.reference.trim();
+
+    return {
+      title: isDocumentId(reference)
+        ? documentTitle(context.queryClient, reference)
+        : reference.toUpperCase(),
+    };
+  },
+  head: ({ loaderData }) => titleHead(loaderData?.title ?? "Document"),
+  component: AnyDocumentPage,
 });

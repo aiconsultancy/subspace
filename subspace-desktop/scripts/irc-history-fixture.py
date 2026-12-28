@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opens the aurora fleet's channels on a loopback IRC test server and posts a
-fictional Fallow Reach conversation in the Lark ship's channel.
+fictional Fallow Reach conversation in the Lark ship's channel
+(`irc_aurora_conversation.py`).
 
 For Channels screenshots: start `scripts/irc-test-server.sh`, run this, then
 capture with `CAPTURE_IRC_CONFIG` naming that server and `CAPTURE_FLEET=1`, so
@@ -21,6 +22,11 @@ capture that has another channel in front meanwhile shows them as new. With
 as an agent does while it works. With --reactions, people react to some of
 the lines (IRCv3 `+draft/react` on a `TAGMSG`), and with --thread as well,
 sela reacts with a stop reaction to the running request.
+
+With --sample-data the conversation is the shared sample data's instead, from
+`irc_sample_conversation.py`: people and the captain of `#example-beacon` on the
+Customer portal. Capture it with `CAPTURE_SAMPLE_DATA=1` and the nick `ada`. It
+takes --status, --thread and --reactions.
 """
 
 import argparse
@@ -29,104 +35,27 @@ import socket
 import threading
 import time
 
-# The aurora fleet's channels, as the Fleet API fixture names its ships: the
-# Starbase, the command channel and one channel per ship (captain). Only the Lark
-# ship's channel has a conversation.
-CHANNEL = '#aurora-lark'
-TOPICS = {
-    '#aurora-starbase': 'Aurora Starbase: people, the rear admiral and every captain',
-    '#aurora-command': 'Aurora command: the rear admiral and its captains',
-    '#aurora-lark': 'Lark: navigation console, Fallow Reach pilot review on Thursday',
-    '#aurora-ouzel': 'Ouzel: sector atlas and relay handover',
-    '#aurora-vireo': 'Vireo: Fallow Reach rehearsal scripts and runbooks',
-    '#aurora-castor': 'Castor: chart performance and relay status panel',
-}
-LINES = (
-    ('mira', 'Morning, aurora-lark. The pilot review is on Thursday and NAV-1 is the release gate, so the cold-cache pan has to hold.'),
-    ('aurora-lark', 'Wren has NAV-7 up for review: https://github.com/acme/web/pull/492 Decode jobs now carry the viewport epoch.'),
-    ('tavi', 'The baseline from NAV-6 still stands: 41 ms warm, 87 ms on the first seam crossing.'),
-    ('aurora-lark', 'Castor re-ran the cold pass on the pilot laptop with the worker pool from NAV-1. The trace is on the issue.'),
-    ('sela', 'Focus order for NAV-11 looks right in the preview. Approved https://github.com/acme/web/pull/489'),
-    ('mira', 'Thanks. NAV-2 is next once NAV-7 merges; the preview still ignores relay drift.'),
-    ('aurora-lark', 'Queued NAV-2 for Juniper behind NAV-8. Both will follow the drift overlay decision.'),
-    ('aurora-admiral', 'Noted for the Thursday review. Raise NAV-1 in the Starbase if the cold pass slips.'),
-)
-# With --late-after: what arrives after the capture build has joined.
-LATE = (
-    ('sela', 'Focus order for NAV-11 still looks right after the rebase.'),
-    ('mira', '@aurora-lark can you take NAV-2 next, once NAV-7 merges?'),
-    ('aurora-lark', 'Accepted. Handing NAV-2 to Juniper now.'),
-)
-# With --comms: activity for the signed-in capture nick.
-COMMS = (
-    ('mira', '@{nick} Can you confirm the relay rehearsal window?'),
-    ('tavi', '@{nick} The cold-cache pilot passed on the review laptop.'),
-    ('aurora-lark', '@{nick} The navigation runbook is ready for sign-off.'),
-)
-# With --repeats: NAV-1 and pull request 492 named again, and two references
-# that cannot be resolved.
-REPEATS = (
-    ('tavi', 'Pulled https://github.com/acme/web/pull/492 onto the pilot laptop: NAV-1 pans hold at 41 ms warm.'),
-    ('sela', 'I could not open NAV-99 or https://github.com/acme/vault/pull/7 from here.'),
-    ('mira', 'Then https://github.com/acme/web/pull/492 merges first, and NAV-1 closes after the review.'),
-)
-# With --repeats and --late-after: a late pull request, whose tile loads in place.
-LATE_REPEATS = (
-    ('aurora-lark', 'Juniper opened https://github.com/acme/web/pull/491 for the worker pool.'),
-)
-STATUS = 'Lark is delegating NAV-2 to Juniper'
-# With --thread: two requests to the captain, the steps it reports on each
-# (seconds before each), and the replies in each thread. A reply to `reply`
-# answers the earlier reply of that index instead of the request.
+from irc_aurora_conversation import AURORA
+from irc_sample_conversation import SAMPLE
+
+# The tag of a captain's progress on a request.
 PROGRESS = '+stargate/progress'
-THREADS = (
-    {
-        'attributed': 'On behalf of Mira (GPT-6): aurora-lark, please run the chart check.',
-        'ask': 'aurora-lark: capture a chart-pan baseline on the pilot laptop before the review.',
-        'steps': (('accepted', 1), ('reasoning', 2), ('tool', 3), ('reply', 3), ('completed', 2)),
-        'replies': (
-            ('aurora-lark', 'Baseline captured: 41 ms warm, 87 ms on the first seam crossing. Wren closed NAV-6.', None),
-            ('tavi', 'Matches what I saw on the pilot laptop this morning.', None),
-            ('mira', 'Thanks. Then NAV-6 is settled for the review.', 0),
-        ),
-    },
-    {
-        'attributed': 'On behalf of Mira (GPT-6): aurora-lark, can you check NAV-2?',
-        'ask': 'aurora-lark: can you take NAV-2 next, once NAV-7 merges? The preview still ignores relay drift.',
-        'steps': (('accepted', 1), ('model', 2), ('tool', 3)),
-        'replies': (
-            ('aurora-lark', 'Accepted. Juniper starts on NAV-2 once the drift overlay lands.', None),
-        ),
-    },
-)
-
-# With --reactions: (index in LINES, who, reaction). People only.
-REACTIONS = (
-    (1, 'mira', '\N{THUMBS UP SIGN}'),
-    (1, 'tavi', '\N{THUMBS UP SIGN}'),
-    (1, 'sela', '\N{PARTY POPPER}'),
-    (4, 'mira', '\N{HEAVY BLACK HEART}\N{VARIATION SELECTOR-16}'),
-    (4, 'tavi', '\N{THUMBS UP SIGN}'),
-    (4, 'sela', '\N{EYES}'),
-    (7, 'tavi', '\N{EYES}'),
-)
-# With --reactions and --thread: a stop reaction on the running request
-# (the last thread's), from a person.
-STOP_REACTION = ('sela', '\N{RAISED HAND}')
-
-SPEAKERS = ('mira', 'tavi', 'sela', 'aurora-lark', 'aurora-admiral', 'aurora-ouzel', 'aurora-vireo', 'aurora-castor')
+# How long to wait for the test server to start.
+START_DEADLINE = 60
+# Below, `talk` is the Conversation to play.
 
 
-def channels_for(nick):
-    """The channels each fixture nick sits in."""
-    ship = f'#{nick}' if nick in ('aurora-lark', 'aurora-ouzel', 'aurora-vireo', 'aurora-castor') else None
-    command = nick.startswith('aurora-')
-    return [name for name in TOPICS if name == '#aurora-starbase' or (command and name == '#aurora-command')
-            or name == ship or (name == CHANNEL and nick in dict(LINES))]
-
-
-def is_agent(nick):
-    return nick.startswith('aurora-')
+def dial(server):
+    """Connects to the test server, which may still be starting: its first run also downloads Ergo."""
+    host, port = server.rsplit(':', 1)
+    deadline = time.monotonic() + START_DEADLINE
+    while True:
+        try:
+            return socket.create_connection((host, int(port)), timeout=10)
+        except ConnectionRefusedError:
+            if time.monotonic() > deadline:
+                raise SystemExit(f'nothing listened on {server} within {START_DEADLINE} s') from None
+            time.sleep(0.2)
 
 
 def sign_in(nick):
@@ -136,9 +65,8 @@ def sign_in(nick):
     return f'PRIVMSG NickServ :REGISTER {secret}\r\nPRIVMSG NickServ :IDENTIFY {nick} {secret}\r\n'
 
 
-def connect(server, nick, caps=()):
-    host, port = server.rsplit(':', 1)
-    sock = socket.create_connection((host, int(port)), timeout=10)
+def connect(talk, server, nick, caps=()):
+    sock = dial(server)
     # Requested before NICK, so registration waits for CAP END.
     request = f'CAP REQ :{" ".join(caps)}\r\n' if caps else ''
     finish = 'CAP END\r\n' if caps else ''
@@ -153,9 +81,9 @@ def connect(server, nick, caps=()):
             if line.startswith(b'PING'):
                 sock.sendall(b'PONG' + line[4:] + b'\r\n')
     check_caps(nick, caps, buffer)
-    if is_agent(nick):
+    if talk.is_agent(nick):
         sock.sendall(sign_in(nick).encode())
-    sock.sendall(f'JOIN {",".join(channels_for(nick))}\r\n'.encode())
+    sock.sendall(f'JOIN {",".join(talk.channels_for(nick))}\r\n'.encode())
     sock.settimeout(None)
     return sock
 
@@ -194,11 +122,11 @@ UNREAD = {}
 ECHO_DEADLINE = 15
 
 
-def late_lines(sock, socks, nick, delay, late):
+def late_lines(talk, sock, socks, nick, delay, late):
     """Waits for `nick` to join the ship channel on `sock`, then, after
     `delay` seconds, posts the late lines there. Lines an earlier reader
     left unread on `sock` are seen first."""
-    channel = CHANNEL.encode()
+    channel = talk.channel.encode()
 
     def handle(line):
         if line.startswith(b'PING'):
@@ -206,9 +134,9 @@ def late_lines(sock, socks, nick, delay, late):
         elif joined_channel(line, nick, channel):
             time.sleep(delay)
             for speaker, text in late:
-                socks[speaker].sendall(f'PRIVMSG {CHANNEL} :{text}\r\n'.encode())
+                socks[speaker].sendall(f'PRIVMSG {talk.channel} :{text}\r\n'.encode())
                 time.sleep(0.4)
-            print(f'posted {len(late)} late lines to {CHANNEL}', flush=True)
+            print(f'posted {len(late)} late lines to {talk.channel}', flush=True)
 
     unread, buffer = UNREAD.pop(sock, ([], b''))
     try:
@@ -233,7 +161,7 @@ def joined_channel(line, nick, channel):
             and params.split(b' ', 1)[0].removeprefix(b':') == channel)
 
 
-def await_msgid(sock, text):
+def await_msgid(talk, sock, text):
     """Reads `sock` until the server echoes `text` back, and returns the
     message ID it gave it. Needs `echo-message` and `message-tags`. Every
     other line it reads is kept for the socket's next reader. Gives up with
@@ -261,37 +189,37 @@ def await_msgid(sock, text):
                 sock.sendall(b'PONG' + line[4:] + b'\r\n')
                 continue
             decoded = line.decode(errors='replace')
-            if f'PRIVMSG {CHANNEL} :{text}' in decoded and (found := re.search(r'msgid=([^; ]+)', decoded)):
+            if f'PRIVMSG {talk.channel} :{text}' in decoded and (found := re.search(r'msgid=([^; ]+)', decoded)):
                 UNREAD[sock] = (unread + lines[at + 1:], buffer)
                 return found.group(1)
             unread.append(line)
 
 
-def react(sock, msgid, reaction):
+def react(talk, sock, msgid, reaction):
     """One IRCv3 reaction to `msgid` in the ship channel."""
-    sock.sendall(f'@+draft/react={reaction};+draft/reply={msgid} TAGMSG {CHANNEL}\r\n'.encode())
+    sock.sendall(f'@+draft/react={reaction};+draft/reply={msgid} TAGMSG {talk.channel}\r\n'.encode())
 
 
-def play_threads(socks, attributed=False):
-    """Each request in THREADS, the captain's progress on it and its replies.
+def play_threads(talk, socks, attributed=False):
+    """Each request in the threads of `talk`, the captain's progress on it and its replies.
     Returns the requests' message IDs."""
     requests = []
-    for thread in THREADS:
-        ask = thread['attributed' if attributed else 'ask']
-        socks['mira'].sendall(f'PRIVMSG {CHANNEL} :{ask}\r\n'.encode())
-        request = await_msgid(socks['mira'], ask)
+    for thread in talk.threads:
+        ask = thread.attributed if attributed else thread.ask
+        socks[talk.asker].sendall(f'PRIVMSG {talk.channel} :{ask}\r\n'.encode())
+        request = await_msgid(talk, socks[talk.asker], ask)
         requests.append(request)
-        for stage, wait in thread['steps']:
+        for stage, wait in thread.steps:
             time.sleep(wait)
             tags = f'@{PROGRESS}={stage};+draft/reply={request}'
-            socks['aurora-lark'].sendall(f'{tags} NOTICE {CHANNEL} :Progress: {stage}\r\n'.encode())
+            socks[talk.captain].sendall(f'{tags} NOTICE {talk.channel} :Progress: {stage}\r\n'.encode())
         replies = []
-        for speaker, text, parent in thread['replies']:
+        for speaker, text, parent in thread.replies:
             time.sleep(1.2)
             to = replies[parent] if parent is not None else request
-            socks[speaker].sendall(f'@+draft/reply={to} PRIVMSG {CHANNEL} :{text}\r\n'.encode())
-            replies.append(await_msgid(socks[speaker], text))
-    print(f'played {len(THREADS)} threads in {CHANNEL}', flush=True)
+            socks[speaker].sendall(f'@+draft/reply={to} PRIVMSG {talk.channel} :{text}\r\n'.encode())
+            replies.append(await_msgid(talk, socks[speaker], text))
+    print(f'played {len(talk.threads)} threads in {talk.channel}', flush=True)
     return requests
 
 
@@ -301,56 +229,68 @@ def main():
     parser.add_argument('--nick', default='subspace', help="the capture build's nick")
     parser.add_argument('--late-after', type=float, help='seconds after the capture build joins')
     parser.add_argument('--comms', action='store_true', help='send mentions to the capture nick')
-    parser.add_argument('--status', action='store_true', help="set aurora-lark's status")
-    parser.add_argument('--repeats', action='store_true', help='name NAV-1 and pull request 492 again')
+    parser.add_argument('--status', action='store_true', help="set the captain's status")
+    parser.add_argument('--repeats', action='store_true', help='name some of the references again')
     parser.add_argument('--thread', action='store_true', help='play two requests with progress and replies')
     parser.add_argument('--attributed', action='store_true', help='use attributed requests with --thread')
     parser.add_argument('--reactions', action='store_true', help='react to some lines, and to the running request')
     parser.add_argument('--decision', action='store_true', help='post a recorded decision question')
+    parser.add_argument('--sample-data', action='store_true', help="play the shared sample data's conversation")
     options = parser.parse_args()
+    talk = SAMPLE if options.sample_data else AURORA
+    lacking = [flag for flag, asked, has in (
+        ('--late-after', options.late_after is not None, talk.late),
+        ('--comms', options.comms, talk.comms),
+        ('--repeats', options.repeats, talk.repeats),
+        ('--attributed', options.attributed, all(thread.attributed for thread in talk.threads)),
+        ('--decision', options.decision, talk.decision),
+    ) if asked and not has]
+    if lacking:
+        parser.error(f'this conversation has nothing for {", ".join(lacking)}')
     if not options.server.startswith('127.0.0.1:'):
         raise SystemExit('Use a loopback server, 127.0.0.1:<port>.')
-    caps = {'aurora-lark': ('draft/metadata-2',)} if options.status else {}
+    caps = {talk.captain: ('draft/metadata-2',)} if options.status else {}
     tagged = ('message-tags', 'echo-message')
-    taggers = SPEAKERS if options.reactions else ('mira', 'tavi', 'aurora-lark') if options.thread else ()
-    if options.decision and 'aurora-lark' not in taggers:
-        taggers += ('aurora-lark',)
+    talkers = tuple({speaker for thread in talk.threads for speaker, _, _ in thread.replies} | {talk.asker, talk.captain})
+    taggers = talk.speakers if options.reactions else talkers if options.thread else ()
+    if options.decision and talk.captain not in taggers:
+        taggers += (talk.captain,)
     for nick in taggers:
         caps[nick] = tuple(caps.get(nick, ())) + tagged
-    socks = {nick: connect(options.server, nick, caps.get(nick, ())) for nick in SPEAKERS}
+    socks = {nick: connect(talk, options.server, nick, caps.get(nick, ())) for nick in talk.speakers}
     if options.status:
-        socks['aurora-lark'].sendall(f'METADATA * SET status :{STATUS}\r\n'.encode())
+        socks[talk.captain].sendall(f'METADATA * SET status :{talk.status}\r\n'.encode())
     time.sleep(1)
-    for name, topic in TOPICS.items():
+    for name, topic in talk.topics.items():
         # The first to join holds the channel's operator status, which +t needs.
-        first = next(nick for nick in SPEAKERS if name in channels_for(nick))
+        first = next(nick for nick in talk.speakers if name in talk.channels_for(nick))
         socks[first].sendall(f'TOPIC {name} :{topic}\r\n'.encode())
     ids = []
-    for nick, text in LINES + (REPEATS if options.repeats else ()):
-        socks[nick].sendall(f'PRIVMSG {CHANNEL} :{text}\r\n'.encode())
-        ids.append(await_msgid(socks[nick], text) if options.reactions else None)
+    for nick, text in talk.lines + (talk.repeats if options.repeats else ()):
+        socks[nick].sendall(f'PRIVMSG {talk.channel} :{text}\r\n'.encode())
+        ids.append(await_msgid(talk, socks[nick], text) if options.reactions else None)
         time.sleep(1.2)
     if options.decision:
-        socks['aurora-lark'].sendall(
-            f'@+stargate/decision-question=D-00003-SUB PRIVMSG {CHANNEL} :Decision requested: D-00003-SUB\r\n'.encode(),
+        socks[talk.captain].sendall(
+            f'@+stargate/decision-question={talk.decision} PRIVMSG {talk.channel} :Decision requested: {talk.decision}\r\n'.encode(),
         )
-    print(f'posted the lines to {CHANNEL}', flush=True)
-    for index, nick, reaction in REACTIONS if options.reactions else ():
-        react(socks[nick], ids[index], reaction)
+    print(f'posted the lines to {talk.channel}', flush=True)
+    for index, nick, reaction in talk.reactions if options.reactions else ():
+        react(talk, socks[nick], ids[index], reaction)
         time.sleep(0.3)
-    requests = play_threads(socks, options.attributed) if options.thread else []
-    if options.reactions and requests:
-        nick, reaction = STOP_REACTION
-        react(socks[nick], requests[-1], reaction)
+    requests = play_threads(talk, socks, options.attributed) if options.thread else []
+    if options.reactions and requests and talk.stop_reaction:
+        nick, reaction = talk.stop_reaction
+        react(talk, socks[nick], requests[-1], reaction)
         print(f'{nick} reacted {reaction} to the running request', flush=True)
-    watcher = 'mira' if options.late_after is not None else None
+    watcher = talk.asker if options.late_after is not None else None
     threads = [threading.Thread(target=keep_alive, args=(sock,), daemon=True)
                for nick, sock in socks.items() if nick != watcher]
     if watcher:
-        late = tuple((speaker, text.format(nick=options.nick)) for speaker, text in COMMS) if options.comms else LATE
+        late = tuple((speaker, text.format(nick=options.nick)) for speaker, text in talk.comms) if options.comms else talk.late
         threads.append(threading.Thread(target=late_lines, daemon=True,
-                                        args=(socks[watcher], socks, options.nick, options.late_after,
-                                              late + (LATE_REPEATS if options.repeats else ()))))
+                                        args=(talk, socks[watcher], socks, options.nick, options.late_after,
+                                              late + (talk.late_repeats if options.repeats else ()))))
     for thread in threads:
         thread.start()
     try:
