@@ -209,8 +209,7 @@ test("the top bar does not cover an issue's labels reached by keyboard", async (
 
   const label = page
     .getByRole("group", { name: "Labels" })
-    .getByRole("checkbox")
-    .last();
+    .getByRole("checkbox", { name: "web", exact: true });
 
   await expect(label).toBeVisible();
   await scrollUnderTopBar(label);
