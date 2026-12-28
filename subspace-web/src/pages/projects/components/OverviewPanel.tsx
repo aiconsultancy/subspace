@@ -1,6 +1,6 @@
 import { useRef } from "react";
 
-import { panelHeadingClass } from "@/components/patterns/classes.ts";
+import { Panel } from "@/components/patterns/Panel.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
@@ -12,35 +12,32 @@ export type OverviewQuery<T> = Pick<
   "data" | "isPending" | "isError" | "errorUpdatedAt" | "isFetching"
 > & { readonly refetch: () => Promise<unknown> };
 
-const headingIds = {
-  milestones: "timeline-heading",
-  trackers: "trackers-heading",
-  decisions: "decisions-heading",
-};
-
-/** The heading stays in place when a retry replaces the button with results. */
-export function OverviewRetry({
+/**
+ * A panel of the project overview, for one read. A failed read says so with a
+ * Retry; focus then moves to the heading, which stays when the button goes.
+ */
+export function OverviewPanel({
+  title,
+  count,
   query,
   subject,
   children,
 }: {
+  readonly title: string;
+  readonly count?: ReactNode;
   readonly query: OverviewQuery<unknown>;
-  readonly subject: keyof typeof headingIds;
+  /** What the read brings, in the plural: "milestones". */
+  readonly subject: string;
   readonly children: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
 
   return (
-    <>
-      <h3
-        id={headingIds[subject]}
-        ref={heading}
-        tabIndex={-1}
-        className={`${panelHeadingClass} mb-3 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring`}
+    <Panel title={title} count={count} headingRef={heading} className="mb-4">
+      <div
+        hidden={!query.isError}
+        className="flex flex-wrap items-center gap-x-3 gap-y-2"
       >
-        {children}
-      </h3>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RefreshNotice failed={query.isError && query.data !== undefined} />
         <output className="text-[13px] text-muted-foreground empty:hidden">
           {query.isError && query.data === undefined
@@ -62,6 +59,7 @@ export function OverviewRetry({
           </Button>
         ) : null}
       </div>
-    </>
+      <div className="empty:hidden">{children}</div>
+    </Panel>
   );
 }

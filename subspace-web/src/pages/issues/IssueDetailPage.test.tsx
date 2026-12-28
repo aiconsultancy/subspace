@@ -42,7 +42,7 @@ describe("the issue page", () => {
     ).toHaveAttribute("aria-current", "step");
     expect(
       screen.getByRole("heading", { level: 3, name: /^To-dos/u }),
-    ).toHaveTextContent("To-dos2 of 4 done");
+    ).toHaveTextContent("To-dos 2 of 4 done");
     expect(
       within(
         screen.getByRole("complementary", { name: "Properties" }),

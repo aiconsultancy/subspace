@@ -1,11 +1,10 @@
-import { panelClass } from "@/components/patterns/classes.ts";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
-import { OverviewRetry } from "./OverviewRetry.tsx";
+import { OverviewPanel } from "./OverviewPanel.tsx";
 import { TrackerCard } from "./TrackerCard.tsx";
 
 import type { IssueSummary } from "@/integrations/issues/types.ts";
-import type { OverviewQuery } from "./OverviewRetry.tsx";
+import type { OverviewQuery } from "./OverviewPanel.tsx";
 
 export interface TrackersPanelProps {
   readonly projectName: string;
@@ -19,13 +18,7 @@ export function TrackersPanel({ projectName, query }: TrackersPanelProps) {
   if (shown.length === 0 && query.errorUpdatedAt === 0) return null;
 
   return (
-    <section
-      aria-labelledby="trackers-heading"
-      className={`${panelClass} mb-4`}
-    >
-      <OverviewRetry query={query} subject="trackers">
-        Trackers
-      </OverviewRetry>
+    <OverviewPanel title="Trackers" query={query} subject="trackers">
       {query.isPending ? (
         <Skeleton label="Loading trackers" variant="block" height={96} />
       ) : null}
@@ -41,6 +34,6 @@ export function TrackersPanel({ projectName, query }: TrackersPanelProps) {
           ))}
         </ul>
       )}
-    </section>
+    </OverviewPanel>
   );
 }

@@ -13,7 +13,7 @@ export interface PanelProps {
   /** Makes the heading a programmatic focus target. */
   readonly headingRef?: Ref<HTMLHeadingElement>;
   /** Muted text after the title, such as "2 of 5 done". */
-  readonly count?: string | undefined;
+  readonly count?: ReactNode;
   /** The panel's name when it has no title. */
   readonly label?: string;
   readonly className?: string;
@@ -56,7 +56,7 @@ export function Panel({
           // Not through `cn`, which takes `text-heading` for a colour and drops it.
           className={`${panelHeadingClass} flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring`}
         >
-          {title}
+          {title}{" "}
           {count === undefined ? null : (
             <span className="text-[13px] font-normal text-muted-foreground">
               {count}

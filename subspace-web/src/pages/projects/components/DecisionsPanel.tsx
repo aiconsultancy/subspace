@@ -1,17 +1,16 @@
 import { Link } from "@tanstack/react-router";
 
 import {
-  panelClass,
   panelFrameClass,
   textLinkClass,
 } from "@/components/patterns/classes.ts";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { DecisionRow } from "@/pages/decisions/components/DecisionRow.tsx";
 
-import { OverviewRetry } from "./OverviewRetry.tsx";
+import { OverviewPanel } from "./OverviewPanel.tsx";
 
 import type { Decision } from "@/integrations/decisions/types.ts";
-import type { OverviewQuery } from "./OverviewRetry.tsx";
+import type { OverviewQuery } from "./OverviewPanel.tsx";
 
 const rowLimit = 5;
 
@@ -31,18 +30,16 @@ export function DecisionsPanel({ projectKey, query }: DecisionsPanelProps) {
   if (open.length === 0 && query.errorUpdatedAt === 0) return null;
 
   return (
-    <section
-      aria-labelledby="decisions-heading"
-      className={`${panelClass} mb-4`}
+    <OverviewPanel
+      title="Open decisions"
+      count={
+        open.length === 0
+          ? undefined
+          : `${open.length}${query.hasNextPage ? "+" : ""}`
+      }
+      query={query}
+      subject="decisions"
     >
-      <OverviewRetry query={query} subject="decisions">
-        Open decisions
-        {open.length === 0 ? null : (
-          <span className="font-normal text-muted-foreground">
-            {` ${open.length}${query.hasNextPage ? "+" : ""}`}
-          </span>
-        )}
-      </OverviewRetry>
       {query.isPending ? (
         <Skeleton label="Loading decisions" variant="block" height={96} />
       ) : null}
@@ -69,6 +66,6 @@ export function DecisionsPanel({ projectKey, query }: DecisionsPanelProps) {
           </Link>
         </>
       )}
-    </section>
+    </OverviewPanel>
   );
 }
