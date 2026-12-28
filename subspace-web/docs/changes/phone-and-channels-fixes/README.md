@@ -19,11 +19,10 @@ Fixes for faults that later reviews found in
 ## At every width
 
 - **The top bar no longer covers what the Tab key reaches.** A control, or a
-  section opened by a link, stops below the bar. One rule in `app.css` replaces
-  a margin that four sections each set for themselves. Lists that
-  scroll inside the page have no bar over them and are left out. Chromium does
-  not apply the rule to text boxes with several lines, so the bar can still
-  cover one of those.
+  section opened by a link, stops below the bar. The page frame sets one margin
+  for this, where four sections each set their own. Channels scrolls inside
+  itself, with no bar over it, and is left out. Chromium does not apply the
+  margin to text boxes with several lines, so the bar can still cover one.
 
 ## Administration
 
@@ -61,10 +60,11 @@ Fixes for faults that later reviews found in
 320 px and checks that all of it is on the screen. It also checks a long action,
 and that a link to an issue's evidence or an initiative's settings scrolls
 there by itself and stops clear of the bar. `e2e/shell.test.ts`
-checks on two pages that the bar does not cover a control reached with the Tab
+checks on three pages that the bar does not cover a control reached with the Tab
 key.
-`e2e/channels.test.ts` checks the button's focus, and that no Channels page
-scrolls sideways at 320 px.
+`e2e/channels.test.ts` checks the button's focus, that the list stays still
+while the Tab key moves over rows in view, and that no Channels page scrolls
+sideways at 320 px.
 
 ## Evidence
 
