@@ -94,9 +94,17 @@ class Development {
   }
 }
 
+// A ship may have no channel on record. Its channel is then named after its acting captain's nick.
+function shipChannel(fleet, ship) {
+  if (ship.channel) return ship.channel;
+  const captain = fleet.agents?.find(agent =>
+    agent.rank === "captain" && agent.shipId === ship.id && agent.available !== false);
+  return captain?.ircNick ? `#${captain.ircNick}` : null;
+}
+
 function fleetChannels({ fleet, extra }) {
-  return [fleet.starbaseChannel, fleet.commandChannel, ...(fleet.ships ?? []).map(ship => ship.channel), ...extra]
-    .filter(Boolean);
+  const ships = (fleet.ships ?? []).map(ship => shipChannel(fleet, ship));
+  return [fleet.starbaseChannel, fleet.commandChannel, ...ships, ...extra].filter(Boolean);
 }
 
 function fleetServer(fleet) {
@@ -139,17 +147,33 @@ class Hosted {
       throw error;
     }
 
-    const fleets = new Map();
-    for (const { fleet, channels } of items) {
-      if (!fleet) continue;
-      if (!fleets.has(fleet.id)) fleets.set(fleet.id, { fleet, extra: [] });
-      const { extra } = fleets.get(fleet.id);
+    // An initiative embeds only its own first fleet. The IDs name the others, and those it inherits.
+    const assigned = items.map(({ fleet, fleetIds, effectiveFleetIds, channels }) =>
+      ({ ids: effectiveFleetIds ?? fleetIds ?? (fleet ? [fleet.id] : []), channels }));
+    const embedded = new Map(items.flatMap(({ fleet }) => fleet ? [[fleet.id, fleet]] : []));
+    const ids = [...new Set(assigned.flatMap(({ ids }) => ids))];
+    const fleets = await Promise.all(ids.map(id => embedded.get(id) ?? this.fleet(id)));
+    const entries = new Map(fleets.filter(Boolean).map(fleet => [fleet.id, { fleet, extra: [] }]));
+    for (const { ids: [primary], channels } of assigned) {
+      // An initiative's own channels belong to its primary fleet alone, whose ID comes first.
+      if (!entries.has(primary)) continue;
+      const { extra } = entries.get(primary);
       for (const channel of channels?.match(/#[^\s,]+/g) ?? []) {
         if (!extra.map(fold).includes(fold(channel))) extra.push(channel);
       }
     }
-    this.fleetEntries = [...fleets.values()];
+    this.fleetEntries = [...entries.values()];
     return this.fleetEntries;
+  }
+
+  async fleet(id) {
+    try {
+      return await this.api("GET", `/fleets/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if (!error.status) throw error;
+      console.error(`subspace: the Subspace API answered HTTP ${error.status} for the fleet ${id}, so it is left out.`);
+      return null;
+    }
   }
 
   async listChannels() {
@@ -160,7 +184,7 @@ class Hosted {
       if (!error.status) throw error;
     }
     const fleets = await this.fleets();
-    if (!fleets.length) console.log("None of your initiatives has a fleet.");
+    if (!fleets.length) console.log("None of your initiatives has a fleet you can read.");
     for (const { fleet, extra } of fleets) {
       const server = fleetServer(fleet);
       const where = server ? `${server.host}:${server.port}${server.tls ? ", TLS" : ""}` : "no IRC server recorded";
@@ -176,11 +200,12 @@ class Hosted {
         rows.push([fleet.commandChannel, "Fleet command: officers coordinate; an officer answers only when named"]);
       }
       for (const ship of fleet.ships ?? []) {
-        if (!ship.channel) continue;
+        const channel = shipChannel(fleet, ship);
+        if (!channel) continue;
         const captains = agents.filter(agent => agent.shipId === ship.id && agent.ircNick);
         const who = captains.map(agent => `captain ${agent.ircNick}${agent.available === false ? " (inactive)" : ""}`)
           .join(", ") || "its captain";
-        rows.push([ship.channel, `Ship ${ship.name}: ${who} answers every message`]);
+        rows.push([channel, `Ship ${ship.name}: ${who} answers every message`]);
       }
       for (const channel of extra) {
         if (!rows.some(([known]) => fold(known) === fold(channel))) {

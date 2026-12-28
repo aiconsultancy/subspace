@@ -30,6 +30,25 @@ const FLEET = {
     { userId:"captain", shipChannel:"#example-fleet-ouzel", rank: "captain", ircNick: "example-fleet-ouzel", shipId: "00000000-0000-4000-8000-000000000002", available: true },
   ],
 };
+// As a fleet that enrolled through the API records its ships: a captain, and no channel.
+const SECOND_FLEET = {
+  id: "00000000-0000-4000-8000-000000000011",
+  slug: "second-fleet",
+  name: "Second Fleet",
+  starbaseChannel: "#second-fleet-starbase",
+  commandChannel: "#second-fleet-command",
+  ships: [
+    { id: "00000000-0000-4000-8000-000000000012", name: "Wren", channel: null },
+    { id: "00000000-0000-4000-8000-000000000013", name: "Uncrewed", channel: null },
+  ],
+  agents: [
+    { rank: "crew", ircNick: "second-fleet-crew", shipId: "00000000-0000-4000-8000-000000000012", available: true },
+    { rank: "captain", ircNick: "second-fleet-former", shipId: "00000000-0000-4000-8000-000000000012", available: false },
+    { userId: "second-captain", rank: "captain", ircNick: "second-fleet-wren",
+      shipId: "00000000-0000-4000-8000-000000000012", available: true },
+  ],
+};
+const UNREADABLE_FLEET = "00000000-0000-4000-8000-000000000021";
 const STARBASE = FLEET.starbaseChannel;
 const OUZEL = FLEET.ships[0].channel;
 const OFFICER = FLEET.agents[1].ircNick;
@@ -97,7 +116,7 @@ async function fixture(t) {
 async function hosted(t, { home }, {
   irc = { host: "irc.example.com", port: 6697, tls: false },
   credentialStatus = 200, settings = join(home, "agent.json"), signIn = "entra", signedIn = true, extraFleets = [],
-  malformedMe = false, issue,
+  extraInitiatives = [], fleets = {}, malformedMe = false, issue,
 } = {}) {
   const requests = [];
   const fleet = structuredClone({ ...FLEET, irc });
@@ -128,7 +147,12 @@ async function hosted(t, { home }, {
         { name: "Two", channels: `#example-notes, ${STARBASE}`, fleet },
         { name: "No fleet", channels: "#elsewhere", fleet: null },
         ...extraFleets.map(fleet => ({ fleet })),
+        ...extraInitiatives,
       ] };
+    } else if (Object.hasOwn(fleets, path.replace("/api/v1/fleets/", ""))) {
+      const record = fleets[path.replace("/api/v1/fleets/", "")];
+      status = typeof record === "number" ? record : 200;
+      payload = status === 200 ? record : { detail: "fixture refusal" };
     } else if (path === "/api/v1/fleets/" + fleet.id + "/channel-statuses") {
       payload = { items: [channelStatus] };
     } else if (path === "/api/v1/issues/NAV-12") {
@@ -874,5 +898,106 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     said(await workspace.run(["--fleet", "EXAMPLE-FLEET", "history", OUZEL]));
     await connected(server);
     assert.equal(hasCredential(api), true);
+  });
+
+  test("lists every fleet of an initiative, inherited ones included, and only those", async t => {
+    const workspace = await fixture(t);
+    const inherited = { ...SECOND_FLEET, id: "00000000-0000-4000-8000-000000000031", slug: "inherited-fleet",
+      name: "Inherited Fleet", ships: [], agents: [], irc: { host: "irc.example.com", port: 6697, tls: true } };
+    const api = await hosted(t, workspace, {
+      extraInitiatives: [
+        { channels: "#two-fleets", fleet: FLEET, fleetIds: [FLEET.id, SECOND_FLEET.id],
+          effectiveFleetIds: [FLEET.id, SECOND_FLEET.id] },
+        { channels: "#child", fleet: null, fleetIds: [], effectiveFleetIds: [inherited.id, SECOND_FLEET.id] },
+      ],
+      fleets: { [SECOND_FLEET.id]: { ...SECOND_FLEET, irc: inherited.irc }, [inherited.id]: inherited },
+    });
+    const result = await workspace.run(["channels"]);
+    const sections = said(result).split("\n\n");
+    assert.equal(result.stderr, "");
+    assert.equal(sections.length, 4);
+    const section = slug => sections.find(text => text.includes(`(fleet ${slug})`));
+    assert.match(section("second-fleet"), /#second-fleet-starbase/);
+    // An initiative's own channels stay with its primary fleet.
+    assert.match(section("example-fleet"), /#two-fleets/);
+    assert.match(section("inherited-fleet"), /#child/);
+    assert.doesNotMatch(section("second-fleet"), /#two-fleets|#child/);
+    // Each fleet the initiatives do not embed is read once; the organisation's other fleets never are.
+    assert.deepEqual(api.requests.map(({ path }) => path).filter(path => path.startsWith("/api/v1/fleets")).sort(),
+      [`/api/v1/fleets/${SECOND_FLEET.id}`, `/api/v1/fleets/${inherited.id}`]);
+  });
+
+  test("reaches a second fleet with --fleet and keeps an initiative's channels on the primary fleet", async t => {
+    const workspace = await fixture(t);
+    const primary = await irc(t);
+    const second = await irc(t);
+    await hosted(t, workspace, {
+      irc: primary.address,
+      extraInitiatives: [{ channels: "#two-fleets", fleet: { ...FLEET, irc: primary.address },
+        effectiveFleetIds: [FLEET.id, SECOND_FLEET.id] }],
+      fleets: { [SECOND_FLEET.id]: { ...SECOND_FLEET, irc: second.address } },
+    });
+    said(await workspace.run(["history", "#two-fleets"]));
+    await connected(primary);
+    assert.equal(second.connections, 0);
+    said(await workspace.run(["history", "#elsewhere", "--fleet", "second-fleet"]));
+    await connected(second);
+  });
+
+  test("lists and reads the channel of a ship that has none recorded, named after its captain", async t => {
+    const workspace = await fixture(t);
+    const server = await irc(t, { history: [{ ...question(), target: "#second-fleet-wren" }] });
+    await hosted(t, workspace, { extraFleets: [{ ...SECOND_FLEET, irc: server.address }] });
+    const output = said(await workspace.run(["channels"]));
+    assert.match(output, /#second-fleet-wren +Ship Wren: .*captain second-fleet-wren/);
+    assert.doesNotMatch(output, /#second-fleet-(?:crew|former)|Uncrewed/);
+    // The first fleet is on another server, so only the ship's channel can select this one.
+    assert.match(said(await workspace.run(["history", "#second-fleet-wren"])), /question/);
+    await connected(server);
+  });
+
+  test("leaves out and reports a fleet the API does not return, without hiding the others", async t => {
+    const workspace = await fixture(t);
+    for (const status of [403, 404]) {
+      await hosted(t, workspace, {
+        extraInitiatives: [{ fleet: FLEET, effectiveFleetIds: [FLEET.id, UNREADABLE_FLEET, SECOND_FLEET.id] }],
+        fleets: { [UNREADABLE_FLEET]: status, [SECOND_FLEET.id]: SECOND_FLEET },
+      });
+      const result = await workspace.run(["channels"]);
+      assert.match(said(result), /\(fleet example-fleet\)[^]*\(fleet second-fleet\)/);
+      assert.ok(result.stderr.includes(`the Subspace API answered HTTP ${status} for the fleet ${UNREADABLE_FLEET}`));
+    }
+  });
+
+  test("reads the initiatives of an API without the lists of fleet IDs", async t => {
+    const workspace = await fixture(t);
+    const api = await hosted(t, workspace, { extraFleets: [SECOND_FLEET],
+      extraInitiatives: [{ fleet: null, fleetIds: [UNREADABLE_FLEET] }],
+      fleets: { [UNREADABLE_FLEET]: { ...SECOND_FLEET, id: UNREADABLE_FLEET, slug: "third-fleet" } } });
+    const output = said(await workspace.run(["channels"]));
+    for (const slug of ["example-fleet", "second-fleet", "third-fleet"]) assert.ok(output.includes(`(fleet ${slug})`));
+    assert.deepEqual(api.requests.map(({ path }) => path).filter(path => path.startsWith("/api/v1/fleets")),
+      [`/api/v1/fleets/${UNREADABLE_FLEET}`]);
+  });
+
+  test("guarded handovers read a second fleet again after JOIN", async t => {
+    const workspace = await fixture(t);
+    const ship = { ...SECOND_FLEET.ships[0], channel: "#second-fleet-wren" };
+    const captain = { ...SECOND_FLEET.agents.at(-1), shipChannel: ship.channel };
+    let change = () => {};
+    const server = await irc(t, { onJoin() { change(); } });
+    const api = await hosted(t, workspace, {
+      extraInitiatives: [{ fleet: FLEET, effectiveFleetIds: [FLEET.id, SECOND_FLEET.id] }],
+      fleets: { [SECOND_FLEET.id]: { ...SECOND_FLEET, irc: server.address, ships: [ship], agents: [captain] } },
+    });
+    const handover = {
+      userId: "operator", actor: DISPLAY_NAME, issueId: "issue", issue: "NAV-12", handoverVersion: 5,
+      assigneeId: captain.userId, nick: captain.ircNick, shipId: ship.id, server: server.address, origin: api.url,
+      message: QUESTION,
+    };
+    const args = ["history", ship.channel, "--fleet", SECOND_FLEET.id, "--handover", JSON.stringify(handover)];
+    assert.deepEqual(JSON.parse(said(await workspace.run(args))), { observed: false });
+    change = () => { captain.available = false; };
+    refused(await workspace.run(args), /recipient, ship or server changed/);
   });
 });
