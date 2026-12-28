@@ -1,0 +1,11 @@
+{
+  "title": "New document, from a template · 1440 px · Twilight Two",
+  "panels": [
+    {
+      "image": "newdoc-1440-before-dark.png"
+    },
+    {
+      "image": "newdoc-1440-dark.png"
+    }
+  ]
+}
