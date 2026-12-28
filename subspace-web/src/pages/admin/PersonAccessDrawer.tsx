@@ -53,13 +53,9 @@ export function PersonAccessDrawer({
   const shown = useRef(open);
   const dropped = useRef(-1);
 
-  // The rows stay while the panel slides away. It is cleared before they go.
+  // The rows stay while the panel slides away, and ask this as they go.
   useLayoutEffect(() => {
     shown.current = open;
-
-    return () => {
-      shown.current = false;
-    };
   }, [open]);
 
   const guard = useDiscardGuard({

@@ -188,6 +188,30 @@ describe("a project role that was refused", () => {
       screen.queryByText(/^Noor Haddad’s direct role .*was not/u),
     ).toBeNull();
   });
+
+  it.each([
+    ["back to the open panel", "/admin/people"],
+    ["to another page", "/admin/fleet-access"],
+  ] as const)(
+    "is not told again where Discard leads %s",
+    async (_place, to) => {
+      const { user, router, drawer, project, role } = await openProjectRole();
+      const search = { project: project.value };
+      failNext({ status: 403, path: "/members/", method: "PUT" });
+      await user.selectOptions(role, "Viewer");
+      await user.click(drawer.getByRole("button", change));
+      await drawer.findByRole("alert");
+      act(() => {
+        void router.navigate({ to, search });
+      });
+      await user.click(await drawer.findByRole("button", { name: "Discard" }));
+      await waitFor(() => {
+        expect(role).not.toBeInTheDocument();
+      });
+      await laterMessage();
+      expect(screen.queryByText(/was not changed\./u)).toBeNull();
+    },
+  );
 });
 
 describe("closing a person's panel", () => {

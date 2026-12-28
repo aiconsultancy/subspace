@@ -1,5 +1,3 @@
-import { useLayoutEffect, useRef } from "react";
-
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -20,16 +18,6 @@ export function AccessPanelBody({ page, initiative }: AccessPanelBodyProps) {
   const resetRoster = useRosterReset();
   const { rosters } = page;
   const { rows, roster, ancestors } = rosters;
-  const openId = useRef<string | null>(null);
-
-  // Cleared before the rows go, so that they know the person left them.
-  useLayoutEffect(() => {
-    openId.current = initiative.id;
-
-    return () => {
-      openId.current = null;
-    };
-  }, [initiative.id]);
 
   if (rows === null && rosters.error !== null)
     return (
@@ -72,9 +60,7 @@ export function AccessPanelBody({ page, initiative }: AccessPanelBodyProps) {
         void page.remove(target, member.userId, member.displayName);
       }}
       onSetHere={page.handleGive}
-      isOpen={(member) =>
-        openId.current === initiative.id && !page.isRemoving(member.userId)
-      }
+      isOpen={(member) => page.isOpen(member.userId)}
     />
   );
 }

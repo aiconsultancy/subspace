@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import {
   useAfterRosterChange,
@@ -53,13 +53,23 @@ function sentenceFor(
  * Role changes and removals on the Access page, against the roster version
  * shown. The row of a refused role says why; the page does for a removal.
  */
-export function useAccessWrite(selfId: string) {
+export function useAccessWrite(selfId: string, initiativeId?: string) {
   const change = useMemberChange();
   const afterChange = useAfterRosterChange(selfId);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const noticeRef = useRef<HTMLOutputElement>(null);
   const removing = useRef(new Set<string>());
+  const openId = useRef<string | null | undefined>(null);
+
+  // Cleared before the rows go, so that they know the person left them.
+  useLayoutEffect(() => {
+    openId.current = initiativeId;
+
+    return () => {
+      openId.current = null;
+    };
+  }, [initiativeId]);
 
   async function write(
     target: AccessTarget,
@@ -72,7 +82,6 @@ export function useAccessWrite(selfId: string) {
     let refused: ApiError | null = null;
 
     if (role === null) removing.current.add(userId);
-    else removing.current.delete(userId);
 
     setBusy(userId);
     setNotice(null);
@@ -113,8 +122,12 @@ export function useAccessWrite(selfId: string) {
     busy,
     write,
     remove,
-    /** This page removes the person, or did. */
-    isRemoving: (userId: string) => removing.current.has(userId),
+    /**
+     * False once the reader left the initiative or removed the person, but not
+     * while the page is read again.
+     */
+    isOpen: (userId: string) =>
+      openId.current === initiativeId && !removing.current.has(userId),
     afterChange,
   };
 }

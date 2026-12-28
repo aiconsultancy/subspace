@@ -186,6 +186,19 @@ describe("an initiative's members", () => {
     },
   );
 
+  it("still tells it when the page is read again from the start", async () => {
+    const { services, role } = await refused("Rui Barros", "Viewer");
+    // As when the reader's own access changes.
+    holdRefusal("*/api/v1/initiatives", 403);
+    act(() => {
+      void services.queryClient.resetQueries();
+    });
+    await waitFor(() => {
+      expect(role).not.toBeInTheDocument();
+    });
+    await expect(screen.findByText(told)).resolves.toBeInTheDocument();
+  });
+
   it("says nothing of an old refusal while the role is saved again", async () => {
     const opened = await refused("Rui Barros", "Viewer");
     const { user, table, role } = opened;
