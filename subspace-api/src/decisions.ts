@@ -114,7 +114,8 @@ const Decision = Schema.Struct({
   answerNotes: NullableString,
   answerProvenance: Schema.optional(Schema.NullOr(AnswerProvenance)),
   decidedOn: DateOnly,
-  answeredAt: AnsweredAt,
+  // Revisions saved before this field lack it.
+  answeredAt: Schema.optional(AnsweredAt),
   projectId: Uuid,
   projectKey: Ref,
   project: Schema.Struct({ id: Uuid, name: Line(120), archived: Schema.Boolean }),

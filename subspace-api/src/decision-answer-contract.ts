@@ -12,12 +12,10 @@ export const DecisionMember = Schema.Struct({
 });
 
 /** As the decision reads and search hits return it, beside the `decidedOn` it takes precedence over. */
-export const AnsweredAt = Schema.optional(
-  Schema.NullOr(Timestamp).annotate({
-    description:
-      "When the proposal got its current answer, which is when it was decided. Null for an open or withdrawn proposal, and for a decision logged once it was already decided: its decidedOn is the day it was made.",
-  }),
-);
+export const AnsweredAt = Schema.NullOr(Timestamp).annotate({
+  description:
+    "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made.",
+});
 
 export const ApprovalRuleVersion = Schema.optionalKey(Uuid).annotateKey({
   description:

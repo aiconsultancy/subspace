@@ -5,7 +5,7 @@ import { onBackend } from "../../db/selected";
 import { sqliteReadSnapshot } from "../../db/sqlite";
 import type { Member } from "../../identity";
 import { waitingForInitiative } from "../../initiative-policy";
-import { answeredAt, type DecisionRecord } from "../decision-reads/contract";
+import { answeredAt, type ProposalSigns } from "../decision-reads/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
@@ -39,16 +39,11 @@ interface IssueHit extends RecordHit {
   readonly stateType: (typeof stateTypes)[number];
 }
 
-type RawTime = Date | string | number | null;
-
-interface DecisionRow
-  extends
-    RecordHit,
-    Pick<DecisionRecord, "choices" | "humanResponseRequired" | "answerProvenance"> {
+interface DecisionRow extends RecordHit, ProposalSigns {
   readonly status: (typeof decisionStatuses)[number];
   readonly decidedOn: string;
-  readonly acceptedAt: RawTime;
-  readonly rejectedAt: RawTime;
+  /** As the database returns it: a date, or its text or number. */
+  readonly outcomeAt: Date | string | number | null;
 }
 
 interface ProjectHit {
@@ -59,19 +54,14 @@ interface ProjectHit {
 
 type DocumentHit = Pick<RecordHit, "id" | "title">;
 
-const readTime = (value: RawTime) => (value === null ? null : new Date(value));
-
 function decisionHit(row: DecisionRow) {
-  const { choices, humanResponseRequired, answerProvenance, acceptedAt, rejectedAt, ...hit } = row;
+  const { hasChoices, humanResponseRequired, hasAnswerProvenance, outcomeAt, ...hit } = row;
   return {
     ...hit,
-    answeredAt: answeredAt({
-      choices,
-      humanResponseRequired,
-      answerProvenance,
-      acceptedAt: readTime(acceptedAt),
-      rejectedAt: readTime(rejectedAt),
-    }),
+    answeredAt: answeredAt(
+      { hasChoices, humanResponseRequired, hasAnswerProvenance },
+      outcomeAt === null ? null : new Date(outcomeAt),
+    ),
   };
 }
 

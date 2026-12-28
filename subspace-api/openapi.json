@@ -27253,20 +27253,13 @@
                               "answeredAt": {
                                 "anyOf": [
                                   {
-                                    "anyOf": [
-                                      {
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "description": "When the proposal got its current answer, which is when it was decided. Null for an open or withdrawn proposal, and for a decision logged once it was already decided: its decidedOn is the day it was made."
+                                    "type": "string"
                                   },
                                   {
                                     "type": "null"
                                   }
-                                ]
+                                ],
+                                "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
                               }
                             },
                             "required": [
@@ -27275,7 +27268,8 @@
                               "title",
                               "projectKey",
                               "status",
-                              "decidedOn"
+                              "decidedOn",
+                              "answeredAt"
                             ],
                             "additionalProperties": false
                           }
@@ -35749,7 +35743,7 @@
                                   "type": "null"
                                 }
                               ],
-                              "description": "When the proposal got its current answer, which is when it was decided. Null for an open or withdrawn proposal, and for a decision logged once it was already decided: its decidedOn is the day it was made."
+                              "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
                             },
                             {
                               "type": "null"
@@ -76735,7 +76729,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "When the proposal got its current answer, which is when it was decided. Null for an open or withdrawn proposal, and for a decision logged once it was already decided: its decidedOn is the day it was made."
+                "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
               },
               {
                 "type": "null"
@@ -77901,7 +77895,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "When the proposal got its current answer, which is when it was decided. Null for an open or withdrawn proposal, and for a decision logged once it was already decided: its decidedOn is the day it was made."
+                "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
               },
               {
                 "type": "null"

@@ -18054,7 +18054,8 @@ export interface operations {
                                 /** @enum {string} */
                                 status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
                                 decidedOn: string;
-                                answeredAt?: (string | null) | null;
+                                /** @description When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made. */
+                                answeredAt: string | null;
                             }[];
                             hasMore: boolean;
                         };

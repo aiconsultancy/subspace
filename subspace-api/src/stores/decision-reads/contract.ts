@@ -195,19 +195,19 @@ export function decisionMember(actor: Omit<DecisionActor, "agentIrcNick">) {
   };
 }
 
+/** What tells a proposal from a decision logged once already decided. SQLite's flags are 0 or 1. */
+export type ProposalSigns = Readonly<
+  Record<"hasChoices" | "humanResponseRequired" | "hasAnswerProvenance", boolean | number>
+>;
+
 /**
  * When a proposal got its current answer, or null while it has none. Only a proposal has options
  * or asks a person to respond, and only an answer has a provenance. A decision logged once it was
  * already decided has none of these: it returns null, and its `decidedOn` is the day it was made.
  */
-export function answeredAt(
-  decision: Pick<
-    DecisionRecord,
-    "choices" | "humanResponseRequired" | "answerProvenance" | "acceptedAt" | "rejectedAt"
-  >,
-) {
-  const proposal = decision.choices || decision.humanResponseRequired || decision.answerProvenance;
-  return proposal ? dateTimeOrNull(decision.acceptedAt ?? decision.rejectedAt) : null;
+export function answeredAt(signs: ProposalSigns, outcomeAt: Date | null) {
+  const proposal = signs.hasChoices || signs.humanResponseRequired || signs.hasAnswerProvenance;
+  return proposal ? dateTimeOrNull(outcomeAt) : null;
 }
 
 export function decisionDto(
@@ -238,7 +238,14 @@ export function decisionDto(
     identifier: record.identifier,
     title: record.title,
     decidedOn: record.decidedOn,
-    answeredAt: answeredAt(record),
+    answeredAt: answeredAt(
+      {
+        hasChoices: record.choices !== null,
+        humanResponseRequired: record.humanResponseRequired,
+        hasAnswerProvenance: record.answerProvenance !== null,
+      },
+      record.acceptedAt ?? record.rejectedAt,
+    ),
     status: record.status,
     hasChoices: record.choices !== null,
     requiredApprover,
