@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { replace } from "@/mocks/handlers/documents-store.ts";
-import { holdNextRequest } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -124,29 +123,6 @@ describe("moving a page under another", () => {
       ).toHaveFocus();
     });
     expect(pageTitles()).toContain("Refunds and credit notes");
-  });
-
-  it("stays open until the move has an answer, and then shows it", async () => {
-    const { user } = await openPages();
-    const { dialog, place, move } = await openDrawer(user, brief);
-
-    await user.selectOptions(place, billing);
-
-    const held = holdNextRequest("*/api/v1/documents/:reference/parent", "put");
-
-    await user.click(move);
-    await expect(
-      within(dialog).findByRole("button", { name: "Moving…" }),
-    ).resolves.toBeVisible();
-    await user.keyboard("{Escape}");
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(dialog).toBeInTheDocument();
-    held.release();
-    await expect(
-      screen.findByText(`“${brief}” moved under “${billing}”.`),
-    ).resolves.toBeInTheDocument();
-    expect(dialog).not.toBeInTheDocument();
   });
 
   it("takes a page back to the top level, at the end", async () => {

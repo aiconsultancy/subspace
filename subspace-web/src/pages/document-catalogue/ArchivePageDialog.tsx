@@ -73,9 +73,11 @@ export function ArchivePageDialog({ tree, page }: ArchivePageDialogProps) {
       cancel="Cancel"
       confirm="Archive page"
       busy={archive.isPending}
-      onCancel={tree.handleClose}
+      onCancel={() => {
+        if (!archive.isPending) tree.handleClose();
+      }}
       onConfirm={(event) => {
-        // The question stays open, busy, until the write settles.
+        // The question stays open, busy, until the API has answered.
         event.preventDefault();
         archive.mutate(
           { documentId: page.id, children: below > 0 ? children : undefined },

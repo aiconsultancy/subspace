@@ -48,6 +48,7 @@ export function MovePageFields({ formId, move }: MovePageFieldsProps) {
         <NativeSelect
           id={parentId}
           value={move.choice}
+          disabled={move.moving}
           aria-invalid={invalidWith(problem)}
           aria-describedby={describedBy(
             problem !== null && problemId,
