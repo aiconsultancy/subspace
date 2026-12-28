@@ -66,7 +66,8 @@ export function RailFavourite({
           activeProps={{ className: "font-semibold text-strong" }}
           className={cn(
             railLinkClass,
-            "min-w-0 flex-1 py-2 leading-tight",
+            "min-h-8 min-w-0 flex-1 py-1 leading-tight",
+            movable && "pr-0",
             collapsed && "justify-center",
           )}
         >

@@ -1,8 +1,8 @@
 import { getRouteApi, useLocation } from "@tanstack/react-router";
 
 import { revisionSearch } from "@/lib/document-search.ts";
+import { DocumentActions } from "@/pages/documents/DocumentActions.tsx";
 import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
-import { UnarchiveButton } from "@/pages/documents/UnarchiveButton.tsx";
 import { BesideDraft } from "@/pages/documents/BesideDraft.tsx";
 import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
 
@@ -62,7 +62,7 @@ export function ProjectDocumentPage() {
           archived={document.archivedAt !== null}
           available={page.requested.kind !== "invalid"}
           ready={page.older === null || page.snapshot?.number === page.older}
-          action={<UnarchiveButton document={document} />}
+          action={<DocumentActions document={document} />}
           renderEditor={(editor) => (
             <BesideDraft document={document} hidden={hidden}>
               {editor}

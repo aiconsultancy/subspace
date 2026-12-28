@@ -7,7 +7,7 @@ import { useUnarchivePage } from "./use-unarchive-page.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 
-interface UnarchiveButtonProps {
+export interface UnarchiveButtonProps {
   readonly document: Pick<
     ProjectDocument,
     "id" | "title" | "parentId" | "home" | "archivedAt"
