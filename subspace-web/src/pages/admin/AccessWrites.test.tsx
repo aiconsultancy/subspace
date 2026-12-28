@@ -140,6 +140,9 @@ describe("changes to an initiative's members", () => {
     const { table, remove } = await openMembers();
     await remove("Rui Barros");
     await remove("Noor Haddad");
+    expect(
+      table.getByRole("combobox", { name: "Role for Rui Barros" }),
+    ).toBeDisabled();
     rui.resolve();
     await waitFor(() => {
       expect(table.queryByText("Rui Barros")).toBeNull();
