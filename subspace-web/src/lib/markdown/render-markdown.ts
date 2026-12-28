@@ -14,6 +14,7 @@ import {
   sharedMarkdownParser,
 } from "./markdown-parser.ts";
 import { MENTION_CLASS, MENTION_MEMBER_ATTRIBUTE } from "./mentions.ts";
+import { passageSource } from "./passages.ts";
 import { sanitiseMarkdownHtml } from "./sanitise.ts";
 import { placeTokens, readPositions } from "./source-positions.ts";
 
@@ -264,7 +265,7 @@ export function renderPlacedMarkdown(
   options: RenderMarkdownOptions = {},
 ): PlacedMarkdown {
   const parser = parserFor(options);
-  const text = source.replaceAll(/\r\n?/gu, "\n");
+  const text = passageSource(source);
   const placed = placeTokens(parser.lexer(text), text);
   const fragment = sanitiseMarkdownHtml(parser.parser(placed.tokens));
   const positions = readPositions(fragment, placed, text);

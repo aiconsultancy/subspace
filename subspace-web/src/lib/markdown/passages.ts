@@ -25,6 +25,14 @@ const MAX_QUOTE = 10_000;
 /** The most text on each side that the API takes, in UTF-16 code units. */
 const MAX_CONTEXT = 200;
 
+/**
+ * A document's text with the line ends that the API gives it before it looks
+ * for a passage. Every place in a passage's source counts in this text.
+ */
+export function passageSource(content: string) {
+  return content.replaceAll(/\r\n?/gu, "\n");
+}
+
 /** Whether `index` falls between the two halves of one character, such as an emoji. */
 function splitsCharacter(text: string, index: number): boolean {
   return (text.codePointAt(index - 1) ?? 0) > 0xff_ff;

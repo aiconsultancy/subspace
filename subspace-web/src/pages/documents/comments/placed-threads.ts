@@ -1,4 +1,8 @@
-import { findPassage, renderedRange } from "@/lib/markdown/passages.ts";
+import {
+  findPassage,
+  passageSource,
+  renderedRange,
+} from "@/lib/markdown/passages.ts";
 import { quoteText } from "@/lib/markdown/quote-text.ts";
 
 import type { DocumentThread } from "@/integrations/documents/comments.ts";
@@ -35,7 +39,7 @@ export function placeThreads(
   content: string,
   positions: SourcePositions | null,
 ): PlacedThread[] {
-  const source = content.replaceAll(/\r\n?/gu, "\n");
+  const source = passageSource(content);
 
   return threads
     .map((thread) => {

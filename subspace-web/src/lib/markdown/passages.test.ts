@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 
-import { findPassage, passageOf, renderedRange } from "./passages.ts";
+import {
+  findPassage,
+  passageOf,
+  passageSource,
+  renderedRange,
+} from "./passages.ts";
 import { renderPlacedMarkdown } from "./render-markdown.ts";
 
 import type { Passage } from "./passages.ts";
@@ -33,7 +38,7 @@ function passage(source: string, shown: string): Passage {
 
 /** How often the API's own check finds the passage: it must be once. */
 function places(source: string, { quote, before, after }: Passage): number {
-  const content = source.replaceAll(/\r\n?/gu, "\n");
+  const content = passageSource(source);
   const wanted = before + quote + after;
 
   return Array.from({ length: content.length }, (_, index) => index).filter(
