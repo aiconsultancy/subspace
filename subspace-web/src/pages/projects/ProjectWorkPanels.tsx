@@ -16,7 +16,7 @@ export function ProjectWorkPanels({
 }) {
   return (
     <>
-      <DecisionsPanel projectKey={project.key} />
+      <DecisionsPanel projectKey={project.key} query={overview.decisions} />
       <TrackersPanel projectName={project.name} query={overview.trackers} />
       <DocumentsPanel
         projectKey={project.key}

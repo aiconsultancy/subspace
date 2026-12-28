@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
 
 import type { DecisionPage } from "@/integrations/decisions/types.ts";
 
@@ -84,6 +85,27 @@ async function openSettled() {
 }
 
 describe("a project's open decisions", () => {
+  it("are read along with the project, not after it", async () => {
+    const held = Promise.withResolvers<void>();
+    const asked: (string | null)[] = [];
+
+    onTestFinished(() => {
+      held.resolve();
+    });
+    server.use(
+      http.get("*/api/v1/projects/PLAT", () => held.promise),
+      http.get(endpoint, ({ request }) => {
+        asked.push(new URL(request.url).searchParams.get("project"));
+      }),
+    );
+    await renderApp("/projects/PLAT");
+
+    await waitFor(() => {
+      expect(asked).toStrictEqual(["PLAT"]);
+    });
+    expect(screen.getByText("Loading the project")).toBeInTheDocument();
+  });
+
   it("lists what is still proposed in the project, with a link to all of it", async () => {
     const items = await listed();
 

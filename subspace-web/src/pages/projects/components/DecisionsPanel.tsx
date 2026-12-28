@@ -6,15 +6,18 @@ import {
   textLinkClass,
 } from "@/components/patterns/classes.ts";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { useOpenDecisions } from "@/integrations/decisions/queries.ts";
 import { DecisionRow } from "@/pages/decisions/components/DecisionRow.tsx";
 
 import { OverviewRetry } from "./OverviewRetry.tsx";
+
+import type { Decision } from "@/integrations/decisions/types.ts";
+import type { OverviewQuery } from "./OverviewRetry.tsx";
 
 const rowLimit = 5;
 
 export interface DecisionsPanelProps {
   readonly projectKey: string;
+  readonly query: OverviewQuery<Decision> & { readonly hasNextPage: boolean };
 }
 
 /**
@@ -22,8 +25,7 @@ export interface DecisionsPanelProps {
  * Like the trackers, it shows only when there are some or a read failed,
  * and then stays, even when a retry finds none.
  */
-export function DecisionsPanel({ projectKey }: DecisionsPanelProps) {
-  const query = useOpenDecisions(projectKey);
+export function DecisionsPanel({ projectKey, query }: DecisionsPanelProps) {
   const open = query.data ?? [];
 
   if (open.length === 0 && query.errorUpdatedAt === 0) return null;
