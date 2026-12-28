@@ -382,13 +382,16 @@ describe("private document editing", () => {
       );
       await renderApp(issue);
       await click("Edit document");
+      const button = await screen.findByRole("button", { name });
+
+      // In one step, so that the question opens before the automatic save.
       edit("Kept text");
-      await click(name);
+      button.focus();
+      fireEvent.click(button);
       await click(keep);
       await screen.findByText("Saving…");
 
       // A button that is off keeps focus here, but not in a browser.
-      const button = screen.getByRole("button", { name });
       expect(button).toHaveFocus();
       expect(button).toBeEnabled();
       await userEvent.keyboard("{Enter}");
