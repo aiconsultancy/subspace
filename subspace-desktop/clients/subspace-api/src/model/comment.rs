@@ -6,14 +6,27 @@ use super::{IssueMedia, MentionStatus, Person, RelayedCrew};
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Comment {
-    pub id: String,
+    #[serde(flatten)]
+    pub fields: CommentFields,
     pub issue_id: String,
+    pub display_created_at: String,
+    pub provenance: Option<CommentProvenance>,
+    pub relayed_crew: Option<RelayedCrew>,
+    #[serde(default)]
+    pub media: Vec<IssueMedia>,
+}
+
+/// The part of a comment shared by issue and document threads.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct CommentFields {
+    pub id: String,
     pub parent_comment_id: Option<String>,
     pub body: String,
     pub version: i64,
     pub actual_author: Person,
     pub created_at: String,
-    pub display_created_at: String,
     pub edited_at: Option<String>,
     pub deleted_at: Option<String>,
     pub resolved: bool,
@@ -21,12 +34,27 @@ pub struct Comment {
     pub resolved_at: Option<String>,
     pub reply_count: i32,
     pub has_replies: bool,
-    pub provenance: Option<CommentProvenance>,
-    pub relayed_crew: Option<RelayedCrew>,
-    #[serde(default)]
-    pub media: Vec<IssueMedia>,
     #[serde(default)]
     pub mentions: Vec<MentionStatus>,
+}
+
+impl std::ops::Deref for Comment {
+    type Target = CommentFields;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+
+impl std::fmt::Debug for CommentFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommentFields")
+            .field("id", &self.id)
+            .field("parent_comment_id", &self.parent_comment_id)
+            .field("author_id", &self.actual_author.user_id)
+            .field("reply_count", &self.reply_count)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Deserialize)]

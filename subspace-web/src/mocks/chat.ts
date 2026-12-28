@@ -1,8 +1,9 @@
 /** The fleets' IRC servers in mock mode, behind MSW's WebSocket. */
 import { ws } from "msw";
 
+import { fillSampleChat } from "./chat-history.ts";
+import { exampleFleet, fleets } from "./fixtures/fleets.ts";
 import { FakeIrcServer } from "./irc-server.ts";
-import { fleets } from "./fixtures/fleets.ts";
 import { onMockReset } from "./state.ts";
 
 const servers = new Map<string, FakeIrcServer>();
@@ -30,8 +31,15 @@ function reset() {
   for (const fleet of fleets) {
     const { host, websocketUrl } = fleet.irc;
 
-    if (host !== null && websocketUrl !== null)
-      servers.set(host, startServer(fleet));
+    if (host === null || websocketUrl === null) continue;
+
+    const server = startServer(fleet);
+
+    servers.set(host, server);
+
+    // Unit tests, which leave this unset, say what they need themselves.
+    if (import.meta.env.MOCK_API && fleet === exampleFleet)
+      fillSampleChat(server);
   }
 }
 

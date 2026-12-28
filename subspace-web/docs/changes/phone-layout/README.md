@@ -6,9 +6,11 @@ sideways.
 - **Top bar.** Where the bar is narrow, one page action stays beside the
   title. Two or more take a row of their own under it, where they can wrap.
   Before, they pushed the title out, and on the project overview they made
-  the whole page 466 px wide. A long title beside one action is still cut
-  short on the narrowest phones. The Tab key and screen readers go through
-  the rows in the order they show, in browsers that support `reading-flow`.
+  the whole page 466 px wide. On the narrowest phones a single action takes
+  its own row too (see
+  [Phone top bar and Channels fixes](../phone-and-channels-fixes/README.md)).
+  The Tab key and screen readers go through the rows in the order they show,
+  in browsers that support `reading-flow`.
 - **Projects and People.** Each table row stacks into a block where the
   columns do not fit. Before, more than half of each table was out of sight
   to the right on a phone. The stacked project row does not show the start
@@ -24,8 +26,8 @@ open beside the page. The room each table needs is named once, in
 
 It also spaces the project overview's repositories panel from the one below
 it, gives the header buttons of the inbox and fleet activity the size the
-other pages use, and says "No lead" or "No initiative" in the projects table
-where a dash would stand alone.
+other pages use, and uses words such as "No lead", "No issues" and
+"Initiative unavailable" in the projects table where a dash would stand alone.
 
 `e2e/phone-layout.test.ts` opens every signed-in page at 320 px. It checks
 the page width, the tables and that field text is 16 px, because iOS zooms

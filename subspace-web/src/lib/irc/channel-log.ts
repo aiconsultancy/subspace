@@ -1,4 +1,4 @@
-import { isMessage } from "./model.ts";
+import { isMessage, lineKey } from "./model.ts";
 import { Reactions } from "./reactions.ts";
 import { readRequests } from "./requests.ts";
 
@@ -23,7 +23,7 @@ export const typingMs = { active: 6000, paused: 30_000 };
 export interface ChannelView {
   readonly name: string;
   readonly joined: boolean;
-  /** Why the server keeps us out, when it does. */
+  /** Why we are not in the channel, once the server has said so. */
   readonly refusal: string | null;
   readonly topic: string;
   /** Everyone in the channel, by nick. */
@@ -41,12 +41,10 @@ export interface ChannelView {
   readonly mentions: number;
   /** Whether more messages are to be had, are on their way, or did not come. */
   readonly older: "available" | "failed" | "loading" | "none";
+  /** What was said while we were away did not come; `older` is `failed` then. */
+  readonly missed: boolean;
   readonly typing: readonly string[];
 }
-
-/** A line's ID, or what tells it apart without one. */
-const lineKey = ({ id, time, from, text }: ChatLine) =>
-  id ?? `${time} ${from ?? ""} ${text}`;
 
 /** What we hold of one channel, across the connections that brought it. */
 export class ChannelLog {
@@ -106,6 +104,8 @@ export class ChannelLog {
   public disconnected() {
     this.connection = null;
     this.joined = false;
+    // The next connection goes back in.
+    this.refusal = null;
     this.typing.clear();
     this.miss();
     // A marker that was on its way may not have arrived.
@@ -190,6 +190,11 @@ export class ChannelLog {
       if (until <= now) this.typing.delete(nick);
 
     this.view = null;
+  }
+
+  /** Whether something may be missing among, or after, the lines held. */
+  public hasGap() {
+    return this.gap !== null;
   }
 
   /** Marks everything held as read; null when it already was. */
@@ -324,6 +329,7 @@ export class ChannelLog {
       unread: unread.length,
       mentions: unread.filter(({ line }) => line.mention).length,
       older: this.getOlder(),
+      missed: this.gap !== null && this.page === "failed",
       typing: [...this.typing.keys()],
     };
   }

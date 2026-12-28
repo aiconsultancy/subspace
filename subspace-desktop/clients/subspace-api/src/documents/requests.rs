@@ -7,28 +7,30 @@ use serde_json::Value;
 use ureq::http::StatusCode;
 
 use super::{CoreDocument, ServerDocumentDraft, older};
-use crate::{Backend, Client, Error, projects::PlanningWriteError, transport};
+use crate::{Backend, Client, Error, backend::Feature, projects::PlanningWriteError, transport};
 
 #[derive(Clone, Copy)]
 pub(super) enum WriteMethod {
     Post,
     Put,
+    Delete,
 }
 
-/// A document request, as NETT and a Subspace API with its [`Request::feature`]
-/// take it.
+/// A document request in the shared route format.
 #[derive(Default)]
 pub(super) struct Request<'a> {
     pub path: Vec<&'a str>,
     pub query: Vec<(String, String)>,
     pub body: Value,
+    /// An additional capability required for requests with no legacy route.
+    pub feature: Option<Feature>,
     /// The project the document is used in, for `older` alone.
     pub project: Option<&'a str>,
 }
 
 impl Request<'_> {
-    /// The feature of `/me` that a Subspace API lists when it takes this request.
-    fn feature(&self) -> &'static str {
+    /// The `/me` feature that selects shared routes for a base request.
+    fn base_feature(&self) -> &'static str {
         match self.path.first() {
             Some(&"issues") => "issueDocuments",
             _ => "documents",
@@ -135,10 +137,11 @@ fn refusal(response: ureq::http::Response<ureq::Body>) -> DocumentWriteError {
 impl Client {
     /// The one place that tells the two kinds of server apart.
     fn document_request<'a>(&self, request: Request<'a>) -> Result<Request<'a>, Error> {
-        if self.shared_document_routes(request.feature())? {
-            Ok(request)
-        } else {
-            older::translate(request)
+        match request.feature {
+            Some(feature) if self.supports_document_feature(feature)? => Ok(request),
+            Some(_) => Err(Error::Unsupported),
+            None if self.shared_document_routes(request.base_feature())? => Ok(request),
+            None => older::translate(request),
         }
     }
 
@@ -148,12 +151,16 @@ impl Client {
         self.shared_document_routes("documents")
     }
 
-    /// Whether the archive action can offer a choice for child pages.
+    /// Whether the server supports the page tree and its archive choices.
     pub fn supports_document_nesting(&self) -> Result<bool, Error> {
+        self.supports_document_feature(Feature::DocumentNesting)
+    }
+
+    pub(super) fn supports_document_feature(&self, feature: Feature) -> Result<bool, Error> {
         self.current()?;
         let supported = match self.service() {
-            Backend::Subspace => self.me()?.has_feature("documentNesting"),
-            Backend::Nett => self.nett_serves(crate::backend::Feature::DocumentNesting)?,
+            Backend::Subspace => self.me()?.has_feature(feature.name()),
+            Backend::Nett => self.nett_serves(feature)?,
         };
         self.current()?;
         Ok(supported)
@@ -185,12 +192,21 @@ impl Client {
     ) -> Result<T, DocumentWriteError> {
         let request = self.document_request(request)?;
         self.send_document_write(request, success, method)
-            .map_err(|error| match error {
-                DocumentWriteError::Read(Error::UnexpectedStatus(_)) => {
-                    DocumentWriteError::Unconfirmed
-                }
-                error => error,
-            })
+            .map_err(unconfirmed_status)
+    }
+
+    pub(super) fn write_document_empty(
+        &self,
+        request: Request<'_>,
+        method: WriteMethod,
+    ) -> Result<(), DocumentWriteError> {
+        let request = self.document_request(request)?;
+        let result = self
+            .confirmed_write(&request, StatusCode::NO_CONTENT, method)
+            .map(drop)
+            .map_err(unconfirmed_status);
+        self.current()?;
+        result
     }
 
     pub(super) fn send_document_write<T: DeserializeOwned>(
@@ -199,9 +215,25 @@ impl Client {
         success: StatusCode,
         method: WriteMethod,
     ) -> Result<T, DocumentWriteError> {
+        let result = self
+            .confirmed_write(&request, success, method)
+            .and_then(|response| {
+                transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
+            });
+        self.current()?;
+        result
+    }
+
+    fn confirmed_write(
+        &self,
+        request: &Request<'_>,
+        success: StatusCode,
+        method: WriteMethod,
+    ) -> Result<ureq::http::Response<ureq::Body>, DocumentWriteError> {
         self.current()?;
         let url = self.endpoint(&request.path, &request.query)?;
         let response = match method {
+            WriteMethod::Delete => transport::delete(self, &url, transport::READ_TIMEOUT),
             WriteMethod::Put => {
                 transport::put_json(self, &url, &request.body, transport::READ_TIMEOUT)
             }
@@ -214,12 +246,24 @@ impl Client {
         }
         .map_err(|_| DocumentWriteError::Unconfirmed)?;
         self.current()?;
-        let result = if response.status() == success {
-            transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
-        } else {
-            Err(refusal(response))
-        };
-        self.current()?;
-        result
+        confirm_response(response, success)
+    }
+}
+
+fn confirm_response(
+    response: ureq::http::Response<ureq::Body>,
+    success: StatusCode,
+) -> Result<ureq::http::Response<ureq::Body>, DocumentWriteError> {
+    if response.status() == success {
+        Ok(response)
+    } else {
+        Err(refusal(response))
+    }
+}
+
+fn unconfirmed_status(error: DocumentWriteError) -> DocumentWriteError {
+    match error {
+        DocumentWriteError::Read(Error::UnexpectedStatus(_)) => DocumentWriteError::Unconfirmed,
+        error => error,
     }
 }

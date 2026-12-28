@@ -1,27 +1,15 @@
 import { describe, expect, it } from "vitest";
 
+import { chatLine } from "@/test/chat-line.ts";
+
 import { readRequests } from "./requests.ts";
 
 import type { ChatLine } from "./model.ts";
 
 const minute = 60_000;
 
-const line = (changes: Partial<ChatLine>): ChatLine => ({
-  id: "ask",
-  replyTo: null,
-  progress: null,
-  result: null,
-  time: 0,
-  kind: "message",
-  from: "mira",
-  account: "mira",
-  text: "",
-  own: false,
-  mention: false,
-  asks: [],
-  addressed: false,
-  ...changes,
-});
+const line = (changes: Partial<ChatLine>) =>
+  chatLine({ id: "ask", from: "mira", ...changes });
 
 /** From when the progress of a request is out of date, after one notice. */
 function staleFrom(asks: readonly string[], progress: string, live = true) {

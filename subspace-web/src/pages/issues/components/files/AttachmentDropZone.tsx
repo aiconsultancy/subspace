@@ -52,7 +52,7 @@ export function AttachmentDropZone({
         variant="outline"
         size="sm"
         // Room under it for the tile of an added file, which moves it down.
-        className="scroll-mt-32 scroll-mb-[min(18rem,50vh)]"
+        className="scroll-mb-[min(18rem,50vh)]"
         onClick={() => {
           input.current?.click();
         }}

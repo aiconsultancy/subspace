@@ -1,4 +1,4 @@
-import { foldName } from "./message.ts";
+import { foldName } from "./names.ts";
 
 import type { ReactionChange } from "./model.ts";
 

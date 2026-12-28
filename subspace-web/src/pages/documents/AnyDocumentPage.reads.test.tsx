@@ -10,6 +10,8 @@ import {
   checklistId,
   countReads,
   issueDocument,
+  principles,
+  principlesId,
   projectIdOf,
 } from "@/test/document-by-id.ts";
 import { renderLive } from "@/test/live-transport.ts";
@@ -92,6 +94,23 @@ describe("reading a document opened by its ID", () => {
     await openAgain({ ...body, title: "Old checklist" });
     await expect(
       screen.findByRole("article", { name: "Release checklist" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("reads an initiative's document again when it hears of a new revision", async () => {
+    const document = await principles();
+    const { live } = await renderLive(`/documents/${principlesId}`);
+
+    await screen.findByRole("article", { name: "Launch principles" });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+    answerDocument(principlesId, { ...document, title: "How we launch" });
+    act(() => {
+      live.documentChanged(principlesId);
+    });
+    await expect(
+      screen.findByRole("article", { name: "How we launch" }),
     ).resolves.toBeVisible();
   });
 

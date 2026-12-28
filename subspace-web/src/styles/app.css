@@ -119,6 +119,23 @@
   --container-filters: 720px;
 }
 
+/* The top bar's actions take a row of their own where they would squeeze the
+   title out: several of them with less than 640px of room, one with less than
+   340px. */
+@custom-variant own-row {
+  @container (width < 640px) {
+    &:has(> :nth-child(2)) {
+      @slot;
+    }
+  }
+
+  @container (width < 340px) {
+    &:has(> *) {
+      @slot;
+    }
+  }
+}
+
 /* Twilight Two density and the page widths. */
 :root {
   --row-h: 32px;

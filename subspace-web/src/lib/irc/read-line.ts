@@ -1,5 +1,6 @@
 import { addressees } from "./address.ts";
-import { foldName, senderNick } from "./message.ts";
+import { senderNick } from "./message.ts";
+import { foldName } from "./names.ts";
 import { isMessage } from "./model.ts";
 import { nickPattern } from "./nicks.ts";
 
@@ -13,11 +14,17 @@ export interface Identity {
 }
 
 /** The tags by which an agent's gateway marks progress on a request. */
-const progressTag = "+stargate/progress";
+export const progressTag = "+stargate/progress";
 const resultTag = "+stargate/result";
 
 /** A longer value is no marker. */
 const longestMarker = 64;
+
+/**
+ * This app's own tag, which names a message as it was sent. The server keeps
+ * it with the message, so that a send that was never answered can be found.
+ */
+export const sentTag = "+subspace/sent";
 
 /** The tag that names the message a line replies to, or a reaction is on. */
 export const replyTag = "+draft/reply";
@@ -154,6 +161,8 @@ export function readLine(
     replyTo: said ? nonEmpty(tags.get(replyTag)) : null,
     progress: marker(progressTag),
     result: marker(resultTag),
+    // Only the server's word that it is ours makes it more than a claim.
+    sentId: own ? marker(sentTag) : null,
     time: messageTime(message, now),
     kind,
     from,

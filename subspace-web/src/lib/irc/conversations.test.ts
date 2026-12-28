@@ -117,7 +117,9 @@ async function play(steps: readonly Step[]) {
       network.latest.receive(...step.connect);
     } else if ("receive" in step) network.latest.receive(...step.receive);
     else if ("send" in step)
-      void client.send(channel, step.send.text, step.send.replyTo);
+      void client.send(channel, step.send.text, {
+        replyTo: step.send.replyTo,
+      });
     else if ("markRead" in step) client.markRead(channel);
     else {
       const sent = network.connections.flatMap((one) => one.takeSent());

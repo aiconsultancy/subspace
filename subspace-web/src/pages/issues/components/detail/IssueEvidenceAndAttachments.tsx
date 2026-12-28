@@ -106,7 +106,6 @@ export function IssueEvidenceAndAttachments({
         <div
           id={evidenceClosed ? undefined : evidenceId}
           hidden={evidenceClosed}
-          className="scroll-mt-20"
         >
           <IssueEvidencePanel
             issue={issue}

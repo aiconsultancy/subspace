@@ -183,6 +183,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Desktop document pages and conversations](changes/document-pages-client/README.md)
+  records the page tree, comment and template operations, favourites and live updates.
+
 - [Read issue evidence](changes/issue-evidence/README.md) records the issue
   section, inspector count and entry-scoped screenshot viewer.
 

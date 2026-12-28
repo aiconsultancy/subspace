@@ -2,28 +2,68 @@ import { apiErrorFor } from "@/lib/api/errors.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
+import type { PageQuery } from "@/lib/api/pages.ts";
 import type {
   CataloguePageQuery,
+  DocumentListQuery,
   DocumentPlace,
   DraftTarget,
   DraftWrite,
+  LinkChange,
+  LinkTarget,
   ProjectDocumentSummary,
 } from "./types.ts";
 
-/** One page of the documents linked to a project, by title. */
-export async function fetchProjectDocumentPage(
+/** One page of the documents the person can read; `q` looks in titles and text. */
+export async function fetchDocumentPage(
   api: ApiClient,
-  project: string,
-  { q, ...page }: CataloguePageQuery,
+  query: DocumentListQuery,
+  signal: AbortSignal,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/documents", { params: { query }, signal }),
+  );
+}
+
+/** One page of the documents linked to a project or an issue, by title; `q` looks in titles and text. */
+export async function fetchLinkedDocumentPage(
+  api: ApiClient,
+  path: LinkTarget,
+  page: CataloguePageQuery,
   signal?: AbortSignal,
 ) {
   return api.unwrap(
     api.client.GET("/api/v1/document-references/{targetKind}/{targetId}", {
-      params: {
-        path: { targetKind: "project", targetId: project },
-        query: { ...page, sort: "title", ...(q !== undefined && { query: q }) },
-      },
+      params: { path, query: { ...page, sort: "title" } },
       ...(signal && { signal }),
+    }),
+  );
+}
+
+/** Links documents to a project or an issue, or unlinks them, in one request. */
+export async function changeLinkedDocuments(
+  api: ApiClient,
+  path: LinkTarget,
+  action: "add" | "remove",
+  body: LinkChange,
+) {
+  return api.unwrap(
+    api.client.POST(
+      `/api/v1/document-references/{targetKind}/{targetId}/${action}`,
+      { params: { path }, body },
+    ),
+  );
+}
+
+/** One page of the projects and issues that link to a document. */
+export async function fetchDocumentUsePage(
+  api: ApiClient,
+  reference: string,
+  query: PageQuery,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/documents/{reference}/references", {
+      params: { path: { reference }, query },
     }),
   );
 }
@@ -48,7 +88,11 @@ export async function fetchProjectDocuments(
   projectKey: string,
 ): Promise<readonly ProjectDocumentSummary[]> {
   const { items } = await collectPages(async (page) =>
-    fetchProjectDocumentPage(api, projectKey, page),
+    fetchLinkedDocumentPage(
+      api,
+      { targetKind: "project", targetId: projectKey },
+      page,
+    ),
   );
 
   return items;

@@ -1,12 +1,18 @@
 import { backoffMs } from "@/lib/backoff.ts";
 
 import { ChannelLog, typingMs } from "./channel-log.ts";
-import { foldName, formatMessage } from "./message.ts";
+import { formatMessage } from "./message.ts";
+import { foldName } from "./names.ts";
 import { IrcSession } from "./session.ts";
 
 import type { ChannelView } from "./channel-log.ts";
 import type { LineConnection, OpenLines } from "./lines-transport.ts";
-import type { ChannelEvent, SendResult, TypingState } from "./model.ts";
+import type {
+  ChannelEvent,
+  SendDetails,
+  SendResult,
+  TypingState,
+} from "./model.ts";
 import type { Credential } from "./sign-in.ts";
 
 export type ChatStatus =
@@ -131,12 +137,12 @@ export class ChatClient {
   public async send(
     channel: string,
     text: string,
-    replyTo: string | null = null,
+    details: SendDetails = {},
   ): Promise<SendResult> {
     this.typed.delete(foldName(channel));
 
     return (
-      this.session?.send(channel, text, replyTo) ?? {
+      this.session?.send(channel, text, details) ?? {
         status: "refused",
         reason: "Not connected.",
       }
@@ -171,16 +177,25 @@ export class ChatClient {
     this.session?.setTyping(channel, state);
   }
 
-  /** Marks what is held of a channel as read, on every device; so not offline. */
+  /**
+   * Marks what is held of a channel as read, on every device. False when it
+   * cannot: while offline, or while something may be missing before the newest
+   * message, which nobody can have seen.
+   */
   public markRead(channel: string) {
-    if (this.session === null) return;
+    const log = this.logs.get(foldName(channel));
 
-    const until = this.logs.get(foldName(channel))?.markRead() ?? null;
+    if (this.session === null || log === undefined || log.hasGap())
+      return false;
 
-    if (until === null) return;
+    const until = log.markRead();
 
-    this.session.markRead(channel, until);
-    this.notify();
+    if (until !== null) {
+      this.session.markRead(channel, until);
+      this.notify();
+    }
+
+    return true;
   }
 
   /** Asks for the page before the held messages, or again for one that failed. */

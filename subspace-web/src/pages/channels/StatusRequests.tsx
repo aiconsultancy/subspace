@@ -12,21 +12,18 @@ import type { ChannelRequest } from "@/integrations/channels/types.ts";
 const inlineRequests = 3;
 
 export interface StatusRequestsProps {
-  /** In order; the status has already shown the first one's title. */
+  /** In order; the status has already shown the first one. */
   readonly requests: readonly ChannelRequest[];
 }
 
-/** The first request's button, then the other requests. */
+/** The requests after the first one. */
 export function StatusRequests({ requests }: StatusRequestsProps) {
   const [expanded, setExpanded] = useState(false);
-  const [lead, ...others] = requests;
+  const others = requests.slice(1);
   const folds = requests.length > inlineRequests;
-
-  if (lead === undefined) return null;
 
   return (
     <>
-      <RequestLink request={lead} variant="default" />
       {folds ? (
         <Button
           variant="ghost"

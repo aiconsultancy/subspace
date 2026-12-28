@@ -6,8 +6,11 @@ windows to PNG and then exits. See [UI change evidence](../AGENTS.md#ui-change-e
 for required states, themes and screenshot sizes.
 
 ```bash
-make capture OUT=dist/capture STEPS='wait:5000;shot:main'
+make capture CAPTURE_SAMPLE_DATA=1 OUT=dist/capture STEPS='wait:8000;shot:main'
 ```
+
+`CAPTURE_SAMPLE_DATA=1` shows the shared [sample data](#sample-data), which
+needs the web app's packages.
 
 macOS builds a temporary `.app` bundle and launches it with `open -g -n -W`,
 so capture does not take the foreground. Linux builds and launches the native

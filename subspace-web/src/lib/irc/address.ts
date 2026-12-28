@@ -3,7 +3,7 @@
  * (`thread_status/trust/address.rs`), and the shared conversations hold both
  * to them: a request's progress is believed only from those it addresses.
  */
-import { foldName } from "./message.ts";
+import { foldName } from "./names.ts";
 import { isNick, nickParts } from "./nicks.ts";
 
 /** Colours and other formatting that IRC clients put in a text. */

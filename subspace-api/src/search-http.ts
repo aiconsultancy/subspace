@@ -49,7 +49,13 @@ export const searchGroup = HttpApiGroup.make("search")
             decidedOn: Schema.String,
           }),
         ),
-        documents: group(Schema.Struct({ id: Uuid, title: Schema.String })),
+        documents: group(
+          Schema.Struct({
+            id: Uuid,
+            title: Schema.String,
+            snippet: Schema.NullOr(Schema.String),
+          }),
+        ),
         projects: group(
           Schema.Struct({
             id: Uuid,

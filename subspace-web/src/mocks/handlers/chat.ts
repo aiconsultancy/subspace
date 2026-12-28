@@ -13,7 +13,8 @@ export const handlers = [
     mockRoute(async ({ request }) => {
       const body: unknown = await request.json();
       const server = chatServer(isRecord(body) ? String(body["host"]) : "");
-      const [account = ""] = (signedInPerson().username ?? "").split("@");
+      // An IRC name has no dot, and neither has a username of the real API.
+      const [account = ""] = (signedInPerson().username ?? "").split(/[.@]/u);
 
       if (server === undefined)
         return problem(404, "No account sign-in for this server");

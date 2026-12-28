@@ -86,7 +86,7 @@ export function IssueAddRow({
       <fieldset
         id={rowId}
         aria-label={canEdit ? "Add to this issue" : undefined}
-        className="flex min-w-0 scroll-mt-20 flex-wrap items-center gap-2"
+        className="flex min-w-0 flex-wrap items-center gap-2"
       >
         {actions.map(({ id, label, loading, act, expanded }) =>
           loading === undefined ? (

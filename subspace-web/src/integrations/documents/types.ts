@@ -4,6 +4,9 @@ import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 /** The API counts UTF-16 code units in the Markdown source, as String.length does. */
 export const documentContentLimit = 200_000;
 
+/** The API links or unlinks at most this many documents at once. */
+export const documentLinkLimit = 50;
+
 type Json<Operation extends keyof operations> = operations[Operation] extends {
   readonly responses: {
     readonly 200: {
@@ -19,9 +22,34 @@ export type CataloguePageQuery = NonNullable<
   operations["documents.projectIssues"]["parameters"]["query"]
 >;
 
-/** The parts of `GET /document-references/project/{project}`'s rows the app shows. */
+/** One project or initiative document in a list, without its text. */
+export type DocumentListItem = components["schemas"]["DocumentListItem"];
+
+/** One found by a search, with the text around the match when that is in its text. */
+export type DocumentSearchItem =
+  components["schemas"]["DocumentSearchListItem"];
+
+/** The project or initiative that decides who can read and edit a document. */
+export type DocumentHome = DocumentListItem["home"];
+
+export type DocumentListQuery = NonNullable<
+  operations["coreDocuments.list"]["parameters"]["query"]
+>;
+
+/** The project or issue whose linked documents are read or changed. */
+export type LinkTarget =
+  operations["coreDocuments.references"]["parameters"]["path"];
+
+export type LinkChange =
+  operations["coreDocuments.addReferences"]["requestBody"]["content"]["application/json"];
+
+/** One project or issue that links to a document. */
+export type DocumentUse =
+  components["schemas"]["DocumentUses"]["items"][number];
+
+/** The parts of a project's list rows the app shows. */
 export type ProjectDocumentSummary = Pick<
-  components["schemas"]["DocumentListItem"],
+  DocumentListItem,
   "id" | "title" | "documentType" | "revisionNumber" | "archivedAt"
 >;
 
