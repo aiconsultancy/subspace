@@ -212,8 +212,10 @@ fn notice(
     let saved = saved(revision.saved_by.as_ref(), revision.saved_at);
     let title = format!("Revision {number}, {saved}.");
     let mut message = format!("The marks show what has changed since, up to revision {latest}.");
+    let drafting = document.editing().is_some();
+    let may_restore = !drafting && this.may_edit(document);
     let mut actions = Vec::new();
-    if this.may_edit(document) {
+    if may_restore {
         message += &format!(
             " Restoring it makes revision {}; nothing is lost.",
             latest + 1
@@ -229,14 +231,14 @@ fn notice(
             .on_click(cx.listener(|this, _, window, cx| this.restore_revision(window, cx))),
         );
     }
+    let back = if drafting {
+        "Back to your draft"
+    } else {
+        "Back to the latest"
+    };
     actions.push(
-        action_button(
-            "document-latest",
-            Intent::Neutral,
-            None,
-            "Back to the latest",
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.leave_revision(cx))),
+        action_button("document-latest", Intent::Neutral, None, back)
+            .on_click(cx.listener(|this, _, _, cx| this.leave_revision(cx))),
     );
     feedback::notice(
         tokens,

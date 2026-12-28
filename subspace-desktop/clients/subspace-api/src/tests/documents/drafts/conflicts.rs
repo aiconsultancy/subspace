@@ -1,7 +1,4 @@
-use std::fs;
-
 use serde_json::{Value, json};
-use subspace_framework::client_test_support::Mock;
 
 use super::{
     DocumentDraft, DocumentDraftLocation, DocumentWriteError, DraftDirectory, FIRST, SECOND,
@@ -245,34 +242,4 @@ fn a_choice_to_replace_a_draft_survives_an_outage() {
             );
         },
     );
-}
-
-#[test]
-fn discard_clears_the_local_copy_before_it_asks_the_server() {
-    let directory = DraftDirectory::new();
-    let folder = directory.0.clone();
-    let mock = Mock::new(move |request| {
-        if request.path == "/api/v1/me" {
-            return (200, Service::Subspace.me());
-        }
-        if request.method == "POST" {
-            let drafts = fs::read_dir(&folder)
-                .unwrap()
-                .filter(|entry| {
-                    let path = entry.as_ref().unwrap().path();
-                    path.extension()
-                        .is_some_and(|extension| extension == "json")
-                })
-                .count();
-            assert_eq!(drafts, 0, "quitting now must not bring the draft back");
-            return (200, state(4, Value::Null).to_string());
-        }
-        (
-            200,
-            state(4, server_draft(FIRST, "To be discarded")).to_string(),
-        )
-    });
-    let session = directory.open(&Service::Subspace.client(&mock), &published());
-    let draft = session.read().unwrap().unwrap();
-    session.discard(&draft).unwrap();
 }

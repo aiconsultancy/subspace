@@ -6,8 +6,8 @@ import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
 
 import { ChildPages } from "./ChildPages.tsx";
+import { DocumentActions } from "./DocumentActions.tsx";
 import { DocumentPath } from "./DocumentPath.tsx";
-import { UnarchiveButton } from "./UnarchiveButton.tsx";
 
 import type { ChildPagesProps } from "./ChildPages.tsx";
 
@@ -40,7 +40,7 @@ export function UnplacedDocument({
           document.home?.name ?? "No project",
           document,
         )}
-        actions={<UnarchiveButton document={document} />}
+        actions={<DocumentActions document={document} />}
       />
       <DocumentPath document={document} search={search} />
       {document.archivedAt === null ? null : (

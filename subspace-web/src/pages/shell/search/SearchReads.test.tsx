@@ -21,9 +21,10 @@ async function settled({ queryClient }: Services) {
   });
 }
 
-/** Waits for the last item that a read adds to the menu. */
+/** Waits for the parts of the menu that load or are read after it. */
 async function menuRead(services: Services) {
   await screen.findByRole("link", { name: /^Channels/u });
+  await screen.findByRole("list", { name: "Your initiatives" });
   await settled(services);
 }
 

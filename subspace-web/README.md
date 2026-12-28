@@ -16,7 +16,9 @@ deep. Use the arrow beside a page to show its child pages. A search lists the
 matches from every level.
 
 Project leads and administrators choose **New document**, or **New child page**
-in a page's menu or under its text. The new page opens ready to write. Anyone
+in a page's menu or under its text. It can start blank or from a
+[template](docs/changes/document-templates/README.md) of the project or the
+organisation, and opens ready to write. Anyone
 who can edit the project's work can put a page under another one with
 **Move under…**, or change its order with **Move up** and **Move down**. The
 pages below it move too. **Archive…** asks what should happen to them. Archived
@@ -24,6 +26,11 @@ documents are listed under **Other documents**, with those that belong to
 another project or initiative. To bring one back, choose **Unarchive** at the
 end of its row, or at the top when you read it. Pages below it stay archived
 until you unarchive them too.
+
+The star on a document's row, or at the top of the document, keeps it under
+[**Favourites**](docs/changes/document-templates/README.md#favourites) in the
+main menu. Only you see your favourites. Drag one to move it, or use
+**Move up** and **Move down** in its menu.
 
 Open a document to read it, then use Back to
 return to the same project, tab, search and page. Document links open the
@@ -237,7 +244,8 @@ they are back. See the [change record](docs/changes/account-menu/README.md).
 ## Administration
 
 **Admin** in the main menu opens four tabs: **People**, **Initiatives**,
-**Fleets** and **Organisation**, which holds the document types. Without
+**Fleets** and **Organisation**, which holds the document types and the
+organisation's [document templates](docs/changes/document-templates/README.md). Without
 being an administrator you see only **Fleets**. See the
 [change record](docs/changes/admin-entry/README.md).
 
@@ -308,11 +316,16 @@ Administrators manage the organisation’s document types in
 Use **Document approvals** in the project settings to manage human approval
 and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
 
+Use **Document templates** to add, edit and archive what a new document in the
+project can start from. Project leads and administrators can change them. See
+[Document templates](docs/changes/document-templates/README.md).
+
 ## Project evidence
 
 In the main menu, **Work** lists **Inbox**, **Channels** if you command or
 administer a fleet, **My issues**, **Issues**, **Trackers**, **Decisions**,
-**Projects**, **Documents** and **Project evidence**. You can also open
+**Projects**, **Documents** and **Project evidence**. Your favourite documents
+and your initiatives follow it. You can also open
 **Project evidence** from the **Evidence** tab on a project.
 
 The Issues and Project evidence pickers remember the same project in this
@@ -397,10 +410,13 @@ SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
 - **API.** The app's requests for `/api/`, `/config.json` and `/health` are
   answered in the page by the mock handlers, without a service worker. They
   never reach the host.
+- **Chat.** The fleets' IRC servers are played in the page too, with the sample
+  messages: `src/mocks/in-page-chat.ts` answers the app's WebSockets.
 - **Read-only.** Every request that is not a read is refused with one
   sentence, which the page shows where it shows any refusal.
   `src/mocks/read-only.ts` decides, before any handler, and lists the few
-  reads that use `POST`. A new endpoint is refused without a change there.
+  reads that use `POST`. A new endpoint is refused without a change there. The
+  chat refuses messages and reactions with the same sentence.
 - **Visitors.** Any address signs in as Ada Kim, an administrator. The account
   menu can switch to a contributor or a viewer. The mock parameters above do
   nothing, except `?now=real`.

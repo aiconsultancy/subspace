@@ -1,30 +1,7 @@
-import {
-  Suspense,
-  lazy,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useState,
-} from "react";
-
-import { documentContentLimit } from "@/integrations/documents/types.ts";
-import { Callout } from "@/components/patterns/Callout.tsx";
 import { FormField } from "@/components/patterns/FormField.tsx";
-import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
-import { Input, Textarea } from "@/components/ui/input.tsx";
+import { Input } from "@/components/ui/input.tsx";
 
-import { markdownOnlyReason } from "./formatted/markdown-only.ts";
-
-const FormattedEditor = lazy(async () => {
-  const module = await import("./formatted/FormattedEditor.tsx");
-
-  return { default: module.FormattedEditor };
-});
-
-const modes = [
-  { id: "Markdown", label: "Markdown" },
-  { id: "Formatted", label: "Formatted" },
-] as const;
+import { DocumentText } from "./DocumentText.tsx";
 
 interface DraftFieldsProps {
   readonly title: string;
@@ -44,23 +21,6 @@ export function DraftFields({
   onTitle,
   onContent,
 }: DraftFieldsProps) {
-  const [mode, setMode] = useState<"Markdown" | "Formatted">("Markdown");
-
-  const [warning, setWarning] = useState<{ source: string; reason: string }>();
-  const text = useRef<HTMLTextAreaElement>(null);
-
-  const start = useEffectEvent(() => {
-    if (content === "") text.current?.focus();
-  });
-
-  // A document without text opens ready to write.
-  useEffect(() => {
-    start();
-  }, []);
-
-  // A reload can replace the source while the warning is visible.
-  const reason = warning?.source === content ? warning.reason : null;
-
   return (
     <>
       <FormField
@@ -81,60 +41,14 @@ export function DraftFields({
           }}
         />
       </FormField>
-      <ToggleTabs
-        label="Editing mode"
-        items={modes}
-        current={mode}
-        onSelect={(next) => {
-          if (next === "Formatted" && mode === "Markdown") {
-            const problem = markdownOnlyReason(content);
-
-            if (problem) {
-              setWarning({ source: content, reason: problem });
-
-              return;
-            }
-          }
-
-          setWarning(undefined);
-          setMode(next);
-        }}
+      <DocumentText
+        content={content}
+        locked={locked}
+        readOnly={readOnly}
+        // A document without text opens ready to write.
+        startHere={content === ""}
+        onChange={onContent}
       />
-      {reason ? (
-        <Callout tone="warning">
-          Keep editing in Markdown to preserve {reason}. Formatted edits could
-          change this content.
-        </Callout>
-      ) : null}
-      {mode === "Markdown" ? (
-        <Textarea
-          ref={text}
-          aria-label="Markdown content"
-          className="min-h-70 font-mono"
-          rows={18}
-          value={content}
-          disabled={locked}
-          readOnly={readOnly}
-          onChange={(event) => {
-            setWarning(undefined);
-            onContent(event.target.value);
-          }}
-        />
-      ) : (
-        <Suspense fallback={<p>Loading editor…</p>}>
-          <FormattedEditor
-            value={content}
-            onChange={onContent}
-            disabled={locked || readOnly}
-          />
-        </Suspense>
-      )}
-      {content.length > documentContentLimit ? (
-        <Callout tone="error">
-          Keep the document to {documentContentLimit.toLocaleString("en-GB")}{" "}
-          characters or fewer.
-        </Callout>
-      ) : null}
     </>
   );
 }

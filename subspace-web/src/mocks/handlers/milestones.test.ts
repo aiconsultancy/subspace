@@ -80,7 +80,7 @@ describe("the milestones mock", () => {
       ["M0 See invoices", 3, 3, "manualAndIssues"],
       ["M1 Follow usage", 2, 4, null],
       ["M2 Change plan", 0, 4, null],
-      ["M3 Open to every customer", 0, 6, null],
+      ["M3 Open to every customer", 4, 10, null],
       ["More languages", undefined, undefined, null],
     ]);
   });

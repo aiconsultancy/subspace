@@ -56,7 +56,8 @@ export function useRailLayout() {
     if (!open) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
+      // A menu that is open in the drawer takes the key first.
+      if (event.key === "Escape" && !event.defaultPrevented) close();
     };
 
     document.addEventListener("keydown", onKeyDown);

@@ -50,6 +50,7 @@ impl Projects {
         if account == self.account && revision == self.access_revision {
             return;
         }
+        self.keep_typed_text(cx);
         self.account = account;
         self.access_revision = revision;
         self.directory_task = None;
@@ -114,10 +115,12 @@ impl Projects {
     /// project before it was left, while the person can still open that one.
     fn change_project(&mut self, next: Option<String>, cx: &mut Context<Self>) {
         let left = std::mem::replace(&mut self.selected, next);
+        let left = left.filter(|left| self.directory_projects().any(|row| row.id == *left));
+        if left.is_none() {
+            self.keep_typed_text(cx);
+        }
         let documents = std::mem::take(&mut self.documents).open;
-        if let Some(left) = left
-            && self.directory_projects().any(|row| row.id == left)
-        {
+        if let Some(left) = left {
             let resume = Resume {
                 section: self.section,
                 documents: documents.set_aside(),

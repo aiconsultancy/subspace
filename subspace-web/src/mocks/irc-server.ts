@@ -20,8 +20,12 @@ interface StoredRecord extends ChatRecord {
   readonly id: string;
 }
 
+/** Why a connection may not say something in a channel; null when it may. */
+export type RefuseMessage = (message: IrcMessage) => string | null;
+
 interface Connection {
   readonly send: (line: string) => void;
+  readonly refuse: RefuseMessage;
   readonly channels: Set<string>;
   /** Null until it has signed in. */
   account: string | null;
@@ -39,15 +43,27 @@ const iso = (time: number) => new Date(time).toISOString();
 const clientTags = ({ tags }: IrcMessage): Tags =>
   Object.fromEntries([...tags].filter(([key]) => key.startsWith("+")));
 
+/** An IRC line with who it comes from, which goes after its tags. */
+function lineFrom(
+  source: string,
+  command: string,
+  params: readonly string[],
+  tags: Tags,
+) {
+  const [, section = "", rest = ""] =
+    /^(@\S+ )?(.*)$/su.exec(formatMessage(command, params, tags)) ?? [];
+
+  return `${section}:${source} ${rest}`;
+}
+
 /** Tells one connection of a record; `more` is what only that one should know. */
 function deliver(connection: Connection, record: StoredRecord, more: Tags) {
   const { nick, command, channel, text, id, time } = record;
 
   const send = (name: string, params: readonly string[], tags: Tags) => {
-    const [, section = "", rest = ""] =
-      /^(@\S+ )?(.*)$/su.exec(formatMessage(name, params, tags)) ?? [];
-
-    connection.send(`${section}:${nick}!${nick}@example.test ${rest}`);
+    connection.send(
+      lineFrom(`${nick}!${nick}@example.test`, name, params, tags),
+    );
   };
 
   const tags: Tags = {
@@ -72,7 +88,7 @@ function deliver(connection: Connection, record: StoredRecord, more: Tags) {
 /**
  * A stand-in for a fleet's IRC server: it speaks as much of the protocol as
  * the web app uses, keeps everything in memory, and lets in whoever has a
- * password it issued. Mock mode and tests talk to it over a WebSocket.
+ * password it issued. Mock mode, the demo and tests talk to it over a WebSocket.
  */
 export class FakeIrcServer {
   private readonly connections = new Set<Connection>();
@@ -117,8 +133,17 @@ export class FakeIrcServer {
     return this.publish(record, null, undefined).id;
   }
 
-  public connect(send: (line: string) => void) {
-    const connection: Connection = { send, channels: new Set(), account: null };
+  public connect(
+    send: (line: string) => void,
+    refuse: RefuseMessage = () => null,
+  ) {
+    const connection: Connection = {
+      send,
+      refuse,
+      channels: new Set(),
+      account: null,
+    };
+
     const batches = new Batches();
 
     this.connections.add(connection);
@@ -170,17 +195,41 @@ export class FakeIrcServer {
       (command === "PRIVMSG" || command === "NOTICE" || command === "TAGMSG") &&
       connection.channels.has(foldName(params[0] ?? ""))
     )
+      this.hear(connection, account, command, message);
+  }
+
+  /** Passes on what a connection says in a channel, or refuses it. */
+  private hear(
+    connection: Connection,
+    account: string,
+    command: "NOTICE" | "PRIVMSG" | "TAGMSG",
+    message: IrcMessage,
+  ) {
+    const [channel = "", text = ""] = message.params;
+    const label = message.tags.get("label");
+    const reason = connection.refuse(message);
+
+    if (reason === null)
       this.publish(
         {
-          channel: params[0] ?? "",
+          channel,
           nick: account,
           command,
-          text: command === "TAGMSG" ? "" : (params[1] ?? ""),
+          text: command === "TAGMSG" ? "" : text,
           tags: clientTags(message),
           time: Date.now(),
         },
         connection,
-        message.tags.get("label"),
+        label,
+      );
+    else
+      connection.send(
+        lineFrom(
+          serverName,
+          "FAIL",
+          [command, "CANNOT_SEND", channel, reason],
+          label === undefined ? {} : { label },
+        ),
       );
   }
 

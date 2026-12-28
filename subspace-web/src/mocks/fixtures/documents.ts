@@ -78,6 +78,7 @@ const launchGuide = [
 export const architectureId = "00000000-0000-4000-8000-000000000901";
 export const launchPrinciplesId = "00000000-0000-4000-8000-000000000905";
 export const launchGuideId = "00000000-0000-4000-8000-000000000906";
+export const mobilePlanId = "00000000-0000-4000-8000-000000000904";
 
 const archived = "2026-11-15T10:00:00Z";
 
@@ -128,7 +129,7 @@ export const projectDocuments: readonly FixtureProjectDocument[] = [
   {
     ...savedOnce,
     projectKey: "MOB",
-    id: "00000000-0000-4000-8000-000000000904",
+    id: mobilePlanId,
     title: "Mobile release plan",
     content: mobilePlan,
   },

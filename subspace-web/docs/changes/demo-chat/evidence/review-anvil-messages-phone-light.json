@@ -1,0 +1,12 @@
+{
+  "title": "A ship's messages on a phone · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "anvil-messages-phone-light-before.png"
+    },
+    {
+      "image": "anvil-messages-phone-light-after.png"
+    }
+  ]
+}

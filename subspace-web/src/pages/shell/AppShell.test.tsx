@@ -39,7 +39,9 @@ describe("the shell", () => {
       within(rail).getByRole("link", { name: "Projects" }),
     ).toHaveAttribute("aria-current", "page");
     expect(
-      within(within(rail).getByRole("list", { name: "Your initiatives" }))
+      within(
+        await within(rail).findByRole("list", { name: "Your initiatives" }),
+      )
         .getAllByRole("link")
         .map((link) => link.textContent),
     ).toStrictEqual(["Mobile client", "Platform launch"]);
@@ -100,10 +102,9 @@ describe("the shell", () => {
 
     const rail = await screen.findByRole("navigation", { name: "Main menu" });
 
-    expect(within(rail).getByRole("link", { name: "Admin" })).toHaveAttribute(
-      "href",
-      "/admin/fleet-access",
-    );
+    await expect(
+      within(rail).findByRole("link", { name: "Admin" }),
+    ).resolves.toHaveAttribute("href", "/admin/fleet-access");
     expect(
       within(rail).getByRole("link", { name: "My issues" }),
     ).toHaveAttribute("aria-current", "page");

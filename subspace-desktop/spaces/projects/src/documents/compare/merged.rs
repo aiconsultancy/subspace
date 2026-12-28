@@ -7,7 +7,7 @@ use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 use super::{
     Side,
     blocks::{Block, Kind, count},
-    written::{Written, joined},
+    written::Written,
 };
 
 /// The longest text, in bytes, that is compared word by word.
@@ -101,7 +101,7 @@ impl Merged {
     }
 
     /// Shows a new block as a change to the old one it came from, when one is
-    /// near. The rest shows whole, the old version's first.
+    /// near. The rest shows whole.
     fn replaced(&mut self, mut old: &[Block<'_>], mut new: &[Block<'_>]) {
         let alone = old.len() == 1 && new.len() == 1;
         let mut added = 0;
@@ -117,13 +117,24 @@ impl Merged {
                 added += 1;
                 continue;
             };
-            self.written.whole(Side::Old, &old[..removed]);
-            self.written.whole(Side::New, &new[..added]);
+            self.apart(&old[..removed], &new[..added]);
             self.pair(block, &words);
             (old, new, added) = (&old[removed + 1..], &new[added + 1..], 0);
         }
-        self.written.whole(Side::Old, old);
-        self.written.whole(Side::New, new);
+        self.apart(old, new);
+    }
+
+    /// Shows what only one version has. An item that is further in than the
+    /// one that is gone comes first, or it would show as a part of that one.
+    fn apart(&mut self, old: &[Block<'_>], new: &[Block<'_>]) {
+        let [out, within] = [old, new].map(|blocks| blocks.first().map_or(0, |block| block.depth));
+        let mut sides = [(Side::Old, old), (Side::New, new)];
+        if 0 < out && out < within {
+            sides.reverse();
+        }
+        for (side, blocks) in sides {
+            self.written.whole(side, blocks);
+        }
     }
 
     /// The words of two blocks, unless they are too long or time is up.
@@ -172,7 +183,7 @@ impl Merged {
         }
         for Run { same, old, new } in words.runs() {
             if same {
-                self.written.push(Side::Both, &joined(&words.new[new]));
+                self.written.same(&words.new[new]);
             } else {
                 self.written.replace(&words.old[old], &words.new[new]);
             }

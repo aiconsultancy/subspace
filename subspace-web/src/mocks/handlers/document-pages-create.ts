@@ -1,4 +1,4 @@
-/** Creating an empty page: `POST /documents`, below a parent or at the top of a project. */
+/** Creating a page: `POST /documents`, below a parent or at the top of a project, empty or from a template. */
 import { isRecord } from "@/lib/is-record.ts";
 import { savedOnce } from "@/mocks/fixtures/document-seeds.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
@@ -12,6 +12,7 @@ import {
   refuseParent,
   saved,
 } from "./document-pages-rules.ts";
+import { templateFor } from "./document-templates-store.ts";
 import { documentTypeById } from "./document-types.ts";
 import {
   projectDocuments,
@@ -21,7 +22,7 @@ import {
 import { nextId } from "./issues-store.ts";
 
 export function createPage(input: Record<string, unknown>) {
-  const { home, parentId, documentTypeId } = input;
+  const { home, parentId, templateId } = input;
   const title = savedTitle(input["title"]);
 
   if (title === null)
@@ -51,6 +52,20 @@ export function createPage(input: Record<string, unknown>) {
 
   if (refusal) return refusal;
 
+  const template =
+    templateId === undefined ? null : templateFor(templateId, project);
+
+  if (template === undefined)
+    return fieldProblem(
+      "templateId",
+      "Choose an active template that applies to this home.",
+    );
+
+  const documentTypeId =
+    input["documentTypeId"] === undefined
+      ? template?.documentTypeId
+      : input["documentTypeId"];
+
   const type =
     typeof documentTypeId === "string"
       ? documentTypeById(documentTypeId)
@@ -71,7 +86,7 @@ export function createPage(input: Record<string, unknown>) {
     projectKey: project.key,
     id,
     title,
-    content: "",
+    content: template?.content ?? "",
     parentId: parent?.document.id ?? null,
     documentType: type && {
       id: type.id,

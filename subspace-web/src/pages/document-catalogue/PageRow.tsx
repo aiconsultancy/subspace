@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Icon } from "@/components/patterns/Icon.tsx";
+import { FavouriteButton } from "@/pages/documents/FavouriteButton.tsx";
 import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
 
 import { PageMenu } from "./PageMenu.tsx";
@@ -83,6 +84,7 @@ export function PageRow({
         <span className="hidden shrink-0 text-sm text-muted-foreground sm:block">
           <DateText value={page.lastSavedAt} />
         </span>
+        <FavouriteButton document={page} />
         <PageMenu
           tree={tree}
           page={page}

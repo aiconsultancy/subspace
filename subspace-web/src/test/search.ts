@@ -86,6 +86,9 @@ export async function linkedPages(user: UserEvent) {
     ...linkPaths(within(rail).getByRole("list", { name: "Work" })),
   ];
 
+  // The menu's lower part loads after the rest. Admin comes with it, if at all.
+  await within(rail).findByRole("list", { name: "Your initiatives" });
+
   const admin = within(rail).queryByRole("link", { name: /^Admin/u });
 
   if (admin === null) return new Set(paths);

@@ -52,6 +52,7 @@ pub(crate) fn sections(
     if let Some(note) = shown(&details.revisions, "document-revisions-note", tokens) {
         let page = details.revisions.value.as_ref();
         let rows = page.into_iter().flat_map(|page| &page.items);
+        let drafting = document.shown_draft().is_some();
         let on_show = match &document.older {
             Some(older) => older.revision.number,
             None => document.revision(),
@@ -66,8 +67,11 @@ pub(crate) fn sections(
             workspace::section("Revisions", cx)
                 .test_support()
                 .children(
+                    // A draft covers the latest text, and is no revision.
                     rows.map(|revision| {
-                        revision_row(revision, revision.number == on_show, tokens, cx)
+                        let on_show = revision.number == on_show;
+                        revision_row(revision, on_show && !drafting, tokens, cx)
+                            .disabled(on_show && drafting)
                     }),
                 )
                 .children(more)

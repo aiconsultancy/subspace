@@ -4,6 +4,7 @@
  * issue that several decisions wait on.
  */
 import { productionFailures } from "./production-failures.ts";
+import { releases } from "./releases.ts";
 
 import type { RelationSeed } from "@/mocks/fixtures/issues-relations.ts";
 import type { IssueSeed } from "@/mocks/fixtures/issues.ts";
@@ -425,6 +426,7 @@ export const webIssueSeeds: readonly IssueSeed[] = [
   ...usage,
   ...opening,
   ...productionFailures,
+  ...releases,
 ];
 
 export const webRelationSeeds: readonly RelationSeed[] = [
@@ -436,4 +438,5 @@ export const webRelationSeeds: readonly RelationSeed[] = [
   { from: "WEB-2", kind: "relatedTo", to: "WEB-9" },
   { from: "WEB-5", kind: "relatedTo", to: "WEB-12" },
   { from: "WEB-21", kind: "duplicateOf", to: "WEB-2" },
+  { from: "WEB-31", kind: "relatedTo", to: "WEB-19" },
 ];

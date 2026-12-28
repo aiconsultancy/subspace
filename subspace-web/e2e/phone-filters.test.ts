@@ -16,7 +16,8 @@ const pages = [
     count: 2,
     filter: ["combobox", "Project"],
     first: ["list", "Decisions"],
-    // The status tabs, and the button with the search.
+    // The status tabs, the button with the search, and the button for the
+    // decisions that wait.
     below: 190,
   },
   {
