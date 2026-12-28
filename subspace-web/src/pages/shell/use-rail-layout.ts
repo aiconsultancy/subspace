@@ -6,10 +6,10 @@ import { useStoredFlag } from "@/lib/hooks/use-stored-flag.ts";
 
 /**
  * The rail's layout. On desktop the menu button collapses the rail to
- * icons (remembered). On phones the rail is a drawer and the focus moves around it. The drawer is
- * open only on the path where it was opened, so navigating closes it.
- * Escape closes it and returns focus to the menu button; after any change
- * of path, focus moves to the page.
+ * icons (remembered). On phones the rail is a drawer and the focus moves
+ * around it. The drawer is open only on the path where it was opened, so
+ * navigating closes it. Escape closes it and returns focus to the menu
+ * button; after any change of path, focus moves to the page.
  */
 export function useRailLayout() {
   const phone = usePhone();

@@ -18,8 +18,12 @@ the screen now has **My issues**, **Inbox**, **Decisions**, **Search** and
   Toasts, the account menu and keyboard focus stop above it. It is hidden while
   the on-screen keyboard is open over the page.
 - **Sideways.** On a screen up to 480 px high and at least 560 px wide, the bar
-  is 45 px high with the labels beside the icons. Most phones are wider than 640 px sideways, and have
-  the menu beside the page and no bar.
+  is 45 px high with the labels beside the icons. Most phones are wider than
+  640 px sideways, and have the menu beside the page and no bar.
+- **Larger text.** The bar's labels keep their size when a browser is set to
+  larger text, as the labels in a phone's own tab bars do. The bar has a fixed
+  height, and at twice the size its five labels do not fit beside each other.
+  Pinching to zoom makes them larger.
 
 The bar reaches the bottom of an iPhone's screen, with its entries above the
 home indicator. That needs `viewport-fit=cover` in `index.html`, which lets
@@ -27,7 +31,9 @@ every page reach every edge, so these now keep clear by themselves: the page
 (left and right), the top bar, the menu, drawers, toasts and the file viewer.
 Media queries count the sides that a notch takes. So that a phone turned
 sideways does not get two cramped columns, Channels needs a wider window for
-them when it is low, and Initiatives and access goes by the width of the page.
+them on a low touch screen, and Initiatives and access asks for the room as
+well as the width. Both start two columns at the same width as before on a
+desktop or a tablet.
 
 Safari on iOS and Chrome on Android lay the on-screen keyboard over the page:
 the [visual viewport](https://developer.chrome.com/blog/viewport-resize-behavior)

@@ -21,7 +21,8 @@ const entryClass =
 /**
  * The phone's bar at the bottom of the screen: the pages people go to most,
  * Search and Menu. It has its own room at the end of the page, so it never
- * covers the last row; `--bottom-bar` in `app.css` is its height. The Tab key
+ * covers the last row; `--bottom-bar` in `app.css` is its height, so its text
+ * does not grow with a browser's larger text, as in a phone's own tab bars. The Tab key
  * reaches it before the page, as it does the menu on a wide screen. It is out
  * of the way while the on-screen keyboard is open, and comes back a moment
  * after, so as not to take the tap that ended the typing.
@@ -34,7 +35,7 @@ export function BottomBar({ menuOpen, onMenu, menuRef }: BottomBarProps) {
     <nav
       aria-label="Shortcuts"
       className={cn(
-        "sticky bottom-0 z-20 order-last mt-auto h-(--bottom-bar) shrink-0 border-t border-line bg-background pb-[env(safe-area-inset-bottom)] transition-[visibility] duration-0",
+        "sticky bottom-0 z-20 order-last mt-auto h-(--bottom-bar) shrink-0 border-t border-line bg-background pb-[env(safe-area-inset-bottom)] [-webkit-text-size-adjust:100%] transition-[visibility] duration-0",
         typing ? "invisible" : "delay-300",
       )}
     >

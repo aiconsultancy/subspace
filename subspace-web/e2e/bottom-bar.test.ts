@@ -158,6 +158,23 @@ for (const [name, viewport] of [
       }
     });
 
+    test("keeps its labels whole in a browser set to larger text", async ({
+      page,
+    }) => {
+      await open(page, myIssues);
+
+      const label = bottomBar(page).getByText("Decisions", { exact: true });
+      const before = await edges(label);
+
+      await page.locator("html").evaluate((root) => {
+        root.style.setProperty("-webkit-text-size-adjust", "200%");
+      });
+
+      // The page's text did grow.
+      await expect(page.locator("html")).toHaveCSS("text-size-adjust", "200%");
+      expect((await edges(label)).width).toBe(before.width);
+    });
+
     test("leaves the page most of the screen", async ({ page }) => {
       await open(page, myIssues);
 
@@ -487,6 +504,43 @@ test.describe("a phone with a notch", () => {
       )
       .toBeGreaterThanOrEqual(upright.top);
   });
+
+  test("keeps a drawer’s title and Close button below it", async ({ page }) => {
+    await setInsets(page, upright);
+    await open(page, myIssues);
+    await page.getByRole("button", { name: "New issue" }).tap();
+
+    const drawer = page.getByRole("dialog", { name: "New issue" });
+
+    await expect(drawer).toBeVisible();
+    expect(
+      (await edges(drawer.getByRole("button", { name: "Close" }))).y,
+    ).toBeGreaterThanOrEqual(upright.top);
+    expect(
+      (await edges(drawer.getByRole("heading", { name: "New issue" }))).y,
+    ).toBeGreaterThanOrEqual(upright.top);
+  });
+
+  test("leaves its room once, with a strip above the top bar too", async ({
+    page,
+  }) => {
+    await setInsets(page, upright);
+    await open(page, myIssues);
+
+    const strip = page.getByRole("complementary", { name: "Mock mode" });
+    const title = page.getByRole("banner").getByRole("heading");
+
+    await expect(strip).toHaveCSS("padding-top", `${String(upright.top)}px`);
+    expect((await edges(title)).y - (await edges(strip)).bottom).toBeLessThan(
+      upright.top,
+    );
+
+    await scrollToEnd(page);
+    await expect
+      .poll(async () => (await edges(title)).y)
+      .toBeLessThan(upright.top * 2);
+    expect((await edges(title)).y).toBeGreaterThanOrEqual(upright.top);
+  });
 });
 
 test.describe("a phone with a notch, turned sideways", () => {
@@ -600,4 +654,27 @@ test("a wide screen keeps its menu and search buttons, without the bar", async (
     page.getByRole("banner").getByRole("button", { name: "Search workspace" }),
   ).toBeVisible();
   await expect(bottomBar(page)).toHaveCount(0);
+});
+
+test("a desktop and a tablet have two columns where they had them", async ({
+  page,
+}) => {
+  const people = page.getByRole("region", { name: /^Members of/u });
+
+  await page.setViewportSize({ width: 901, height: 700 });
+  await open(page, `/admin/access?api=organisation&${asAdmin}`);
+  await expect(people).toBeVisible();
+  expect((await edges(people)).x).toBeGreaterThan(500);
+
+  await page.setViewportSize({ width: 900, height: 700 });
+  await expect.poll(async () => (await edges(people)).x).toBeLessThan(300);
+
+  await page.setViewportSize({ width: 768, height: 400 });
+  await open(page, `/channels?${asAdmin}`);
+  await expect(
+    page.getByRole("navigation", { name: "Channels" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("main").getByRole("heading", { level: 2 }).first(),
+  ).toBeVisible();
 });
