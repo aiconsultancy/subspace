@@ -62,8 +62,12 @@ export function useFavouriteOrder(items: readonly Favourite[]) {
     gap,
     handleDragStart: (event: DragEvent, favourite: Favourite) => {
       event.dataTransfer.effectAllowed = "move";
-      // The title, so a drop outside the menu reads as text.
-      event.dataTransfer.setData("text/plain", favourite.title);
+      // Firefox drags only with data. As text, Safari would write it into a
+      // text box that the row is dropped on.
+      event.dataTransfer.setData(
+        "application/x-subspace-favourite",
+        favourite.id,
+      );
       setDragged(favourite);
     },
     handleDragOver: (event: DragEvent) => {

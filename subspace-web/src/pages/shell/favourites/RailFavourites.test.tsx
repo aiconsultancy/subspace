@@ -50,6 +50,8 @@ function drag(link: HTMLElement, clientY: number) {
     // The tests' DOM has no drag events.
     fireEvent(link, Object.assign(event, { dataTransfer }));
   }
+
+  return dataTransfer;
 }
 
 describe("the favourites in the main menu", () => {
@@ -205,5 +207,14 @@ describe("the order of the favourites", () => {
       ]);
     });
     expect(shownFavourites()).toStrictEqual([mobile, launch, billing]);
+  });
+
+  it("hands over nothing that a text box would write down", async () => {
+    const { favourites } = await openMenu();
+    const { setData } = drag(favourites.getByRole("link", { name: mobile }), 0);
+
+    expect(setData.mock.calls.map(([type]) => type)).toStrictEqual([
+      "application/x-subspace-favourite",
+    ]);
   });
 });
