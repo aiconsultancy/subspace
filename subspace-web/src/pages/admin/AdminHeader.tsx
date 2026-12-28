@@ -9,7 +9,10 @@ import { AdminTabRow } from "./AdminTabRow.tsx";
 import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
 import type { AdminPage } from "./admin-pages.ts";
 
-export interface AdminHeaderProps extends Omit<PageHeaderProps, "width"> {
+export interface AdminHeaderProps extends Omit<
+  PageHeaderProps,
+  "tabs" | "width"
+> {
   /** The page this header is on, by its title in the list of pages. */
   readonly title: AdminPage["title"];
   /** Every page has one: without it the bar is shorter and the tabs move up. */
@@ -17,9 +20,8 @@ export interface AdminHeaderProps extends Omit<PageHeaderProps, "width"> {
 }
 
 /**
- * An administration page's header, then the tabs: links to the others and,
- * under Fleets, between the fleet pages, which keep the chosen fleet. Every
- * page has the same width, so the tabs stay in place.
+ * An administration page's header, with tabs that link to the others and,
+ * under Fleets, between the fleet pages, which keep the chosen fleet.
  */
 export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
   const { me } = useIdentity();
@@ -39,27 +41,27 @@ export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
   const tabs = pages.filter(({ tab }, index) => pages[index - 1]?.tab !== tab);
 
   return (
-    <>
-      <PageHeader
-        title={title}
-        description={description}
-        actions={actions}
-        width="narrow"
-      />
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <AdminTabRow
-          label="Admin"
-          tabs={tabs.map((page) => ({ ...page, label: page.tab }))}
-          current={siblings[0]?.to}
-        />
-        {current && siblings.length > 1 ? (
+    <PageHeader
+      title={title}
+      description={description}
+      actions={actions}
+      width="narrow"
+      tabs={
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <AdminTabRow
-            label={current.tab}
-            tabs={siblings}
-            current={current.to}
+            label="Admin"
+            tabs={tabs.map((page) => ({ ...page, label: page.tab }))}
+            current={siblings[0]?.to}
           />
-        ) : null}
-      </div>
-    </>
+          {current && siblings.length > 1 ? (
+            <AdminTabRow
+              label={current.tab}
+              tabs={siblings}
+              current={current.to}
+            />
+          ) : null}
+        </div>
+      }
+    />
   );
 }
