@@ -10,6 +10,9 @@ export interface CommentFormProps {
   /** The draft, kept outside the form so that it can outlast it. */
   readonly value: string;
   readonly submitLabel: string;
+  readonly placeholder?: string;
+  /** Small text beside the buttons. */
+  readonly hint?: string | undefined;
   readonly busy: boolean;
   /** Why the last attempt failed. */
   readonly notice?: string | null;
@@ -27,6 +30,8 @@ export function CommentForm({
   project,
   value,
   submitLabel,
+  placeholder = "",
+  hint,
   busy,
   notice,
   focusOnOpen = false,
@@ -54,6 +59,7 @@ export function CommentForm({
         id={id}
         focusOnOpen={focusOnOpen}
         project={project}
+        placeholder={placeholder}
         value={value}
         onChange={onChange}
         className="min-h-20"
@@ -63,7 +69,10 @@ export function CommentForm({
           {notice}
         </p>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {hint === undefined ? null : (
+          <p className="mr-auto text-xs text-muted-foreground">{hint}</p>
+        )}
         {onCancel === undefined ? null : (
           <Button
             type="button"

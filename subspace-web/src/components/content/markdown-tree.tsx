@@ -157,8 +157,8 @@ function drawRun(
   const { runs, linked } = context;
   const range = runs && textRange(node, context);
 
-  // A line end between two blocks shows nothing.
-  return range && node.textContent !== "\n"
+  // The line ends between blocks show nothing.
+  return range && !/^\s*\n\s*$/u.test(node.textContent ?? "")
     ? runs.draw({ ...range, linked, children }, key)
     : children;
 }

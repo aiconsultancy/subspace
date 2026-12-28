@@ -63,6 +63,7 @@ export function ProjectDocumentPage() {
           available={page.requested.kind !== "invalid"}
           ready={page.older === null || page.snapshot?.number === page.older}
           action={<UnarchiveButton document={document} />}
+          commented={document}
           onRefresh={page.handleRetry}
           onPublished={() => {
             void navigate({ search: revisionSearch(search), replace: true });

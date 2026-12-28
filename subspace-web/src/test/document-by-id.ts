@@ -1,3 +1,5 @@
+import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
@@ -17,6 +19,11 @@ export const checklistId = "00000000-0000-4000-8000-000000000902";
 
 /** "Launch principles", which an initiative holds and no project links to. */
 export const principlesId = "00000000-0000-4000-8000-000000000905";
+
+/** Shows a document's details, and its revisions, in the place of its comments. */
+export async function openDetails() {
+  await userEvent.click(await screen.findByRole("button", { name: "Details" }));
+}
 
 export function projectIdOf(key: string) {
   return projects.find((project) => project.key === key)?.id;

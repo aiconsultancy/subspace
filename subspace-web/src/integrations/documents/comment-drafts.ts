@@ -36,12 +36,12 @@ const empty: CommentDraft = {
   problem: null,
 };
 
-type Target =
+export type CommentTarget =
   | { readonly on: "document" }
   | { readonly on: "edit" | "reply"; readonly comment: string };
 
 /** Names what is being written: a new comment, a reply, or a comment's edit. */
-export function commentDraftKey(documentId: string, target: Target) {
+export function commentDraftKey(documentId: string, target: CommentTarget) {
   return [
     documentId,
     target.on,

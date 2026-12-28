@@ -5,12 +5,14 @@ import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
+import { BesideDraft } from "./comments/BesideDraft.tsx";
 import { useDocumentDraft } from "./use-document-draft.ts";
 
 import type { ReactNode } from "react";
 import type {
   DraftState,
   DraftTarget,
+  ProjectDocument,
   SaveDraft,
 } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -43,6 +45,8 @@ interface EditableDocumentProps {
   readonly startEditing?: boolean;
   /** The header's button when the document can't be edited. */
   readonly action?: ReactNode;
+  /** The document when it takes comments, which stand beside its editor. */
+  readonly commented?: ProjectDocument;
   readonly onRefresh: () => void;
   readonly onPublished: () => void;
   readonly children: ReactNode;
@@ -64,6 +68,7 @@ export function EditableDocument({
   ready,
   startEditing = false,
   action,
+  commented,
   onRefresh,
   onPublished,
   children,
@@ -91,8 +96,8 @@ export function EditableDocument({
     ? "This document was archived."
     : "You can no longer edit this document.";
 
-  if (editing && shown)
-    return (
+  if (editing && shown) {
+    const editor = (
       <Suspense fallback={<p>Loading draft…</p>}>
         <DraftEditor
           hidden={hidden}
@@ -123,6 +128,15 @@ export function EditableDocument({
         />
       </Suspense>
     );
+
+    return commented ? (
+      <BesideDraft document={commented} hidden={hidden}>
+        {editor}
+      </BesideDraft>
+    ) : (
+      editor
+    );
+  }
 
   if (hidden) return null;
 

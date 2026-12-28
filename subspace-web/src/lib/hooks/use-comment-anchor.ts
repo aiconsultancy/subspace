@@ -10,11 +10,14 @@ export function useTargetComment() {
   });
 }
 
-/** Focuses an element in the middle of the screen. */
-export function focusInView(element: HTMLElement) {
+/** Focuses an element, by default in the middle of the screen. */
+export function focusInView(
+  element: HTMLElement,
+  block: ScrollLogicalPosition = "center",
+) {
   element.focus({ preventScroll: true });
 
-  if ("scrollIntoView" in element) element.scrollIntoView({ block: "center" });
+  if ("scrollIntoView" in element) element.scrollIntoView({ block });
 }
 
 /** An already linked target will not remount on a second click. */
@@ -46,10 +49,15 @@ export function useCommentChoice<T>(target: string | undefined) {
 
   if (choice && choice.target !== target) setChoice(undefined);
 
-  return [
-    choice?.target === target ? choice?.value : undefined,
+  const choose = useCallback(
     (value: T) => {
       setChoice({ target, value });
     },
+    [target],
+  );
+
+  return [
+    choice?.target === target ? choice?.value : undefined,
+    choose,
   ] as const;
 }

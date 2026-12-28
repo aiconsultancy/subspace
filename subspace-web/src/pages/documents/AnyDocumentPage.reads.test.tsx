@@ -10,6 +10,7 @@ import {
   checklistId,
   countReads,
   issueDocument,
+  openDetails,
   principles,
   principlesId,
   projectIdOf,
@@ -45,6 +46,7 @@ describe("reading a document opened by its ID", () => {
 
     await renderApp(`/documents/${checklistId}`);
     await screen.findByRole("article", { name: "Release checklist" });
+    await openDetails();
     await screen.findByRole("link", { name: "Revision 1" });
     expect(reads()).toBe(1);
   });

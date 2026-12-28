@@ -292,6 +292,8 @@ describe("project document revision history", () => {
       screen.findByText(/Revision 2 of 3 · Rui Barros/u),
     ).resolves.toHaveTextContent("26 Nov 2026");
 
+    await user.click(screen.getByRole("button", { name: "Details" }));
+
     const history = within(
       screen.getByRole("complementary", { name: "Revisions" }),
     );
@@ -311,6 +313,19 @@ describe("project document revision history", () => {
     await expect(
       screen.findByRole("article", { name: "Platform API architecture" }),
     ).resolves.toBeVisible();
+  });
+
+  it("keeps the list of revisions beside the one that it opens", async () => {
+    const user = userEvent.setup();
+    await renderApp(architecture);
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+
+    const revision = async () =>
+      screen.findByRole("link", { name: "Revision 1" });
+
+    await user.click(await revision());
+    await screen.findByText(/Revision 1 of 3/u);
+    await expect(revision()).resolves.toHaveAttribute("aria-current", "page");
   });
 
   it("says when a revision is unavailable and hides the current document body", async () => {

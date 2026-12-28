@@ -79,29 +79,28 @@ export function canAddChildPage(
 }
 
 /**
- * Whether to offer commenting: the right to change work in the home. Only the
- * API knows who may change a document without one.
+ * Why the person can't comment on a document; null when they may. It takes
+ * the right to change work in the home. Only the API knows who may change a
+ * document without one.
  */
-export function canComment(
+export function commentsReadOnly(
   identity: Identity,
   { home, archivedAt }: Pick<ProjectDocument, "home" | "archivedAt">,
   homeProject: Project | undefined,
 ) {
-  if (archivedAt !== null) return false;
+  if (archivedAt !== null)
+    return "Comments are read-only while the document is archived.";
 
-  switch (home?.kind) {
-    case "project": {
-      return canEditWorkIn(identity, homeProject);
-    }
+  if (homeProject?.archived === true)
+    return "Comments are read-only while the project is archived.";
 
-    case "initiative": {
-      return accessFor(identity, home.id)?.canEditWork === true;
-    }
+  const writable =
+    home === null ||
+    (home.kind === "project"
+      ? canEditWorkIn(identity, homeProject)
+      : accessFor(identity, home.id)?.canEditWork === true);
 
-    case undefined: {
-      return true;
-    }
-  }
+  return writable ? null : "Viewers can read comments but not add them.";
 }
 
 export function canUnarchive(
