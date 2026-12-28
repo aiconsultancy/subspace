@@ -49,9 +49,9 @@ impl Block<'_> {
         self.kind == Kind::Text && !self.prefix.trim_matches(NESTING).is_empty()
     }
 
-    /// Whether it starts an item with another number than 1. Right after a text
-    /// outside its list, such a line is more of that text.
-    pub(super) fn is_counted_on(&self) -> bool {
+    /// Whether it would be read as more of a text right before it that is not in
+    /// its list, as the line of an item with another number than 1 is.
+    pub(super) fn cannot_follow_text(&self) -> bool {
         let marker = self.prefix.trim();
         marker.starts_with(|c: char| c.is_ascii_digit())
             && !marker.starts_with("1.")
@@ -227,4 +227,10 @@ fn words(text: &str) -> Vec<&str> {
         rest = after;
     }
     words
+}
+
+/// How many of the pieces are more than space and punctuation.
+pub(super) fn count(pieces: &[&str]) -> usize {
+    let is_word = |piece: &&&str| piece.contains(char::is_alphanumeric);
+    pieces.iter().filter(is_word).count()
 }

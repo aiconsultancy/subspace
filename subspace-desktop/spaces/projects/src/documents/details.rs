@@ -92,7 +92,7 @@ fn followed(mut revisions: Revisions, page: Revisions) -> Revisions {
 
 /// The first `page` read again, with the older revisions that Show more had
 /// brought if they still follow it.
-fn first(page: Revisions, mut before: Revisions) -> Revisions {
+fn read_again(page: Revisions, mut before: Revisions) -> Revisions {
     let last = page.items.last().map(|revision| &revision.id);
     let joint = before
         .items
@@ -173,7 +173,7 @@ impl Projects {
                     let revisions = &mut tab.details.revisions;
                     revisions.finish(result, |before, page| match before {
                         Some(before) if more => followed(before, page),
-                        Some(before) => first(page, before),
+                        Some(before) => read_again(page, before),
                         None => page,
                     });
                 }

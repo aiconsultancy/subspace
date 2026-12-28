@@ -4,6 +4,7 @@
 mod blocks;
 mod merged;
 pub(super) mod view;
+mod written;
 
 use std::time::{Duration, Instant};
 
@@ -11,8 +12,8 @@ use subspace_framework::core::text::escape_markdown;
 
 use merged::Merged;
 
-/// How long a comparison looks for the smallest change. What it has not
-/// reached by then shows as removed and added whole.
+/// How long a comparison of two parsed texts looks for the smallest change.
+/// What it has not reached by then shows as removed and added whole.
 const TIME: Duration = Duration::from_secs(1);
 
 /// A version's title and Markdown.
@@ -44,20 +45,22 @@ pub(super) struct Changes {
 }
 
 impl Changes {
-    /// Takes up to about [`TIME`], so call it off the app's thread.
+    /// Parses both texts, then looks for changes for up to [`TIME`], so call it
+    /// off the app's thread.
     pub(super) fn between(old: Version<'_>, new: Version<'_>) -> Self {
         Self::within(TIME, old, new)
     }
 
     fn within(time: Duration, old: Version<'_>, new: Version<'_>) -> Self {
-        let [old_title, new_title] =
-            [old, new].map(|version| format!("# {}", escape_markdown(version.title)));
+        let titles = [old, new].map(|version| format!("# {}", escape_markdown(version.title)));
+        let [old_title, new_title] = titles.each_ref().map(|title| blocks::split(title));
+        let [old, new] = [old, new].map(|version| blocks::split(version.content));
         let mut merged = Merged::new(Instant::now() + time);
-        merged.blocks(&blocks::split(&old_title), &blocks::split(&new_title));
-        merged.blocks(&blocks::split(old.content), &blocks::split(new.content));
+        merged.blocks(&old_title, &new_title);
+        merged.blocks(&old, &new);
         Self {
-            spans: merged.spans,
-            any: merged.changed,
+            spans: merged.written.spans,
+            any: merged.written.changed,
         }
     }
 
