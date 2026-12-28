@@ -15,7 +15,7 @@ import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
 import { RefMark } from "./RefMark.tsx";
 import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
 
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { TextRange } from "@/lib/markdown/source-positions.ts";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
 
@@ -43,9 +43,9 @@ export interface TextRun extends TextRange {
 
 /** Draws the text run by run, for a page that marks parts of it. */
 export interface TextRuns {
-  readonly draw: (run: TextRun, key: string) => ReactNode;
-  /** Goes before a link, for what its own runs can't hold. */
-  readonly beforeLink: (link: TextRange) => ReactNode;
+  readonly Run: ComponentType<TextRun>;
+  /** Goes before a link, for what the runs in it can't hold. */
+  readonly BeforeLink: ComponentType<{ readonly within: TextRange }>;
 }
 
 interface TreeContext extends MarkdownTreeActions {
@@ -158,9 +158,13 @@ function drawRun(
   const range = runs && textRange(node, context);
 
   // The line ends between blocks show nothing.
-  return range && !/^\s*\n\s*$/u.test(node.textContent ?? "")
-    ? runs.draw({ ...range, linked, children }, key)
-    : children;
+  return range && !/^\s*\n\s*$/u.test(node.textContent ?? "") ? (
+    <runs.Run key={key} start={range.start} end={range.end} linked={linked}>
+      {children}
+    </runs.Run>
+  ) : (
+    children
+  );
 }
 
 function convertChildren(
@@ -319,11 +323,12 @@ function convertNode(node: Node, context: TreeContext, key: string): ReactNode {
   if (node.localName !== "a" || node.hasAttribute(REF_KIND_ATTRIBUTE))
     return convertElement(node, context, key);
 
-  const range = textRange(node, context);
+  const { runs } = context;
+  const range = runs && textRange(node, context);
 
   return (
     <Fragment key={key}>
-      {range && context.runs?.beforeLink(range)}
+      {range ? <runs.BeforeLink within={range} /> : null}
       {convertElement(node, { ...context, linked: true }, key)}
     </Fragment>
   );

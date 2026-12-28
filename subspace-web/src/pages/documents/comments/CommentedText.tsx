@@ -2,13 +2,16 @@ import { useMemo, useRef } from "react";
 
 import { PlacedText } from "@/components/content/index.ts";
 
+import { MarkButtons } from "./MarkButtons.tsx";
+import { MarkedRun } from "./MarkedRun.tsx";
 import { SelectionOffer } from "./SelectionOffer.tsx";
-import { markedRuns } from "./marked-runs.tsx";
 import { ThreadMarksContext, nextThread } from "./thread-marks.ts";
 
 import type { MouseEvent } from "react";
 import type { PlacedMarkdown } from "@/lib/markdown/render-markdown.ts";
 import type { DocumentComments } from "./use-document-comments.ts";
+
+const runs = { Run: MarkedRun, BeforeLink: MarkButtons };
 
 interface CommentedTextProps {
   readonly rendered: PlacedMarkdown;
@@ -58,7 +61,7 @@ export function CommentedText({ rendered, comments }: CommentedTextProps) {
       {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- Each mark has a button of its own for the keyboard. */}
       <div ref={text} onClick={handlePress}>
         <ThreadMarksContext value={context}>
-          <PlacedText rendered={rendered} runs={markedRuns} />
+          <PlacedText rendered={rendered} runs={runs} />
         </ThreadMarksContext>
       </div>
     </div>
