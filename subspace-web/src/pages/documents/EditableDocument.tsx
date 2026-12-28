@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { useDocumentDraft } from "./use-document-draft.ts";
 
-import type { ReactElement, ReactNode } from "react";
+import type { ReactNode } from "react";
 import type {
   DraftState,
   DraftTarget,
@@ -25,8 +25,8 @@ const DraftEditor = lazy(async () => {
 type Text = Pick<SaveDraft, "title" | "content">;
 
 interface EditableDocumentProps {
-  /** Stands in for the document while it is read again; an open editor stays, hidden. */
-  readonly pending: ReactElement | null;
+  /** Shows nothing while the document is read again, but keeps an open editor. */
+  readonly hidden: boolean;
   readonly title: string;
   readonly description: string;
   readonly project: Project | undefined;
@@ -50,7 +50,7 @@ interface EditableDocumentProps {
 
 /** The draft endpoint also checks access to every source of a shared document. */
 export function EditableDocument({
-  pending,
+  hidden,
   title,
   description,
   project,
@@ -85,7 +85,6 @@ export function EditableDocument({
   if (editing && state && state !== opened) setOpened(state);
 
   const shown = state ?? opened;
-  const hidden = pending !== null;
   const editable = (enabled || available === undefined) && !denied;
 
   const ended = archived
@@ -94,37 +93,34 @@ export function EditableDocument({
 
   if (editing && shown)
     return (
-      <>
-        {pending}
-        <Suspense fallback={<p>Loading draft…</p>}>
-          <DraftEditor
-            hidden={hidden}
-            state={shown}
-            ended={editable ? undefined : ended}
-            latest={latest}
-            revision={revision}
-            restore={older}
-            refreshing={hidden || query.isFetching || state === undefined}
-            failed={query.isError}
-            onRetry={() => {
-              onRefresh();
-              void query.refetch();
-            }}
-            write={write}
-            onClose={() => {
-              setEditing(false);
-              write.reset();
-            }}
-            onPublished={() => {
-              setEditing(false);
-              onPublished();
-            }}
-          />
-        </Suspense>
-      </>
+      <Suspense fallback={<p>Loading draft…</p>}>
+        <DraftEditor
+          hidden={hidden}
+          state={shown}
+          ended={editable ? undefined : ended}
+          latest={latest}
+          revision={revision}
+          restore={older}
+          refreshing={hidden || query.isFetching || state === undefined}
+          failed={query.isError}
+          onRetry={() => {
+            onRefresh();
+            void query.refetch();
+          }}
+          write={write}
+          onClose={() => {
+            setEditing(false);
+            write.reset();
+          }}
+          onPublished={() => {
+            setEditing(false);
+            onPublished();
+          }}
+        />
+      </Suspense>
     );
 
-  if (hidden) return pending;
+  if (hidden) return null;
 
   const editLabel = state?.draft ? "Resume draft" : "Edit document";
   const label = restoring ? "Restore as draft" : editLabel;

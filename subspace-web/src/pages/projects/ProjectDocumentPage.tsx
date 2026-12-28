@@ -36,50 +36,52 @@ export function ProjectDocumentPage() {
     page.snapshot?.title ?? page.record?.title ?? "Document",
   );
 
-  const pending =
-    page.record === undefined ? (
-      <DocumentPending
-        kind="project"
-        search={search}
-        error={page.document.error}
-        onRetry={page.handleRetry}
-      />
-    ) : null;
-
-  if (document === undefined) return pending;
+  const hidden = page.record === undefined;
 
   return (
-    <EditableDocument
-      key={JSON.stringify([key, document.id, search.revision])}
-      kind="project"
-      pending={pending}
-      startEditing={created && document.content === ""}
-      documentId={document.id}
-      project={page.project}
-      latest={document}
-      revision={document.revisionNumber}
-      older={page.snapshot}
-      archived={document.archivedAt !== null}
-      available={page.requested.kind !== "invalid"}
-      ready={page.older === null || page.snapshot?.number === page.older}
-      action={<UnarchiveButton document={document} />}
-      onRefresh={page.handleRetry}
-      onPublished={() => {
-        void navigate({ search: revisionSearch(search), replace: true });
-      }}
-      title={page.snapshot?.title ?? document.title}
-      description={projectDocumentDescription(
-        page.project?.name ?? key,
-        document,
+    <>
+      {hidden ? (
+        <DocumentPending
+          kind="project"
+          search={search}
+          error={page.document.error}
+          onRetry={page.handleRetry}
+        />
+      ) : null}
+      {document === undefined ? null : (
+        <EditableDocument
+          key={JSON.stringify([key, document.id, search.revision])}
+          kind="project"
+          hidden={hidden}
+          startEditing={created && document.content === ""}
+          documentId={document.id}
+          project={page.project}
+          latest={document}
+          revision={document.revisionNumber}
+          older={page.snapshot}
+          archived={document.archivedAt !== null}
+          available={page.requested.kind !== "invalid"}
+          ready={page.older === null || page.snapshot?.number === page.older}
+          action={<UnarchiveButton document={document} />}
+          onRefresh={page.handleRetry}
+          onPublished={() => {
+            void navigate({ search: revisionSearch(search), replace: true });
+          }}
+          title={page.snapshot?.title ?? document.title}
+          description={projectDocumentDescription(
+            page.project?.name ?? key,
+            document,
+          )}
+        >
+          <CatalogueReturn search={search} />
+          <ProjectDocumentContent
+            projectKey={key}
+            page={page}
+            document={document}
+            search={search}
+          />
+        </EditableDocument>
       )}
-    >
-      <CatalogueReturn search={search} />
-      <ProjectDocumentContent
-        projectKey={key}
-        page={page}
-        document={document}
-        search={search}
-      />
-    </EditableDocument>
+    </>
   );
 }
