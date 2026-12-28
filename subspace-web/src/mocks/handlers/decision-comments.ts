@@ -2,8 +2,13 @@ import { HttpResponse, http } from "msw";
 
 import { decisionCommentSeeds } from "@/mocks/fixtures/decision-comments.ts";
 import { people } from "@/mocks/fixtures/people.ts";
-import { isRecord } from "@/lib/is-record.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import {
+  inOrderMade,
+  mockRoute,
+  pageResponse,
+  problem,
+  readObject,
+} from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
@@ -62,12 +67,6 @@ function comments(decision: FixtureDecision) {
   return items;
 }
 
-async function parsed(request: Request) {
-  const body: unknown = await request.json().catch(() => null);
-
-  return isRecord(body) ? body : {};
-}
-
 const read = mockRoute<{ id: string; root?: string }>(({ request, params }) => {
   const decision = findReadable(params.id);
 
@@ -83,13 +82,7 @@ const read = mockRoute<{ id: string; root?: string }>(({ request, params }) => {
     return problem(404, "Comment thread not found.");
 
   return pageResponse(
-    rows
-      .filter((row) => row.parentCommentId === parent)
-      .toSorted(
-        (left, right) =>
-          left.createdAt.localeCompare(right.createdAt) ||
-          left.id.localeCompare(right.id),
-      ),
+    rows.filter((row) => row.parentCommentId === parent).toSorted(inOrderMade),
     new URL(request.url),
   );
 });
@@ -123,7 +116,7 @@ export const handlers = [
       if (projectOf(decision.projectKey)?.archived)
         return problem(409, "Unarchive the project before changing comments.");
 
-      const body = await parsed(request);
+      const body = await readObject(request);
       const text = body["body"];
       const parent = body["parentCommentId"] ?? null;
       const rows = comments(decision);
@@ -196,7 +189,7 @@ function change(remove: boolean) {
 
     if (prior === undefined) return problem(404, "Comment not found.");
 
-    const body = await parsed(request);
+    const body = await readObject(request);
     const { id, isAdmin } = signedInPerson();
 
     if (prior.authorUserId !== id && (!remove || !isAdmin))

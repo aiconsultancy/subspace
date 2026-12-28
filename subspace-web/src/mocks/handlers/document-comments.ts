@@ -7,7 +7,13 @@ import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import {
+  inOrderMade,
+  mockRoute,
+  pageResponse,
+  problem,
+  readObject,
+} from "@/mocks/http.ts";
 import {
   canEditProject,
   initiativeAccess,
@@ -71,12 +77,6 @@ function announce({ id, documentId }: Stored, action: string) {
   });
 }
 
-async function readObject(request: Request) {
-  const body: unknown = await request.json().catch(() => null);
-
-  return isRecord(body) ? body : {};
-}
-
 function validBody(value: unknown): value is string {
   return (
     typeof value === "string" && value.length <= 50_000 && /\S/u.test(value)
@@ -123,11 +123,7 @@ function list(root: string | null) {
         .filter(
           (item) => item.documentId === id && item.parentCommentId === root,
         )
-        .toSorted(
-          (left, right) =>
-            left.createdAt.localeCompare(right.createdAt) ||
-            left.id.localeCompare(right.id),
-        )
+        .toSorted(inOrderMade)
         .map((item) => view(item)),
       new URL(request.url),
     );

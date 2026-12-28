@@ -6,7 +6,7 @@
 import { HttpResponse, http } from "msw";
 
 import { fixtureChannels } from "@/mocks/fixtures/channels.ts";
-import { mockRoute, problem } from "@/mocks/http.ts";
+import { inOrderMade, mockRoute, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { fleetRole } from "./fleets.ts";
@@ -54,8 +54,7 @@ function toStatus(
       .toSorted(
         (left, right) =>
           Number(right.urgent) - Number(left.urgent) ||
-          left.createdAt.localeCompare(right.createdAt) ||
-          left.id.localeCompare(right.id),
+          inOrderMade(left, right),
       ),
   };
 }
