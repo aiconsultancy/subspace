@@ -93,7 +93,8 @@ export function ProjectsTable({
               >
                 {project.initiativeId === null
                   ? "No initiative"
-                  : (initiativeName(project.initiativeId) ?? "—")}
+                  : (initiativeName(project.initiativeId) ??
+                    "Initiative unavailable")}
               </td>
               <td className={cell}>
                 <StatusLozenge kind="project" value={project.status} />
