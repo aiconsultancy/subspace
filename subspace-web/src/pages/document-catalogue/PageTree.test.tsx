@@ -193,4 +193,28 @@ describe("a project's page tree", () => {
       "Customer portal briefRevision 2 · WEB · Customer portal",
     );
   });
+
+  it("says when the documents from elsewhere do not load, and reads them again", async () => {
+    server.use(
+      http.get("*/api/v1/document-references/project/*", () =>
+        HttpResponse.json({ detail: "Refused." }, { status: 403 }),
+      ),
+    );
+
+    const { user } = await openPages({ project: "MOB" });
+
+    const section = within(
+      await screen.findByRole("region", { name: "Other documents" }),
+    );
+
+    expect(
+      section.getByText("The documents from elsewhere did not load."),
+    ).toBeVisible();
+    server.resetHandlers();
+    await user.click(section.getByRole("button", { name: "Try again" }));
+    await expect(
+      section.findByRole("link", { name: /^Customer portal brief/u }),
+    ).resolves.toBeVisible();
+    expect(section.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
 });
