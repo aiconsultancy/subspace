@@ -27,11 +27,10 @@ export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
   const { me } = useIdentity();
   const { fleet } = useSearch({ strict: false });
 
-  const pages = adminPages(me).map(({ to, title: name, tab }) => ({
-    to,
-    tab,
-    label: name,
-    fleet: tab === "Fleets" ? fleet : undefined,
+  const pages = adminPages(me).map((page) => ({
+    ...page,
+    label: page.title,
+    fleet: page.tab === "Fleets" ? fleet : undefined,
   }));
 
   const current = pages.find(({ label }) => label === title);

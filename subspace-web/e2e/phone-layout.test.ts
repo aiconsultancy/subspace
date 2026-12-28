@@ -194,6 +194,26 @@ test.describe("on the narrowest phone", () => {
       await expectNoSidewaysTables(page);
     });
   }
+
+  for (const [path, title] of [
+    [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+    [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  ] as const) {
+    test(`${title} fits the screen with a long fleet name`, async ({
+      page,
+    }) => {
+      await open(page, path, title);
+
+      const select = page.getByRole("combobox", { name: "Fleet", exact: true });
+
+      await select.locator("option:checked").evaluate((option) => {
+        option.textContent =
+          "Fleet for the shared services of every region".padEnd(64, "x");
+      });
+      await expect(select).toHaveText(/x{10}/u);
+      await expectPageWidth(page, width);
+    });
+  }
 });
 
 test("Tab moves through a wrapped top bar in the order it shows", async ({

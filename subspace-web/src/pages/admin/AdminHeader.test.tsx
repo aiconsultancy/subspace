@@ -60,7 +60,10 @@ describe("the administration tabs", () => {
       await expect(row("Fleets")).resolves.toStrictEqual({
         links: [
           ["Fleet access", `/admin/fleet-access?fleet=${trainingFleet.id}`],
-          ["Fleet activity", `/admin/fleet-activity?fleet=${trainingFleet.id}`],
+          [
+            "Fleet activity",
+            `/admin/fleet-activity?fleet=${trainingFleet.id}&outcome=failed`,
+          ],
         ],
         current: ["Fleet access"],
       });
@@ -107,7 +110,10 @@ describe("the administration tabs", () => {
 
     const { links } = await row("Admin");
 
-    expect(links).toContainEqual(["Fleets", "/admin/fleet-activity"]);
+    expect(links).toContainEqual([
+      "Fleets",
+      "/admin/fleet-activity?outcome=failed",
+    ]);
   });
 
   it("has no Admin link for someone with no page to open", async () => {
