@@ -4,6 +4,7 @@ import { useCallback } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { reloadIdentity } from "@/integrations/identity/queries.ts";
 import { peopleKeys } from "@/integrations/people/keys.ts";
+import { writeInTurn } from "@/lib/api/write-in-turn.ts";
 
 import { changeMember, changeProjectMember } from "./api.ts";
 import { adminKeys } from "./keys.ts";
@@ -32,10 +33,16 @@ export function rosterAfter(
  * for the person to look at.
  */
 export function useMemberChange() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
   return useMutation({
-    mutationFn: async (change: MemberChange) => changeMember(api, change),
+    mutationFn: async (change: MemberChange) =>
+      writeInTurn(
+        sessionResets,
+        `initiatives/${change.initiativeId}`,
+        change.version,
+        async (version) => changeMember(api, { ...change, version }),
+      ),
     onSuccess: (result, change) => {
       queryClient.setQueryData<Roster>(
         adminKeys.roster(change.initiativeId),
@@ -101,11 +108,16 @@ export function useRosterRefresh() {
 }
 
 export function useProjectMemberChange() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
   return useMutation({
     mutationFn: async (change: ProjectMemberChange) =>
-      changeProjectMember(api, change),
+      writeInTurn(
+        sessionResets,
+        `projects/${change.projectId}`,
+        change.version,
+        async (version) => changeProjectMember(api, { ...change, version }),
+      ),
     onSettled: async (_result, _error, change) => {
       await queryClient.invalidateQueries({
         queryKey: adminKeys.projectRoster(change.projectId),

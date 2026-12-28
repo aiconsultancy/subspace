@@ -57,7 +57,7 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   const change = useMemberChange();
   const afterChange = useAfterRosterChange(selfId);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const noticeRef = useRef<HTMLOutputElement>(null);
   const removing = useRef(new Set<string>());
   const openId = useRef<string | null | undefined>(null);
@@ -83,7 +83,7 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
 
     if (role === null) removing.current.add(userId);
 
-    setBusy(userId);
+    setBusy((ids) => new Set([...ids, userId]));
     setNotice(null);
 
     try {
@@ -100,7 +100,7 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
       removing.current.delete(userId);
     }
 
-    setBusy(null);
+    setBusy((ids) => new Set([...ids].filter((id) => id !== userId)));
 
     return refused;
   }
