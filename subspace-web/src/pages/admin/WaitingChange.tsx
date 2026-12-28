@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { showInView } from "@/lib/focus-in-view.ts";
 
 import type { useWaitingChange } from "./use-waiting-change.ts";
 
@@ -16,12 +17,6 @@ interface WaitingChangeProps<Value> {
   readonly disabled: boolean;
   /** The latest could not be read, so the saved value may be another. */
   readonly stale: boolean;
-}
-
-/** Below the fold, the question or what came of it would go unnoticed. */
-function showInView(element: HTMLElement | null) {
-  if (element && "scrollIntoView" in element)
-    element.scrollIntoView({ block: "nearest" });
 }
 
 /** The question a change waits for below its list, then what came of it. */

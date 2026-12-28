@@ -1,0 +1,78 @@
+import { Drawer } from "@/components/patterns/Drawer.tsx";
+import { FormFooter } from "@/components/patterns/FormFooter.tsx";
+import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
+
+import { TemplateFields } from "./TemplateFields.tsx";
+
+import type { TemplateForm, TemplateText } from "./use-template-form.ts";
+import type { ReactNode } from "react";
+
+interface TemplateDrawerProps {
+  readonly title: string;
+  /** Whose template it is. */
+  readonly caption: string;
+  /** The fields; undefined until there is a template to fill them. */
+  readonly form: TemplateForm;
+  readonly ready?: boolean;
+  readonly saving: boolean;
+  readonly submitLabel: string;
+  /** What stands above the fields, or instead of them. */
+  readonly children?: ReactNode;
+  readonly onSave: (text: TemplateText) => void;
+  readonly onClose: () => void;
+}
+
+const formId = "template-form";
+
+/** Writes a template. It stays open until the API has answered, and keeps the text when it is refused. */
+export function TemplateDrawer({
+  title,
+  caption,
+  form,
+  ready = true,
+  saving,
+  submitLabel,
+  children,
+  onSave,
+  onClose,
+}: TemplateDrawerProps) {
+  const guard = useDiscardGuard({
+    dirty: form.dirty,
+    onClose: () => {
+      if (!saving) onClose();
+    },
+  });
+
+  return (
+    <Drawer
+      open
+      size="lg"
+      title={title}
+      caption={caption}
+      onOpenChange={(next) => {
+        if (!next && !saving) guard.handleClose();
+      }}
+      footer={
+        <FormFooter
+          formId={formId}
+          guard={guard}
+          question="Discard your changes?"
+          submitLabel={saving ? "Saving…" : submitLabel}
+          submitting={saving || !ready}
+        />
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {children}
+        {ready ? (
+          <TemplateFields
+            formId={formId}
+            form={form}
+            saving={saving}
+            onSave={onSave}
+          />
+        ) : null}
+      </div>
+    </Drawer>
+  );
+}

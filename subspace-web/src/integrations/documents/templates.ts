@@ -8,11 +8,7 @@ import { collectPages } from "@/lib/api/pages.ts";
 import { documentKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
-import type {
-  DocumentTemplateSummary,
-  NewTemplate,
-  SaveTemplate,
-} from "./types.ts";
+import type { NewTemplate, SaveTemplate } from "./types.ts";
 
 /**
  * The templates that a project offers: its own and the organisation's. For
@@ -52,6 +48,8 @@ export function useTemplates(projectId: string | null) {
     },
   });
 }
+
+export type TemplatesQuery = ReturnType<typeof useTemplates>;
 
 /** One template with its text, as it is now: an older copy is not edited. */
 export function useTemplate(id: string) {
@@ -107,20 +105,13 @@ export function useSaveTemplate(id: string) {
   );
 }
 
-/** Archives an active template, or brings an archived one back. */
-export function useArchiveTemplate() {
-  return useTemplateWrite(
-    async (
-      api,
-      { id, archivedAt }: Pick<DocumentTemplateSummary, "id" | "archivedAt">,
-    ) =>
-      api.unwrap(
-        api.client.POST(
-          archivedAt === null
-            ? "/api/v1/document-templates/{templateId}/archive"
-            : "/api/v1/document-templates/{templateId}/unarchive",
-          { params: { path: { templateId: id } } },
-        ),
-      ),
+/** Archives a template or brings it back. The API takes it as done when it already is. */
+export function useTemplateArchive(action: "archive" | "unarchive") {
+  return useTemplateWrite(async (api, id: string) =>
+    api.unwrap(
+      api.client.POST(`/api/v1/document-templates/{templateId}/${action}`, {
+        params: { path: { templateId: id } },
+      }),
+    ),
   );
 }

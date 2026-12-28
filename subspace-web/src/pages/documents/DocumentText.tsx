@@ -27,7 +27,8 @@ const modes = [
 
 interface DocumentTextProps {
   readonly content: string;
-  readonly locked: boolean;
+  /** Takes no focus either. */
+  readonly locked?: boolean;
   /** The text can be read and copied, not changed. */
   readonly readOnly?: boolean;
   /** Has the focus when it opens, ready to write. */
@@ -38,7 +39,7 @@ interface DocumentTextProps {
 /** The Markdown of a document or a template, to write as it is or formatted. */
 export function DocumentText({
   content,
-  locked,
+  locked = false,
   readOnly = false,
   startHere = false,
   onChange,
