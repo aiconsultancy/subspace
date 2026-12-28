@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -54,6 +54,17 @@ function failingOnce() {
   return { loaders, loads };
 }
 
+/** The document inside the frame. */
+function drawnPage() {
+  const { contentDocument } = screen.getByTitle<HTMLIFrameElement>(
+    "brief.docx (Word document)",
+  );
+
+  if (contentDocument === null) throw new Error("The frame has no document.");
+
+  return contentDocument;
+}
+
 describe("WordView", () => {
   it("says it is preparing the document and keeps the frame hidden until drawn", async () => {
     const { promise } = Promise.withResolvers<never>();
@@ -70,6 +81,21 @@ describe("WordView", () => {
     expect(screen.getByTitle("brief.docx (Word document)")).toHaveClass(
       "invisible",
     );
+  });
+
+  it("refuses a file dropped on the document", async () => {
+    const { promise } = Promise.withResolvers<never>();
+
+    await renderWordView({
+      loadWordPreview: async () => promise,
+      loadWorkbookReader,
+    });
+
+    const page = drawnPage();
+    const files = { dataTransfer: { types: ["Files"] } };
+
+    expect(fireEvent.dragEnter(page, files)).toBe(false);
+    expect(fireEvent.drop(page, files)).toBe(false);
   });
 
   it("offers Try again when the previewer did not load, then reads the same bytes", async () => {

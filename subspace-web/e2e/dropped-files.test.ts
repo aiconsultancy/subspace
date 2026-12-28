@@ -26,28 +26,51 @@ function filesOf(page: Page) {
   return page.getByRole("list", { name: "Attachments" });
 }
 
-/** Drops a small file on the middle of an element, whatever covers it. */
-async function dropFile(page: Page, name: string, target: Locator) {
-  const path = test.info().outputPath(name);
-
-  await writeFile(path, "# Dropped\n");
+async function middleOf(target: Locator) {
   await target.scrollIntoViewIfNeeded();
 
   const box = await target.boundingBox();
 
   if (box === null) throw new Error("Nothing to drop the file on.");
 
-  const drag = {
-    x: box.x + box.width / 2,
-    y: box.y + box.height / 2,
-    data: { items: [], files: [path], dragOperationsMask: 1 },
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+/**
+ * Drops a small file on the middle of an element, whatever covers it. Give
+ * several to drag it over them first, and `address` for a picture dragged
+ * from a page, which the browser gives both ways.
+ */
+async function dropFile(
+  page: Page,
+  name: string,
+  targets: Locator | readonly Locator[],
+  address?: string,
+) {
+  const path = test.info().outputPath(name);
+
+  await writeFile(path, "# Dropped\n");
+
+  const data = {
+    items: ["text/uri-list", "text/plain"].flatMap((mimeType) =>
+      address === undefined ? [] : [{ mimeType, data: address }],
+    ),
+    files: [path],
+    dragOperationsMask: 1,
   };
 
   const session = await page.context().newCDPSession(page);
+  let at = { x: 0, y: 0 };
+  let type: "dragEnter" | "dragOver" = "dragEnter";
 
-  for (const type of ["dragEnter", "dragOver", "drop"] as const)
-    await session.send("Input.dispatchDragEvent", { type, ...drag });
+  for (const target of [targets].flat()) {
+    at = await middleOf(target);
+    await session.send("Input.dispatchDragEvent", { type, ...at, data });
+    type = "dragOver";
+    await session.send("Input.dispatchDragEvent", { type, ...at, data });
+  }
 
+  await session.send("Input.dispatchDragEvent", { type: "drop", ...at, data });
   await session.detach();
 }
 
@@ -80,6 +103,48 @@ test.describe("files dropped on an issue", () => {
     await expectOnlyNextFileAdded(page, "beside.md");
     await expect(comment).toHaveText("Not sent yet");
   });
+
+  test("leaves the address of a picture dropped on a comment", async ({
+    page,
+  }) => {
+    await openIssue(page, "PLAT-4");
+
+    const comment = page.getByRole("textbox", { name: "Add a comment" });
+    const address = "https://example.com/picture.png";
+
+    await dropFile(page, "dropped.png", comment, address);
+    await expect(comment).toContainText(address);
+    await expectOnlyNextFileAdded(page, "dropped.png");
+  });
+
+  for (const { way, over } of [
+    { way: "straight on", over: [] },
+    { way: "over the viewer on", over: ["Close"] },
+  ])
+    test(`refuses one dragged ${way} a Word document`, async ({ page }) => {
+      await openIssue(page, "PLAT-31");
+      await filesOf(page)
+        .getByRole("button", { name: /^project-brief\.docx/u })
+        .first()
+        .click();
+
+      const viewer = page.getByRole("dialog");
+      const frame = viewer.locator("iframe");
+
+      await expect(
+        frame.contentFrame().getByText("Project brief"),
+      ).toBeVisible();
+      await dropFile(page, "covered.md", [
+        ...over.map((name) => viewer.getByRole("button", { name })),
+        frame,
+      ]);
+      await expect(
+        frame.contentFrame().getByText("Project brief"),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(viewer).toHaveCount(0);
+      await expectOnlyNextFileAdded(page, "covered.md");
+    });
 
   for (const { cover, role, opener } of [
     {
