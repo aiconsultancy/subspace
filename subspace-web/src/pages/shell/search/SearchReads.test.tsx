@@ -15,6 +15,13 @@ async function settled({ queryClient }: Services) {
   });
 }
 
+/** Waits for the menu, then for the last of its items that a read adds. */
+async function menuRead(services: Services) {
+  await screen.findByRole("list", { name: "Work" });
+  await screen.findByRole("link", { name: /^Channels/u });
+  await settled(services);
+}
+
 function menuLink(name: RegExp) {
   const menu = screen.getByRole("list", { name: "Work", hidden: true });
 
@@ -31,8 +38,7 @@ describe("what search takes from the reads of the menu", () => {
   it("asks only for the projects when everything is old", async () => {
     const { services } = await renderApp("/issues/mine");
 
-    await screen.findByRole("link", { name: /^Channels/u });
-    await settled(services);
+    await menuRead(services);
     // As old as after a minute, when a new reader would ask again.
     await services.queryClient.invalidateQueries({ refetchType: "none" });
 
@@ -60,8 +66,7 @@ describe("what search takes from the reads of the menu", () => {
 
     const { services } = await renderApp("/issues/mine");
 
-    await screen.findByRole("link", { name: /^Channels/u });
-    await settled(services);
+    await menuRead(services);
     expect(menuLink(/^Inbox/u)).not.toBeInTheDocument();
 
     await openSearch();
@@ -93,5 +98,40 @@ describe("what search takes from the reads of the menu", () => {
     held.resolve(undefined);
     await screen.findByRole("option", { name: "Channels" });
     expect(chosenRow()).toHaveTextContent(/^Issues$/u);
+  });
+
+  it("keeps the chosen document when the results are read again", async () => {
+    const none = { items: [], hasMore: false };
+    const titles = ["Release checklist", "Launch guide"];
+
+    Element.prototype.scrollIntoView = () => undefined;
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({
+          issues: none,
+          decisions: none,
+          projects: none,
+          documents: {
+            items: titles.map((title) => ({ id: title, title })),
+            hasMore: false,
+          },
+        }),
+      ),
+    );
+
+    const { services } = await renderApp("/issues/mine");
+    const { user, input } = await openSearch();
+
+    await user.type(input, "tokens");
+    await screen.findByRole("option", { name: "Launch guide" });
+    await user.keyboard("{ArrowDown}");
+    expect(chosenRow()).toHaveTextContent(/^Launch guide$/u);
+
+    titles.unshift("Access guide");
+    await services.queryClient.invalidateQueries({
+      queryKey: ["global-search"],
+    });
+    await screen.findByRole("option", { name: "Access guide" });
+    expect(chosenRow()).toHaveTextContent(/^Launch guide$/u);
   });
 });
