@@ -37,6 +37,16 @@ async function readRows(page: Page) {
 
         const title = part("title")?.lastElementChild;
         const key = part("key");
+        const box = row.getBoundingClientRect();
+        const state = part("state")?.getBoundingClientRect();
+
+        // The line from a parent's icon to its sub-issues. A nested row has
+        // more lines, so only a row at the top of a list can be asked for it.
+        const stem = [...row.children].find(
+          (child) =>
+            row.ownerDocument.defaultView?.getComputedStyle(child).position ===
+              "absolute" && child.getClientRects().length > 0,
+        );
 
         return {
           text: row.textContent,
@@ -47,6 +57,12 @@ async function readRows(page: Page) {
           stacked:
             (title?.getBoundingClientRect().top ?? 0) >=
             (key?.getBoundingClientRect().bottom ?? Infinity),
+          dated: (part("date")?.getClientRects().length ?? 0) > 0,
+          height: box.height,
+          stateMiddle: state ? state.top + state.height / 2 : Infinity,
+          stemToEdge: stem
+            ? Math.round(box.bottom - stem.getBoundingClientRect().bottom)
+            : null,
         };
       }),
     );
@@ -108,7 +124,9 @@ for (const [pointer, limit, step, use] of [
       });
     }
 
-    test(`stack in less than ${limit} px, and only then`, async ({ page }) => {
+    test(`stack in less than ${limit} px, and give up the date first`, async ({
+      page,
+    }) => {
       await page.goto(`/issues?${asAdmin}&project=PLAT`);
 
       const row = page
@@ -125,7 +143,11 @@ for (const [pointer, limit, step, use] of [
 
             return (
               rows.length > 0 &&
-              rows.every(({ room, stacked }) => stacked === room < limit)
+              rows.every(
+                ({ room, stacked, dated }) =>
+                  stacked === room < limit &&
+                  dated === room >= Math.max(limit, 720),
+              )
             );
           }, `at ${width} px`)
           .toBe(true);
@@ -137,6 +159,56 @@ for (const [pointer, limit, step, use] of [
       await expect(people).toBeVisible({ visible: pointer === "touch" });
       await page.setViewportSize({ width: 390, height: 900 });
       await expect(people).toBeVisible();
+    });
+
+    test("keep a nested tracker's title, arrow and line in place", async ({
+      page,
+    }) => {
+      await page.goto(`/issues?${asAdmin}&project=PLAT`);
+
+      const main = page.getByRole("main");
+      const row = main.getByRole("link", { name: /PLAT-1 .*Assignee: / });
+      const arrow = main.getByRole("button", { name: "Sub-issues for PLAT-1" });
+
+      /** The row as it is, and as it would be four levels down. */
+      const read = async (depth: number) => {
+        await row.evaluate((element, level) => {
+          element.style.setProperty("--row-depth", String(level));
+        }, depth);
+
+        const rows = await readRows(page);
+        const box = await arrow.boundingBox();
+
+        const found = rows.find(({ text }) =>
+          /^\D*PLAT-1(?!\d)/.test(text ?? ""),
+        );
+
+        return (
+          found && {
+            title: found.title >= Math.min(found.fullTitle, leastTitle),
+            arrow:
+              Math.abs(
+                (box?.y ?? 0) + (box?.height ?? 0) / 2 - found.stateMiddle,
+              ) < 3,
+            wrapped: !found.stacked && found.height > 45,
+            stemToEdge: found.stemToEdge,
+          }
+        );
+      };
+
+      await expect(row).toBeVisible();
+
+      for (const [width, depth, wrapped, stemToEdge] of [
+        [1440, 0, false, 0],
+        [limit + 260, 4, true, 0],
+        [390, 0, false, null],
+        [390, 4, false, null],
+      ] as const) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect
+          .poll(async () => read(depth), `at ${width} px, ${depth} levels down`)
+          .toStrictEqual({ title: true, arrow: true, wrapped, stemToEdge });
+      }
     });
 
     test("indent a sub-issue by the row's room", async ({ page }) => {
