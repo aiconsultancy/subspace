@@ -35,6 +35,7 @@ export function DecisionDiscussion({
     changeOrder,
     draft,
     setDraft,
+    sendingDraft,
     notice,
     failure,
     write,
@@ -84,6 +85,7 @@ export function DecisionDiscussion({
       submitLabel="Comment"
       value={draft}
       busy={busy}
+      readOnly={sendingDraft}
       notice={notice}
       onChange={setDraft}
       onSubmit={() => {

@@ -106,7 +106,7 @@ describe("a comment that was not saved", () => {
 });
 
 describe("a comment on its way", () => {
-  it("leaves what is typed after it", async () => {
+  it("stays as it was sent, and is not sent twice", async () => {
     await openComments();
     await userEvent.type(box(), "First");
 
@@ -115,10 +115,13 @@ describe("a comment on its way", () => {
     await send();
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
     await userEvent.type(box(), " and second");
+    expect(box()).toHaveValue("First");
+    expect(box()).toHaveFocus();
     request.release();
     await screen.findByText("First", { selector: "p" });
-    expect(box()).toHaveValue("First and second");
-    expect(screen.getByRole("button", { name: "Comment" })).toBeEnabled();
+    expect(box()).toHaveValue("");
+    await userEvent.type(box(), "Second");
+    expect(box()).toHaveValue("Second");
   });
 
   it("says how it went when the person looks again after the details", async () => {

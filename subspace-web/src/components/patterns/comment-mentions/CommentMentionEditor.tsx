@@ -37,6 +37,8 @@ interface CommentMentionEditorProps {
   readonly placeholder?: string;
   readonly className?: string;
   readonly focusOnOpen?: boolean;
+  /** The text can be read and copied, and keeps the focus, but not changed. */
+  readonly readOnly?: boolean;
 }
 
 /** A textarea showing mention names while keeping the API's Markdown in its draft. */
@@ -48,6 +50,7 @@ export function CommentMentionEditor({
   placeholder,
   className,
   focusOnOpen = false,
+  readOnly = false,
 }: CommentMentionEditorProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const paint = useRef<HTMLDivElement>(null);
@@ -57,7 +60,7 @@ export function CommentMentionEditor({
   const selected = useRef<Selection>({ from: 0, to: 0 });
   const [caret, setCaret] = useState<number | null>(null);
   const model = readMentionText(value);
-  const query = caret === null ? null : mentionQuery(model, caret);
+  const query = caret === null || readOnly ? null : mentionQuery(model, caret);
   const mentionable = useMentionable(project, caret !== null);
 
   const people =
@@ -132,7 +135,7 @@ export function CommentMentionEditor({
   function write(updated: MentionText, after: Selection, before?: Selection) {
     const next = mentionMarkup(updated);
 
-    if (next.length > commentLimit) return;
+    if (readOnly || next.length > commentLimit) return;
 
     if (next !== value) {
       const trail = history.current ?? editHistory();
@@ -221,7 +224,7 @@ export function CommentMentionEditor({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing) return;
+    if (readOnly || event.nativeEvent.isComposing) return;
 
     const selection = readSelection(event.currentTarget);
     const command = event.metaKey || event.ctrlKey;
@@ -272,6 +275,7 @@ export function CommentMentionEditor({
         ref={input}
         id={id}
         placeholder={placeholder}
+        readOnly={readOnly}
         value={model.text}
         maxLength={commentLimit}
         aria-autocomplete="list"

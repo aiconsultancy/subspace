@@ -19,7 +19,7 @@ interface DraftFormProps {
   readonly target: CommentTarget;
   readonly hint?: string | undefined;
   readonly focusOnOpen?: boolean;
-  /** After it was saved, with nothing typed since, or cancelled. */
+  /** After it was saved or cancelled. */
   readonly onClose: (saved: DocumentComment | null) => void;
 }
 
@@ -37,6 +37,7 @@ export function DraftForm({
   const { draft, change, close, send } = useDraft(documentId, target);
   const { label, submitLabel } = words[target.on];
   const sending = draft?.sending === true;
+  const blocked = sending || readOnly !== null;
   // It is always there, so it has no Cancel while it can be sent.
   const stays = target.on === "document";
 
@@ -54,7 +55,8 @@ export function DraftForm({
       hint={hint}
       value={draft?.text ?? ""}
       submitLabel={submitLabel}
-      busy={sending || readOnly !== null}
+      busy={blocked}
+      readOnly={blocked}
       notice={
         readOnly === null
           ? (draft?.problem ?? null)

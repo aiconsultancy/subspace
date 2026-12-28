@@ -45,6 +45,7 @@ export function DecisionThread({
   const expanded = expansion ?? linkedReply !== undefined;
 
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [sending, setSending] = useState<Editor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DecisionComment | null>(null);
   const replies = useDecisionComments(root.decisionId, root.id, expanded);
@@ -75,7 +76,11 @@ export function DecisionThread({
         ? { action: "edit", comment: editor.comment, body: editor.body }
         : { action: "add", body: editor.body, parent: root.id };
 
+    setSending(editor);
+
     const refusal = await write(change);
+
+    setSending(null);
 
     if (refusal !== null) {
       setError(refusal);
@@ -197,6 +202,7 @@ export function DecisionThread({
           submitLabel={editor.kind === "reply" ? "Reply" : "Save"}
           value={editor.body}
           busy={busy}
+          readOnly={sending === editor}
           notice={error}
           focusOnOpen
           onChange={(body) => {

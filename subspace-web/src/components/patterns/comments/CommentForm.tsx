@@ -14,6 +14,8 @@ export interface CommentFormProps {
   /** Small text beside the buttons. */
   readonly hint?: string | undefined;
   readonly busy: boolean;
+  /** While this text is being sent, or may not be. It keeps the focus. */
+  readonly readOnly: boolean;
   /** Why the last attempt failed. */
   readonly notice?: string | null;
   readonly focusOnOpen?: boolean;
@@ -33,6 +35,7 @@ export function CommentForm({
   placeholder = "",
   hint,
   busy,
+  readOnly,
   notice,
   focusOnOpen = false,
   onChange,
@@ -61,6 +64,7 @@ export function CommentForm({
         project={project}
         placeholder={placeholder}
         value={value}
+        readOnly={readOnly}
         onChange={onChange}
         className="min-h-20"
       />

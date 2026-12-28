@@ -73,6 +73,7 @@ export function CommentArticle({
           onChange={conversation.handleDraftChange}
           submitLabel="Save"
           busy={conversation.busy}
+          readOnly={conversation.sendingDraft}
           focusOnOpen
           onCancel={() => {
             conversation.startEdit(null);

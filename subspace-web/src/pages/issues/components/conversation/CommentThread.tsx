@@ -84,6 +84,7 @@ export function CommentThread({
             onChange={conversation.handleDraftChange}
             submitLabel="Reply"
             busy={conversation.busy}
+            readOnly={conversation.sendingDraft}
             focusOnOpen
             onCancel={() => {
               conversation.startReply(null);

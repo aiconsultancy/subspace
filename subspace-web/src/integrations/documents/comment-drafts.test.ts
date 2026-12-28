@@ -84,26 +84,6 @@ describe("comment drafts", () => {
     expect(drafts.get(key)).toBeUndefined();
   });
 
-  it("keeps what was typed while it was sent", async () => {
-    const answer = Promise.withResolvers<DocumentComment>();
-
-    drafts.change(key, { text: "Hello", passage });
-
-    const sending = drafts.send(key, async () => answer.promise);
-
-    drafts.change(key, { text: "Hello, and one more thing" });
-    answer.resolve(saved(4));
-    await sending;
-
-    expect(drafts.get(key)).toMatchObject({
-      text: "Hello, and one more thing",
-      original: "Hello",
-      passage: null,
-      version: 4,
-      sending: false,
-    });
-  });
-
   it("keeps everything after a refusal, and says why", async () => {
     drafts.change(key, { text: "Hello", passage });
     await drafts.send(key, async () => {

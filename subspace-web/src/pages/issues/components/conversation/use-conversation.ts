@@ -152,8 +152,13 @@ export function useConversation(
     projectKey: issue.projectKey,
     newComment,
     handleNewCommentChange: setNewComment,
+    sendingNewComment: writes.postingTo === null,
     /** The text of the reply or edit being written. */
     draft: draft?.target === target ? draft.text : "",
+    sendingDraft:
+      editing === null
+        ? replyTo !== null && writes.postingTo === replyTo
+        : writes.saving === editing.id,
     handleDraftChange: (text: string) => {
       if (target !== null) setDraft({ target, text });
     },
@@ -180,13 +185,11 @@ export function useConversation(
       );
     },
     /**
-     * Posts the new comment's text. Once posted it clears the box, unless
-     * the person has since written something else there; a refused post
-     * keeps the text.
+     * Posts the new comment's text. Once posted it clears the box; a refused
+     * post keeps the text.
      */
     comment: async () => {
-      const sent = newComment;
-      const body = sent.trim();
+      const body = newComment.trim();
 
       if (body === "") {
         setNotice("Write a comment first.");
@@ -198,7 +201,7 @@ export function useConversation(
         onPosted(await writes.post(body, null));
       });
 
-      if (posted) setNewComment((current) => (current === sent ? "" : current));
+      if (posted) setNewComment("");
     },
     // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {

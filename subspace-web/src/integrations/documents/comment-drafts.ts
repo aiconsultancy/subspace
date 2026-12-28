@@ -21,7 +21,7 @@ import type { DocumentComment } from "./comments.ts";
 
 export interface CommentDraft {
   readonly text: string;
-  /** What the text was when it was opened or last sent. */
+  /** What the text was when it was opened. */
   readonly original: string;
   readonly passage: DocumentComment["passage"];
   /** The version of the comment that an edit changes. */
@@ -93,18 +93,11 @@ export function createCommentDrafts() {
     put(new Map([...drafts.get()].filter(([other]) => other !== key)));
   };
 
-  /** After an answer. A draft that is gone, with its session, stays gone. */
-  const settle = (key: string, changes: Partial<CommentDraft>) => {
-    const draft = drafts.get().get(key);
-
-    if (draft?.sending) set(key, { ...draft, ...changes, sending: false });
-  };
-
   return {
     /** Undefined while nothing is being written there. */
     get: (key: string) => drafts.get().get(key),
     subscribe: drafts.subscribe,
-    /** Begins or changes a draft. */
+    /** Begins or changes a draft. The page does not change one that is being sent. */
     change: (
       key: string,
       changes: Partial<Omit<CommentDraft, "problem" | "sending">>,
@@ -113,9 +106,8 @@ export function createCommentDrafts() {
     },
     close,
     /**
-     * Sends the draft, and closes it and gives what was saved. It gives null
-     * when the draft is still there: with what was typed in the meantime, or
-     * with everything after a refusal.
+     * Sends the draft, and closes it and gives what was saved. After a refusal
+     * the draft is still there, and it gives null.
      */
     send: async (
       key: string,
@@ -129,25 +121,21 @@ export function createCommentDrafts() {
 
       try {
         const saved = await deliver(draft);
-        const { version } = saved;
 
-        if (drafts.get().get(key)?.text === draft.text) {
-          close(key);
+        close(key);
 
-          return saved;
-        }
-
-        settle(key, { original: draft.text, passage: null, version });
-
-        return null;
+        return saved;
       } catch (error) {
         const failure = toApiError(error);
 
-        // Saving it again then means: over the newer version.
-        settle(key, {
-          version: failure.currentVersion ?? draft.version,
-          problem: commentProblem(failure),
-        });
+        // A draft that is gone, with its session, stays gone.
+        if (drafts.get().has(key))
+          set(key, {
+            ...draft,
+            // Saving it again then means: over the newer version.
+            version: failure.currentVersion ?? draft.version,
+            problem: commentProblem(failure),
+          });
 
         return null;
       }
