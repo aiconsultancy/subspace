@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
+import { AnsweredAt } from "./decision-answer-contract";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
@@ -47,6 +48,7 @@ export const searchGroup = HttpApiGroup.make("search")
             ...record.fields,
             status: Schema.Literals(decisionStatuses),
             decidedOn: Schema.String,
+            answeredAt: AnsweredAt,
           }),
         ),
         documents: group(

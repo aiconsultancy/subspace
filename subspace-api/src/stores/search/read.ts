@@ -5,6 +5,7 @@ import { onBackend } from "../../db/selected";
 import { sqliteReadSnapshot } from "../../db/sqlite";
 import type { Member } from "../../identity";
 import { waitingForInitiative } from "../../initiative-policy";
+import { answeredAt, type ProposalSigns } from "../decision-reads/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
@@ -39,9 +40,11 @@ interface IssueHit extends RecordHit {
   readonly stateType: (typeof stateTypes)[number];
 }
 
-interface DecisionHit extends RecordHit {
+interface DecisionRow extends RecordHit, ProposalSigns {
   readonly status: (typeof decisionStatuses)[number];
   readonly decidedOn: string;
+  /** As the database returns it: a date, or its text or number. */
+  readonly outcomeAt: Date | string | number | null;
 }
 
 interface ProjectHit {
@@ -51,6 +54,17 @@ interface ProjectHit {
 }
 
 type DocumentHit = Pick<RecordHit, "id" | "title">;
+
+function decisionHit(row: DecisionRow) {
+  const { hasChoices, humanResponseRequired, hasAnswerProvenance, outcomeAt, ...hit } = row;
+  return {
+    ...hit,
+    answeredAt: answeredAt(
+      { hasChoices, humanResponseRequired, hasAnswerProvenance },
+      outcomeAt === null ? null : new Date(outcomeAt),
+    ),
+  };
+}
 
 type Read = <Row extends object>(
   statement: SQL,
@@ -78,7 +92,7 @@ function searchSnapshot<E>(
     const statements = searchQueries(backend, member, policy, { ...query, limit });
     const issueRows = kinds.has("issues") ? yield* read<IssueHit>(statements.issues) : [];
     const decisionRows = kinds.has("decisions")
-      ? yield* read<DecisionHit>(statements.decisions)
+      ? yield* read<DecisionRow>(statements.decisions)
       : [];
     const projectRows = kinds.has("projects") ? yield* read<ProjectHit>(statements.projects) : [];
     const documentRows = kinds.has("documents")
@@ -98,7 +112,7 @@ function searchSnapshot<E>(
     );
     return {
       issues: group(issueRows),
-      decisions: group(decisionRows),
+      decisions: group(decisionRows.map(decisionHit)),
       projects: group(projectRows.map((row) => ({ ...row, archived: false }))),
       documents: {
         ...documents,

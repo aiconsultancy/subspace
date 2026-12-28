@@ -1,4 +1,4 @@
-import { formatDate } from "@/lib/format/dates.ts";
+import { decisionDate, formatDate } from "@/lib/format/dates.ts";
 import { describeStatus } from "@/lib/format/statuses.ts";
 import { wholeRef } from "@/lib/refs/whole-ref.ts";
 
@@ -167,7 +167,7 @@ export function resultGroups(
         "decision",
         row,
         row.decidedOn
-          ? `${describeStatus("decision", row.status).label} · ${formatDate(row.decidedOn)}`
+          ? `${describeStatus("decision", row.status).label} · ${formatDate(decisionDate(row))}`
           : "",
       ),
     ) ?? [];

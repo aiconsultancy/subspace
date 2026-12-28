@@ -594,7 +594,9 @@ route again after deployment. Issue content is not persisted by this board or su
 Open an issue and choose **Decisions** under **Activity** to read its linked
 decisions. Choose **Show more** for another page. The list shows all statuses
 in API order. Subspace API puts the most recently logged decision first.
-Each row shows its decided-on date and names the maker when available.
+Each row shows a date and names the maker when available. An answered proposal
+shows the day of its answer. Any other decision, including an open proposal,
+shows the date it was logged with.
 Open a decision here or from a **Decision logged** entry in **All** to read
 it in the same side panel. **All** records what happened;
 use **Decisions** to see which decisions are linked now. Opening another

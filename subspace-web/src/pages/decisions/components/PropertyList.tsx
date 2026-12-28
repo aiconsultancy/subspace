@@ -3,7 +3,7 @@ import {
   linkedPrimaryIssue,
   primaryIssueMissing,
 } from "@/pages/decisions/lifecycle.ts";
-import { DateText } from "@/components/patterns/DateText.tsx";
+import { DecisionDate } from "@/pages/decisions/components/DecisionDate.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 
@@ -80,7 +80,7 @@ export function PropertyList({
         <StatusLozenge kind="decision" value={decision.status} />
       </PropertyRow>
       <PropertyRow term={proposed ? "Proposed on" : "Decided on"}>
-        <DateText value={decision.decidedOn} />
+        <DecisionDate decision={decision} />
       </PropertyRow>
       <PropertyRow term="Proposed by">
         <PersonChip

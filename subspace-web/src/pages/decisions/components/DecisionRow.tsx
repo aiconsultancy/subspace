@@ -1,8 +1,8 @@
 import { Link } from "@tanstack/react-router";
 
-import { DateText } from "@/components/patterns/DateText.tsx";
 import { RefText } from "@/components/content";
 import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
+import { DecisionDate } from "@/pages/decisions/components/DecisionDate.tsx";
 import { listShowsNoPrimaryIssue } from "@/pages/decisions/lifecycle.ts";
 import {
   linkedCount,
@@ -45,7 +45,7 @@ export function DecisionRow({ decision, showProject }: DecisionRowProps) {
         <RefText text={decision.title} />
       </p>
       <p className="col-span-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground @min-decision-row:col-span-1 @min-decision-row:col-start-2">
-        <DateText value={decision.decidedOn} />
+        <DecisionDate decision={decision} />
         <span>{proposerOf(decision)}</span>
         {responder === null ? null : (
           <span className="font-medium text-foreground wrap-anywhere">
