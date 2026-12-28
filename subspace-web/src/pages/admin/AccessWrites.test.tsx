@@ -87,6 +87,42 @@ describe("changes to an initiative's members", () => {
     expect(screen.queryByText(/was not changed\./u)).toBeNull();
   });
 
+  it("keep a person's row off when the page is left and opened again", async () => {
+    const { started, release } = holdRefusal(membership, 403, "delete");
+    const { router, remove } = await openMembers();
+    const role = { name: "Role for Rui Barros" };
+
+    await remove("Rui Barros");
+    await started;
+    await act(async () => router.navigate({ to: "/admin/people" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox", role)).toBeNull();
+    });
+    await act(async () =>
+      router.navigate({
+        to: "/admin/access",
+        search: { initiative: initiativeIds.platform },
+      }),
+    );
+    await expect(screen.findByRole("combobox", role)).resolves.toBeDisabled();
+    release();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", role)).toBeEnabled();
+    });
+  });
+
+  it("leave the person's row on in another initiative", async () => {
+    const { started } = holdRefusal(membership, 403, "delete");
+    const { user, remove } = await openMembers();
+
+    await remove("Rui Barros");
+    await started;
+    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
+    await expect(
+      screen.findByRole("combobox", { name: "Role for Rui Barros" }),
+    ).resolves.toBeEnabled();
+  });
+
   it("still say why a removal was refused once the next one is saved", async () => {
     const { release } = holdRefusal(
       membership.replace(":userId", people.rui.id),
