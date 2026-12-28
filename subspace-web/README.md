@@ -18,6 +18,11 @@ you are reading. Check the [current approval rule](docs/changes/approval-status/
 separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
 
+A document's ID alone also opens it, at `/documents/<ID>`. A project's or an
+initiative's document opens in a project. If you can open no project that has
+it, you can read its latest revision there but not edit it. See
+[documents by ID](docs/changes/document-links/README.md).
+
 Use [**Previous page**](docs/changes/catalogue-navigation/README.md) to
 step back through pages you visited in this tab for the same project,
 document type and search. If you open a shared page or reload the browser,
@@ -175,9 +180,10 @@ being an administrator you see only **Fleets**. See the
 
 ## Fleet access
 
-In **Admin → Fleets**, choose a person with the Admiral or Fleet
-administrator role. Select **Allow OfficerCode** to grant access. Pairing
-and provider management have their own controls. See the [grant editor](docs/changes/officer-code-grant/README.md).
+In **Admin → Fleets**, choose **Change** to edit or remove a grant in its
+row, or **Add** someone who has none. Admirals and fleet administrators can
+also be allowed [OfficerCode](docs/changes/officer-code-grant/README.md),
+pairing and provider management. See the [change record](docs/changes/fleet-grants-table/README.md).
 
 Choose **All members** explicitly for an organisation-wide Observer grant.
 If another administrator changes access while you edit, [review your draft](docs/changes/fleet-grant-review/README.md)
@@ -186,7 +192,8 @@ before saving or removing a grant.
 ## Fleet activity
 
 Administrators open **Fleet activity** beside **Fleet access** under
-**Admin → Fleets**. [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
+**Admin → Fleets**. It starts with the failures: choose **All outcomes** to
+[see the rest](docs/changes/fleet-page/README.md). [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
 `subject` as an alias for `repository`. Choose **Load older activity** to
 move focus to the first event on the next page.
 

@@ -9,10 +9,11 @@ import { numbered, savedOnce } from "./document-seeds.ts";
 import { customTypeIds } from "./document-types.ts";
 import { designScreenshots } from "./files.ts";
 import { issueIdOf } from "./issues.ts";
-import { people, personOf } from "./people.ts";
+import { initiativeIds, people, personOf } from "./people.ts";
 import { webIssueDocuments, webProjectDocuments } from "./web/documents.ts";
 
 import type {
+  FixtureInitiativeDocument,
   FixtureIssueDocument,
   FixtureProjectDocument,
   RevisionSeed,
@@ -110,6 +111,22 @@ export const projectDocuments: readonly FixtureProjectDocument[] = [
     content: mobilePlan,
   },
   ...webProjectDocuments,
+];
+
+export const initiativeDocuments: readonly FixtureInitiativeDocument[] = [
+  {
+    ...savedOnce,
+    initiativeId: initiativeIds.platform,
+    id: "00000000-0000-4000-8000-000000000905",
+    title: "Launch principles",
+    content: [
+      "What we agreed before the platform launch:",
+      "",
+      "- A customer never has to sign in twice because of us.",
+      "- We tell integrators about a change before we make it.",
+      "- We can turn off anything new without a release.",
+    ].join("\n"),
+  },
 ];
 
 /** The issue documents' ids, which decisions that approve them name. */

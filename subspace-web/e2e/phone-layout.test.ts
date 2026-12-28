@@ -10,6 +10,7 @@ const sideways = { width: 667, height: 375 };
 const asAdmin = "as=admin&latency=0";
 const initiative = "00000000-0000-4000-8000-000000000101";
 const document = "00000000-0000-4000-8000-000000000901";
+const principles = "00000000-0000-4000-8000-000000000905";
 const fleet = "00000000-0000-4000-8000-000000000040";
 const channel = "00000000-0000-4000-8000-000000070001";
 
@@ -48,6 +49,10 @@ const pages: readonly (readonly [
   ],
   [`/documents?project=PLAT&${asAdmin}`, "Documents"],
   [`/documents/PLAT-DOC-4?${asAdmin}`, "PLAT-DOC-4"],
+  [
+    `/documents/${principles}?revision=${"x".repeat(120)}&${asAdmin}`,
+    "Launch principles",
+  ],
   [`/project-evidence?project=PLAT&${asAdmin}`, "Project evidence"],
   [`/admin/people?${asAdmin}`, "People", "People table"],
   [
@@ -55,7 +60,7 @@ const pages: readonly (readonly [
     "Initiatives and access",
     "Members of Mobile client",
   ],
-  [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+  [`/admin/fleet-access?${asAdmin}`, "Fleet access", "Current fleet grants"],
   [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
   [`/admin/document-types?${asAdmin}`, "Organisation"],
 ];
@@ -186,6 +191,26 @@ test.describe("on the narrowest phone", () => {
       await expectNoSidewaysTables(page);
     });
   }
+
+  for (const [path, title] of [
+    [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+    [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  ] as const) {
+    test(`${title} fits the screen with a long fleet name`, async ({
+      page,
+    }) => {
+      await open(page, path, title);
+
+      const select = page.getByRole("combobox", { name: "Fleet", exact: true });
+
+      await select.locator("option:checked").evaluate((option) => {
+        option.textContent =
+          "Fleet for the shared services of every region".padEnd(64, "x");
+      });
+      await expect(select).toHaveText(/x{10}/u);
+      await expectPageWidth(page, width);
+    });
+  }
 });
 
 test("Tab moves through a wrapped top bar in the order it shows", async ({
@@ -239,6 +264,12 @@ test.describe("where a table starts to stack", () => {
   for (const [path, title, table, room] of [
     [`/projects?${asAdmin}`, "Projects", "Projects", projectsRoom],
     [`/admin/people?${asAdmin}`, "People", "People table", 720],
+    [
+      `/admin/fleet-access?${asAdmin}`,
+      "Fleet access",
+      "Current fleet grants",
+      560,
+    ],
   ] as const) {
     test(`${title} fits with just enough room and with just too little`, async ({
       page,
