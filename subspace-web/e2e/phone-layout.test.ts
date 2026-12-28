@@ -205,19 +205,32 @@ test.describe("on the narrowest phone", () => {
     test(`a link to ${section} stops clear of the top bar`, async ({
       page,
     }) => {
+      // A long description puts the settings below the fold, where the
+      // evidence is already, so that only the link can bring them into view.
+      await page.addInitScript(
+        `import("/src/mocks/handlers/admin.ts").then(({ applyMockInitiativeEdit }) => {
+          applyMockInitiativeEdit("${initiative}", {
+            description: "One of many lines.\\n".repeat(60),
+          });
+        })`,
+      );
       await open(page, `${path}${section}`, title);
 
       const target = page.locator(section);
 
-      await expect(target).toBeVisible();
-      await target.evaluate((element) => {
-        element.scrollIntoView();
-      });
+      await expect(target).toBeInViewport();
+      await expect
+        .poll(async () => {
+          const bar = await page.getByRole("banner").boundingBox();
+          const box = await target.boundingBox();
 
-      const bar = await page.getByRole("banner").boundingBox();
-      const box = await target.boundingBox();
-
-      expect(box?.y).toBeGreaterThanOrEqual((bar?.y ?? 0) + (bar?.height ?? 0));
+          return (box?.y ?? 0) - (bar?.y ?? 0) - (bar?.height ?? 0);
+        })
+        .toBeGreaterThanOrEqual(0);
+      // The link moved the page by more than a screen.
+      await expect(
+        page.evaluate<number>("scrollY - innerHeight"),
+      ).resolves.toBeGreaterThan(0);
     });
   }
 
