@@ -87,8 +87,7 @@ test.describe("an issue document by keyboard", () => {
 test("opens a project's document from its ID alone", async ({ page }) => {
   const id = "00000000-0000-4000-8000-000000000902";
 
-  await page.goto(`/issues/mine?${asAdmin}`);
-  await expect(page).toHaveTitle("My issues · Subspace");
+  await page.goto("about:blank");
   await page.goto(`/documents/${id}?${asAdmin}`);
 
   await expect(
@@ -101,5 +100,5 @@ test("opens a project's document from its ID alone", async ({ page }) => {
 
   // The address by ID leaves no step of its own to go back through.
   await page.goBack();
-  await expect(page).toHaveTitle("My issues · Subspace");
+  await expect(page).toHaveURL("about:blank");
 });
