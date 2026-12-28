@@ -109,9 +109,7 @@ describe("useWantedMessage", () => {
       <MessageList conversation={conversation} />
     ));
 
-    const [status] = screen.getAllByRole("status");
-
-    expect(status).toBeEmptyDOMElement();
+    const before = screen.getAllByRole("status");
 
     act(() => {
       router.history.push("/?message=lost");
@@ -119,7 +117,7 @@ describe("useWantedMessage", () => {
 
     const notice = await screen.findByText(/The message was not found/u);
 
-    expect(status).toContainElement(notice);
+    expect(before).toContain(notice.closest('[role="status"]'));
     opened.chat.close();
   });
 

@@ -3,7 +3,6 @@ import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { isIrcChannel } from "@/pages/channels/channels.ts";
 
 import { ChannelComposer } from "./ChannelComposer.tsx";
-import { ConnectionNotice } from "./ConnectionNotice.tsx";
 import { MessageList } from "./MessageList.tsx";
 
 import type { Channel, FleetChannels } from "@/pages/channels/channels.ts";
@@ -50,7 +49,6 @@ export function MessagesTab({
 
   return (
     <>
-      <ConnectionNotice fleetName={fleet.name} chat={conversation.chat} />
       <MessageList conversation={conversation} />
       <ChannelComposer conversation={conversation} />
     </>

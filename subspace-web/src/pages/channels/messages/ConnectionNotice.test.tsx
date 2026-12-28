@@ -11,7 +11,7 @@ import type { OpenedConversation } from "@/test/chat.ts";
 
 const closers: (() => void)[] = [];
 
-/** The notice above a message box, as in a channel. */
+/** The notice above a box that takes the focus from it. */
 async function show() {
   const opened = await openConversation([
     { nick: "rui", text: "Good morning", time: Date.now() - 1000 },
@@ -23,7 +23,13 @@ async function show() {
 
   const result = render(
     <main>
-      <ConnectionNotice fleetName="Example fleet" chat={opened.chat} />
+      <ConnectionNotice
+        fleetName="Example fleet"
+        chat={opened.chat}
+        onLeave={() => {
+          screen.getByRole("textbox").focus();
+        }}
+      />
       <textarea aria-label="Message" />
     </main>,
   );
@@ -79,7 +85,7 @@ describe("the notice of a lost connection", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
   });
 
-  it("goes when the chat is back, keeps the messages, and hands the focus to the message box", async () => {
+  it("goes when the chat is back, keeps the messages, and has something else take the focus", async () => {
     const opened = await show();
 
     act(opened.cut);

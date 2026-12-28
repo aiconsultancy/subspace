@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 
@@ -14,6 +14,7 @@ import { useCommsMessages } from "./use-comms.ts";
 /** Everything for the person in the listed fleets: requests, mentions and replies. */
 export function CommsPage() {
   const channels = useChannels();
+  const region = useRef<HTMLElement>(null);
   const [filter, setFilter] = useState(unfiltered);
   const { listed = [] } = channels;
   const messages = useCommsMessages(listed);
@@ -29,6 +30,7 @@ export function CommsPage() {
       </ChannelHeading>
       <CommsFilters filter={filter} onChange={setFilter} />
       <ScrollRegion
+        ref={region}
         label="Comms"
         className="relative min-h-0 flex-1 overflow-y-auto"
       >
@@ -38,6 +40,9 @@ export function CommsPage() {
             withRequests ? listed.flatMap(({ statuses }) => statuses ?? []) : []
           }
           empty={requests.length + shown.length === 0}
+          onLeave={() => {
+            region.current?.focus({ preventScroll: true });
+          }}
         />
         <CommsRows requests={requests} messages={shown} />
       </ScrollRegion>

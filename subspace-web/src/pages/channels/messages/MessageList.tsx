@@ -36,12 +36,13 @@ export function MessageList({ conversation }: MessageListProps) {
   return (
     <div className="relative isolate flex min-h-0 flex-1 flex-col">
       <ListNotices
-        view={view}
+        conversation={conversation}
         hasMessages={rows.length > 0}
         onJoin={join}
         onRetry={retry}
         isMissing={isMissing}
         onDismissMissing={dismissMissing}
+        focusList={focusList}
       />
       <ScrollRegion
         ref={list}

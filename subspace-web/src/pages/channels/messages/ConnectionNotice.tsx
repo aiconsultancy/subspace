@@ -7,6 +7,8 @@ import type { ChatClient } from "@/lib/irc/chat-client.ts";
 export interface ConnectionNoticeProps {
   readonly fleetName: string;
   readonly chat: ChatClient;
+  /** The notice goes while it has the focus, which something else has to take. */
+  readonly onLeave: () => void;
 }
 
 /**
@@ -14,7 +16,11 @@ export interface ConnectionNoticeProps {
  * or is being made for the first time. The status element stays in the page,
  * so that the notice is announced.
  */
-export function ConnectionNotice({ fleetName, chat }: ConnectionNoticeProps) {
+export function ConnectionNotice({
+  fleetName,
+  chat,
+  onLeave,
+}: ConnectionNoticeProps) {
   const status = useChatStatus(chat);
 
   return (
@@ -27,6 +33,7 @@ export function ConnectionNotice({ fleetName, chat }: ConnectionNoticeProps) {
           onRetry={() => {
             chat.checkNow();
           }}
+          onLeave={onLeave}
         />
       ) : null}
     </div>

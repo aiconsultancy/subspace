@@ -15,10 +15,12 @@ export interface CommsStateProps {
   readonly reads: readonly FleetStatuses[];
   /** There is no row to show. */
   readonly empty: boolean;
+  /** Has the page take the focus from a notice that goes. */
+  readonly onLeave: () => void;
 }
 
 /** What Comms cannot show, fleet by fleet. It says that there is nothing only when it knows. */
-export function CommsState({ fleets, reads, empty }: CommsStateProps) {
+export function CommsState({ fleets, reads, empty, onLeave }: CommsStateProps) {
   const chats = useAllChats();
 
   const known = fleets.map((fleet) => {
@@ -43,7 +45,12 @@ export function CommsState({ fleets, reads, empty }: CommsStateProps) {
     <>
       {known.map(({ fleet, chat }) =>
         chat === null ? null : (
-          <ConnectionNotice key={fleet.id} fleetName={fleet.name} chat={chat} />
+          <ConnectionNotice
+            key={fleet.id}
+            fleetName={fleet.name}
+            chat={chat}
+            onLeave={onLeave}
+          />
         ),
       )}
       <div className="px-4 md:px-5">

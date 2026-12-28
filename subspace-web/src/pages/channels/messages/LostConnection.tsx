@@ -6,22 +6,8 @@ export interface LostConnectionProps {
   readonly fleetName: string;
   readonly reason: string;
   readonly onRetry: () => void;
-}
-
-const scrolling = '[tabindex="0"]';
-
-/**
- * What to focus in place of a notice: the message box beside it, else the
- * messages, which in Comms are around it.
- */
-function besideNotice(notice: Element) {
-  const column = notice.closest('[role="status"]')?.parentElement;
-
-  return (
-    column?.querySelector<HTMLElement>("textarea") ??
-    notice.closest<HTMLElement>(scrolling) ??
-    column?.querySelector<HTMLElement>(scrolling)
-  );
+  /** It goes while it has the focus, which something else has to take. */
+  readonly onLeave: () => void;
 }
 
 /** The one steady notice from the loss of a connection until the next works. */
@@ -29,10 +15,9 @@ export function LostConnection({
   fleetName,
   reason,
   onRetry,
+  onLeave,
 }: LostConnectionProps) {
-  const notice = useFocusLeaves<HTMLDivElement>((element) => {
-    besideNotice(element)?.focus();
-  });
+  const notice = useFocusLeaves<HTMLDivElement>(onLeave);
 
   return (
     <div
