@@ -86,7 +86,7 @@ export function Rail({
       aria-label="Main menu"
       inert={phone && !open}
       className={cn(
-        "flex flex-col gap-0.5 overflow-y-auto border-r border-line bg-sidebar px-2 py-2.5 text-sidebar-foreground",
+        "flex flex-col gap-0.5 overflow-y-auto border-r border-line bg-sidebar px-2 py-2.5 pb-[max(10px,env(safe-area-inset-bottom))] text-sidebar-foreground",
         phone
           ? "fixed inset-y-0 left-0 z-40 w-[min(300px,86vw)] pt-[max(10px,env(safe-area-inset-top))] shadow-2xl transition-transform duration-250"
           : "sticky top-0 h-dvh transition-[width] duration-250",

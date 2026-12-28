@@ -4,7 +4,7 @@ import { Icon } from "@/components/patterns/Icon.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useSearchSupport } from "@/integrations/search/support.ts";
 
-/** The top bar's Search button. */
+/** The top bar's Search button; phones have it in the bottom bar instead. */
 export function SearchButton() {
   if (!useSearchSupport()) return null;
 

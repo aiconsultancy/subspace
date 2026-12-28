@@ -1,7 +1,7 @@
 import { useLocation } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { useMediaQuery } from "@/lib/hooks/use-media-query.ts";
+import { usePhone } from "@/lib/hooks/use-phone.ts";
 import { useStoredFlag } from "@/lib/hooks/use-stored-flag.ts";
 
 /**
@@ -12,7 +12,7 @@ import { useStoredFlag } from "@/lib/hooks/use-stored-flag.ts";
  * of path, focus moves to the page.
  */
 export function useRailLayout() {
-  const phone = useMediaQuery("(max-width: 640px)");
+  const phone = usePhone();
   const [collapsed, setCollapsed] = useStoredFlag("subspace.rail.collapsed");
   const [openedAt, setOpenedAt] = useState<string | null>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -82,7 +82,7 @@ export function useRailLayout() {
     phone,
     collapsed,
     open,
-    menuExpanded: phone ? open : !collapsed,
+    menuExpanded: !collapsed,
     close,
     onMenu,
     onNavigate,

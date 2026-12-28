@@ -61,6 +61,13 @@ Under **Project documents**, use **Files** to preview the project's files
 or add them if you can edit the project.
 See the [document catalogue change record](docs/changes/document-catalogue/README.md).
 
+## On a phone
+
+The bar at the bottom of the screen has **My issues**, **Inbox**,
+**Decisions**, **Search** and **Menu**, which opens the main menu. Inbox shows
+how many notifications are unread, and Decisions how many proposed decisions
+are assigned to you.
+
 ## Inbox
 
 **Inbox** in the main menu shows the total unread count. **Unread** is the
@@ -490,11 +497,12 @@ separate from Safari's.
 
 ## Global search
 
-Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
-focus is outside an editor. The palette searches issues, documents,
-decisions and projects you can read. Filter by type or project, or type the
-full key to open an issue, document or decision. Use the arrow keys to select
-a result, Enter to open it, and Escape to return to the page.
+Select **Search** in the top bar (on a phone, in the bottom bar), press Cmd+K
+or Ctrl+K, or press `/` when focus is outside an editor. The palette searches
+issues, documents, decisions and projects you can read. Filter by type or
+project, or type the full key to open an issue, document or decision. Use the
+arrow keys to select a result, Enter to open it, and Escape to return to the
+page.
 
 Issue results show the issue type and workflow state. Decisions show their
 status and date. Documents match by title or by their latest published text,

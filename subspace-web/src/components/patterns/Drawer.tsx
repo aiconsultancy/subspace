@@ -100,7 +100,7 @@ export function Drawer({
           if (!event.defaultPrevented) returnFocus(event, element);
         }}
         className={cn(
-          "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line sm:max-w-none",
+          "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] sm:max-w-none",
           size === "lg" && "w-[min(100vw-48px,560px)]",
         )}
       >

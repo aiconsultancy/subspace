@@ -79,7 +79,9 @@ export function useSearchModal(supported: boolean) {
     restoreFocus: (event: Event) => {
       event.preventDefault();
 
+      // Turning a phone replaces the bar that search was opened from.
       if (opener.current?.isConnected) opener.current.focus();
+      else document.querySelector<HTMLElement>("#main")?.focus();
     },
   };
 }

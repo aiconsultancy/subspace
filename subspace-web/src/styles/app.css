@@ -45,6 +45,9 @@
   }
 }
 
+/* A phone turned sideways: little height, and room for labels beside icons. */
+@custom-variant short (@media (max-height: 480px) and (min-width: 560px));
+
 /* Maps the theme tokens to Tailwind utilities (bg-pane, text-strong…). */
 @theme inline {
   --color-background: var(--background);
@@ -153,6 +156,29 @@
 :root {
   --page-wide: 1180px;
   --page-narrow: 960px;
+  --bottom-bar: 0px;
+}
+
+/*
+ * The phone's bottom bar (`BottomBar`, at the width in `use-rail-layout.ts`).
+ * Toasts stay above it, and moving focus down the page stops short of it. That
+ * is a margin on what has focus: as padding on the page, it would also scroll
+ * the page whenever focus returned to the bar itself.
+ */
+@media (max-width: 640px) {
+  :root {
+    --bottom-bar: calc(57px + env(safe-area-inset-bottom));
+  }
+
+  @media (max-height: 480px) and (min-width: 560px) {
+    :root {
+      --bottom-bar: calc(45px + env(safe-area-inset-bottom));
+    }
+  }
+}
+
+main :focus {
+  scroll-margin-bottom: var(--bottom-bar);
 }
 
 @layer base {
@@ -165,6 +191,15 @@
     color: var(--foreground);
     font-family: var(--font-sans);
     font-size: var(--text-body);
+  }
+
+  /*
+   * `viewport-fit=cover` (index.html) lets the bottom bar reach the screen's
+   * edge. The page keeps clear of the sides a phone keeps for itself when it
+   * is turned sideways. What is fixed to an edge adds its own room.
+   */
+  #root {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   }
 
   code,

@@ -113,7 +113,7 @@ export function UserMenu({ onSignOut }: UserMenuProps) {
         aria-label="Account"
         hidden={!open}
         className={cn(
-          "absolute top-full right-0 z-50 m-0 mt-2 max-h-[calc(100dvh-7rem)] w-[min(320px,calc(100vw-32px))] min-w-0 flex-col gap-3.5 overflow-y-auto rounded-xl border border-line bg-popover p-4 text-popover-foreground shadow-xl",
+          "absolute top-full right-0 z-50 m-0 mt-2 max-h-[calc(100dvh-7rem-var(--bottom-bar))] w-[min(320px,calc(100vw-32px))] min-w-0 flex-col gap-3.5 overflow-y-auto rounded-xl border border-line bg-popover p-4 text-popover-foreground shadow-xl",
           open ? "flex" : "hidden",
         )}
       >
