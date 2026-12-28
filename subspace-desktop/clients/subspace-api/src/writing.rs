@@ -49,6 +49,10 @@ impl CommentIntent {
     }
 }
 
+pub(crate) fn comment_payload(intent: &CommentIntent) -> serde_json::Value {
+    serde_json::json!({"body": intent.body(), "parentCommentId": intent.parent()})
+}
+
 pub(crate) fn valid_body(body: &str) -> bool {
     !body.trim().is_empty()
         && !body.contains('\0')
@@ -101,8 +105,7 @@ impl Client {
         let url = self
             .endpoint(&["issues", reference, "comments"], &[])
             .map_err(|_| WriteError::NotSent)?;
-        let mut body =
-            serde_json::json!({"body": intent.body(), "parentCommentId": intent.parent()});
+        let mut body = comment_payload(intent);
         if self.backend == crate::Backend::Nett
             && let Some(draft) = &intent.media_draft
         {

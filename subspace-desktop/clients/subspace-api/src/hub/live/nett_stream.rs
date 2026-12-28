@@ -275,11 +275,10 @@ impl Stream<'_> {
     /// A server's wait, honoured as every NETT wait is: never shortened, for
     /// at most five minutes, and kept for the rounds that follow.
     fn floor(&mut self, error: LiveError) -> Duration {
-        let LiveError::Busy(Some(seconds)) = error else {
-            return Duration::ZERO;
-        };
-        let floor = crate::nett::flow::pause(0, Some(seconds), 0.0);
-        self.not_before = Some(crate::nett::flow::deadline(Instant::now(), floor));
+        let floor = error.server_wait();
+        if !floor.is_zero() {
+            self.not_before = Some(crate::nett::flow::deadline(Instant::now(), floor));
+        }
         floor
     }
 }

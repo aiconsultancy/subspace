@@ -494,7 +494,7 @@ mod tests {
                 .as_deref(),
             Some("Enterprise")
         );
-        assert_eq!(comment.relayed_crew.unwrap().name, "Riker");
+        assert_eq!(comment.relayed_crew.as_ref().unwrap().name, "Riker");
         // The person the agent acted for stays with it.
         let acted_for = comment.actual_author.on_behalf_of.as_deref().unwrap();
         assert_eq!(acted_for.display_name, "Ada Fixture");
