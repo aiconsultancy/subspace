@@ -14,9 +14,13 @@ import { DocumentColumns } from "./DocumentColumns.tsx";
 import { ProjectRevisionLine } from "./ProjectRevisionLine.tsx";
 import { ProjectRevisionList } from "./ProjectRevisionList.tsx";
 
+import type { DocumentColumnsProps } from "./DocumentColumns.tsx";
 import type { ProjectDocumentState } from "./use-project-document-page.ts";
 
-interface ProjectRevisionReaderProps {
+interface ProjectRevisionReaderProps extends Pick<
+  DocumentColumnsProps,
+  "below"
+> {
   readonly projectKey: string;
   readonly document: NonNullable<ProjectDocumentState["record"]>;
   readonly page: ProjectDocumentState;
@@ -27,6 +31,7 @@ export function ProjectRevisionReader({
   projectKey,
   document,
   page,
+  below,
 }: ProjectRevisionReaderProps) {
   const { requested } = page;
   const latest = document.revisionNumber;
@@ -83,6 +88,7 @@ export function ProjectRevisionReader({
     <DocumentColumns
       document={document}
       shown={record}
+      below={below}
       revisions={
         <ProjectRevisionList
           params={params}

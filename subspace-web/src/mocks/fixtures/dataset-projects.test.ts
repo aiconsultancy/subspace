@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { maxDocumentLevels } from "@/integrations/documents/types.ts";
+import { ancestorsOf } from "@/mocks/handlers/documents-store.ts";
 import {
   deadKeys,
   deadLinks,
@@ -45,6 +47,14 @@ describe("the sample projects", () => {
         .filter(({ archivedAt }) => archivedAt === null)
         .filter(({ content }) => content.split("\n").length < 5),
     ).toStrictEqual([]);
+  });
+
+  it("have a tree of pages as deep as the app allows", () => {
+    const levels = projectDocuments.map(
+      (document) => ancestorsOf(document).length + 1,
+    );
+
+    expect(Math.max(...levels)).toBe(maxDocumentLevels);
   });
 
   it("link an issue to documents of its project and its initiative", () => {

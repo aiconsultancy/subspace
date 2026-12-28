@@ -18,7 +18,7 @@ export function useSessionMutation<Data, Variables, Snapshot = undefined>(
     ...options
   }: Pick<
     UseMutationOptions<Data, Error, Variables, Snapshot | undefined>,
-    "mutationFn" | "onMutate" | "onSuccess" | "onError"
+    "mutationFn" | "networkMode" | "onMutate" | "onSuccess" | "onError"
   >,
 ) {
   return useMutation<Data, Error, Variables, SessionContext<Snapshot>>({

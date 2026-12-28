@@ -13,6 +13,7 @@ import { IssueDetailView } from "./IssueDetailView.tsx";
 /** The issue page for one key: header, then the issue, its loading or its problem. */
 export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
   const [editing, setEditing] = useState(false);
+  const [first, setFirst] = useState<"title" | "description">("title");
   const [propertyDirty, setPropertyDirty] = useState(false);
   const [accessResets, setAccessResets] = useState(0);
 
@@ -28,7 +29,15 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
 
   const actions =
     issue && page.canEdit ? (
-      <EditIssueAction issue={issue} open={editing} onOpenChange={setEditing} />
+      <EditIssueAction
+        issue={issue}
+        open={editing}
+        onOpenChange={(open) => {
+          if (open) setFirst("title");
+          setEditing(open);
+        }}
+        first={first}
+      />
     ) : null;
 
   return (
@@ -59,6 +68,10 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
           states={page.states}
           userId={page.userId}
           onPropertyDirtyChange={setPropertyDirty}
+          onAddDescription={() => {
+            setFirst("description");
+            setEditing(true);
+          }}
         />
       ) : null}
       {!issue && page.failure ? (

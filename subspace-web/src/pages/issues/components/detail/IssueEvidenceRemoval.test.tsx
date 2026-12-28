@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { toast } from "sonner";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { pageCap } from "@/lib/api/pages.ts";
@@ -119,15 +120,15 @@ describe("evidence removal", { timeout: 30_000 }, () => {
           expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
         });
 
-        const heading = screen.getByRole("heading", {
-          name: /^Evidence/u,
-          level: 3,
+        // Somewhere else on the page: Evidence closes with its last entry.
+        const elsewhere = screen.getByRole("textbox", {
+          name: "Add a comment",
         });
 
-        heading.focus();
+        elsewhere.focus();
         release();
         await screen.findByText(announcement);
-        expect(heading).toHaveFocus();
+        expect(elsewhere).toHaveFocus();
       });
 
       it("moves focus to the fallback when the opener still has focus", async () => {
@@ -168,6 +169,7 @@ describe("evidence removal", { timeout: 30_000 }, () => {
         release();
         await expectFailedRefresh();
         expect(opener).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: fallback })).toBeVisible();
         expect(document.activeElement).toBe(document.body);
       });
 
@@ -329,19 +331,17 @@ describe("evidence removal", { timeout: 30_000 }, () => {
         expect(opener).toHaveFocus();
       });
 
-      const heading = screen.getByRole("heading", {
-        name: /^Evidence/u,
-        level: 3,
-      });
+      // Somewhere else on the page: Evidence closes with its last entry.
+      const elsewhere = screen.getByRole("textbox", { name: "Add a comment" });
 
-      heading.focus();
+      elsewhere.focus();
 
       failListReads();
       release.resolve();
       await screen.findByText(notice);
 
       expect(article.isConnected).toBe(entryVisible);
-      expect(heading).toHaveFocus();
+      expect(elsewhere).toHaveFocus();
       expect(restored).toHaveBeenCalledTimes(1);
     },
   );
@@ -431,6 +431,8 @@ describe("evidence removal", { timeout: 30_000 }, () => {
       });
       listResponse.resolve();
       await expectFailedRefresh();
+      // The failed read changes neither the entries nor the focus.
+      expect(screen.getByRole("button", { name: focus })).toHaveFocus();
       expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual({
         items: result,
         more: false,
@@ -489,6 +491,106 @@ describe("evidence removal", { timeout: 30_000 }, () => {
     expect(
       form.queryByRole("button", { name: "Add as new evidence" }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { kind: "entry", route: `${entryRoute}/remove`, label: "Remove evidence" },
+    { kind: "screenshot", route: imageRemoval, label: "Remove screenshot" },
+  ] as const)(
+    "keeps why the $kind was not removed with the question, and after Cancel",
+    async ({ kind, route, label }) => {
+      const issue = await openIssue();
+      const reason = `The ${kind} can't be removed just now.`;
+
+      server.use(
+        http.post(route, () =>
+          HttpResponse.json({ detail: reason }, { status: 403 }),
+        ),
+      );
+      await remove(issue, kind);
+
+      const question = screen.getByRole("alertdialog", { name: `${label}?` });
+      const toasts = screen.getByRole("region", { name: /^Notifications/u });
+
+      await expect(within(question).findByText(reason)).resolves.toBeVisible();
+      await expect(within(toasts).findByText(reason)).resolves.toBeVisible();
+
+      const said = vi.spyOn(toast, "error");
+
+      await issue.user.click(
+        within(question).getByRole("button", { name: "Cancel" }),
+      );
+      // For ten seconds more, in the toast that is already there.
+      expect(said).toHaveBeenCalledWith(
+        reason,
+        expect.objectContaining({ duration: 10_000 }),
+      );
+      expect(within(toasts).getByText(reason)).toBeVisible();
+    },
+  );
+
+  it("keeps why a dismissed try failed out of the next question", async () => {
+    const issue = await openIssue();
+    const reason = "Someone else is changing this evidence.";
+    const release = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      release.resolve();
+    });
+    server.use(
+      http.post(`${entryRoute}/remove`, async () => {
+        await release.promise;
+
+        return HttpResponse.json({ detail: reason }, { status: 403 });
+      }),
+    );
+    await remove(issue, "entry");
+    await issue.user.keyboard("{Escape}");
+    await issue.user.click(
+      within(issue.article).getByRole("button", { name: "Remove" }),
+    );
+    release.resolve();
+
+    const toasts = screen.getByRole("region", { name: /^Notifications/u });
+
+    await expect(within(toasts).findByText(reason)).resolves.toBeVisible();
+    expect(
+      screen.getByRole("alertdialog", { name: "Remove evidence?" }),
+    ).not.toHaveTextContent(reason);
+  });
+
+  it("says why the last entry was not removed, though its section goes", async () => {
+    const issue = await openIssue();
+
+    server.use(
+      http.get(listRoute, () => evidenceList()),
+      http.post(`${entryRoute}/remove`, () =>
+        HttpResponse.json(
+          { type: "urn:subspace:problem:evidence-not-found", title: "Gone" },
+          { status: 404 },
+        ),
+      ),
+    );
+    await remove(issue, "entry");
+
+    const row = await screen.findByRole("group", { name: "Add to this issue" });
+
+    const reason = await screen.findByText(
+      /^This evidence entry is no longer/u,
+    );
+
+    expect(reason).toBeVisible();
+
+    // The next entry's form does not start with it.
+    const add = within(row).getByRole("button", { name: "Add evidence" });
+
+    await waitFor(() => {
+      expect(add).toHaveFocus();
+    });
+    await issue.user.click(add);
+    expect(
+      screen.getByRole("region", { name: /^Evidence/u }),
+    ).not.toHaveTextContent("no longer available");
   });
 
   it.each([

@@ -4,7 +4,6 @@ import { useIssueUploadList } from "@/integrations/issues/uploads.ts";
 
 import { chooseFile } from "./upload-entry.ts";
 import { useFileDrop } from "./use-file-drop.ts";
-import { usePastedFiles } from "./use-pasted-files.ts";
 
 import type { IssueUploadTarget } from "@/integrations/issues/types.ts";
 import type { UploadEntry } from "./upload-entry.ts";
@@ -33,7 +32,6 @@ export function useTargetUploads(target: IssueUploadTarget) {
 export function useAttachmentUploads(
   target: Extract<IssueUploadTarget, { kind: "attachment" | "project" }>,
   canEdit: boolean,
-  pasteEnabled: boolean,
 ) {
   const { uploads, entries, handleRetry, handleDismiss } =
     useTargetUploads(target);
@@ -56,8 +54,6 @@ export function useAttachmentUploads(
   }
 
   const drop = useFileDrop(canEdit, handleFiles);
-
-  usePastedFiles(canEdit && pasteEnabled, handleFiles);
 
   return {
     entries: refused.length === 0 ? entries : [...entries, ...refused],

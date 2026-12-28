@@ -3,7 +3,11 @@ import { issueDocumentLinks } from "@/mocks/fixtures/documents.ts";
 import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
-import { isLinkedToProject, readableHome } from "./documents-store.ts";
+import {
+  activeChildren,
+  isLinkedToProject,
+  readableHome,
+} from "./documents-store.ts";
 import { liveChange } from "./issues-rules.ts";
 import {
   canRead,
@@ -109,7 +113,7 @@ export function listItem(
     archivedAt: document.archivedAt,
     documentType: document.documentType,
     parentId: document.parentId,
-    childCount: document.childCount,
+    childCount: activeChildren(document.id).length,
     home,
     usedIn: { items: uses, nextCursor: null, totalCount: uses.length },
   };

@@ -4,12 +4,14 @@ import { ProjectDocumentText } from "./ProjectDocumentText.tsx";
 import type { ReactNode } from "react";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 
-interface DocumentColumnsProps {
+export interface DocumentColumnsProps {
   readonly document: ProjectDocument;
   /** The revision to read. */
   readonly shown: Pick<ProjectDocument, "content" | "title">;
   /** What stands above the text. */
   readonly children: ReactNode;
+  /** What stands below the text. */
+  readonly below?: ReactNode;
   readonly revisions?: ReactNode;
 }
 
@@ -18,6 +20,7 @@ export function DocumentColumns({
   document,
   shown,
   children,
+  below,
   revisions,
 }: DocumentColumnsProps) {
   return (
@@ -25,6 +28,7 @@ export function DocumentColumns({
       <div className="flex min-w-0 flex-col gap-4">
         {children}
         <ProjectDocumentText title={shown.title} content={shown.content} />
+        {below}
       </div>
       <div className="flex min-w-0 flex-col gap-4 self-stretch">
         <DocumentDetails document={document} />

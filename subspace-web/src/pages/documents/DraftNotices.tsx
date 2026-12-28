@@ -6,6 +6,8 @@ import type { DraftState, SaveDraft } from "@/integrations/documents/types.ts";
 
 interface DraftNoticesProps {
   readonly state: DraftState;
+  /** Why the document can't be edited any more. */
+  readonly ended: string | undefined;
   readonly latest: Pick<SaveDraft, "title" | "content">;
   readonly revision: number;
   readonly failed: boolean;
@@ -20,6 +22,7 @@ interface DraftNoticesProps {
 
 export function DraftNotices({
   state,
+  ended,
   latest,
   revision,
   failed,
@@ -32,6 +35,14 @@ export function DraftNotices({
   onRebase,
 }: DraftNoticesProps) {
   const { draft, latestRevision } = state;
+
+  if (ended !== undefined)
+    return (
+      <Callout tone="warning" title={ended}>
+        Changes can no longer be saved. Copy your text before you close the
+        editor.
+      </Callout>
+    );
 
   return (
     <>

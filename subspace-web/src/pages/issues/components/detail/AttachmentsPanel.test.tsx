@@ -24,9 +24,39 @@ async function attachmentsOf(key: string, persona: Persona = "admin") {
 
   await screen.findByRole("heading", { level: 1, name: key });
 
-  const panel = await screen.findByRole("region", { name: /^Attachments/u });
+  // A list that fails is tried three times before the panel says so.
+  const panel = await screen.findByRole(
+    "region",
+    { name: /^Attachments/u },
+    { timeout: 10_000 },
+  );
 
   return { user, panel, ...rendered };
+}
+
+/** PLAT-4 has no files, so the Add row has "Add files" and there is no panel yet. */
+async function withoutFiles() {
+  const user = userEvent.setup();
+  const rendered = await renderApp("/issues/PLAT-4");
+
+  await screen.findByRole("button", { name: "Add files" }, { timeout: 10_000 });
+  expect(attachmentsPanel()).toBeNull();
+
+  return { user, ...rendered };
+}
+
+function attachmentsPanel() {
+  return screen.queryByRole("region", { name: /^Attachments/u });
+}
+
+/** Chooses files in the Add row; resolves with the panel that opens for them. */
+async function addFiles(
+  user: ReturnType<typeof userEvent.setup>,
+  ...files: File[]
+) {
+  await user.upload(screen.getByLabelText("Add files"), files);
+
+  return screen.findByRole("region", { name: /^Attachments/u });
 }
 
 function attachment(name: string, type: string): Attachment {
@@ -112,6 +142,14 @@ function tileItem(tile: HTMLElement) {
   return item;
 }
 
+function firstButton(name: string | RegExp) {
+  const [button] = screen.getAllByRole("button", { name });
+
+  if (button === undefined) throw new Error("There is no such button");
+
+  return button;
+}
+
 function file(name: string, type = "") {
   return new File(["bytes"], name, { type });
 }
@@ -194,7 +232,13 @@ describe("reading issue attachments", () => {
 
 describe("adding files to an issue", () => {
   it("offers Add files to editors, even before there are files", async () => {
-    const { panel, container } = await attachmentsOf("PLAT-4");
+    const { user, container } = await withoutFiles();
+
+    await user.click(
+      screen.getByRole("button", { name: "Show removed files" }),
+    );
+
+    const panel = await screen.findByRole("region", { name: "Attachments" });
 
     expect(
       within(panel).getByRole("button", { name: "Add files" }),
@@ -212,12 +256,8 @@ describe("adding files to an issue", () => {
     );
 
     const { release } = acceptUploads([budget], { hold: true });
-    const { user, panel } = await attachmentsOf("PLAT-4");
-
-    await user.upload(
-      within(panel).getByLabelText("Add files"),
-      file("budget.xlsx"),
-    );
+    const { user } = await withoutFiles();
+    const panel = await addFiles(user, file("budget.xlsx"));
 
     await expect(
       within(panel).findByRole("progressbar", { name: "Adding budget.xlsx" }),
@@ -234,12 +274,9 @@ describe("adding files to an issue", () => {
   it("offers Retry when sending fails, and the file lands on a second try", async () => {
     failFirstUpload(attachment("notes.md", "text/markdown"));
 
-    const { user, panel } = await attachmentsOf("PLAT-4");
+    const { user } = await withoutFiles();
+    const panel = await addFiles(user, file("notes.md"));
 
-    await user.upload(
-      within(panel).getByLabelText("Add files"),
-      file("notes.md"),
-    );
     await user.click(
       await within(panel).findByRole("button", { name: "Retry notes.md" }),
     );
@@ -267,12 +304,13 @@ describe("adding files to an issue", () => {
       ),
     );
 
-    const { user, panel } = await attachmentsOf("PLAT-4");
+    const { user } = await withoutFiles();
 
-    await user.upload(within(panel).getByLabelText("Add files"), [
+    const panel = await addFiles(
+      user,
       file("archive.zip"),
       file("renamed.pdf"),
-    ]);
+    );
 
     const uploads = within(panel).getByRole("list", {
       name: "Files being added",
@@ -296,7 +334,8 @@ describe("adding files to an issue", () => {
   it("takes dropped files and a pasted screenshot, but not a paste into a field", async () => {
     acceptUploads([attachment("notes.md", "text/markdown")], { hold: true });
 
-    const { panel } = await attachmentsOf("PLAT-4");
+    const { user } = await withoutFiles();
+    const panel = await addFiles(user, file("refused.zip"));
     const zone = within(panel).getByText(/Or drop files here/u);
 
     const dropped = {
@@ -340,27 +379,125 @@ describe("adding files to an issue", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("uploads nothing a viewer drops or pastes", async () => {
+    const { panel, services } = await attachmentsOf("PLAT-31", "viewer");
+
+    const tile = await within(panel).findByRole("button", {
+      name: /^budget\.xlsx/u,
+    });
+
+    const asked: string[] = [];
+
+    server.use(
+      http.all("*/api/v1/issues/PLAT-31/attachments", ({ request }) => {
+        asked.push(request.method);
+      }),
+    );
+
+    const files = { files: [file("notes.md")], types: ["Files"] };
+
+    fireEvent.dragEnter(tile, { dataTransfer: files });
+    // The browser would open the file if the page left the drop alone.
+    expect(fireEvent.drop(tile, { dataTransfer: files })).toBe(false);
+    fireEvent.paste(document.body, { clipboardData: files });
+
+    // Reading the list again takes as long as an upload would to be sent.
+    await act(async () =>
+      services.queryClient.invalidateQueries({
+        queryKey: issueKeys.attachments("PLAT-31"),
+        exact: true,
+      }),
+    );
+    expect(asked).toStrictEqual(["GET"]);
+  });
+
+  it("does not take a paste while a confirmation is open", async () => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+
+    const paste = {
+      clipboardData: { files: [file("late.md")], types: ["Files"] },
+    };
+
+    fireEvent.paste(screen.getByRole("alertdialog"), paste);
+    // A click beside the confirmation leaves focus on the page.
+    fireEvent.paste(document.body, paste);
+    expect(within(panel).queryByText("late.md")).toBeNull();
+    expect(screen.queryByRole("progressbar", { name: /^Adding/u })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.paste(document.body, paste);
+    await expect(
+      within(panel).findByRole("list", { name: "Files being added" }),
+    ).resolves.toHaveTextContent("late.md");
+  });
+
+  it.each([
+    { cover: "the file viewer", button: /^budget\.xlsx/u, role: "dialog" },
+    { cover: "the Edit drawer", button: "Edit", role: "dialog" },
+  ])("takes no paste while $cover is open", async ({ button, role }) => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+    const tile = { name: /^budget\.xlsx/u };
+
+    await within(panel).findByRole("button", tile);
+
+    await user.click(firstButton(button));
+
+    const paste = {
+      clipboardData: { files: [file("late.md")], types: ["Files"] },
+    };
+
+    fireEvent.paste(await screen.findByRole(role), paste);
+    // Nothing in the dialog has focus after a click beside its content.
+    fireEvent.paste(document.body, paste);
+    expect(within(panel).queryByText("late.md")).toBeNull();
+  });
+
+  it("takes one drop after another, wherever Add files is", async () => {
+    const names = ["one.md", "two.md", "three.md"];
+
+    acceptUploads(names.map((name) => attachment(name, "text/markdown")));
+    await withoutFiles();
+
+    const drop = async (name: string) => {
+      fireEvent.drop(screen.getByRole("button", { name: "Add files" }), {
+        dataTransfer: { files: [file(name)], types: ["Files"] },
+      });
+      await screen.findByRole("button", { name: new RegExp(`^${name}`, "u") });
+    };
+
+    await drop("one.md");
+    await drop("two.md");
+    await drop("three.md");
+    expect(
+      within(screen.getByRole("list", { name: "Attachments" })).getAllByRole(
+        "listitem",
+      ),
+    ).toHaveLength(names.length);
+  });
+
   it("adds a page paste to Attachments when the evidence editor is closed", async () => {
     const name = "page-paste.png";
 
     acceptUploads([attachment(name, "image/png")]);
 
-    const { user, panel } = await attachmentsOf("PLAT-4");
-
-    const evidence = within(
-      await screen.findByRole("region", { name: /^Evidence\s*0$/u }),
-    );
+    const { user } = await withoutFiles();
 
     fireEvent.paste(document.body, {
       clipboardData: { files: [file(name, "image/png")], types: ["Files"] },
     });
 
     await expect(
-      within(panel).findByRole("button", { name: /^page-paste\.png/u }),
+      screen.findByRole("button", { name: /^page-paste\.png/u }),
     ).resolves.toBeVisible();
-    expect(evidence.getByText("No evidence yet.")).toBeVisible();
 
-    await user.click(evidence.getByRole("button", { name: "Add evidence" }));
+    await user.click(screen.getByRole("button", { name: "Add evidence" }));
+
+    const evidence = within(
+      screen.getByRole("region", { name: /^Evidence\s*0$/u }),
+    );
+
     expect(
       evidence.queryByRole("list", { name: "Screenshots to add" }),
     ).not.toBeInTheDocument();
