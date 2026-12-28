@@ -121,6 +121,10 @@ impl OpenDocuments {
         self.tabs.iter_mut().find(|tab| tab.row.id == id)
     }
 
+    pub(super) fn shows(&self, id: &str) -> bool {
+        self.active.as_deref() == Some(id)
+    }
+
     fn contains(&self, id: &str) -> bool {
         self.tabs.iter().any(|tab| tab.row.id == id)
     }
@@ -141,7 +145,7 @@ impl OpenDocuments {
 
     fn close(&mut self, id: &str) {
         self.tabs.retain(|tab| tab.row.id != id);
-        if self.active.as_deref() == Some(id) {
+        if self.shows(id) {
             self.leave();
         }
     }
@@ -224,23 +228,27 @@ impl Projects {
     /// Reads the document the pane shows, unless it is being read.
     pub(crate) fn read_open_document(&mut self, cx: &mut Context<Self>) {
         let open = self.documents.open.active();
-        if open.is_some_and(|tab| tab.task.is_none()) {
-            self.reread_open_document(None, cx);
+        if let Some(tab) = open.filter(|tab| tab.task.is_none()) {
+            self.reread_document(tab.row.id.clone(), None, cx);
         }
     }
 
-    /// Reads the document the pane shows, in place of a read that is running,
-    /// which may bring what it was before. The `refusal` that led to it stays
-    /// on show with what it brings.
-    pub(super) fn reread_open_document(&mut self, refusal: Option<String>, cx: &mut Context<Self>) {
+    /// Reads the open document `id` in place of a read that is running, which
+    /// may bring what it was before. The `refusal` that led to it stays on
+    /// show with what it brings.
+    pub(super) fn reread_document(
+        &mut self,
+        id: String,
+        refusal: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(scope), Some(tab)) = (
             ProjectScope::selected(self),
-            self.documents.open.active_mut(),
+            self.documents.open.get_mut(&id),
         ) else {
             return;
         };
         tab.error.clone_from(&refusal);
-        let id = tab.row.id.clone();
         let document = id.clone();
         tab.task = Some(scope.spawn(
             move |client, project| Published::read(&client, project, document),

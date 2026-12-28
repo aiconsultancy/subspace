@@ -107,14 +107,17 @@ pub(crate) fn render(
     let error = document.error.as_ref();
     let error = error.map(|error| failure(error, tokens, cx));
     let alone = !this.shown_docks(cx).inspector;
-    let page = if let Some(older) = &document.older {
-        page.children(error)
-            .child(history::render(this, document, older, tokens, cx))
-    } else {
-        page.child(heading(document.title().to_owned(), tokens))
-            .children(alone.then(|| page_facts(properties(this, document), tokens)))
-            .children(error)
-            .children(text(document, tokens))
+    let older = document.older.as_ref();
+    let title = older
+        .is_none()
+        .then(|| heading(document.title().to_owned(), tokens));
+    let page = page
+        .children(title)
+        .children(alone.then(|| page_facts(properties(this, document), tokens)))
+        .children(error);
+    let page = match older {
+        Some(older) => page.child(history::render(this, document, older, tokens, cx)),
+        None => page.children(text(document, tokens)),
     };
     if !alone {
         return page.into_any_element();

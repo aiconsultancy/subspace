@@ -95,15 +95,13 @@ impl Projects {
             return;
         };
         tab.show_from_top();
+        let id = tab.row.id.clone();
         match revision.number.cmp(&tab.revision()) {
-            Ordering::Less => {
-                let id = tab.row.id.clone();
-                self.read_revision(id, revision, cx);
-            }
+            Ordering::Less => self.read_revision(id, revision, cx),
             Ordering::Equal => tab.older = None,
             Ordering::Greater => {
                 tab.older = None;
-                self.reread_open_document(None, cx);
+                self.reread_document(id, None, cx);
             }
         }
         cx.notify();

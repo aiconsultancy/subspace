@@ -1,8 +1,10 @@
 //! Archiving and unarchiving the open document.
 
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use serde_json::json;
-use subspace_framework::dashboard::icon_button::IconButtonSize;
+use subspace_framework::dashboard::{DashboardEvent, icon_button::IconButtonSize};
 
 use super::service::{Kind, SHARED, Service};
 use super::{click, open_served, shows};
@@ -141,4 +143,37 @@ fn a_write_the_service_does_not_allow_reads_the_document_again(cx: &mut TestAppC
         assert!(tab.content.is_none() && tab.older.is_none() && tab.error.is_some());
     });
     assert!(!shows("document-archive", view));
+}
+
+#[gpui_kit::test]
+fn a_refusal_after_back_is_said_and_reads_its_document_again(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let heard = said.clone();
+    let _toasts = view.update(|_, cx| {
+        cx.subscribe(&board, move |_, event, _| {
+            if let DashboardEvent::Toast(toast) = event {
+                heard.borrow_mut().push(toast.text.to_string());
+            }
+        })
+    });
+    open_served(&board, view);
+    click("document-revision:1", view);
+    let words = "Only its editors may change this document.";
+    service.record().refusal = Some((403, json!({"detail": words})));
+    service
+        .record()
+        .publish("Runbook", "Rewritten meanwhile.", "Mira Fenwick");
+    view.update(|window, cx| {
+        window.click("document-restore", cx);
+        window.click("project-document-back", cx);
+    });
+    settle(view);
+    board.read_with(view, |board, _| {
+        assert!(board.documents.open.active().is_none());
+        let tab = board.documents.open.iter().next().unwrap();
+        assert_eq!(tab.revision(), 3);
+    });
+    assert_eq!(*said.borrow(), [words]);
 }

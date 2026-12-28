@@ -93,6 +93,19 @@ fn a_narrow_page_has_the_inspectors_sections_under_the_text(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn an_older_revision_has_the_properties_above_it_without_the_inspector(cx: &mut TestAppContext) {
+    let _service = Service::start(Kind::Subspace);
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    open_served(&board, view);
+    click("document-revision:1", view);
+    view.update(|window, _| {
+        let facts = window.find("page-facts").bounds();
+        let text = window.find("document-comparison-page").bounds();
+        assert!(facts.bottom() <= text.top());
+    });
+}
+
+#[gpui_kit::test]
 fn an_older_revision_shows_what_changed_and_can_be_restored(cx: &mut TestAppContext) {
     for kind in SHARED {
         let service = Service::start(kind);
