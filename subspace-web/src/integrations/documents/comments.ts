@@ -50,13 +50,15 @@ async function fetchThreads(
     async (root, stop): Promise<DocumentThread> => {
       if (!root.hasReplies) return { root, replies: [], more: false };
 
+      const ended = AbortSignal.any([signal, stop]);
+
       const replies = await collectPages(async (query) =>
         api.unwrap(
           api.client.GET(
             "/api/v1/documents/{reference}/comments/{commentId}/replies",
             {
               params: { path: { reference, commentId: root.id }, query },
-              signal: stop,
+              signal: ended,
             },
           ),
         ),

@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse, http } from "msw";
+import { HttpResponse, delay, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
@@ -98,6 +98,33 @@ describe("reading the comments on a document", () => {
     expect(
       within(briefText()).queryByRole("button", { name: /^Comment by Lynx/u }),
     ).toBeNull();
+  });
+
+  it("stops reading replies when it has to read the comments again", async () => {
+    const { live } = await openComments();
+    const reads: AbortSignal[] = [];
+
+    await waitFor(() => {
+      expect(live.watched()).not.toHaveLength(0);
+    });
+    server.use(
+      http.get(`${path}/:root/replies`, async ({ request }) => {
+        reads.push(request.signal);
+        await delay("infinite");
+      }),
+    );
+    act(() => {
+      live.documentChanged(brief, "a-comment");
+    });
+    await waitFor(() => {
+      expect(reads).not.toHaveLength(0);
+    });
+    act(() => {
+      live.documentChanged(brief, "a-comment");
+    });
+    await waitFor(() => {
+      expect(reads[0]).toHaveProperty("aborted", true);
+    });
   });
 
   it("does not read them again for another document", async () => {
