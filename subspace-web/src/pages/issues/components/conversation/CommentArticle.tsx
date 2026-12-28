@@ -1,12 +1,12 @@
 import { cn } from "cn";
 
 import { FileTiles, Markdown } from "@/components/content/index.ts";
+import { CommentForm } from "@/components/patterns/comments/CommentForm.tsx";
 import { useCommentAnchor } from "@/lib/hooks/use-comment-anchor.ts";
 import { issueFiles } from "@/pages/issues/components/issue-files.ts";
 
 import { CommentAuthor } from "./CommentAuthor.tsx";
 import { CommentActions } from "./CommentActions.tsx";
-import { CommentForm } from "./CommentForm.tsx";
 
 import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
@@ -73,10 +73,13 @@ export function CommentArticle({
           onChange={conversation.handleDraftChange}
           submitLabel="Save"
           busy={conversation.busy}
+          focusOnOpen
           onCancel={() => {
             conversation.startEdit(null);
           }}
-          onSubmit={async (body) => conversation.edit(comment, body)}
+          onSubmit={() => {
+            void conversation.edit(comment, conversation.draft);
+          }}
         />
       ) : null}
       {!deleted && !editing ? (

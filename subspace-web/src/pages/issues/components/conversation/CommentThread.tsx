@@ -1,7 +1,8 @@
+import { CommentForm } from "@/components/patterns/comments/CommentForm.tsx";
+
 import { ArchivePaging } from "./ArchivePaging.tsx";
 import { StatusSummary } from "./StatusSummary.tsx";
 import { CommentArticle } from "./CommentArticle.tsx";
-import { CommentForm } from "./CommentForm.tsx";
 
 import { isStatus } from "./comment-filter.ts";
 
@@ -83,10 +84,13 @@ export function CommentThread({
             onChange={conversation.handleDraftChange}
             submitLabel="Reply"
             busy={conversation.busy}
+            focusOnOpen
             onCancel={() => {
               conversation.startReply(null);
             }}
-            onSubmit={async (body) => conversation.reply(root, body)}
+            onSubmit={() => {
+              void conversation.reply(root, conversation.draft);
+            }}
           />
         </div>
       ) : null}

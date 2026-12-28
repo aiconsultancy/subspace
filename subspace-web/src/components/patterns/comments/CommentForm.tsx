@@ -3,30 +3,37 @@ import { useId } from "react";
 import { CommentMentionEditor } from "@/components/patterns/comment-mentions/CommentMentionEditor.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-interface DiscussionFormProps {
-  readonly project: string;
+export interface CommentFormProps {
   readonly label: string;
-  readonly submit: string;
+  /** The project whose people the text can mention. */
+  readonly project: string;
+  /** The draft, kept outside the form so that it can outlast it. */
   readonly value: string;
+  readonly submitLabel: string;
   readonly busy: boolean;
+  /** Why the last attempt failed. */
   readonly notice?: string | null;
-  readonly onChange: (text: string) => void;
+  readonly focusOnOpen?: boolean;
+  readonly onChange: (value: string) => void;
   readonly onSubmit: () => void;
   readonly onCancel?: () => void;
 }
 
-export function DiscussionForm({
-  project,
+/** A comment, a reply or an edit: a labelled text box with its buttons. */
+export function CommentForm({
   label,
-  submit,
+  project,
   value,
+  submitLabel,
   busy,
   notice,
+  focusOnOpen = false,
   onChange,
   onSubmit,
   onCancel,
-}: DiscussionFormProps) {
+}: CommentFormProps) {
   const id = useId();
+  const blocked = busy || value.trim() === "";
 
   return (
     <form
@@ -34,18 +41,18 @@ export function DiscussionForm({
       onSubmit={(event) => {
         event.preventDefault();
 
-        if (!busy && value.trim() !== "") onSubmit();
+        if (!blocked) onSubmit();
       }}
     >
-      <label className="text-[13px] font-semibold" htmlFor={id}>
+      <label htmlFor={id} className="text-[13px] font-semibold">
         {label}
       </label>
       <CommentMentionEditor
         id={id}
+        focusOnOpen={focusOnOpen}
         project={project}
         value={value}
         onChange={onChange}
-        focusOnOpen={onCancel !== undefined}
         className="min-h-20"
       />
       {notice ? (
@@ -59,8 +66,8 @@ export function DiscussionForm({
             Cancel
           </Button>
         )}
-        <Button type="submit" size="sm" disabled={busy || value.trim() === ""}>
-          {submit}
+        <Button type="submit" size="sm" disabled={blocked}>
+          {submitLabel}
         </Button>
       </div>
     </form>
