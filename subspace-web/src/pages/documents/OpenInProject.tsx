@@ -16,8 +16,9 @@ interface OpenInProjectProps {
 
 /**
  * Moves on to the document's page in a project, in place of this address and
- * at the same comment. The document goes with it, so that page does not read it again. It renders
- * nothing: show that the document is loading until the page takes over.
+ * at the same comment, which that page scrolls to by itself. The document goes
+ * with it, so that page does not read it again. It renders nothing: show that
+ * the document is loading until the page takes over.
  */
 export function OpenInProject({
   projectKey,
@@ -35,6 +36,7 @@ export function OpenInProject({
       params: { projectKey, documentId: document.id },
       search,
       hash: true,
+      hashScrollIntoView: false,
       replace: true,
     });
   }, [queryClient, navigate, projectKey, document, readAt, search]);

@@ -26,7 +26,7 @@ export function ThreadCard({ thread, comments }: ThreadCardProps) {
       id={`thread-${root.id}`}
       tabIndex={-1}
       className={cn(
-        "flex min-w-0 scroll-mt-20 scroll-mb-4 flex-col gap-2 rounded-lg border bg-background p-3 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-solid",
+        "flex min-w-0 scroll-mb-4 flex-col gap-2 rounded-lg border bg-background p-3 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-solid",
         comments.active === root.id ? "border-primary" : "border-line",
       )}
     >

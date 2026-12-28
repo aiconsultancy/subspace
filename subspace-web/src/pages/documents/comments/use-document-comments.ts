@@ -1,8 +1,8 @@
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 
+import { focusInView, staysInPlace } from "@/lib/focus-in-view.ts";
 import {
-  focusInView,
   useCommentChoice,
   useTargetComment,
 } from "@/lib/hooks/use-comment-anchor.ts";
@@ -13,8 +13,14 @@ import { usePlacedThreads } from "./use-placed-threads.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 
+const find = (selector: string) =>
+  document.querySelector<HTMLElement>(selector);
+
+const threadSelector = (id: string) => `#thread-${id}`;
+const markSelector = (id: string) => `[data-mark="${id}"]`;
+
 function focusFound(selector: string, block: ScrollLogicalPosition) {
-  const element = document.querySelector<HTMLElement>(selector);
+  const element = find(selector);
 
   if (element) focusInView(element, block);
 }
@@ -36,6 +42,21 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
     [root, ...replies].some(({ id }) => id === target),
   );
 
+  const arrived = useRef<string>(undefined);
+
+  // The comment that a link names takes the focus. Where it stands beside
+  // the text, the page can show the passage as well.
+  useLayoutEffect(() => {
+    if (!linked?.mark || arrived.current === target) return;
+
+    arrived.current = target;
+
+    const thread = find(threadSelector(linked.root.id));
+
+    if (thread && staysInPlace(thread))
+      find(markSelector(linked.root.id))?.scrollIntoView({ block: "center" });
+  }, [linked, target]);
+
   /** Shows a thread and moves there. */
   const showThread = useCallback(
     (id: string) => {
@@ -43,7 +64,7 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
         setTab("comments");
         setActive(id);
       });
-      focusFound(`#thread-${id}`, "nearest");
+      focusFound(threadSelector(id), "nearest");
     },
     [setTab, setActive],
   );
@@ -61,7 +82,7 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
     showThread,
     /** Moves to a thread's mark in the text. */
     showMark: (id: string) => {
-      focusFound(`[data-mark="${id}"]`, "center");
+      focusFound(markSelector(id), "center");
     },
     /** Moves to the form, for a comment begun from the text. */
     handleStart: () => {

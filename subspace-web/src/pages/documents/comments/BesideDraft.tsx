@@ -24,7 +24,7 @@ export function BesideDraft({ document, hidden, children }: BesideDraftProps) {
   const comments = useDocumentComments(document, false);
   const editor = useRef<HTMLDivElement>(null);
 
-  // The comments can reach far below the editor, and a link may name one.
+  // On a phone the comments are under the editor, and a link may name one.
   useLayoutEffect(() => {
     if (editor.current && "scrollIntoView" in editor.current)
       editor.current.scrollIntoView();
@@ -32,12 +32,9 @@ export function BesideDraft({ document, hidden, children }: BesideDraftProps) {
 
   return (
     <BesideText
-      side={
-        // The editor hides itself, and gives the focus back when it shows.
-        <div hidden={hidden} className="contents">
-          <SideColumn document={document} comments={comments} />
-        </div>
-      }
+      side={<SideColumn document={document} comments={comments} />}
+      // The editor hides itself, and gives the focus back when it shows.
+      sideHidden={hidden}
     >
       <div ref={editor}>{children}</div>
     </BesideText>

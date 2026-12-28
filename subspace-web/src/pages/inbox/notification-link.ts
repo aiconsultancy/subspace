@@ -29,6 +29,8 @@ export function notificationLink(item: NotificationItem, key?: string) {
         to: "/documents/$reference",
         params: { reference: id },
         hash,
+        // The page shows the comment and its passage, each in its own place.
+        hashScrollIntoView: false,
       });
     }
 

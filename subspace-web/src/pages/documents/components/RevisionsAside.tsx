@@ -30,10 +30,7 @@ export function RevisionsAside({
   const entries = unlessGone(revisions.data, revisions.error);
 
   return (
-    <aside
-      aria-label="Revisions"
-      className={`${panelClass} min-[981px]:sticky min-[981px]:top-4`}
-    >
+    <aside aria-label="Revisions" className={panelClass}>
       <h3 className={panelHeadingClass}>Revisions</h3>
       {entries === undefined ? (
         revisions.isError ? (

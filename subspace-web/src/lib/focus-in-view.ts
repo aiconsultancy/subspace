@@ -1,0 +1,30 @@
+/**
+ * Whether an element is in a column that stays on the screen, and scrolls by
+ * itself, while the page scrolls.
+ */
+export function staysInPlace({ parentElement }: Element): boolean {
+  return (
+    parentElement !== null &&
+    (getComputedStyle(parentElement).position === "sticky" ||
+      staysInPlace(parentElement))
+  );
+}
+
+/**
+ * Focuses an element, by default in the middle of the screen. In a column
+ * that stays in place, only the column scrolls.
+ */
+export function focusInView(
+  element: HTMLElement,
+  block: ScrollLogicalPosition = "center",
+) {
+  const { scrollX, scrollY } = globalThis;
+
+  element.focus({ preventScroll: true });
+
+  if (!("scrollIntoView" in element)) return;
+
+  element.scrollIntoView({ block });
+
+  if (staysInPlace(element)) globalThis.scrollTo(scrollX, scrollY);
+}

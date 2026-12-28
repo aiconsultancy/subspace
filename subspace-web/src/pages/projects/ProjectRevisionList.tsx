@@ -27,10 +27,7 @@ export function ProjectRevisionList({
   readonly page: Pick<ProjectDocumentState, "history" | "revisions">;
 }) {
   return (
-    <aside
-      aria-label="Revisions"
-      className={`${panelClass} min-[981px]:sticky min-[981px]:top-4`}
-    >
+    <aside aria-label="Revisions" className={panelClass}>
       <h2 className={panelHeadingClass}>Revisions</h2>
       {page.revisions === undefined ? (
         page.history.isError ? (

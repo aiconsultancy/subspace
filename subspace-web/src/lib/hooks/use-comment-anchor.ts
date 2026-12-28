@@ -1,6 +1,8 @@
 import { useLocation } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 
+import { focusInView } from "@/lib/focus-in-view.ts";
+
 export function useTargetComment() {
   return useLocation({
     select: ({ hash }) =>
@@ -8,16 +10,6 @@ export function useTargetComment() {
         ? hash.slice(8).toLowerCase()
         : undefined,
   });
-}
-
-/** Focuses an element, by default in the middle of the screen. */
-export function focusInView(
-  element: HTMLElement,
-  block: ScrollLogicalPosition = "center",
-) {
-  element.focus({ preventScroll: true });
-
-  if ("scrollIntoView" in element) element.scrollIntoView({ block });
 }
 
 /** An already linked target will not remount on a second click. */

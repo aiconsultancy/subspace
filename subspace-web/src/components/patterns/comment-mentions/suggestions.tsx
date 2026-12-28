@@ -1,6 +1,8 @@
 import { cn } from "cn";
 import { useLayoutEffect, useRef } from "react";
 
+import { staysInPlace } from "@/lib/focus-in-view.ts";
+
 import { suggestionId } from "./use-suggestions.ts";
 
 import type { Suggestions } from "./use-suggestions.ts";
@@ -27,6 +29,7 @@ export function MentionSuggestions<Choice extends Suggestion>({
   above = false,
 }: MentionSuggestionsProps<Choice>) {
   const list = useRef<HTMLDivElement>(null);
+  const open = choices.length > 0;
 
   // The text keeps the focus, so nothing else brings the choice into view.
   // Only this list scrolls, and not the page around the text.
@@ -44,7 +47,13 @@ export function MentionSuggestions<Choice extends Suggestion>({
     );
   }, [active]);
 
-  if (choices.length === 0) return null;
+  // A column that scrolls by itself would cut the list at its end.
+  useLayoutEffect(() => {
+    if (open && list.current && staysInPlace(list.current))
+      list.current.scrollIntoView({ block: "nearest" });
+  }, [open]);
+
+  if (!open) return null;
 
   return (
     <div
