@@ -1,6 +1,8 @@
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useRef } from "react";
 
+import { useLinkedDocumentsLoading } from "@/integrations/documents/links.ts";
+
 /** What a reader does to move on. Scrolling alone can be the page's doing. */
 const moves = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
 
@@ -11,9 +13,11 @@ const moves = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
  */
 export function useLinkedScroll(
   id: string,
+  issueId: string,
   evidenceLoading: boolean,
   filesLoading: boolean,
 ) {
+  const documentsLoading = useLinkedDocumentsLoading(issueId);
   const movedOn = useRef(false);
   const linked = useLocation({ select: ({ hash }) => hash === id });
 
@@ -51,4 +55,8 @@ export function useLinkedScroll(
   useEffect(() => {
     if (!filesLoading) follow();
   }, [filesLoading]);
+
+  useEffect(() => {
+    if (!documentsLoading) follow();
+  }, [documentsLoading]);
 }

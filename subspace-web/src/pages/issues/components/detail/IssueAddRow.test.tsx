@@ -710,6 +710,7 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
   }
 
   it("scrolls on arrival and as each part makes the page longer", async () => {
+    const documents = holdRead("*/api/v1/document-references/issue/:issue");
     const evidence = holdRead(evidenceRoute);
     const attachments = holdRead(attachmentsRoute);
     const scrolled = watchScrolls();
@@ -724,10 +725,14 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
     expect(scrolled).toHaveLength(early + 1);
     attachments.release();
     await row().findByRole("button", { name: "Add files" });
-    expect(scrolled.slice(early)).toStrictEqual([
-      "issue-evidence",
-      "issue-evidence",
-    ]);
+    expect(scrolled).toHaveLength(early + 2);
+    // Above the row, so it moves it down.
+    documents.release();
+    await waitFor(() => {
+      expect(scrolled.slice(early)).toStrictEqual(
+        Array.from({ length: 3 }, () => "issue-evidence"),
+      );
+    });
   });
 
   it.each([
