@@ -393,14 +393,14 @@ describe("private document editing", () => {
 
       // A button that is off keeps focus here, but not in a browser.
       expect(button).toHaveFocus();
-      expect(button).toBeEnabled();
+      expect(button.matches(":enabled[aria-disabled=true]")).toBe(true);
       await userEvent.keyboard("{Enter}");
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
       held.resolve();
       await screen.findByText("Saved privately");
       expect(button).toHaveFocus();
-      expect(button).toBeEnabled();
+      expect(button.matches(":enabled[aria-disabled=false]")).toBe(true);
     },
   );
 
