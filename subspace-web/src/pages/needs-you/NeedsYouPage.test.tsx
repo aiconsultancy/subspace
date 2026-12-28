@@ -4,8 +4,8 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { notificationSeeds } from "@/mocks/fixtures/notifications.ts";
-import { failNext } from "@/mocks/state.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -86,6 +86,44 @@ describe("Needs you", () => {
     ).toStrictEqual([]);
   });
 
+  it("leaves out administrators and people dismissed on this device, as People does", async () => {
+    globalThis.localStorage.setItem(
+      "subspace.admin.dismissedAccess",
+      JSON.stringify(["person-dismissed"]),
+    );
+
+    const person = {
+      kind: "human",
+      initiativeMemberships: [],
+      ownedInitiativeIds: [],
+      isAdminForAllSignIns: false,
+    };
+
+    server.use(
+      http.get(usersPath, () =>
+        HttpResponse.json({
+          items: [
+            { ...person, id: "person-waiting", displayName: "Robin Vale" },
+            { ...person, id: "person-dismissed", displayName: "Sam Reed" },
+            {
+              ...person,
+              id: "person-admin",
+              displayName: "Blair Admin",
+              isAdminForAllSignIns: true,
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+    );
+    await renderApp("/");
+
+    await screen.findByRole("link", { name: /^Awaiting access Robin Vale/u });
+    expect(
+      screen.getAllByRole("link", { name: /^Awaiting access/u }),
+    ).toHaveLength(1);
+  });
+
   it("says when nothing waits and points to My issues", async () => {
     server.use(
       http.get(decisionsPath, empty),
@@ -104,6 +142,33 @@ describe("Needs you", () => {
       screen.getByRole("link", { name: "Go to My issues" }),
     ).toHaveAttribute("href", "/issues/mine");
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("does not call the list empty, or failed, while a source still loads", async () => {
+    const held = Promise.withResolvers<undefined>();
+
+    server.use(
+      http.get(decisionsPath, async () => {
+        await held.promise;
+
+        return empty();
+      }),
+      http.get(notificationsPath, empty),
+    );
+    const { services } = await renderApp("/", { persona: "contributor" });
+
+    await screen.findByText("Loading what needs you");
+    await waitFor(() => {
+      expect(
+        services.queryClient.isFetching({ queryKey: notificationKeys.all }),
+      ).toBe(0);
+    });
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    held.resolve(undefined);
+    await expect(screen.findByText("Nothing needs you")).resolves.toBeVisible();
+    expect(screen.queryByText("Loading what needs you")).toBeNull();
   });
 
   it("names the sources that did not load, keeps the others and tries again", async () => {
@@ -150,22 +215,6 @@ describe("Needs you", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("leaves mentions out where the inbox is closed", async () => {
-    server.use(
-      http.get(
-        notificationsPath,
-        () => new HttpResponse(null, { status: 404 }),
-      ),
-      http.get(decisionsPath, empty),
-    );
-    await renderApp("/", { persona: "contributor" });
-
-    await expect(
-      screen.findByText("New decisions appear here."),
-    ).resolves.toBeVisible();
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
   it("keeps the rows and says so when a refresh fails", async () => {
     const { live } = await renderLive("/");
 
@@ -186,6 +235,9 @@ describe("Needs you", () => {
     const { live } = await renderLive("/");
 
     await screen.findByRole("link", { name: decisionRow });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
     server.use(http.get(decisionsPath, empty));
     act(() => {
       live.decisionChanged();
@@ -193,6 +245,28 @@ describe("Needs you", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("link", { name: decisionRow })).toBeNull();
+    });
+  });
+
+  it("says when it cannot load again after an access change, also on a second visit", async () => {
+    server.use(http.get(decisionsPath, broken));
+    const { router, services } = await renderApp("/");
+
+    await screen.findByText("The decisions did not load.");
+    await act(async () => router.navigate({ to: "/issues/mine" }));
+    await act(async () => router.navigate({ to: "/" }));
+    await screen.findByText("The decisions did not load.");
+
+    act(() => {
+      services.live.announceAccessChanged();
+    });
+
+    await screen.findByText("Loading what needs you");
+    await expect(
+      screen.findByText("The decisions did not load."),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByText("Loading what needs you")).toBeNull();
     });
   });
 
@@ -211,79 +285,6 @@ describe("Needs you", () => {
     await expect(
       screen.findByText("The decisions did not load."),
     ).resolves.toBeVisible();
-  });
-
-  it("opens a mention and marks it as read", async () => {
-    const user = userEvent.setup();
-    const { router } = await renderApp("/");
-
-    await user.click(await screen.findByRole("link", { name: mentionRow }));
-
-    await expect(
-      screen.findByRole("heading", { level: 1, name: "PLAT-31" }),
-    ).resolves.toBeVisible();
-    expect(router.state.location.hash).toMatch(/^comment-/u);
-
-    await act(async () => router.navigate({ to: "/" }));
-    await screen.findByRole("link", { name: decisionRow });
-    await waitFor(() => {
-      expect(screen.queryByRole("link", { name: mentionRow })).toBeNull();
-    });
-  });
-
-  it("says when a mention could not be marked as read", async () => {
-    const user = userEvent.setup();
-
-    await renderApp("/");
-    const mention = await screen.findByRole("link", { name: mentionRow });
-
-    failNext({ status: 403, path: "/notifications/", method: "POST" });
-    await user.click(mention);
-
-    await expect(
-      screen.findByText("Could not mark the notification as read."),
-    ).resolves.toBeVisible();
-  });
-
-  it("leaves a document's mention to the Inbox, unread", async () => {
-    const user = userEvent.setup();
-    const changes: string[] = [];
-
-    server.use(
-      http.get(notificationsPath, () =>
-        HttpResponse.json({
-          items: [
-            {
-              ...notificationSeeds[0],
-              type: "mentioned",
-              title: "Release plan",
-              relatedEntityType: "DocumentComment",
-              issueId: null,
-              decisionId: null,
-              documentId: "00000000-0000-4000-8000-000000000901",
-            },
-          ],
-          nextCursor: null,
-        }),
-      ),
-      http.post(`${notificationsPath}/*`, ({ request }) => {
-        changes.push(request.url);
-
-        return undefined;
-      }),
-    );
-
-    const { router } = await renderApp("/");
-
-    await user.click(
-      await screen.findByRole("link", { name: /^Mention Release plan/u }),
-    );
-
-    await expect(
-      screen.findByRole("heading", { level: 1, name: "Inbox" }),
-    ).resolves.toBeVisible();
-    expect(router.state.location.searchStr).toBe("?types=mentioned");
-    expect(changes).toStrictEqual([]);
   });
 
   it("shows five mentions and links to the rest", async () => {

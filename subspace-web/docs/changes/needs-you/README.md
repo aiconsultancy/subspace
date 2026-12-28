@@ -7,13 +7,13 @@ menu. The Subspace logo leads back to it.
 
 - **Order.** Newest first, by when the decision was logged, the mention was
   written or the person was last active.
-- **Rows.** Each opens the place to deal with it. Opening a mention marks it as
-  read, but a mention in a document opens the Inbox. After five rows of a kind,
-  a link leads to the rest.
+- **Rows.** Each opens the place to deal with it. A mention opens as in the
+  Inbox, which marks it as read once its issue or decision has loaded. A mention
+  in a document opens the Inbox. After five rows of a kind, a link leads to the
+  rest.
 - **Loading.** If one kind does not load, the page says which, offers **Try
   again** and keeps the others.
-- **Who sees it.** Everyone whose sign-in opened **My issues**, except agents
-  and people who can open no project.
+- **Who sees it.** Everyone whose sign-in opened **My issues**, except agents.
 
 A decision that names you only as one of several approvers is not listed,
 because the API filters decisions by assignee alone. Fleet requests are still

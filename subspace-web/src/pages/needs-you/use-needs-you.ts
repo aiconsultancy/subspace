@@ -1,7 +1,10 @@
+import { useInfiniteQuery } from "@tanstack/react-query";
+
+import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
+  inboxQuery,
   inboxReadDenied,
-  useInbox,
 } from "@/integrations/notifications/queries.ts";
 import { usePendingAccess } from "@/integrations/people/queries.ts";
 import { awaitingAccess } from "@/pages/admin/roster.ts";
@@ -17,9 +20,17 @@ const mentions: NotificationFilters = { types: ["mentioned"] };
 
 /** What waits for the person, by source, leaving out a source whose own page is closed to them. */
 export function useNeedsYou() {
+  const { api } = useServices();
   const identity = useIdentity();
   const decisions = useAssignedDecisions();
-  const inbox = useInbox(mentions, true);
+
+  const inbox = useInfiniteQuery({
+    ...inboxQuery(api, mentions, true),
+    // Another read would forget for a moment that the inbox is closed. An
+    // access change still reads it again.
+    enabled: ({ state }) => !inboxReadDenied(state.error),
+  });
+
   const pending = usePendingAccess(identity);
   const { dismissed } = useDismissedAccess();
 

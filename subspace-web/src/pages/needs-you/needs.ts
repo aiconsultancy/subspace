@@ -1,50 +1,49 @@
+import { linkOptions } from "@tanstack/react-router";
+
 import { formatDate, readDate } from "@/lib/format/dates.ts";
 import { proposerOf } from "@/pages/decisions/wording.ts";
+import { notificationLink } from "@/pages/inbox/notification-link.ts";
 
 import type { UseQueryResult } from "@tanstack/react-query";
-import type { LinkProps } from "@tanstack/react-router";
-import type { IconName } from "@/components/patterns/Icon.tsx";
 import type { Decision } from "@/integrations/decisions/types.ts";
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 import type { UserChoice } from "@/integrations/people/types.ts";
 
-interface NeedLink {
-  readonly to: NonNullable<LinkProps["to"]>;
-  readonly params?: Readonly<Record<string, string>>;
-  readonly search?: Readonly<Record<string, unknown>>;
-  readonly hash?: string;
-}
-
-export type NeedKind = "access" | "decision" | "mention";
-
-interface KindWording {
-  readonly icon: IconName;
-  readonly label: string;
-  readonly many: string;
-  /** The page that lists them all. */
-  readonly all: NeedLink;
-}
-
-export const needKinds: Readonly<Record<NeedKind, KindWording>> = {
+/** How each kind is shown, and the page that lists them all. */
+export const needKinds = {
   decision: {
     icon: "decisions",
     label: "Decision",
     many: "decisions",
-    all: { to: "/decisions", search: { assignedToMe: true } },
+    all: linkOptions({ to: "/decisions", search: { assignedToMe: true } }),
   },
   mention: {
     icon: "inbox",
     label: "Mention",
     many: "mentions",
-    all: { to: "/inbox", search: { types: "mentioned" } },
+    all: linkOptions({
+      to: "/inbox",
+      search: {
+        view: undefined,
+        from: undefined,
+        important: undefined,
+        types: "mentioned",
+      },
+    }),
   },
   access: {
     icon: "access",
     label: "Awaiting access",
     many: "people awaiting access",
-    all: { to: "/admin/people" },
+    all: linkOptions({ to: "/admin/people", search: {} }),
   },
-};
+} as const;
+
+export type NeedKind = keyof typeof needKinds;
+
+type NeedLink =
+  | (typeof needKinds)[NeedKind]["all"]
+  | NonNullable<ReturnType<typeof notificationLink>>;
 
 /** One thing that waits for the person, as a row shows it. */
 export interface Need {
@@ -72,27 +71,15 @@ export function decisionNeed(decision: Decision): Need {
     title,
     detail: proposerOf(decision),
     at,
-    link: { to: "/decisions/$decisionId", params: { decisionId: about } },
+    link: linkOptions({
+      to: "/decisions/$decisionId",
+      params: { decisionId: about },
+      hash: "",
+    }),
   };
 }
 
-/** The comment, by its record's key or ID; the Inbox for a document's, which has no page here. */
-function mentionLink(item: NotificationItem, key?: string): NeedLink {
-  const { commentId, decisionId, issueId } = item;
-  const hash = commentId === null ? "" : `comment-${commentId}`;
-
-  if (decisionId !== null)
-    return {
-      to: "/decisions/$decisionId",
-      params: { decisionId: key ?? decisionId },
-      hash,
-    };
-
-  return issueId === null
-    ? needKinds.mention.all
-    : { to: "/issues/$issueKey", params: { issueKey: key ?? issueId }, hash };
-}
-
+/** A document's mention leads to the Inbox, because the app has no page for its comments. */
 export function mentionNeed(item: NotificationItem, key?: string): Need {
   return {
     key: item.id,
@@ -101,7 +88,7 @@ export function mentionNeed(item: NotificationItem, key?: string): Need {
     title: item.title,
     detail: item.body,
     at: item.createdAt,
-    link: mentionLink(item, key),
+    link: notificationLink(item, key) ?? needKinds.mention.all,
     notification: item,
   };
 }
@@ -137,7 +124,7 @@ export interface NeedSource {
   readonly more: boolean;
   readonly read: Pick<
     UseQueryResult,
-    "data" | "isFetchedAfterMount" | "isRefetchError" | "refetch"
+    "data" | "isFetched" | "isRefetchError" | "refetch"
   >;
 }
 

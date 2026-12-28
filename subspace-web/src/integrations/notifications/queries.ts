@@ -1,4 +1,8 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -6,6 +10,7 @@ import { isApiError } from "@/lib/api/errors.ts";
 import { fetchNotifications, fetchUnreadCounts } from "./api.ts";
 import { notificationKeys } from "./keys.ts";
 
+import type { ApiClient } from "@/lib/api/client.ts";
 import type { NotificationFilters } from "./types.ts";
 
 const refreshIntervalMs = 60_000;
@@ -32,10 +37,12 @@ export function useUnreadCounts(filters: NotificationFilters = {}) {
   });
 }
 
-export function useInbox(filters: NotificationFilters, unread: boolean) {
-  const { api } = useServices();
-
-  return useInfiniteQuery({
+export function inboxQuery(
+  api: ApiClient,
+  filters: NotificationFilters,
+  unread: boolean,
+) {
+  return infiniteQueryOptions({
     queryKey: notificationKeys.list(filters, unread),
     queryFn: async ({ pageParam, signal }) =>
       fetchNotifications(api, filters, unread, pageParam, signal),
@@ -44,4 +51,10 @@ export function useInbox(filters: NotificationFilters, unread: boolean) {
     refetchInterval: (query) =>
       inboxReadDenied(query.state.error) ? false : refreshIntervalMs,
   });
+}
+
+export function useInbox(filters: NotificationFilters, unread: boolean) {
+  const { api } = useServices();
+
+  return useInfiniteQuery(inboxQuery(api, filters, unread));
 }
