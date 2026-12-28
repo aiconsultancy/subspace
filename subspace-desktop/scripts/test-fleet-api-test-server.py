@@ -10,6 +10,7 @@ import json
 import re
 import socket
 import struct
+import subprocess
 import threading
 import sys
 import unittest
@@ -490,6 +491,53 @@ class FleetFixtureTests(unittest.TestCase):
         for ship in overview['ships']:
             detail = fleet.ship(ship['id'])
             self.assertEqual(ship['crew']['busy'], sum(m['activity'] == 'running' for m in detail['crewMembers']))
+
+
+class SampleFleetTests(unittest.TestCase):
+    """The Example fleet of --sample-data; test-sample-data.py compares what it says with the web app's data."""
+
+    def setUp(self):
+        self.story = FIXTURE.EXAMPLE
+        self.fleet = FIXTURE.Fleet(now=FIXTURE_AT * 1000, story=self.story)
+
+    def test_it_has_the_shapes_and_nothing_of_the_default_fleet(self):
+        overview = self.fleet.overview()
+        self.assertEqual(set(overview), FLEET_FIELDS)
+        self.assertEqual({ship['name']: ship['captain']['name'] for ship in overview['ships']},
+                         {'Beacon': 'Perseus', 'Anvil': 'Moss', 'Compass': 'Juno', 'Harbour': 'Sable'})
+        for ship in overview['ships']:
+            self.assertEqual(ship['id'], ship['captain']['id'], 'Channels finds a ship by its captain')
+            for member in self.fleet.ship(ship['id'])['crewMembers']:
+                self.assertEqual(set(member), MEMBER_FIELDS)
+        activity = FIXTURE.officer_activity('example-perseus', 'opencode', 0, {}, self.story.activity)
+        said = json.dumps([self.fleet.snapshot(), activity])
+        self.assertIsNone(re.search(r'(?i)aurora|acme|waypoint|\b(NAV|MAP|RELAY|WARP)-', said))
+
+    def test_the_crew_checkout_has_its_changes_in_every_mode(self):
+        modes = self.story.checkouts['example-perseus', 'lynx'][1]
+        for mode, total, binary in (('branch', 6, 2), ('committed', 2, 0), ('working', 4, 2)):
+            status, value = FIXTURE.crew_diff(self.fleet, 'example-perseus', 'lynx', False, f'project=portal&mode={mode}')
+            self.assertEqual((status, value['total'], value['branch']), (200, total, 'plan-change-charge'))
+            self.assertEqual(sum('binary' in metadata for metadata, _, _ in modes[mode]), binary, mode)
+        for metadata, patches, _ in modes['branch']:
+            lines = [line for patch in patches for line in patch.splitlines() if not line.startswith('@@')]
+            if patches:
+                self.assertEqual((metadata['additions'], metadata['deletions']),
+                                 tuple(sum(line.startswith(sign) for line in lines) for sign in '+-'), metadata['path'])
+
+    def test_the_server_keeps_it_still(self):
+        for story, tick in ((self.story, 0), (FIXTURE.AURORA, 5)):
+            server = FIXTURE.FleetServer(0, TOKEN, story=story)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.closing.set)
+            self.assertEqual(server.tick, tick)
+
+    def test_it_refuses_what_belongs_to_the_default_fleet(self):
+        flags = ['--tick', '1', '--engineer', 'halted', '--crew-detail-mode', 'over-cap']
+        result = subprocess.run([sys.executable, '-I', '-B', FIXTURE.__file__, '--snapshot', '--sample-data', *flags],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('not to --sample-data: --tick, --engineer, --crew-detail-mode', result.stderr)
 
 
 if __name__ == '__main__':

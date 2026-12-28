@@ -1,6 +1,6 @@
 # Project settings
 
-Open **Projects**, choose a project and select **Project settings**.
+Open **Projects**, choose a project and select **Settings**.
 Anyone who can read the project can see its settings. The project lead
 with edit access or an administrator can change them. The project’s
 settings permission takes precedence when the API supplies it.
@@ -14,8 +14,7 @@ or after the start date.
 Administrators can follow **Initiative access** to manage membership.
 Where direct project roles are available, **Project access** opens
 **People**. Select a person there to change their role. Projects with an
-initiative repository catalogue use the same **GitHub repositories**
-panel as the overview.
+initiative repository catalogue have a **GitHub repositories** panel.
 
 ## Workflow and estimates
 

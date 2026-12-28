@@ -1,4 +1,10 @@
-import { useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
@@ -28,10 +34,10 @@ export interface PersonAccessDrawerProps {
 
 /**
  * "Change" on the People table: one person's role in every initiative,
- * sub-initiatives under their parent. Each choice saves at once against
+ * sub-initiatives under their parent. Once confirmed, a choice saves against
  * the roster version read, so a change made meanwhile is a conflict, not
  * an overwrite. Ownership is never offered: an owner is a contributor that
- * cannot be changed here. A fleet role may ask before it saves.
+ * cannot be changed here.
  */
 export function PersonAccessDrawer({
   open,
@@ -43,19 +49,52 @@ export function PersonAccessDrawer({
   onCloseAutoFocus,
 }: PersonAccessDrawerProps) {
   const [status, setStatus] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState(0);
   const [fleetDrafts, setFleetDrafts] = useState<FleetDrafts>({});
+  const [round, setRound] = useState(0);
+  const shown = useRef(open);
+  const dropped = useRef(-1);
+
+  // The rows stay while the panel slides away, and ask this as they go.
+  useLayoutEffect(() => {
+    shown.current = open;
+  }, [open]);
+
+  const dirty =
+    waiting > 0 || Object.values(fleetDrafts).some((draft) => draft !== null);
 
   const guard = useDiscardGuard({
-    dirty: open && Object.values(fleetDrafts).some((draft) => draft !== null),
+    dirty,
+    // Leaving may lead to this page again, with the panel still open.
+    onDiscard: () => {
+      dropped.current = round;
+      setRound(round + 1);
+      setFleetDrafts({});
+    },
     onClose: () => {
       onOpenChange(false);
     },
   });
 
-  function handleSaved(message: string) {
-    setStatus(message);
-    onChanged(person.id, message);
-  }
+  const { asking, handleKeep } = guard;
+
+  // Its rows were confirmed meanwhile, so there is nothing left to discard.
+  useEffect(() => {
+    if (asking && !dirty) handleKeep();
+  }, [asking, dirty, handleKeep]);
+
+  const panel = {
+    // The next choice, and saving it, ends what was said of the last one.
+    onWaiting: useCallback((count: (waiting: number) => number) => {
+      setStatus(null);
+      setWaiting(count);
+    }, []),
+    onSaved: (message: string) => {
+      setStatus(message);
+      onChanged(person.id, message);
+    },
+    isOpen: () => shown.current && dropped.current !== round,
+  };
 
   return (
     <Drawer
@@ -65,10 +104,10 @@ export function PersonAccessDrawer({
       caption="Access"
       title={person.displayName}
       footer={
-        guard.asking ? (
+        asking ? (
           <DiscardFooter
-            question="Close without confirming the fleet change?"
-            onKeep={guard.handleKeep}
+            question="Discard changes that are not confirmed?"
+            onKeep={handleKeep}
             onDiscard={guard.handleDiscard}
           />
         ) : (
@@ -81,8 +120,8 @@ export function PersonAccessDrawer({
         )
       }
     >
-      <div className="flex flex-col gap-4 wrap-anywhere">
-        <p>Changes save as you make them. If one asks first, confirm it.</p>
+      <div key={round} className="flex flex-col gap-4 wrap-anywhere">
+        <p>If a change asks first, confirm it to save it.</p>
         <h3 className="font-semibold">Initiative access</h3>
         <p className="text-muted-foreground">
           The roles in an initiative: viewers read; contributors also change
@@ -96,15 +135,13 @@ export function PersonAccessDrawer({
         <PersonAccessLines
           person={person}
           initiatives={initiatives}
-          onSaving={() => {
-            setStatus(null);
-          }}
-          onSaved={handleSaved}
+          panel={panel}
         />
         <ProjectAccessEditor
           initialProjectId={initialProjectId}
           personId={person.id}
-          onSaved={handleSaved}
+          personName={person.displayName}
+          panel={panel}
         />
         <PersonFleetAccess
           person={person}
@@ -113,7 +150,9 @@ export function PersonAccessDrawer({
             setStatus(null);
             setFleetDrafts((drafts) => ({ ...drafts, [fleetId]: draft }));
           }}
-          onSaved={handleSaved}
+          onSaved={(message) => {
+            panel.onSaved(message);
+          }}
         />
       </div>
     </Drawer>

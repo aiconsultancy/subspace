@@ -77,12 +77,54 @@ pub enum DecisionAction {
     Other,
 }
 
+/// One document hint. The affected document or comments are read again
+/// through the REST API.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct DocumentChanged {
+    pub document_id: String,
+    action: DocumentAction,
+}
+
+impl DocumentChanged {
+    /// Reload the loaded roots and any open replies for this document.
+    pub fn touches_comments(&self) -> bool {
+        self.action != DocumentAction::RevisionCreated
+    }
+
+    /// Reload the open document, if this is its ID, and the visible page
+    /// tree. An event does not carry the document's parent or home.
+    // qual:api — for the Projects Space document views.
+    pub fn touches_document_and_pages(&self) -> bool {
+        self.action != DocumentAction::CommentChanged
+    }
+}
+
+/// Which part of the document changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub enum DocumentAction {
+    #[serde(
+        rename = "comment.created",
+        alias = "comment.edited",
+        alias = "comment.deleted",
+        alias = "comment.resolved"
+    )]
+    CommentChanged,
+    #[serde(rename = "revision.created")]
+    RevisionCreated,
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Record {
     Ready,
     AccessChanged,
     Changed(IssueChanged),
     DecisionChanged(DecisionChanged),
+    DocumentChanged(DocumentChanged),
     Other,
 }
 
@@ -161,6 +203,9 @@ impl Records {
                 .map_err(|_| LiveError::Protocol),
             "decisionChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::DecisionChanged(hint)))
+                .map_err(|_| LiveError::Protocol),
+            "documentChanged" => serde_json::from_slice(data)
+                .map(|hint| Some(Record::DocumentChanged(hint)))
                 .map_err(|_| LiveError::Protocol),
             _ => Ok(Some(Record::Other)),
         }

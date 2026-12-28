@@ -50,7 +50,34 @@ export async function expectHeldOpen(dialog: Locator) {
   ).toBeFocused();
 }
 
+/** What a link or a button led to is on the screen, clear of the top bar. */
+export async function expectBelowTopBar(target: Locator) {
+  await expect(target).toBeInViewport();
+  await expect
+    .poll(async () => {
+      const bar = await target.page().getByRole("banner").boundingBox();
+      const box = await target.boundingBox();
+
+      return (box?.y ?? 0) - (bar?.y ?? 0) - (bar?.height ?? 0);
+    })
+    .toBeGreaterThanOrEqual(0);
+}
+
 /** The page shows the theme the test stored, not the default. */
 export async function expectTheme(page: Page, theme: "dark" | "light") {
   await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+}
+
+/** How far the page, or any part that scrolls, reaches past its width. */
+export async function sideways(page: Page) {
+  return page
+    .locator("html")
+    .evaluate((root) =>
+      Math.max(
+        root.scrollWidth - root.clientWidth,
+        ...[...root.querySelectorAll("main, main nav, main [role=region]")].map(
+          (part) => part.scrollWidth - part.clientWidth,
+        ),
+      ),
+    );
 }

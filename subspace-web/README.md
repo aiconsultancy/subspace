@@ -18,6 +18,17 @@ you are reading. Check the [current approval rule](docs/changes/approval-status/
 separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
 
+A document's ID alone also opens it, at `/documents/<ID>`. A project's or an
+initiative's document opens in a project. If you can open no project that has
+it, you can read its latest revision there but not edit it. See
+[documents by ID](docs/changes/document-links/README.md).
+
+Searching **Project documents** looks in the title and the text of every
+document linked to the project that you can read, including one that belongs
+to another project or to an initiative. **Details**, beside the document,
+names its home project or initiative and lists the projects and issues that
+[link to it](docs/changes/linked-documents/README.md).
+
 Use [**Previous page**](docs/changes/catalogue-navigation/README.md) to
 step back through pages you visited in this tab for the same project,
 document type and search. If you open a shared page or reload the browser,
@@ -67,10 +78,18 @@ for selecting across pages, retrying failed updates and saving the Important fil
 
 **Channels** shows the status of each ship and Starbase in the fleets you
 command or administer, with a count of the requests that need you. **Comms**
-lists those requests together. Statuses and Comms are read only: messages
-still open in the desktop app. Pull requests written as `owner/name#12` or as
-a GitHub address show as tiles, here and in issues, comments and documents.
+lists those requests together, with the messages that mention you or answer
+you. Pull requests written as `owner/name#12` or as a GitHub address show as
+tiles, here and in issues, comments and documents.
 See [Channels with Status](docs/changes/web-channels/README.md).
+
+**Messages** is a channel's chat. Press Enter to send and Shift+Enter for a new
+line; on a touch screen, press **Send**. Type `@` to address an officer.
+**Reply** opens a message's thread beside the channel, or over it on a narrow
+screen. A message you have not sent yet stays while you move between pages.
+What you read here is read in the desktop app too. A fleet needs
+[a web chat address](docs/changes/channel-messages/README.md#turn-it-on-for-a-fleet)
+first; until then its messages open in the desktop app.
 
 ## Issue properties
 
@@ -103,6 +122,15 @@ Uploads, including evidence images, continue as you move between pages.
 If you reload or close the tab during an upload, your browser may ask you
 to stay. Stay until the transfer finishes.
 Reloading or closing the tab clears the upload queue.
+
+## Linked documents
+
+**Documents** on an issue lists the project and initiative documents linked
+to it. If you can edit the issue, choose **Link documents**, search by title
+or text, tick up to 50 documents and link them together. **Unlink** removes
+a link and leaves the document as it is. Linking does not share a document:
+people who cannot read it do not see it on the issue. See
+[linked documents](docs/changes/linked-documents/README.md).
 
 ## Issue evidence
 
@@ -191,7 +219,8 @@ before saving or removing a grant.
 ## Fleet activity
 
 Administrators open **Fleet activity** beside **Fleet access** under
-**Admin → Fleets**. [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
+**Admin → Fleets**. It starts with the failures: choose **All outcomes** to
+[see the rest](docs/changes/fleet-page/README.md). [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
 `subject` as an alias for `repository`. Choose **Load older activity** to
 move focus to the first event on the next page.
 
@@ -200,13 +229,21 @@ move focus to the first event on the next page.
 In **People**, administrators can filter by project to see direct and inherited roles.
 Choose **Change** to edit a direct role or check what will remain after removal.
 See [Inspect project access in People](docs/changes/project-access/README.md).
+A role you choose there or in **Initiatives** is [confirmed in its row](docs/changes/role-changes-confirmed/README.md)
+before it is saved.
 
 [Shared administration links](docs/changes/admin-links/README.md) open initiative
 settings, document types or a project’s member list.
 
+## Projects
+
+A project's pages share one row of [tabs](docs/changes/project-hub/README.md):
+**Overview**, **Issues**, **Decisions**, **Documents**, **Evidence** and
+**Settings**. The overview also lists the project's open decisions.
+
 ## Project settings
 
-Open a project and choose **Project settings** for its details, issue
+Open a project and choose **Settings** for its details, issue
 workflow and estimates. Use the
 [section links and access summary](docs/changes/settings-context/README.md)
 to share a panel or open the project roster.
@@ -235,7 +272,7 @@ and model review requirements. See [Document types and approvals](docs/changes/d
 
 In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
 **Projects** and **Project evidence**. You can also open **Project evidence**
-from the project overview beside **View issues**.
+from the **Evidence** tab on a project.
 
 The Issues and Project evidence pickers remember the same project in this
 browser. Filter evidence by state, author or search, and group by tracker
@@ -345,7 +382,8 @@ until the server stops, and with `--read-only` they are refused as in the
 demo. `--port 0` takes any free port, and the line it prints gives the
 address. `--fleet-irc-port` puts the Example fleet's channels on an IRC
 server on this machine, and `--fleet-api-url` says where its Stargate Fleet
-API is.
+API is. The desktop's `make capture` starts this server for
+`CAPTURE_SAMPLE_DATA=1`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
@@ -435,14 +473,16 @@ separate from Safari's.
 ## Global search
 
 Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
-focus is outside an editor. The palette searches issues, decisions and
-projects you can read. Filter by type or project, or type the full key to
-open an issue or decision. Use the arrow keys to select a result, Enter to
-open it, and Escape to return to the page.
+focus is outside an editor. The palette searches issues, documents,
+decisions and projects you can read. Filter by type or project, or type the
+full key to open an issue or decision. Use the arrow keys to select a
+result, Enter to open it, and Escape to return to the page.
 
 Issue results show the issue type and workflow state. Decisions show their
-status and date. Older servers return just the title and key. Type **Inbox**
-in the **All** tab to jump to your notifications.
+status and date. Documents match by title or by their latest published text,
+and show the text around the match. Older servers return just the title and
+key, and no documents. Type **Inbox** in the **All** tab to jump to your
+notifications.
 
 With no search text, the palette offers page shortcuts and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
@@ -482,7 +522,8 @@ ordered backlog are available for one project at a time.
 If you sign in with direct Contributor access and no initiative membership,
 Subspace opens your last accessible project or your only active project.
 If you can choose between several projects, select one to save it as your
-default. **All projects** opens **My issues** at sign-in. See the
+default. **All projects** opens [Needs you](docs/changes/needs-you/README.md),
+the page other people see at sign-in: what waits for you, newest first. See the
 [contributor landing change record](docs/changes/contributor-landing/README.md).
 
 Open **Filters** to select several assignees or owners. Assignee includes
@@ -506,9 +547,9 @@ Use **New tracker** to create a tracker in a project where you can edit.
 Project, view and filter choices in the address are restored when you
 return with the browser's Back button.
 
-If the timeline or trackers fail to load on a project overview, choose
-**Retry milestones** or **Retry trackers**. Only that section reloads.
-Unsaved repository choices stay in place. See the [overview example](docs/changes/overview-retry/README.md).
+If the timeline, decisions or trackers fail to load on a project overview,
+choose **Retry milestones**, **Retry decisions** or **Retry trackers**. Only
+that section reloads. See the [overview example](docs/changes/overview-retry/README.md).
 
 ## Issue relations
 

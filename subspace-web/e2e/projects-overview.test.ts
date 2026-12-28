@@ -22,6 +22,11 @@ for (const theme of ["dark", "light"] as const) {
         page.getByRole("region", { name: /^Timeline/u }).getByText("Go-live"),
       ).toBeVisible();
       await expect(
+        page
+          .getByRole("region", { name: /^Open decisions/u })
+          .getByRole("link", { name: /^D-00041-PLAT/u }),
+      ).toBeVisible();
+      await expect(
         page.getByRole("region", { name: "Trackers" }).getByRole("link"),
       ).toHaveCount(3);
       await expect(

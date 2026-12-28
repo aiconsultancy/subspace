@@ -1,0 +1,11 @@
+{
+  "title": "Project settings · light theme",
+  "panels": [
+    {
+      "image": "settings-light-before.png"
+    },
+    {
+      "image": "settings-light-after.png"
+    }
+  ]
+}

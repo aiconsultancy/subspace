@@ -15,20 +15,21 @@ function sameChrome(left: PageChrome | null, right: PageChrome | null) {
 
 /**
  * The shell's side of `PageHeader`: the current page's title, description
- * and width, and the element that receives its actions.
+ * and width, and the elements that receive its actions and tabs.
  */
 export function usePageChrome() {
   const [chrome, setChrome] = useState<PageChrome | null>(null);
   const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
+  const [tabsSlot, setTabsSlot] = useState<HTMLDivElement | null>(null);
 
   const publish = useCallback((next: PageChrome | null) => {
     setChrome((current) => (sameChrome(current, next) ? current : next));
   }, []);
 
   const context: PageChromeContextValue = useMemo(
-    () => ({ publish, actionsSlot }),
-    [publish, actionsSlot],
+    () => ({ publish, actionsSlot, tabsSlot }),
+    [publish, actionsSlot, tabsSlot],
   );
 
-  return { chrome, context, setActionsSlot };
+  return { chrome, context, setActionsSlot, setTabsSlot };
 }

@@ -26,7 +26,7 @@ export const documentCommentTools = {
       withStore((store) => listDocumentCommentsWith(store, member, document, query, rootId)),
   ),
   subspace_create_document_comment: tool(
-    `Comment on a project or initiative document, by UUID, when a person needs to read or act on it, or reply to a root comment with parentCommentId. To comment on a passage, pass its revisionNumber and the exact Markdown as quote, with some of the text before and after it when the same words appear twice. You follow the document from then on. As a person's local agent, start the body with ${onBehalfMarker}.`,
+    `Comment on a project or initiative document, by UUID, when a person needs to read or act on it, or reply to a root comment with parentCommentId. To comment on a passage, pass its revisionNumber and the exact Markdown as quote, with some of the text before and after it when the same words appear twice. Commenting makes you follow the document unless you chose not to follow it. As a person's local agent, start the body with ${onBehalfMarker}.`,
     false,
     Schema.Struct({ ...document, ...NewDocumentComment.fields }),
     (member, { document, ...input }) =>

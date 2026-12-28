@@ -21,9 +21,13 @@ The main menu listed up to four administration pages. It now has one link,
   button reads "Archived", so the title fits beside it.
 - **People.** The header keeps **Export**. The tabs replace its link to
   Fleet access.
-- **Tabs that stay put.** Fleet activity takes the width of the other
-  administration pages and gains a line under its title, as they have, so
-  the tabs do not move from page to page. `e2e/admin-tabs.test.ts` checks it.
+- **Tabs that stay put.** The row is under the top bar, where
+  [a project's tabs](../project-hub/README.md) are. Fleet activity gains a
+  line under its title, as the other administration pages have, so the tabs do
+  not move from page to page. `e2e/admin-tabs.test.ts` checks both. The
+  captures here are from before the row moved out of the page. The cards of
+  Fleet activity ([dark](../project-hub/evidence/card-admin-dark.png),
+  [light](../project-hub/evidence/card-admin-light.png)) show where it is now.
 - **One list.** `src/pages/admin/admin-pages.ts` says which pages to offer a
   person. The main menu and the tabs both read it.
 

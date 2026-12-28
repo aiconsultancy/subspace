@@ -58,6 +58,7 @@ type Backend = {
   page(organisationId: string, limit: number, cursor?: string): Promise<FleetReadPage>;
   fleet(organisationId: string, reference: string): Promise<FleetRead | null>;
   ships(organisationId: string, fleetId: string): Promise<readonly ShipRow[] | null>;
+  websocketUrls(): Promise<readonly string[]>;
   close(): Promise<void>;
 };
 
@@ -75,6 +76,7 @@ function fleetBackend<E>(
     page: (org, limit, cursor) => run((reads) => reads.page(org, limit, cursor)),
     fleet: (org, reference) => run((reads) => reads.find(org, reference)),
     ships: (org, id) => run((reads) => reads.ships(org, id)),
+    websocketUrls: () => run((reads) => reads.websocketUrls),
   };
 }
 
@@ -163,6 +165,7 @@ function fleetRows(fixture: Fixture) {
       organisationId: fixture.org,
       slug: "charlie",
       name: "Charlie fleet",
+      ircWebsocketUrl: "wss://irc.alpha.example.com/webirc",
       version: 3,
       createdAt: fixture.tieTime,
       updatedAt: fixture.tieTime,
@@ -181,6 +184,7 @@ function fleetRows(fixture: Fixture) {
       organisationId: fixture.otherOrg,
       slug: "alpha",
       name: "Foreign alpha",
+      ircWebsocketUrl: "wss://irc.bravo.example.com:8097",
       version: 5,
       createdAt: fixture.foreignTime,
       updatedAt: fixture.foreignTime,
@@ -568,6 +572,13 @@ function defineScenarios(getBackend: () => Backend) {
     expect(await ships(fixture.org, fixture.charlie)).toEqual([]);
     expect(await ships(fixture.org, fixture.foreign)).toBeNull();
     expect(await ships(fixture.org, id())).toBeNull();
+  });
+
+  test("lists the WebSocket addresses of every organisation's fleets once each", async () => {
+    expect([...(await getBackend().websocketUrls())].sort()).toEqual([
+      "wss://irc.alpha.example.com/webirc",
+      "wss://irc.bravo.example.com:8097",
+    ]);
   });
 }
 

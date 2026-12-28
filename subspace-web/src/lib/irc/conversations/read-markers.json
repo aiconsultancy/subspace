@@ -1,0 +1,309 @@
+{
+  "about": "The time up to which a person has read, here or on another device.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 332 mira #ops :Work in progress",
+        ":irc.test 353 mira = #ops :@aurora-lark mira tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test MARKREAD #ops timestamp=2026-11-13T09:02:00.000Z",
+        ":irc.test BATCH +h1 chathistory #ops",
+        "@batch=h1;account=tavi;msgid=m1;time=2026-11-13T09:01:00.000Z :tavi!u@fleet.test PRIVMSG #ops :One",
+        "@batch=h1;account=tavi;msgid=m2;time=2026-11-13T09:02:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Two",
+        "@batch=h1;account=tavi;msgid=m3;time=2026-11-13T09:03:00.000Z :tavi!u@fleet.test PRIVMSG #ops :mira: three",
+        "@batch=h1;account=mira;msgid=m4;time=2026-11-13T09:04:00.000Z :mira!u@fleet.test PRIVMSG #ops :Four",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "expect": {
+        "sent": ["JOIN #ops", "CHATHISTORY LATEST #ops * 100"],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "One",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Two",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m3",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "mira: three",
+            "replyTo": null,
+            "own": false,
+            "mention": true
+          },
+          {
+            "id": "m4",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Four",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          }
+        ],
+        "unread": 1,
+        "mentions": 1,
+        "readUntil": "2026-11-13T09:02:00.000Z",
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    },
+    {
+      "receive": [
+        "@account=tavi;msgid=m5;time=2026-11-13T09:05:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Five",
+        ":irc.test MARKREAD #ops timestamp=2026-11-13T09:03:00.000Z",
+        ":irc.test MARKREAD #ops timestamp=2026-11-13T09:01:00.000Z"
+      ]
+    },
+    {
+      "expect": {
+        "sent": [],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "One",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Two",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m3",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "mira: three",
+            "replyTo": null,
+            "own": false,
+            "mention": true
+          },
+          {
+            "id": "m4",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Four",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "m5",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Five",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 1,
+        "mentions": 0,
+        "readUntil": "2026-11-13T09:03:00.000Z",
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    },
+    {
+      "markRead": true
+    },
+    {
+      "expect": {
+        "sent": ["MARKREAD #ops timestamp=2026-11-13T09:05:00.000Z"],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "One",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Two",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m3",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "mira: three",
+            "replyTo": null,
+            "own": false,
+            "mention": true
+          },
+          {
+            "id": "m4",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Four",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "m5",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Five",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 0,
+        "mentions": 0,
+        "readUntil": "2026-11-13T09:05:00.000Z",
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    },
+    {
+      "receive": [
+        "@account=tavi;msgid=m6;time=2026-11-13T09:06:00.000Z :tavi!u@fleet.test PRIVMSG #ops :mira: six",
+        "@account=oren;msgid=j1;time=2026-11-13T09:07:00.000Z :oren!u@fleet.test JOIN #ops"
+      ]
+    },
+    {
+      "expect": {
+        "sent": [],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "oren", "tavi"],
+        "lines": [
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "One",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Two",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m3",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "mira: three",
+            "replyTo": null,
+            "own": false,
+            "mention": true
+          },
+          {
+            "id": "m4",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Four",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "m5",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Five",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m6",
+            "time": "2026-11-13T09:06:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "mira: six",
+            "replyTo": null,
+            "own": false,
+            "mention": true
+          },
+          {
+            "id": "j1",
+            "time": "2026-11-13T09:07:00.000Z",
+            "kind": "join",
+            "from": "oren",
+            "text": "joined",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 1,
+        "mentions": 1,
+        "readUntil": "2026-11-13T09:05:00.000Z",
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    }
+  ]
+}

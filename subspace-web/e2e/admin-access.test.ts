@@ -97,6 +97,7 @@ test.describe("Initiatives and access by keyboard", () => {
 
     await role.focus();
     await role.selectOption("viewer");
+    await page.getByRole("button", { name: "Change", exact: true }).click();
     await expect(
       page.getByText("Noor Haddad is now a viewer in Payments."),
     ).toBeVisible();

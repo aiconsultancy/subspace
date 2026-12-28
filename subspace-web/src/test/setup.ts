@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 
 import { cleanup, configure } from "@testing-library/react";
 import { toHaveNoViolations } from "jest-axe";
+import { toast } from "sonner";
 import { afterAll, afterEach, beforeAll, expect } from "vitest";
 
 import { resetMockState } from "@/mocks/state.ts";
@@ -27,6 +28,8 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  // Messages outlast the page, and would show in the next test.
+  toast.dismiss();
   server.resetHandlers();
   resetMockState();
   globalThis.localStorage.clear();

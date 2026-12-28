@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { hasConstraint } from "../../fleets";
 import { lockOrganisation } from "../../organisation-lock";
 import { fleets, ships } from "../../schema";
+import { publishAccessChangedPostgres } from "../../updates/access-change";
 import { findFleetPostgres, fleetExistsPostgres } from "../fleet-lookup/postgres";
 import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import type { FleetWriteStore, FleetWriteTransaction } from "./contract";
@@ -35,6 +36,7 @@ export function fleetWritesPostgres(tx: EffectPgDatabase): FleetWriteStore {
             () => Effect.succeed(null),
           ),
         ),
+    accessChanged: (organisationId) => publishAccessChangedPostgres(tx, organisationId),
     loadFleets: (organisationId, rows) => loadFleetReads(postgresRows(tx), organisationId, rows),
     lockShip: (organisationId, shipId) =>
       tx

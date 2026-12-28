@@ -8,8 +8,8 @@ import { createTestServices, signInAs } from "@/test/services.ts";
 
 import {
   fetchDocument,
+  fetchLinkedDocumentPage,
   fetchProjectDocument,
-  fetchProjectDocumentPage,
   fetchProjectDocuments,
   fetchProjectRevision,
   fetchProjectRevisions,
@@ -30,7 +30,7 @@ async function client() {
 }
 
 describe("a project's documents", () => {
-  it("asks for one page by title, with the search text and cursor", async () => {
+  it("asks for one page by title, from the cursor", async () => {
     const asked: URL[] = [];
 
     server.use(
@@ -41,11 +41,11 @@ describe("a project's documents", () => {
       }),
     );
 
-    await fetchProjectDocumentPage(await client(), "PLAT", {
-      limit: "20",
-      cursor: "next",
-      q: "notes",
-    });
+    await fetchLinkedDocumentPage(
+      await client(),
+      { targetKind: "project", targetId: "PLAT" },
+      { limit: "20", cursor: "next" },
+    );
 
     expect(
       asked.map(({ pathname, searchParams }) => [
@@ -55,7 +55,7 @@ describe("a project's documents", () => {
     ).toStrictEqual([
       [
         "/api/v1/document-references/project/PLAT",
-        { limit: "20", cursor: "next", query: "notes", sort: "title" },
+        { limit: "20", cursor: "next", sort: "title" },
       ],
     ]);
   });

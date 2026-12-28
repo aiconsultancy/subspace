@@ -48,10 +48,6 @@ describe("a project's overview", () => {
     expect(
       within(screen.getByRole("list", { name: "Status" })).getByText("Started"),
     ).toHaveAttribute("aria-current", "step");
-    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
-      "href",
-      "/issues?project=PLAT",
-    );
     await waitFor(() => {
       expect(document.title).toBe("Platform API · Subspace");
     });
@@ -85,7 +81,7 @@ describe("a project's overview", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("shows an archived project's properties and its issues", async () => {
+  it("shows an archived project's properties", async () => {
     await renderApp("/projects/LEG");
 
     const aside = await screen.findByRole("complementary", {
@@ -94,10 +90,6 @@ describe("a project's overview", () => {
 
     expect(within(aside).getByText("No priority")).toBeVisible();
     expect(within(aside).getByText("No update")).toBeVisible();
-    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
-      "href",
-      "/issues?project=LEG",
-    );
     expect(screen.queryByRole("note")).toBeNull();
   });
 
@@ -190,7 +182,16 @@ describe("a project's overview", () => {
     ).resolves.toBeVisible();
   });
 
-  it("retries one section at a time without discarding a repository draft", async () => {
+  it("leaves the repositories to the project's settings", async () => {
+    await renderApp("/projects/PLAT", { persona: "admin" });
+
+    await screen.findByRole("region", { name: "Trackers" });
+    expect(
+      screen.queryByRole("region", { name: "GitHub repositories" }),
+    ).toBeNull();
+  });
+
+  it("retries one section at a time", async () => {
     const user = userEvent.setup();
 
     server.use(
@@ -199,11 +200,6 @@ describe("a project's overview", () => {
     );
     await renderApp("/projects/PLAT", { persona: "admin" });
 
-    const repository = await screen.findByRole("checkbox", {
-      name: "marsh/tracker",
-    });
-
-    await user.click(repository);
     await screen.findByText("The trackers did not load.");
     await user.click(
       await screen.findByRole("button", { name: "Retry milestones" }),
@@ -218,12 +214,6 @@ describe("a project's overview", () => {
       expect(within(trackers).getAllByRole("link")).toHaveLength(3);
     });
     expect(within(timeline).getByText("Hardening")).toBeVisible();
-    expect(
-      screen.getByRole("checkbox", { name: "marsh/tracker" }),
-    ).not.toBeChecked();
-    expect(
-      screen.getByRole("button", { name: "Save repositories" }),
-    ).toBeEnabled();
   });
 
   it.each([

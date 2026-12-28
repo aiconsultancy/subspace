@@ -1,5 +1,6 @@
 //! Streamable HTTP on one `/mcp` endpoint. `rmcp` validates the protocol
-//! headers, `Host` and `Origin`; this adds the optional bearer token, the
+//! headers and the first `Host` and `Origin` values. This module refuses a
+//! repeated `Host` or `Origin` and adds the optional bearer token, the
 //! endpoint path and the listener.
 
 use crate::options::HttpOptions;
@@ -167,7 +168,8 @@ async fn connection(
     }
 }
 
-/// The refusal for a request outside the endpoint or without the token.
+/// The refusal for a request outside the endpoint, with a repeated `Host` or
+/// `Origin`, or without the token.
 fn gate<B>(
     request: &Request<B>,
     token: Option<&str>,
@@ -179,6 +181,12 @@ fn gate<B>(
             "Not Found: the MCP endpoint is /mcp",
         ));
     }
+    if repeats(request.headers(), &header::HOST) || repeats(request.headers(), &header::ORIGIN) {
+        return Some(plain(
+            StatusCode::BAD_REQUEST,
+            "Bad Request: send one Host and at most one Origin header",
+        ));
+    }
     if !rate.allow() {
         return Some(rate_limited());
     }
@@ -186,6 +194,11 @@ fn gate<B>(
         Some(token) if !authorized(request.headers(), token) => Some(unauthorized()),
         _ => None,
     }
+}
+
+/// Whether `headers` has more than one `name`. `rmcp` checks only the first.
+fn repeats(headers: &HeaderMap, name: &header::HeaderName) -> bool {
+    headers.get_all(name).iter().nth(1).is_some()
 }
 
 #[derive(Default)]

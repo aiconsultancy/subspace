@@ -20,11 +20,14 @@ export function RemoveControl({ name, busy, onRemove }: RemoveControlProps) {
   const moveFocus = useRef(false);
 
   useEffect(() => {
-    if (!moveFocus.current) return;
+    if (busy || !moveFocus.current) return;
 
     moveFocus.current = false;
-    (asking ? confirmRef : askRef).current?.focus();
-  }, [asking]);
+
+    // Its button went or was off, unless the person has moved on.
+    if (document.activeElement === document.body)
+      (asking ? confirmRef : askRef).current?.focus();
+  }, [asking, busy]);
 
   if (!asking)
     return (
@@ -52,7 +55,14 @@ export function RemoveControl({ name, busy, onRemove }: RemoveControlProps) {
         type="button"
         size="sm"
         disabled={busy}
-        onClick={onRemove}
+        onKeyDown={(event) => {
+          // Enter still held from the first "Remove" is not an answer.
+          if (event.repeat) event.preventDefault();
+        }}
+        onClick={() => {
+          moveFocus.current = true;
+          onRemove();
+        }}
       >
         Remove
       </Button>

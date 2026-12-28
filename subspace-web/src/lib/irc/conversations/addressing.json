@@ -1,0 +1,776 @@
+{
+  "about": "Only the officers a request addresses can report on it; what others report stays an ordinary line.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 332 mira #ops :Work in progress",
+        ":irc.test 353 mira = #ops :@aurora-lark mira tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test MARKREAD #ops *",
+        ":irc.test BATCH +h1 chathistory #ops",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "receive": [
+        "@account=mira;msgid=r1;time=2026-11-13T09:00:00.000Z :mira!u@fleet.test PRIVMSG #ops :On behalf of Test Person (GPT-6): AURORA-LARK, please ask @corvin",
+        "@account=aurora-lark;msgid=r1-lark;time=2026-11-13T09:00:10.000Z;+draft/reply=r1;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r1-corvin;time=2026-11-13T09:00:20.000Z;+draft/reply=r1;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r2;time=2026-11-13T09:01:00.000Z :mira!u@fleet.test PRIVMSG #ops :[on behalf of Mira] aurora-lark: please ask @corvin",
+        "@account=aurora-lark;msgid=r2-lark;time=2026-11-13T09:01:10.000Z;+draft/reply=r2;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r2-corvin;time=2026-11-13T09:01:20.000Z;+draft/reply=r2;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r3;time=2026-11-13T09:02:00.000Z :mira!u@fleet.test PRIVMSG #ops :On behalf of Mira (GPT-6): @aurora-lark and @corvin please help",
+        "@account=aurora-lark;msgid=r3-lark;time=2026-11-13T09:02:10.000Z;+draft/reply=r3;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r3-corvin;time=2026-11-13T09:02:20.000Z;+draft/reply=r3;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r4;time=2026-11-13T09:03:00.000Z :mira!u@fleet.test PRIVMSG #ops :On behalf of Mira: aurora-lark, please help",
+        "@account=aurora-lark;msgid=r4-lark;time=2026-11-13T09:03:10.000Z;+draft/reply=r4;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r4-corvin;time=2026-11-13T09:03:20.000Z;+draft/reply=r4;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r5;time=2026-11-13T09:04:00.000Z :mira!u@fleet.test PRIVMSG #ops :On behalf of Mira (): aurora-lark, please help",
+        "@account=aurora-lark;msgid=r5-lark;time=2026-11-13T09:04:10.000Z;+draft/reply=r5;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r5-corvin;time=2026-11-13T09:04:20.000Z;+draft/reply=r5;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r6;time=2026-11-13T09:05:00.000Z :mira!u@fleet.test PRIVMSG #ops :On behalf of Mira (GPT-6) aurora-lark, please help",
+        "@account=aurora-lark;msgid=r6-lark;time=2026-11-13T09:05:10.000Z;+draft/reply=r6;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r6-corvin;time=2026-11-13T09:05:20.000Z;+draft/reply=r6;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r7;time=2026-11-13T09:06:00.000Z :mira!u@fleet.test PRIVMSG #ops :On behalf of Mira (GPT-6): see https://example.org/aurora-lark",
+        "@account=aurora-lark;msgid=r7-lark;time=2026-11-13T09:06:10.000Z;+draft/reply=r7;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r7-corvin;time=2026-11-13T09:06:20.000Z;+draft/reply=r7;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r8;time=2026-11-13T09:07:00.000Z :mira!u@fleet.test PRIVMSG #ops :Could you check this, @AURORA-LARK?",
+        "@account=aurora-lark;msgid=r8-lark;time=2026-11-13T09:07:10.000Z;+draft/reply=r8;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r8-corvin;time=2026-11-13T09:07:20.000Z;+draft/reply=r8;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r9;time=2026-11-13T09:08:00.000Z :mira!u@fleet.test PRIVMSG #ops :Thanks, @aurora-lark. Could you check this?",
+        "@account=aurora-lark;msgid=r9-lark;time=2026-11-13T09:08:10.000Z;+draft/reply=r9;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r9-corvin;time=2026-11-13T09:08:20.000Z;+draft/reply=r9;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r10;time=2026-11-13T09:09:00.000Z :mira!u@fleet.test PRIVMSG #ops :@aurora-lark. Please ask @corvin to confirm.",
+        "@account=aurora-lark;msgid=r10-lark;time=2026-11-13T09:09:10.000Z;+draft/reply=r10;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r10-corvin;time=2026-11-13T09:09:20.000Z;+draft/reply=r10;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r11;time=2026-11-13T09:10:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark: Please ask @corvin to confirm.",
+        "@account=aurora-lark;msgid=r11-lark;time=2026-11-13T09:10:10.000Z;+draft/reply=r11;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r11-corvin;time=2026-11-13T09:10:20.000Z;+draft/reply=r11;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r12;time=2026-11-13T09:11:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please ask @corvin to confirm.",
+        "@account=aurora-lark;msgid=r12-lark;time=2026-11-13T09:11:10.000Z;+draft/reply=r12;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r12-corvin;time=2026-11-13T09:11:20.000Z;+draft/reply=r12;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r13;time=2026-11-13T09:12:00.000Z :mira!u@fleet.test PRIVMSG #ops :Could you check https://social.example.com/@corvin, @aurora-lark?",
+        "@account=aurora-lark;msgid=r13-lark;time=2026-11-13T09:12:10.000Z;+draft/reply=r13;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r13-corvin;time=2026-11-13T09:12:20.000Z;+draft/reply=r13;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r14;time=2026-11-13T09:13:00.000Z :mira!u@fleet.test PRIVMSG #ops :See https://social.example.com/@aurora-lark.",
+        "@account=aurora-lark;msgid=r14-lark;time=2026-11-13T09:13:10.000Z;+draft/reply=r14;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r14-corvin;time=2026-11-13T09:13:20.000Z;+draft/reply=r14;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r15;time=2026-11-13T09:14:00.000Z :mira!u@fleet.test PRIVMSG #ops :Ask (@aurora-lark) or wait for @AURORA-LARK.",
+        "@account=aurora-lark;msgid=r15-lark;time=2026-11-13T09:14:10.000Z;+draft/reply=r15;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r15-corvin;time=2026-11-13T09:14:20.000Z;+draft/reply=r15;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r16;time=2026-11-13T09:15:00.000Z :mira!u@fleet.test PRIVMSG #ops :Compare @aurora-lark and @corvin.",
+        "@account=aurora-lark;msgid=r16-lark;time=2026-11-13T09:15:10.000Z;+draft/reply=r16;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r16-corvin;time=2026-11-13T09:15:20.000Z;+draft/reply=r16;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r17;time=2026-11-13T09:16:00.000Z :mira!u@fleet.test PRIVMSG #ops :@aurora-lark and @corvin, please check the release.",
+        "@account=aurora-lark;msgid=r17-lark;time=2026-11-13T09:16:10.000Z;+draft/reply=r17;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r17-corvin;time=2026-11-13T09:16:20.000Z;+draft/reply=r17;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r18;time=2026-11-13T09:17:00.000Z :mira!u@fleet.test PRIVMSG #ops :@aurora-lark @corvin please check the release.",
+        "@account=aurora-lark;msgid=r18-lark;time=2026-11-13T09:17:10.000Z;+draft/reply=r18;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r18-corvin;time=2026-11-13T09:17:20.000Z;+draft/reply=r18;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r19;time=2026-11-13T09:18:00.000Z :mira!u@fleet.test PRIVMSG #ops :@aurora-lark and tavi, please check the release with @corvin.",
+        "@account=aurora-lark;msgid=r19-lark;time=2026-11-13T09:18:10.000Z;+draft/reply=r19;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r19-corvin;time=2026-11-13T09:18:20.000Z;+draft/reply=r19;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r20;time=2026-11-13T09:19:00.000Z :mira!u@fleet.test PRIVMSG #ops :Contact pilot@aurora-lark.example.",
+        "@account=aurora-lark;msgid=r20-lark;time=2026-11-13T09:19:10.000Z;+draft/reply=r20;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r20-corvin;time=2026-11-13T09:19:20.000Z;+draft/reply=r20;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r21;time=2026-11-13T09:20:00.000Z :mira!u@fleet.test PRIVMSG #ops :\u0002@aurora-lark\u0002: \u000304,01please\u0003 check",
+        "@account=aurora-lark;msgid=r21-lark;time=2026-11-13T09:20:10.000Z;+draft/reply=r21;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r21-corvin;time=2026-11-13T09:20:20.000Z;+draft/reply=r21;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=r22;time=2026-11-13T09:21:00.000Z :mira!u@fleet.test PRIVMSG #ops :Ask @aurora-lark-2 instead",
+        "@account=aurora-lark;msgid=r22-lark;time=2026-11-13T09:21:10.000Z;+draft/reply=r22;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=corvin;msgid=r22-corvin;time=2026-11-13T09:21:20.000Z;+draft/reply=r22;+stargate/progress=completed :corvin!u@fleet.test NOTICE #ops :completed"
+      ]
+    },
+    {
+      "expect": {
+        "sent": ["JOIN #ops", "CHATHISTORY LATEST #ops * 100"],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "r1",
+            "time": "2026-11-13T09:00:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "On behalf of Test Person (GPT-6): AURORA-LARK, please ask @corvin",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r1-corvin",
+            "time": "2026-11-13T09:00:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r1",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r2",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "[on behalf of Mira] aurora-lark: please ask @corvin",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r2-corvin",
+            "time": "2026-11-13T09:01:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r2",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r3",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "On behalf of Mira (GPT-6): @aurora-lark and @corvin please help",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r4",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "On behalf of Mira: aurora-lark, please help",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r4-lark",
+            "time": "2026-11-13T09:03:10.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r4",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r4-corvin",
+            "time": "2026-11-13T09:03:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r4",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r5",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "On behalf of Mira (): aurora-lark, please help",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r5-lark",
+            "time": "2026-11-13T09:04:10.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r5",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r5-corvin",
+            "time": "2026-11-13T09:04:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r5",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r6",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "On behalf of Mira (GPT-6) aurora-lark, please help",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r6-lark",
+            "time": "2026-11-13T09:05:10.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r6",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r6-corvin",
+            "time": "2026-11-13T09:05:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r6",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r7",
+            "time": "2026-11-13T09:06:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "On behalf of Mira (GPT-6): see https://example.org/aurora-lark",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r7-lark",
+            "time": "2026-11-13T09:06:10.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r7",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r7-corvin",
+            "time": "2026-11-13T09:06:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r7",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r8",
+            "time": "2026-11-13T09:07:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Could you check this, @AURORA-LARK?",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r8-corvin",
+            "time": "2026-11-13T09:07:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r8",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r9",
+            "time": "2026-11-13T09:08:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Thanks, @aurora-lark. Could you check this?",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r9-corvin",
+            "time": "2026-11-13T09:08:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r9",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r10",
+            "time": "2026-11-13T09:09:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "@aurora-lark. Please ask @corvin to confirm.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r10-corvin",
+            "time": "2026-11-13T09:09:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r10",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r11",
+            "time": "2026-11-13T09:10:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark: Please ask @corvin to confirm.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r11-corvin",
+            "time": "2026-11-13T09:10:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r11",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r12",
+            "time": "2026-11-13T09:11:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please ask @corvin to confirm.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r12-corvin",
+            "time": "2026-11-13T09:11:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r12",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r13",
+            "time": "2026-11-13T09:12:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Could you check https://social.example.com/@corvin, @aurora-lark?",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r13-corvin",
+            "time": "2026-11-13T09:12:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r13",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r14",
+            "time": "2026-11-13T09:13:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "See https://social.example.com/@aurora-lark.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r14-lark",
+            "time": "2026-11-13T09:13:10.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r14",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r14-corvin",
+            "time": "2026-11-13T09:13:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r14",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r15",
+            "time": "2026-11-13T09:14:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Ask (@aurora-lark) or wait for @AURORA-LARK.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r15-corvin",
+            "time": "2026-11-13T09:14:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r15",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r16",
+            "time": "2026-11-13T09:15:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Compare @aurora-lark and @corvin.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r17",
+            "time": "2026-11-13T09:16:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "@aurora-lark and @corvin, please check the release.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r18",
+            "time": "2026-11-13T09:17:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "@aurora-lark @corvin please check the release.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r19",
+            "time": "2026-11-13T09:18:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "@aurora-lark and tavi, please check the release with @corvin.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r19-corvin",
+            "time": "2026-11-13T09:18:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r19",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r20",
+            "time": "2026-11-13T09:19:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Contact pilot@aurora-lark.example.",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r20-lark",
+            "time": "2026-11-13T09:19:10.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r20",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r20-corvin",
+            "time": "2026-11-13T09:19:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r20",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r21",
+            "time": "2026-11-13T09:20:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "\u0002@aurora-lark\u0002: \u000304,01please\u0003 check",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r21-corvin",
+            "time": "2026-11-13T09:20:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r21",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r22",
+            "time": "2026-11-13T09:21:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "Ask @aurora-lark-2 instead",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r22-lark",
+            "time": "2026-11-13T09:21:10.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r22",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r22-corvin",
+            "time": "2026-11-13T09:21:20.000Z",
+            "kind": "notice",
+            "from": "corvin",
+            "text": "completed",
+            "replyTo": "r22",
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 25,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {
+          "r1": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r10": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r11": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r12": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r13": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r15": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r16": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            },
+            {
+              "officer": "corvin",
+              "label": "Done",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "completed",
+              "tookMs": 20000
+            }
+          ],
+          "r17": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            },
+            {
+              "officer": "corvin",
+              "label": "Done",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "completed",
+              "tookMs": 20000
+            }
+          ],
+          "r18": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            },
+            {
+              "officer": "corvin",
+              "label": "Done",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "completed",
+              "tookMs": 20000
+            }
+          ],
+          "r19": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r2": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r21": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r3": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            },
+            {
+              "officer": "corvin",
+              "label": "Done",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "completed",
+              "tookMs": 20000
+            }
+          ],
+          "r8": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r9": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ]
+        },
+        "reactions": {}
+      }
+    }
+  ]
+}

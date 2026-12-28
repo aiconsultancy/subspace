@@ -1,0 +1,149 @@
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "sonner";
+
+import { useServices } from "@/app/services-context.ts";
+import { mayHaveSaved } from "@/lib/api/errors.ts";
+
+import type { ApiError } from "@/lib/api/errors.ts";
+
+/** The panel a change is in, which may close before it is saved. */
+export interface WaitingPanel {
+  /** Counts the changes that wait, to ask about them before it closes. */
+  readonly onWaiting: (count: (waiting: number) => number) => void;
+  /**
+   * False once the person closed, left or dropped the row, and so read what it
+   * said. An answer after that is told on the page.
+   */
+  readonly isOpen: () => boolean;
+}
+
+export interface WaitingChangeOptions<Value> {
+  /** What it changes, such as "Rui Barros’s role in Payments". */
+  readonly subject: string;
+  /** Saves the change: null once saved, else the error. */
+  readonly onSave: (draft: Value) => Promise<ApiError | null>;
+  /** The error in words, for the row to say. */
+  readonly explain: (error: ApiError) => string;
+  readonly panel?: Partial<WaitingPanel> & Pick<WaitingPanel, "isOpen">;
+}
+
+/**
+ * A change that is sent only once it is confirmed in its row, however it was
+ * made. A refused one stays, to confirm again or cancel. `isOver` says that a
+ * change has nothing left to confirm. `list` is what focus goes back to.
+ */
+export function useWaitingChange<Value>(
+  { subject, onSave, explain, panel }: WaitingChangeOptions<Value>,
+  isOver: (draft: Value) => boolean,
+) {
+  const { sessionResets } = useServices();
+  const session = useMemo(() => sessionResets.scope(), [sessionResets]);
+  const [draft, setDraft] = useState<Value | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const list = useRef<HTMLSelectElement>(null);
+  const moveFocus = useRef(false);
+  const refusal = useRef<string | null>(null);
+  const question = useId();
+  const waiting = draft !== null && !saving;
+  const { onWaiting, isOpen } = panel ?? {};
+
+  if (draft !== null && isOver(draft)) setDraft(null);
+
+  // Counted before anything else can happen, such as going back.
+  useLayoutEffect(() => {
+    if (!waiting) return;
+
+    onWaiting?.((count) => count + 1);
+
+    return () => onWaiting?.((count) => count - 1);
+  }, [waiting, onWaiting]);
+
+  useEffect(() => {
+    if (saving || !moveFocus.current) return;
+
+    moveFocus.current = false;
+
+    // Saving turned the row's controls off, unless the person has moved on.
+    if (document.activeElement?.contains(list.current) === true)
+      list.current?.focus();
+  }, [saving]);
+
+  const tellRefusal = useEffectEvent(() => {
+    // Without a change left, there is nothing to try again.
+    if (draft === null || refusal.current === null) return;
+
+    if (session.current && isOpen?.() !== false) toast.error(refusal.current);
+  });
+
+  // The reason goes with its row, as when someone else removed the person.
+  useEffect(
+    () => () => {
+      tellRefusal();
+    },
+    [],
+  );
+
+  function choose(next: Value | null) {
+    refusal.current = null;
+    setProblem(null);
+    setDraft(next);
+  }
+
+  function cancel() {
+    list.current?.focus();
+    choose(null);
+  }
+
+  async function save() {
+    if (draft === null) return;
+
+    moveFocus.current = true;
+    refusal.current = null;
+    setProblem(null);
+    setSaving(true);
+
+    const error = await onSave(draft);
+
+    setSaving(false);
+
+    if (error === null) {
+      setDraft(null);
+
+      return;
+    }
+
+    const reason = explain(error);
+
+    const message = mayHaveSaved(error)
+      ? `The change to ${subject} could not be confirmed. ${reason}`
+      : `${subject} was not changed. ${reason}`;
+
+    setProblem(reason);
+    refusal.current = message;
+
+    // Its row is gone, or going: say it on the page, to the same person.
+    if (session.current && (list.current === null || isOpen?.() === false))
+      toast.error(message);
+  }
+
+  return {
+    subject,
+    list,
+    question,
+    draft,
+    saving,
+    problem,
+    choose,
+    cancel,
+    save,
+  };
+}

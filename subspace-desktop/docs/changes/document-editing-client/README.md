@@ -1,0 +1,55 @@
+# Desktop document editing client
+
+The Projects Space can use the API client to edit documents, read and restore
+revisions, archive documents and load the projects and issues that use them.
+On Subspace, these operations require the `documents` feature. The older
+project document routes still serve the operations that were available there.
+
+A save or restore sends the version the editor read. After a conflict the
+client reloads the document and returns newer text for comparison. Archive and
+unarchive take no server-side version, so the client checks the version before
+sending the action. The service can still accept a concurrent save between
+that check and the action. On servers that support page nesting, the archive
+response can ask what to do with the active children.
+
+A draft session belongs to one document, account, organisation and server.
+Open it with a current document and the project used to open it. If no
+project is supplied, the document can use its project home. Read the
+on-device copy with `retained_draft` before refreshing with `read`. With no
+draft to resume, start from the published text with `DocumentDraft::new`.
+Retain each edit to disk and use the returned draft for the next call.
+Retaining an edit queues delivery with backoff for temporary failures.
+`read` delivers it at once and reports a refusal, including after sign-in
+or a restart. Every stored change makes earlier copies of the draft out of
+date. A second window that still shows one gets `DraftChanged` and has to
+load `retained_draft` before it can write.
+
+A missing project or draft route leaves the text and its base on the device.
+Such a draft publishes from the device and does not return to the server. An
+earlier copy left on the server is offered again when the document is next
+opened from that project.
+
+A draft with nothing unsent follows the server: reading it returns what was
+last saved on any device, or nothing once it is published or discarded. When
+unsent edits meet a changed server draft, `OtherDraft` returns its title and text. The
+editor can use that copy or keep the local text by supplying the draft it
+showed to the person. The server token limits replacement to that copy. The
+choice is kept through a lost connection, and a copy that has not been
+replaced yet is never discarded with the local one.
+Discard clears the local copy first, then any server copy that belongs to it.
+If the service cannot be reached, it reports the failure after clearing the
+local copy.
+
+A newer published revision returns the current document so the editor can
+rebase while keeping its text. `rebase`, `keep_local` and `use_other` only
+write to disk, and `read` then delivers. They wait for a delivery in progress,
+so call them off the UI thread, like every call except `retained_draft` and
+`retain`. If the rebase needs a new server draft, the replacement can resume
+from disk after an interruption. Lock the editor while publishing. Publication first retains the supplied text, updates
+the caller's draft to that copy, and can recover a lost reply when the current
+revision contains that text. Device drafts use the current metadata version
+and keep document type changes.
+
+The client tests exercise shared routes against both backends, older API
+compatibility, private draft delivery and local fallback, and retention
+through lost connections and account switches.

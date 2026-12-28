@@ -1,0 +1,12 @@
+{
+  "title": "Project rows with missing values, 390 px · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "project-rows-light-before.png"
+    },
+    {
+      "image": "project-rows-light-after.png"
+    }
+  ]
+}

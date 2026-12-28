@@ -3,7 +3,9 @@
 Subspace has one set of sample data, so a reader meets the same people,
 projects and decisions wherever they look. It lives in
 [`src/mocks/fixtures/`](../src/mocks/fixtures/), and the web app's mock mode,
-its tests and [the public demo](../README.md#the-public-demo) use it.
+its tests and [the public demo](../README.md#the-public-demo) use it. The
+desktop app's captures show it with
+[`CAPTURE_SAMPLE_DATA=1`](../../subspace-desktop/docs/capture.md#sample-data).
 
 The iOS app cannot use it yet. Its captures show fixtures of the app's own, so
 take the names, keys and text of a new one from here, and bring an older one
@@ -23,22 +25,29 @@ Kim, an administrator, who still has to sign off a release.
 
 The Example fleet does much of the work: rear admiral Rowan, and captains
 Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
-`WEB` with Lynx.
+`WEB` with Lynx. The fleet's chat, in `fixtures/chat.ts`, is only in mock mode:
+the public demo has no chat server, and unit tests start with empty channels.
 
 ## Which record to show
 
-| To show                                                       | Open                              |
-| ------------------------------------------------------------- | --------------------------------- |
-| An approval that any one of two people can give               | `D-00021-WEB`                     |
-| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                     |
-| An approval that everyone gave                                | `D-00018-WEB`                     |
-| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`        |
-| An approval by one named person                               | `D-00022-WEB`                     |
-| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`      |
-| An issue with several open decisions                          | `WEB-3`                           |
-| Evidence by a person and by an agent, with pictures           | `WEB-2`                           |
-| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`       |
-| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27` |
+| To show                                                       | Open                                              |
+| ------------------------------------------------------------- | ------------------------------------------------- |
+| An approval that any one of two people can give               | `D-00021-WEB`                                     |
+| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                                     |
+| An approval that everyone gave                                | `D-00018-WEB`                                     |
+| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`                        |
+| An approval by one named person                               | `D-00022-WEB`                                     |
+| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`                      |
+| An issue with several open decisions                          | `WEB-3`                                           |
+| Evidence by a person and by an agent, with pictures           | `WEB-2`                                           |
+| Documents of a project and an initiative linked to an issue   | `WEB-19`                                          |
+| A document that another project and several issues use        | **Customer portal brief** in `WEB`                |
+| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |
+| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
+| A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
+| Chat with a request that is done, reactions and issue tiles   | `#example-starbase`                               |
+| Chat with a request in progress, a thread, code and old pages | `#example-beacon`                                 |
+| Chat that is read to the end                                  | `#example-command`                                |
 
 ## Adding to it
 
@@ -73,3 +82,14 @@ table above is lost, when a decision is not dated on the day it was logged,
 when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.
+
+The desktop's captures add what this data does not hold: the diffs and checks
+of pull requests, and the crew's work on the Example fleet. In
+`#example-beacon` they play a conversation of their own, not the one in
+`fixtures/chat.ts`. They name people, captains, channels, issues, decisions and
+pull requests from here. The web app's `mise run check` does not compare them.
+The push hook does, when you change `src/mocks/` or
+`scripts/serve-mock-api.ts`, with `python3 -I scripts/test-sample-data.py` in
+`subspace-desktop/`. When it fails, bring the desktop's fixtures into line. The
+test compares keys, names and the fields of pull requests, not what a line says
+about a record, so read the lines about it too.

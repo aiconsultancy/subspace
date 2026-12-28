@@ -12,7 +12,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { labels } from "@/mocks/fixtures/labels.ts";
 import { people } from "@/mocks/fixtures/people.ts";
-import { loaded } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -21,7 +20,7 @@ describe("Issues address filters", () => {
     const user = userEvent.setup();
     const { router } = await renderApp("/issues?project=PLAT");
 
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: "Filters" }));
 
     const priority = screen.getByRole("combobox", { name: "Priority" });
@@ -114,7 +113,7 @@ describe("Issues address filters", () => {
 
     const { router } = await renderApp(`/issues?${address}`);
 
-    await loaded("Write the rate-limit guide");
+    await screen.findByText("Write the rate-limit guide");
     expect(router.state.matches.at(-1)?.search).toMatchObject({
       assignee,
       owner,
@@ -278,7 +277,7 @@ describe("Issues address filters", () => {
       "/issues?project=PLAT&priority=7&assignee=someone&owner=invalid&label=invalid&q=[]&type=other&hasEvidence=yes&extra=unknown",
     );
 
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: "Filters" }));
     expect(
       screen.getByRole("searchbox", { name: "Search issues" }),
@@ -321,7 +320,7 @@ describe("clearing issue filters", () => {
     );
 
     const { router } = await renderApp(path);
-    await loaded(row);
+    await screen.findByText(row);
 
     const search = await screen.findByRole("searchbox", {
       name: "Search issues",
@@ -353,7 +352,7 @@ describe("clearing issue filters", () => {
       expect(router.state.location.searchStr).toBe(address);
       expect(search).toHaveValue("");
     });
-    await loaded(row);
+    await screen.findByText(row);
     // The unfiltered query may be served from the cache.
     expect(reads.slice(beforeClear).every((q) => q === null)).toBe(true);
   });

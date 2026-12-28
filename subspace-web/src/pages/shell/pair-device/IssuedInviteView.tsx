@@ -6,7 +6,7 @@ import { Callout } from "@/components/patterns/Callout.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { formatRemaining } from "@/lib/format/countdown.ts";
 
-import { useNow } from "./use-now.ts";
+import { useNow } from "@/lib/hooks/use-now.ts";
 
 import type { IssuedInvite } from "@/integrations/pairing/types.ts";
 
