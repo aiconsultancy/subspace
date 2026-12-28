@@ -4,7 +4,7 @@
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, test::TestWindowExt as _};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
-use super::service::{Kind, SHARED, Service, used_by_issue, used_by_project};
+use super::service::{DOCUMENT, Kind, SHARED, Service, used_by_issue, used_by_project};
 use super::{click, open_served, shows};
 use crate::{
     Projects,
@@ -168,6 +168,78 @@ fn a_longer_history_reads_the_next_page_when_asked(cx: &mut TestAppContext) {
     assert!(shows("document-revision:3", view) && !shows("document-revision:2", view));
     click("document-revisions-more", view);
     assert!(shows("document-revision:1", view) && !shows("document-revisions-more", view));
+}
+
+/// The numbers of the revisions listed.
+fn listed(board: &Entity<Projects>, view: &mut VisualTestContext) -> Vec<u32> {
+    board.read_with(view, |board, _| {
+        let tab = board.documents.open.active().unwrap();
+        tab.details.revision_numbers()
+    })
+}
+
+#[gpui_kit::test]
+fn a_document_read_again_keeps_the_revisions_that_show_more_brought(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let publish = |times| {
+        for _ in 0..times {
+            service.record().publish("Runbook", "Again.", "Ada Kim");
+        }
+    };
+    publish(3);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    open_served(&board, view);
+    click("document-revisions-more", view);
+    let read_again = |view: &mut VisualTestContext| {
+        board.update(view, |board, cx| board.read_open_document(cx));
+        settle(view);
+    };
+    publish(1);
+    read_again(view);
+    assert_eq!(listed(&board, view), [6, 5, 4, 3, 2, 1]);
+    assert!(
+        !shows("document-revisions-more", view),
+        "there are no others"
+    );
+    publish(4);
+    read_again(view);
+    assert_eq!(listed(&board, view), [10, 9, 8], "7 would be missing");
+    assert!(shows("document-revisions-more", view));
+}
+
+#[gpui_kit::test]
+fn a_new_revision_is_listed_while_show_more_still_reads(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    for _ in 0..3 {
+        service.record().publish("Runbook", "Again.", "Ada Kim");
+    }
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    open_served(&board, view);
+    view.update(|window, cx| window.click("document-revisions-more", cx));
+    service.record().publish("Runbook", "Newest.", "Ada Kim");
+    board.update(view, |board, cx| {
+        let tab = board.documents.open.active().unwrap();
+        assert!(tab.details.reading(), "Show more is still running");
+        board.read_details(DOCUMENT, cx);
+    });
+    settle(view);
+    assert_eq!(listed(&board, view), [6, 5, 4, 3]);
+}
+
+#[gpui_kit::test]
+fn a_revision_newer_than_the_text_on_show_opens_as_the_latest(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    open_served(&board, view);
+    service
+        .record()
+        .publish("Runbook", "Rewritten meanwhile.", "Mira Fenwick");
+    board.update(view, |board, cx| board.read_details(DOCUMENT, cx));
+    settle(view);
+    assert!(shown_text(&board, view).starts_with("Check the build twice."));
+    click("document-revision:3", view);
+    assert_eq!(shown_text(&board, view), "Rewritten meanwhile.");
+    assert!(!shows("document-revision", view) && !shows("document-restore", view));
 }
 
 #[gpui_kit::test]

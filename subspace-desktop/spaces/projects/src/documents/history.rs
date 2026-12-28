@@ -1,6 +1,8 @@
 //! An older revision of a document, on show in its tab in place of the latest,
 //! with what has changed since marked in it.
 
+use std::cmp::Ordering;
+
 use chrono::{DateTime, Utc};
 use gpui_kit::component::{Disableable as _, v_flex};
 use gpui_kit::{
@@ -83,7 +85,7 @@ pub(super) fn saved(by: Option<&DocumentPerson>, at: DateTime<Utc>) -> String {
 // qual:allow(coupling, oi) reason: "The Space binds a revision's read to its account, project and document tab."
 impl Projects {
     /// Shows a revision of the open document. The latest is the document
-    /// itself.
+    /// itself, which is read again if someone published it since.
     pub(super) fn open_revision(
         &mut self,
         revision: DocumentRevisionSummary,
@@ -93,11 +95,16 @@ impl Projects {
             return;
         };
         tab.show_from_top();
-        if revision.number == tab.revision() {
-            tab.older = None;
-        } else {
-            let id = tab.row.id.clone();
-            self.read_revision(id, revision, cx);
+        match revision.number.cmp(&tab.revision()) {
+            Ordering::Less => {
+                let id = tab.row.id.clone();
+                self.read_revision(id, revision, cx);
+            }
+            Ordering::Equal => tab.older = None,
+            Ordering::Greater => {
+                tab.older = None;
+                self.reread_open_document(None, cx);
+            }
         }
         cx.notify();
     }

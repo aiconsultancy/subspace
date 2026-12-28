@@ -19,7 +19,7 @@ use crate::{
 pub(super) struct Details {
     uses: Listing<Uses>,
     /// Newest first.
-    revisions: Listing<Page<DocumentRevisionSummary>>,
+    revisions: Listing<Revisions>,
     /// The reads of the issues' states.
     states: Vec<Task<()>>,
 }
@@ -67,11 +67,43 @@ impl Details {
         self.uses.task.is_some() || self.revisions.task.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn revision_numbers(&self) -> Vec<u32> {
+        let revisions = self.revisions.value.iter().flat_map(|page| &page.items);
+        revisions.map(|revision| revision.number).collect()
+    }
+
     /// Leaves no read running, as its reply would come to the wrong project.
     pub(super) fn stop(&mut self) {
         self.uses.task = None;
         self.revisions.task = None;
         self.states.clear();
+    }
+}
+
+type Revisions = Page<DocumentRevisionSummary>;
+
+/// The revisions with the next `page` of them.
+fn followed(mut revisions: Revisions, page: Revisions) -> Revisions {
+    revisions.items.extend(page.items);
+    revisions.next_cursor = page.next_cursor;
+    revisions
+}
+
+/// The first `page` read again, with the older revisions that Show more had
+/// brought if they still follow it.
+fn first(page: Revisions, mut before: Revisions) -> Revisions {
+    let last = page.items.last().map(|revision| &revision.id);
+    let joint = before
+        .items
+        .iter()
+        .position(|revision| Some(&revision.id) == last);
+    match joint {
+        Some(at) => {
+            before.items.drain(..=at);
+            followed(page, before)
+        }
+        None => page,
     }
 }
 
@@ -122,9 +154,13 @@ impl Projects {
         let Some(tab) = self.documents.open.get_mut(id) else {
             return;
         };
+        let revisions = &tab.details.revisions;
         let mut request = PageRequest::default();
         if more {
-            let page = tab.details.revisions.value.as_ref();
+            if revisions.task.is_some() {
+                return;
+            }
+            let page = revisions.value.as_ref();
             request.cursor = page.and_then(|page| page.next_cursor.clone());
         }
         let document = id.to_owned();
@@ -134,22 +170,20 @@ impl Projects {
             move |client, document| client.document_revisions(document, &request),
             move |this, result, _| {
                 if let Some(tab) = this.documents.open.get_mut(&document) {
-                    tab.details
-                        .revisions
-                        .finish(result, |before, page| match before {
-                            Some(mut before) if more => {
-                                before.items.extend(page.items);
-                                before.next_cursor = page.next_cursor;
-                                before
-                            }
-                            _ => page,
-                        });
+                    let revisions = &mut tab.details.revisions;
+                    revisions.finish(result, |before, page| match before {
+                        Some(before) if more => followed(before, page),
+                        Some(before) => first(page, before),
+                        None => page,
+                    });
                 }
             },
             cx,
         );
     }
 
+    /// Reads a list in place of a read that is running, which may bring what
+    /// it was before.
     fn read_listing<T: Send + 'static>(
         &mut self,
         id: &str,
@@ -164,12 +198,8 @@ impl Projects {
         ) else {
             return;
         };
-        let listing = listing(&mut tab.details);
-        if listing.task.is_some() {
-            return;
-        }
         let document = id.to_owned();
-        listing.task = Some(scope.spawn(
+        listing(&mut tab.details).task = Some(scope.spawn(
             move |client, _| read(&client, &document),
             move |this, result, cx| {
                 done(this, result, cx);
