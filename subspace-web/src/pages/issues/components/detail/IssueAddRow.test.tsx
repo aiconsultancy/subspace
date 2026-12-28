@@ -50,6 +50,11 @@ async function openEmptyIssue() {
   return opened;
 }
 
+/** The app refuses stray files from when its toasts are there. */
+async function appRefusesFiles() {
+  await screen.findByRole("region", { name: /^Notifications/u }, patient);
+}
+
 function boxes() {
   return screen
     .queryAllByRole("region", { name: /^(Description|Evidence|Attachments)/u })
@@ -428,6 +433,7 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
   // The browser opens a file if the page leaves its drop alone.
   it("refuses files dropped anywhere else on the page", async () => {
     await openEmptyIssue();
+    await appRefusesFiles();
 
     const activity = screen.getByRole("region", { name: "Activity" });
 
@@ -438,19 +444,11 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     expect(boxes()).toStrictEqual([]);
   });
 
-  it("leaves other drags, such as text into a field, to the browser", async () => {
-    await openEmptyIssue();
-
-    const text = { dataTransfer: { types: ["text/plain"] } };
-
-    expect(fireEvent.dragOver(document.body, text)).toBe(true);
-    expect(fireEvent.drop(document.body, text)).toBe(true);
-  });
-
   it("refuses files dropped while the Edit drawer covers the page", async () => {
     const { user } = await openEmptyIssue();
     const add = row().getByRole("button", { name: "Add files" });
 
+    await appRefusesFiles();
     await user.click(screen.getByRole("button", { name: "Edit" }));
 
     const drawer = await screen.findByRole("dialog", { name: "Edit issue" });

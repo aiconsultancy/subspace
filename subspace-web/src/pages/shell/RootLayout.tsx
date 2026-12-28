@@ -3,13 +3,11 @@ import { Suspense, lazy, useEffect } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
-import { useStrayFiles } from "./use-stray-files.ts";
+/* It loads after the first paint; it is not in the entry bundle. */
+const AfterPaint = lazy(async () => {
+  const module = await import("./AfterPaint.tsx");
 
-/* The toast host loads after the first paint; it is not in the entry bundle. */
-const Toaster = lazy(async () => {
-  const module = await import("@/components/patterns/Toaster.tsx");
-
-  return { default: module.Toaster };
+  return { default: module.AfterPaint };
 });
 
 /**
@@ -20,8 +18,6 @@ const Toaster = lazy(async () => {
 export function RootLayout() {
   const { auth } = useServices();
   const router = useRouter();
-
-  useStrayFiles();
 
   useEffect(
     () =>
@@ -38,7 +34,7 @@ export function RootLayout() {
       <HeadContent />
       <Outlet />
       <Suspense fallback={null}>
-        <Toaster />
+        <AfterPaint />
       </Suspense>
     </>
   );
