@@ -45,7 +45,7 @@ export function NewComment({
         comments={comments}
         target={target}
         hint={
-          rendered && passage === null
+          rendered && passage === null && readOnly === null
             ? "Select text to comment on a passage."
             : undefined
         }

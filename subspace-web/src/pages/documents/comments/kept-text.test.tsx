@@ -197,6 +197,7 @@ describe("a comment that is not finished", () => {
       "Comments are read-only while the document is archived. Copy your text before you close it.",
     );
     expect(box()).toHaveValue("Half a thought");
+    expect(screen.queryByText(/^Select text to comment/u)).toBeNull();
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("textbox")).toBeNull();
