@@ -14,7 +14,8 @@ keeps a document in the main menu.
 - When the template's type is retired, the copy has no type, and the line under
   the title says so.
 - When somebody archives the template before you choose **Create document**,
-  the choice is read again and your title stays.
+  **Start from** says that it is no longer offered. Nothing is created until
+  you choose again, and your title stays.
 - **Document templates** in the project settings lists the project's templates
   and those from the organisation. Project leads and administrators add, edit,
   archive and unarchive the project's. Administrators manage the
@@ -25,6 +26,7 @@ keeps a document in the main menu.
   connection keeps your text and says why. When somebody else saved the
   template meanwhile, the form shows what it says now. **Keep my edits** takes
   their change to each field that you left alone, and yours for the others.
+  **Save template** waits for that.
 
 ## Favourites
 
@@ -46,9 +48,9 @@ keeps a document in the main menu.
 
 What follows **Work** in the menu now loads as one piece after the first
 render. It shows after **Inbox** and **Channels**, once the favourites have
-answered, and after three seconds at the latest. So nothing moves
-under the pointer when those arrive, a read that never answers does not hide
-**Admin**, and the entry bundle stays within its budget.
+answered, and after three seconds at the latest. So nothing moves under the
+pointer when they arrive, a read that never answers does not hide **Admin**, and
+the entry bundle stays within its budget.
 
 ## Evidence
 
