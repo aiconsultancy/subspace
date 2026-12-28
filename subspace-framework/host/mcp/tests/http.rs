@@ -174,20 +174,22 @@ async fn http_refuses_foreign_origins_and_hosts_but_accepts_local_ones() {
 async fn http_refuses_a_repeated_origin_or_host_header() {
     let server = Http::start(&[], None).await;
     let local = server.address.to_string();
-    for (name, values) in [
-        ("origin", ["http://localhost:6274", "https://other.example"]),
-        ("origin", ["http://localhost:6274", "http://localhost:6274"]),
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            "origin",
+            &["http://localhost:6274", "https://other.example"],
+        ),
+        (
+            "origin",
+            &["http://localhost:6274", "http://localhost:6274"],
+        ),
         // The client already sends one local Host.
-        ("host", ["other.example", ""]),
-        ("host", [local.as_str(), ""]),
-    ] {
+        ("host", &["other.example"]),
+        ("host", &[local.as_str()]),
+    ];
+    for (name, values) in cases {
         let mut headers = modern_headers("tools/list", None);
-        headers.extend(
-            values
-                .iter()
-                .filter(|value| !value.is_empty())
-                .map(|value| (name, (*value).to_owned())),
-        );
+        headers.extend(values.iter().map(|value| (name, (*value).to_owned())));
         let list = request(1, "tools/list", json!({"_meta": meta(json!({}))}));
         let reply = send(&server, http::Method::POST, &headers, Some(list)).await;
         assert_eq!(reply.status, 400, "{name} {values:?}: {}", reply.body());

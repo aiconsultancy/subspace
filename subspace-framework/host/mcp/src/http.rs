@@ -1,5 +1,6 @@
 //! Streamable HTTP on one `/mcp` endpoint. `rmcp` validates the protocol
-//! headers, `Host` and `Origin`; this adds the optional bearer token, the
+//! headers and the first `Host` and `Origin` values. This module refuses a
+//! repeated `Host` or `Origin` and adds the optional bearer token, the
 //! endpoint path and the listener.
 
 use crate::options::HttpOptions;
