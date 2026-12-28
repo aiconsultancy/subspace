@@ -1,6 +1,6 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { holdRefusal } from "@/test/held-refusal.ts";
 import { countRequests } from "@/test/live-transport.ts";
@@ -16,11 +16,8 @@ async function settled({ queryClient }: Services) {
   });
 }
 
-/** Waits for the menu, then for the last of its items that a read adds. */
+/** Waits for the last item that a read adds to the menu. */
 async function menuRead(services: Services) {
-  await screen.findByRole("list", { name: "Work" });
-  // The items that show a count load from files of their own.
-  await vi.dynamicImportSettled();
   await screen.findByRole("link", { name: /^Channels/u });
   await settled(services);
 }
@@ -32,6 +29,20 @@ function menuLink(name: RegExp) {
 }
 
 describe("what search takes from the reads of the menu", () => {
+  // Loading the app's files can take a busy machine longer than a test has.
+  beforeAll(async () => {
+    await renderApp("/issues/mine");
+    await screen.findByRole("list", { name: "Work" }, { timeout: 50_000 });
+    await Promise.all([
+      import("./SearchPalette.tsx"),
+      import("./NewIssue.tsx"),
+    ]);
+    await vi.dynamicImportSettled();
+    cleanup();
+    localStorage.clear();
+    sessionStorage.clear();
+  }, 60_000);
+
   it("asks only for the projects when everything is old", async () => {
     const { services } = await renderApp("/issues/mine");
 
