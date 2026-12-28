@@ -35,13 +35,7 @@ export function activeRailItem(
 
   if (under("/project-evidence")) return "projectEvidence";
 
-  if (under("/admin/people")) return "people";
-
-  if (under("/admin/access")) return "access";
-
-  if (under("/admin/fleet-access")) return "fleetAccess";
-
-  if (under("/admin/fleet-activity")) return "fleetActivity";
+  if (under("/admin")) return "admin";
 
   return null;
 }

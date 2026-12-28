@@ -77,9 +77,10 @@
 
   /* The room a table needs for its columns. With less, its rows stack
      (`@max-projects-table:`). */
-  --container-projects-table: 940px;
+  --container-projects-table: 1024px;
   --container-people-table: 720px;
   --container-members-table: 400px;
+  --container-grants-table: 560px;
 
   /* The room a page needs to show its filters. With less, they fold behind a
      button (`@max-filters:`). */

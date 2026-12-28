@@ -32,6 +32,8 @@ It is there to compare the two compilers; `check` uses tsrs.
 
 `pnpm build:demo` builds the public, read-only demo and `pnpm check:demo` also
 checks it; see [the public demo](../README.md#the-public-demo).
+`node scripts/serve-mock-api.ts` serves the mock API over HTTP to other
+clients.
 
 The build needs no environment variables. `pnpm install --frozen-lockfile &&
 pnpm build` gives `dist/index.html`, hashed files under `dist/assets/` and the
@@ -367,6 +369,14 @@ in the runtime-config module.
 - Unit and component tests: Vitest with two projects. `app` runs
   `src/**/*.test.{ts,tsx}` in jsdom with `src/test/setup.ts`; `scripts` runs
   `scripts/**/*.test.ts` in Node. `TZ` is UTC.
+- Time limits: Testing Library's `findBy*` and `waitFor` wait up to 5 seconds
+  (`src/test/setup.ts`) and an `app` test may take 15 (`testTimeout` in
+  `vite.config.ts`). A page's first render can take 2 seconds when other work
+  loads the machine, so the library's own 1 second is too short. The test
+  limit stays well above the wait, so a missing element fails with Testing
+  Library's message, which names it, and not with a bare test timeout. Some
+  issue and document tests still set an older, longer wait for their page to
+  open. Do not add more: if 5 seconds is not enough, change the shared wait.
 - Network: MSW, with the same handlers as `pnpm dev:mock`
   (`src/mocks/handlers/`), as the admin persona with no latency. Tests switch
   persona or API mode with `setPersona` and `setApiMode`, inject a failure

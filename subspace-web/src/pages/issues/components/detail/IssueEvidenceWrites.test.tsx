@@ -86,7 +86,7 @@ async function expectCapacityProblem(form: ReturnType<typeof within>) {
   ).toBeVisible();
 }
 
-describe("evidence writes", { timeout: 15_000 }, () => {
+describe("evidence writes", () => {
   it("keeps a successful upload visible when the list refresh fails", async () => {
     const issue = await openIssue();
     const form = await openEdit(issue);
