@@ -30,6 +30,7 @@ export function CatalogueFiles({ project }: { readonly project: Project }) {
     <>
       <ProjectAttachmentsPanel
         projectKey={project.key}
+        headingLevel={2}
         canEdit={canEditWorkIn(identity, project)}
       />
       <ConfirmDialog
