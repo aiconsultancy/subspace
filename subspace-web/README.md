@@ -329,6 +329,21 @@ SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
   with (`subspace-api/src/web.ts`). Diagrams render in a frame of the same
   site, so `X-Frame-Options` must be `SAMEORIGIN` or absent, not `DENY`.
 
+### The mock API over HTTP
+
+```sh
+node scripts/serve-mock-api.ts --port 3000 [--read-only]
+```
+
+This serves the same sample data over HTTP, on this machine only, for clients
+other than the web app. Any request with `Authorization: Bearer mock-admin` is
+Ada Kim's; `POST /api/v1/auth/dev/token` hands that token out. Writes last
+until the server stops, and with `--read-only` they are refused as in the
+demo. `--port 0` takes any free port, and the line it prints gives the
+address. `--fleet-irc-port` puts the Example fleet's channels on an IRC
+server on this machine, and `--fleet-api-url` says where its Stargate Fleet
+API is.
+
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
 

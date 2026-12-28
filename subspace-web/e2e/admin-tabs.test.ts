@@ -1,38 +1,34 @@
 import { expect, test } from "@playwright/test";
 
-const pages = [
-  ["/admin/people", "People"],
-  ["/admin/access", "Initiatives and access"],
-  ["/admin/fleet-access", "Fleet access"],
-  ["/admin/fleet-activity", "Fleet activity"],
-  ["/admin/document-types", "Organisation"],
-] as const;
-
 /* The first width is the narrowest that shows a page's description. */
 for (const width of [720, 1280])
   test(`the tabs keep their place on every page at ${width} px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
+    await page.goto("/admin/people?as=admin&latency=0");
 
-    const places: unknown[] = [];
+    const heading = page.getByRole("heading", { level: 1 });
+    const tabs = page.getByRole("navigation", { name: "Admin", exact: true });
 
-    for (const [path, title] of pages) {
-      await page.goto(`${path}?as=admin&latency=0`);
-      await expect(
-        page.getByRole("heading", { level: 1, name: title }),
-      ).toBeVisible({ timeout: 15_000 });
+    const fleets = page.getByRole("navigation", {
+      name: "Fleets",
+      exact: true,
+    });
 
-      const box = await page
-        .getByRole("navigation", { name: "Admin", exact: true })
-        .boundingBox();
+    await expect(heading).toHaveText("People", { timeout: 15_000 });
+    await expect(tabs).toBeVisible();
 
-      places.push({ path, x: box?.x, y: box?.y });
+    const place = await tabs.boundingBox();
+
+    for (const [row, link, title] of [
+      [tabs, "Initiatives", "Initiatives and access"],
+      [tabs, "Fleets", "Fleet access"],
+      [fleets, "Fleet activity", "Fleet activity"],
+      [tabs, "Organisation", "Organisation"],
+    ] as const) {
+      await row.getByRole("link", { name: link, exact: true }).click();
+      await expect(heading).toHaveText(title);
+      expect(await tabs.boundingBox(), title).toStrictEqual(place);
     }
-
-    const [first] = places;
-
-    expect(places).toStrictEqual(
-      pages.map(([path]) => ({ ...(first as object), path })),
-    );
   });

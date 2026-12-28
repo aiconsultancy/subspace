@@ -17,7 +17,8 @@ export interface AdminTabRowProps {
   /** The row's accessible name. */
   readonly label: string;
   readonly tabs: readonly AdminTab[];
-  readonly current: AdminTab["to"];
+  /** The address of the tab to mark as this page. */
+  readonly current: AdminTab["to"] | undefined;
 }
 
 /** One row of links between administration pages, drawn as tabs. */

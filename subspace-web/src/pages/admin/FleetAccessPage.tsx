@@ -15,7 +15,6 @@ export function FleetAccessPage() {
   return (
     <>
       <AdminHeader
-        current="/admin/fleet-access"
         title="Fleet access"
         description="Check fleet permissions and manage grants."
         actions={
