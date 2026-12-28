@@ -12,21 +12,22 @@ sending the action. The service can still accept a concurrent save between
 that check and the action. On servers that support page nesting, the archive
 response can ask what to do with the active children.
 
-A draft session belongs to one document, account, organisation and server.
-Open it with a current document and the project used to open it. If no
-project is supplied, the document can use its project home. Read the
-on-device copy with `retained_draft` before refreshing with `read`. With no
-draft to resume, start from the published text with `DocumentDraft::new`.
-Retain each edit to disk and use the returned draft for the next call.
-Retaining sends nothing. An open editor calls `read` once typing rests, which
-delivers the draft and reports a refusal, including after sign-in or a restart.
-`deliver_in_background` goes on for an editor that has gone: it tries at once
-and then with backoff, until the draft gets through, is refused or is changed
-by anybody else. Every stored change makes earlier copies of the draft out of
-date. A second window that still shows one gets `DraftChanged` and has to
-take up the stored draft with `follow` before it can write. If the draft has
-ended there, `follow` returns the same text without a stored draft, and
-retaining it starts another.
+A draft session belongs to one document, account, organisation and server. Open
+it with a current document and the project used to open it. The service keeps
+the draft under the document's home project, as anyone who may edit the
+document can write there. If the home is not a project, the draft goes under
+the project used to open it. Read the on-device copy with `retained_draft`
+before refreshing with `read`. With no draft to resume, start from the
+published text with `DocumentDraft::new`. Retain each edit to disk and use the
+returned draft for the next call. Retaining sends nothing. An open editor calls
+`read` once typing rests, which delivers the draft and reports a refusal,
+including after sign-in or a restart. `deliver_in_background` goes on for an
+editor that has gone: it tries at once and then with backoff, until the draft
+gets through, is refused or is changed by anybody else. Every stored change
+makes earlier copies of the draft out of date. A second window that still shows
+one gets `DraftChanged` and has to take up the stored draft with `follow`
+before it can write. If the draft has ended there, `follow` returns the same
+text without a stored draft, and retaining it starts another.
 
 Without a project, or on a service without the draft routes, the text and its
 base stay on the device. Such a draft publishes from the device and does not

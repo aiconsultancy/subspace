@@ -122,7 +122,7 @@ type DraftResult<T> = Result<T, DocumentWriteError>;
 // qual:allow(coupling, oi) reason: "The draft session binds the existing client and state directory to a verified account."
 impl Client {
     /// Open with the current document and, when opened from a project,
-    /// its project ID. The home supplies the project when there is no host.
+    /// its project ID. It hosts the draft unless the home is a project.
     pub fn open_document_draft(
         &self,
         document: &CoreDocument,
@@ -152,13 +152,13 @@ impl Client {
         if subspace && !me.has_feature("documents") {
             return Err(Error::Unsupported.into());
         }
-        let project = project.or_else(|| {
-            document
-                .home
-                .as_ref()
-                .filter(|home| home.kind == DocumentHomeKind::Project)
-                .map(|home| home.id.as_str())
-        });
+        // Whoever may edit the document can write in its home, but not always
+        // in another project that links to it.
+        let home = document
+            .home
+            .as_ref()
+            .filter(|home| home.kind == DocumentHomeKind::Project);
+        let project = home.map(|home| home.id.as_str()).or(project);
         let file = storage::file(
             &directory,
             [

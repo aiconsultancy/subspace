@@ -237,6 +237,22 @@ fn a_draft_write_refusal_keeps_local_text_and_server_words() {
 }
 
 #[test]
+fn a_document_opened_from_another_project_keeps_its_draft_in_its_home() {
+    run(
+        Service::Subspace,
+        vec![remote_read(4, server_draft(FIRST, "Linked"))],
+        |client| {
+            let directory = DraftDirectory::new();
+            let other = Some("00000000-0000-4000-8000-000000000011");
+            let session = client
+                .open_document_draft_at(&published(), other, directory.0.clone())
+                .unwrap();
+            assert_eq!(session.read().unwrap().unwrap().content, "Linked");
+        },
+    );
+}
+
+#[test]
 fn the_opening_project_can_host_an_initiative_document() {
     let mut basis = published();
     let home = basis.home.as_mut().unwrap();
