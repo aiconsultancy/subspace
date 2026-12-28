@@ -28,7 +28,7 @@ pub(super) struct Merged {
 struct Last {
     side: Side,
     marked: bool,
-    /// How far in its text is.
+    /// How far in the text of the list item it is in starts.
     width: usize,
 }
 
@@ -265,10 +265,12 @@ impl Merged {
             Some(_) => "\n\n",
         };
         let prefix = self.fitting(block.prefix);
+        // Only a list item holds what is as far in as its text.
+        let item = prefix.split(['#', '>']).next().unwrap_or_default();
         self.last = Some(Last {
             side,
             marked,
-            width: width(&nesting(prefix)),
+            width: width(&nesting(item)),
         });
         self.push(Side::Both, apart);
         self.push(Side::Both, prefix);

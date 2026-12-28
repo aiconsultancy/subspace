@@ -65,8 +65,12 @@ impl Changes {
     /// what only the new one has is underlined, each over its own colour,
     /// given as `#rrggbbaa`.
     pub(super) fn markdown(&self, [old, new]: [&str; 2]) -> String {
-        let mark =
-            |tag, colour, text| format!("<{tag}><mark color=\"{colour}\">{text}</mark></{tag}>");
+        let mark = |tag, colour, text: &str| {
+            // One backslash at the end would make text of the closing tag.
+            let backslashes = text.len() - text.trim_end_matches('\\').len();
+            let escape = if backslashes % 2 == 1 { "\\" } else { "" };
+            format!("<{tag}><mark color=\"{colour}\">{text}{escape}</mark></{tag}>")
+        };
         self.spans
             .iter()
             .map(|span| match span.side {

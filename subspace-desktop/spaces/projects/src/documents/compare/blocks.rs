@@ -23,6 +23,8 @@ pub(super) struct Block<'a> {
     /// The indent, and the marks of the quotes, items and heading it is in.
     pub(super) prefix: &'a str,
     pub(super) text: &'a str,
+    /// How many list items and quotes it is in.
+    depth: usize,
     /// What a change to it is made of: the words of a text, and its lines
     /// without their nesting if it has to stay whole.
     pub(super) pieces: Vec<&'a str>,
@@ -30,14 +32,15 @@ pub(super) struct Block<'a> {
 
 impl Block<'_> {
     /// Equal for blocks that read the same.
-    pub(super) fn key(&self) -> (Kind, &str, &str) {
-        (self.kind, self.prefix, self.text)
+    pub(super) fn key(&self) -> (Kind, usize, &str, &str) {
+        (self.kind, self.depth, self.prefix, self.text)
     }
 
     /// Whether one can be the other with some words changed. The number of a
     /// list item is no difference, as one new item changes all after it.
     pub(super) fn is_like(&self, other: &Self) -> bool {
-        self.kind == other.kind && unnumbered(self.prefix) == unnumbered(other.prefix)
+        (self.kind, self.depth) == (other.kind, other.depth)
+            && unnumbered(self.prefix) == unnumbered(other.prefix)
     }
 
     /// Whether a mark of its own starts it, as with a heading or a list item.
@@ -76,6 +79,7 @@ pub(super) fn split(source: &str) -> Vec<Block<'_>> {
     let mut blocks = Blocks {
         source,
         found: Vec::new(),
+        depth: 0,
         read: 0,
     };
     match to_mdast(source, &parse_options()) {
@@ -88,6 +92,8 @@ pub(super) fn split(source: &str) -> Vec<Block<'_>> {
 struct Blocks<'a> {
     source: &'a str,
     found: Vec<Block<'a>>,
+    /// How many list items and quotes are around the next one.
+    depth: usize,
     /// Where the last one ends.
     read: usize,
 }
@@ -98,10 +104,13 @@ impl<'a> Blocks<'a> {
         let children = node.children().map_or(&[][..], Vec::as_slice);
         let at = range(node);
         match node {
-            Node::Root(_) | Node::Blockquote(_) | Node::List(_) | Node::ListItem(_)
-                if !children.is_empty() =>
-            {
+            Node::Root(_) | Node::List(_) if !children.is_empty() => {
                 children.iter().for_each(|child| self.collect(child));
+            }
+            Node::Blockquote(_) | Node::ListItem(_) if !children.is_empty() => {
+                self.depth += 1;
+                children.iter().for_each(|child| self.collect(child));
+                self.depth -= 1;
             }
             Node::Root(_) => {}
             // The line under a text that makes a heading of it stays with it.
@@ -131,6 +140,7 @@ impl<'a> Blocks<'a> {
             before,
             prefix,
             text,
+            depth: self.depth,
             pieces,
         });
     }
@@ -162,11 +172,18 @@ fn range(node: &Node) -> Range<usize> {
 
 fn lines<'a>(text: &'a str, nesting: &str) -> Vec<&'a str> {
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let rest = rest.lines().map(|line| {
-        line.strip_prefix(nesting)
-            .unwrap_or_else(|| line.trim_start_matches(NESTING))
-    });
+    let rest = rest.lines().map(|line| unnested(line, nesting));
     std::iter::once(first).chain(rest).collect()
+}
+
+/// `line` without the marks of `nesting`, as far as it has them. Any other is
+/// its own, such as a `>` in quoted code.
+fn unnested<'a>(line: &'a str, nesting: &str) -> &'a str {
+    nesting.chars().fold(line, |line, mark| {
+        // A quote's mark can be a little further in than on the first line.
+        let from = if mark == '>' { line.trim_start() } else { line };
+        from.strip_prefix(mark).unwrap_or(line)
+    })
 }
 
 /// The pieces of the text that `nodes` make up to `end`. Marks inside code, a
