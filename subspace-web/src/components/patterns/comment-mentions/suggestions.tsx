@@ -29,11 +29,19 @@ export function MentionSuggestions<Choice extends Suggestion>({
   const list = useRef<HTMLDivElement>(null);
 
   // The text keeps the focus, so nothing else brings the choice into view.
+  // Only this list scrolls, and not the page around the text.
   useLayoutEffect(() => {
-    const option = list.current?.querySelectorAll("button")[active ?? -1];
+    const area = list.current;
+    const option = area?.querySelectorAll("button")[active ?? -1];
 
-    if (option && "scrollIntoView" in option)
-      option.scrollIntoView({ block: "nearest" });
+    if (!area || !option) return;
+
+    const { offsetTop, offsetHeight } = option;
+
+    area.scrollTop = Math.min(
+      offsetTop,
+      Math.max(area.scrollTop, offsetTop + offsetHeight - area.clientHeight),
+    );
   }, [active]);
 
   if (choices.length === 0) return null;

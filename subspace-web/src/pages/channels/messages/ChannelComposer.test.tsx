@@ -214,19 +214,26 @@ describe("the message box", () => {
 
   it("brings a suggestion into view once an arrow key gets to it", async () => {
     const { user } = await showComposer();
-    const brought: Element[] = [];
 
-    // Jsdom has none.
-    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-      brought.push(this);
-    };
+    // Each 30 px high, in a list of 45 px; jsdom lays nothing out.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(45);
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
+      function offsetTop(this: HTMLElement) {
+        return screen.getAllByRole("option").indexOf(this) * 30;
+      },
+    );
 
     await user.type(box(), "@example{ArrowUp}");
 
-    const last = screen.getAllByRole("option").at(-1);
+    const list = screen.getByRole("listbox");
+    const options = screen.getAllByRole("option");
 
-    expect(last).toHaveAttribute("aria-selected", "true");
-    expect(brought.at(-1)).toBe(last);
+    expect(options.at(-1)).toHaveAttribute("aria-selected", "true");
+    expect(list.scrollTop).toBe(options.length * 30 - 45);
+
+    await user.type(box(), "{ArrowDown}");
+    expect(list.scrollTop).toBe(0);
   });
 
   it("shows the suggestions from the first one again once more is typed", async () => {
