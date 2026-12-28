@@ -99,12 +99,14 @@ The other fixtures tell the same story with `--sample-data`, which capture
 passes for you:
 
 - **PRs and Actions.** `scripts/github_sample_data.py` has the open pull
-  requests of `marsh/portal` and `marsh/tracker`, as `ada` sees them.
+  requests of `marsh/portal` and `marsh/tracker`, as `ada` sees them. To show
+  one opened, use `marsh/portal#26`: only it has files of its own.
 - **Fleets.** With `CAPTURE_FLEET_API=1`, `scripts/fleet_sample_data.py` has
-  the Example fleet, held still unless `CAPTURE_FLEET_TICK` is set, and the
-  sample data lists the fixture's address as that fleet's `fleetApiUrl`.
-  `CAPTURE_CREW_DETAIL_MODE=over-cap` and `checkout-update` belong to the
-  aurora fleet and are refused.
+  the Example fleet, held still, and the sample data lists the fixture's
+  address as that fleet's `fleetApiUrl`. The options that tell the aurora
+  fleet's story are refused: `CAPTURE_FLEET_TICK`, `CAPTURE_FLEET_ENGINEER`,
+  `CAPTURE_FLEET_TOKEN=moved`, and `CAPTURE_CREW_DETAIL_MODE=over-cap` and
+  `checkout-update`.
 
 `scripts/test-sample-data.py` compares both, and the channel conversation,
 with the web app's data. When it fails, change the fixture: the web app's data

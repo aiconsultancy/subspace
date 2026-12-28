@@ -16,13 +16,16 @@ one set, so a reader meets the same names wherever they look.
   and Decisions then show the shared data, signed in as Ada Kim.
 - With it, the GitHub fixture serves the open pull requests of
   `marsh/portal` and `marsh/tracker`, as `ada` sees them, and
-  `CAPTURE_FLEET_API=1` serves the Example fleet, held still unless
-  `CAPTURE_FLEET_TICK` is set. The sample data lists that fixture's address as
-  the fleet's Fleet API.
-- Options that only change the Subspace API fixture, and the crew detail
-  modes that belong to the aurora fleet, are refused with it, by name and
-  before the build. So is a checkout without the packages of `subspace-web/`.
-  mise fetches that project's Node when it is missing.
+  `CAPTURE_FLEET_API=1` serves the Example fleet, held still: the simulation
+  would open pull requests that the data does not have. The sample data lists
+  that fixture's address as the fleet's Fleet API.
+- Each fixture tells one `Story`: `scripts/fleet_story.py` and
+  `scripts/github_story.py` say what it holds. The aurora fleet's data moves
+  unchanged from the server to `scripts/fleet_aurora_data.py`.
+- Options that only change the Subspace API fixture, and those that belong to
+  the aurora fleet, are refused with it, by name and before the build. So is a
+  checkout without the packages of `subspace-web/`. mise fetches that
+  project's Node when it is missing.
 - `irc-history-fixture.py --sample-data` plays the data's Channels
   conversation, with its threads, reactions and Status, to a loopback server.
   An option that this conversation has nothing for is refused. The fixture now
@@ -43,8 +46,8 @@ Checked on macOS, with its Bash 3.2, through `make capture` and so with the
 terminal in the build:
 
 - `scripts/test-capture.sh` covers the refusals, and a start with a stand-in
-  for the web app's server: its options, the address, account and repositories
-  the app gets, and that it stops. It passed under Bash 3.2 and 5.3.
+  for the web app's server: its options, the address, account, repositories
+  and fleet the app gets, and that it stops. It passed under Bash 3.2 and 5.3.
 - `scripts/test-sample-data.py` starts the real server and compares the fleet,
   the pull requests and the conversation with the web app's data. Without the
   packages of `subspace-web/` it skips that part.
