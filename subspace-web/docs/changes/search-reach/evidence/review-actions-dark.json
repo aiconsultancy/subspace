@@ -3,11 +3,11 @@
   "layout": "side-by-side",
   "panels": [
     {
-      "image": "pages-dark-before.png"
+      "image": "actions-dark-before.png"
     },
     {
-      "image": "pages-dark-after.png"
+      "image": "actions-dark-after.png"
     }
   ],
-  "crop": [500, 64, 1700, 1640]
+  "crop": [500, 64, 1700, 1720]
 }
