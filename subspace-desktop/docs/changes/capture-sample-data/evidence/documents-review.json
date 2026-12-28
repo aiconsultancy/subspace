@@ -1,0 +1,12 @@
+{
+  "title": "Documents: the fixture, then the shared sample data",
+  "description": "The Documents tab of the first project, without and with CAPTURE_SAMPLE_DATA=1. The app is unchanged.",
+  "panels": [
+    {
+      "image": "documents-before.png"
+    },
+    {
+      "image": "documents-after.png"
+    }
+  ]
+}
