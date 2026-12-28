@@ -1,7 +1,7 @@
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
-import { ProjectDocumentText } from "@/pages/projects/ProjectDocumentText.tsx";
+import { DocumentColumns } from "@/pages/projects/DocumentColumns.tsx";
 import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
 
@@ -23,7 +23,7 @@ export function UnplacedDocument({
   missing,
   refreshFailed,
 }: UnplacedDocumentProps) {
-  const { title, content, revisionNumber: revision } = document;
+  const { title, revisionNumber: revision } = document;
 
   return (
     <>
@@ -46,15 +46,14 @@ export function UnplacedDocument({
         </Callout>
       )}
       <RefreshNotice failed={refreshFailed} />
-      <div className="flex flex-col gap-4">
+      <DocumentColumns document={document} shown={document}>
         <ProjectRevisionLine
           shown={revision}
           latest={revision}
           savedAt={document.lastSavedAt}
           savedBy={document.lastSavedBy}
         />
-        <ProjectDocumentText title={title} content={content} />
-      </div>
+      </DocumentColumns>
     </>
   );
 }

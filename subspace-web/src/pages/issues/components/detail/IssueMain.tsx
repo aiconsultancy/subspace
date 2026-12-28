@@ -1,11 +1,10 @@
 import { ActivityPanel } from "@/pages/issues/components/conversation/ActivityPanel.tsx";
 
 import { DescriptionPanel } from "./DescriptionPanel.tsx";
+import { IssueConnections } from "./IssueConnections.tsx";
 import { IssueHeading } from "./IssueHeading.tsx";
 import { IssueEvidenceAndAttachments } from "./IssueEvidenceAndAttachments.tsx";
-import { RelationsPanel } from "./RelationsPanel.tsx";
 import { StateStepper } from "./StateStepper.tsx";
-import { SubIssuesPanel } from "./SubIssuesPanel.tsx";
 import { TodosPanel } from "./TodosPanel.tsx";
 
 import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
@@ -44,8 +43,7 @@ export function IssueMain({
         </p>
       </div>
       <DescriptionPanel issue={issue} />
-      <SubIssuesPanel issue={issue} canEdit={canEdit} />
-      <RelationsPanel issue={issue} />
+      <IssueConnections issue={issue} canEdit={canEdit} />
       <TodosPanel issue={issue} issueKey={issueKey} canEdit={canEdit} />
       <IssueEvidenceAndAttachments
         key={issue.id}

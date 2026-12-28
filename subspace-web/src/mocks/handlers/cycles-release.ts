@@ -48,7 +48,7 @@ export function releaseIssues(
       previousCycleId: previous?.id,
       cycleId: null,
     });
-    liveChange(issue, "issue.changed");
+    liveChange(issue, "issueUpdated");
   }
 
   return released.length;

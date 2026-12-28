@@ -40,6 +40,8 @@ the public demo has no chat server, and unit tests start with empty channels.
 | A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`                      |
 | An issue with several open decisions                          | `WEB-3`                                           |
 | Evidence by a person and by an agent, with pictures           | `WEB-2`                                           |
+| Documents of a project and an initiative linked to an issue   | `WEB-19`                                          |
+| A document that another project and several issues use        | **Customer portal brief** in `WEB`                |
 | Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |
 | Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
 | A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |

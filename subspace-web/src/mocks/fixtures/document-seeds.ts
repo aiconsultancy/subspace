@@ -10,18 +10,26 @@ import type {
 
 /** A project's or an initiative's document. The mock adds its home. */
 export interface FixtureSavedDocument extends Omit<ProjectDocument, "home"> {
+  /** The projects that link to it, besides its home. */
+  readonly linkedProjectKeys?: readonly string[];
   /** The revisions before the latest, newest first. */
   readonly earlier: readonly SavedRevision[];
 }
 
 export interface FixtureProjectDocument extends FixtureSavedDocument {
   readonly projectKey: string;
+  readonly initiativeId?: never;
 }
 
-/** A document that an initiative holds and no project links to. */
+/** A document that an initiative holds. */
 export interface FixtureInitiativeDocument extends FixtureSavedDocument {
   readonly initiativeId: string;
+  readonly projectKey?: never;
 }
+
+export type FixtureHeldDocument =
+  | FixtureInitiativeDocument
+  | FixtureProjectDocument;
 
 const saved = "2026-11-15T10:00:00Z";
 

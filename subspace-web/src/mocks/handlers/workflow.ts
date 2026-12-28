@@ -132,7 +132,7 @@ function remove(project: Project, id: string, replacementId: string | null) {
       previousStateId: id,
       stateId: next.id,
     });
-    liveChange(issue, "issue.changed");
+    liveChange(issue, "issueUpdated");
   }
 
   workflows[project.key] = rest.map((item) =>
