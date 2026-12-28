@@ -12,13 +12,13 @@ export const railWaitMs = 3000;
  * The favourites for the menu, and whether to show it below Work. That waits
  * once for the favourites, and for the fleets that decide whether Channels is
  * above them, so that nothing moves under the pointer when those arrive. A read
- * may never answer, so it shows after `railWaitMs` in any case.
+ * may fail or never answer, so it shows after `railWaitMs` in any case.
  */
 export function useRailFavourites() {
   const { api } = useServices();
-  const { items, waiting } = useFavourites();
-  const { isLoading, failureCount } = useQuery(operatedFleetsQuery(api));
-  const settled = !waiting && !(isLoading && failureCount === 0);
+  const { items, isLoading } = useFavourites();
+  const fleets = useQuery(operatedFleetsQuery(api));
+  const settled = !isLoading && !fleets.isLoading;
   const [shown, setShown] = useState(settled);
 
   if (!shown && settled) setShown(true);

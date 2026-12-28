@@ -45,8 +45,8 @@ keeps a document in the main menu.
   shows within a minute while the page is visible.
 
 What follows **Work** in the menu now loads as one piece after the first
-render. It shows after **Inbox** and **Channels**, and when the favourites have
-answered or failed once, but after three seconds at the latest. So nothing moves
+render. It shows after **Inbox** and **Channels**, once the favourites have
+answered, and after three seconds at the latest. So nothing moves
 under the pointer when those arrive, a read that never answers does not hide
 **Admin**, and the entry bundle stays within its budget.
 

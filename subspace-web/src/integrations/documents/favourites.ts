@@ -91,11 +91,7 @@ export function useFavourites() {
       void query.refetch();
   });
 
-  return {
-    items,
-    /** The first answer is on its way, and nothing has gone wrong so far. */
-    waiting: query.isLoading && query.failureCount === 0,
-  };
+  return { items, isLoading: query.isLoading };
 }
 
 /** Whether a document is a favourite; undefined until that is known. */

@@ -120,17 +120,6 @@ describe("the favourites in the main menu", () => {
     expect(screen.getByRole("link", { name: /^Channels/u })).toBeVisible();
   });
 
-  it("do not keep the rest of the menu waiting when they fail", async () => {
-    failNext({ status: 503, path: "/document-favourites", method: "GET" });
-    await renderApp("/issues/mine");
-    await expect(
-      screen.findByRole("list", { name: "Your initiatives" }),
-    ).resolves.toBeVisible();
-    // They come later, once a try works.
-    expect(shownFavourites()).toStrictEqual([]);
-    await findFavourites();
-  });
-
   it("are only icons in a collapsed menu", async () => {
     const { user, favourites } = await openMenu();
 
