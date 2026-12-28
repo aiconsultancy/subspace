@@ -25,9 +25,14 @@ function startServer({ name, agents, ...fleet }: (typeof fleets)[number]) {
   return server;
 }
 
+/** Plays the servers that a browser can reach; any other is a real one. */
 function reset() {
-  for (const fleet of fleets)
-    servers.set(fleet.irc.host ?? "", startServer(fleet));
+  for (const fleet of fleets) {
+    const { host, websocketUrl } = fleet.irc;
+
+    if (host !== null && websocketUrl !== null)
+      servers.set(host, startServer(fleet));
+  }
 }
 
 reset();
