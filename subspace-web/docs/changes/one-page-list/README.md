@@ -1,15 +1,16 @@
 # One list of pages for the menu and search
 
 The main menu and workspace search (Cmd+K or Ctrl+K) each had a list of the
-pages, and search missed Documents, Channels and everything under Admin. The
-menu's Work pages are now one list, in `src/pages/shell/work-pages.ts`, that
-both use. Search takes the administration pages from the list behind the Admin
+pages, and search missed Needs you, Documents, Channels and everything under
+Admin. The menu's pages are now one list, in `src/pages/shell/work-pages.ts`,
+that both use. Search takes the administration pages from the list behind the Admin
 tabs.
 
-- **The menu** looks and behaves as before.
+- **The menu** looks and behaves as before. Needs you is in the list, but has no
+  item under Work, because the logo links to it.
 - **Search** offers a page when the menu or the Admin tabs link to it for that
-  person, so Inbox is left out when it cannot be read. A test compares the two
-  for five kinds of person.
+  person, so Inbox is left out when it cannot be read, and Needs you when home
+  opens a project. A test compares the two for five kinds of person.
 - **Administration pages** say "Admin" below their name. "Admin" finds them
   all, and so do the tab's name and the words in the address: "fleets", or
   "document types" for Organisation. Fleet activity opens on the failures, as

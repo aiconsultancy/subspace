@@ -7,7 +7,9 @@ import {
   inboxReadDenied,
   useUnreadCounts,
 } from "@/integrations/notifications/queries.ts";
+import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { adminPages } from "@/pages/admin/admin-pages.ts";
+import { opensNeedsYou } from "@/pages/shell/use-landing-projects.ts";
 import { workPages } from "@/pages/shell/work-pages.ts";
 
 import type { AdminPage } from "@/pages/admin/admin-pages.ts";
@@ -25,14 +27,16 @@ export interface PageOffer {
   readonly outcome?: "failed";
 }
 
-/** The pages this person's main menu and Admin tabs link to. */
+/** Needs you, when it is this person's home, and the pages their main menu and Admin tabs link to. */
 export function useSearchPages(): readonly PageOffer[] {
   const { api } = useServices();
-  const { me } = useIdentity();
+  const identity = useIdentity();
+  const { me } = identity;
   const fleets = useQuery(operatedFleetsQuery(api));
 
-  // Their menu items decide this for themselves. A test compares the two.
+  // Home and two menu items decide this for themselves. Tests compare them.
   const hidden: Partial<Record<WorkPage["id"], boolean>> = {
+    needsYou: !opensNeedsYou(identity, useProjectDirectory().data),
     inbox: inboxReadDenied(useUnreadCounts().error),
     channels: (fleets.data ?? []).length === 0,
   };

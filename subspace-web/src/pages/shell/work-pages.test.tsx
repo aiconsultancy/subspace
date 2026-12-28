@@ -8,10 +8,12 @@ import { renderApp } from "@/test/render.tsx";
 
 import type { Me } from "@/integrations/identity/types.ts";
 
-describe("the pages under Work", () => {
+describe("the pages of the menu", () => {
   it("are in the menu in the order of the list", async () => {
     const { body: me } = await call<Me>("/me");
-    const titles = workPages(me).map(({ title }) => title);
+
+    // The logo links to Needs you.
+    const [, ...titles] = workPages(me).map(({ title }) => title);
 
     await renderApp("/issues/mine");
 

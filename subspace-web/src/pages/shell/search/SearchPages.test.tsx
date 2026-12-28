@@ -102,6 +102,7 @@ describe("the pages search offers", () => {
   it.each([
     ["nothing", "", "/issues/mine"],
     ["“in”", "in", "/inbox"],
+    ["“needs”", "needs", "/"],
     ["“issue”", "issue", "/issues/mine"],
     ["“document types”", "document types", "/admin/document-types"],
   ])("open with Enter after %s", async (_, text, path) => {
