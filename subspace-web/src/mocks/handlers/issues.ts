@@ -1,12 +1,11 @@
 /**
- * Issues: lists, counts, detail, create and edit, relations, and the
- * workflow states and labels issue forms choose from. Scope follows the
- * persona's projects; writes check edit rights and the record's version.
+ * Issues: lists, groups, detail, create and edit, relations, and the
+ * workflow states issue forms choose from. Scope follows the persona's
+ * projects; writes check edit rights and the record's version.
  */
 import { HttpResponse, http } from "msw";
 
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
-import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import { isUuid, mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import {
   readableProject,
@@ -25,6 +24,7 @@ import {
   savePositionedIssue,
 } from "./issues-rules.ts";
 import { entries } from "./issues-evidence-store.ts";
+import { groupedIssues } from "./issues-groups.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
 import {
   canEdit,
@@ -69,7 +69,7 @@ function namesPerson(values: readonly string[], id: string | null, me: string) {
 }
 
 /** The issues `GET /issues` and `GET /issues/groups` return for a query. */
-export function matching(url: URL): IssueRecord[] | Response {
+function matching(url: URL): IssueRecord[] | Response {
   const params = url.searchParams;
   const me = signedInPerson().id;
   const asked = params.get("project");
@@ -78,7 +78,7 @@ export function matching(url: URL): IssueRecord[] | Response {
   if (project === undefined) return problem(404, "Project not found.");
 
   const stateTypes = params.getAll("stateType");
-  const states = params.getAll("stateId").map((id) => id.toLowerCase());
+  const states = params.getAll("stateId");
 
   // One state, by its ID.
   if (states.length > 1 || !states.every((state) => isUuid(state)))
@@ -277,6 +277,19 @@ export const handlers = [
     }),
   ),
 
+  // Before `/issues/:reference`, which would look for an issue named "groups".
+  http.get(
+    "*/api/v1/issues/groups",
+    mockRoute(({ request }) => {
+      const url = new URL(request.url);
+      const found = matching(url);
+
+      return found instanceof Response
+        ? found
+        : groupedIssues(found, url.searchParams);
+    }),
+  ),
+
   http.get(
     "*/api/v1/issues/:reference",
     mockRoute(({ params }) => {
@@ -372,21 +385,6 @@ export const handlers = [
       if (!project) return problem(404, "Project not found.");
 
       return pageResponse(workflows[project.key] ?? [], new URL(request.url));
-    }),
-  ),
-
-  http.get(
-    "*/api/v1/labels",
-    mockRoute(({ request }) => {
-      const url = new URL(request.url);
-      const archived = url.searchParams.get("includeArchived") === "true";
-
-      return pageResponse(
-        Object.values(issueLabels).filter(
-          (label) => archived || label.state === "active",
-        ),
-        url,
-      );
     }),
   ),
 ];

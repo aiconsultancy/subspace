@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { customTypeIds } from "@/mocks/fixtures/document-types.ts";
+import { setPersona } from "@/mocks/state.ts";
 import { call } from "@/test/mock-requests.ts";
 
 import type { components } from "@/lib/api/generated/schema.d.ts";
@@ -80,7 +81,50 @@ describe("the mock of an issue's documents", () => {
     });
   });
 
-  it("answers 404 for an issue that is not there", async () => {
+  it.each(["?type=design", "?q=one&q=two", "?limit=5&limit=5"])(
+    "refuses an unknown or repeated parameter in %s",
+    async (query) => {
+      await expect(list("WEB-3", query)).resolves.toMatchObject({
+        status: 400,
+        body: { errors: { query: [expect.any(String)] } },
+      });
+    },
+  );
+
+  it("takes true or false for archived documents, and nothing else", async () => {
+    await expect(
+      references("PLAT-12", "?includeArchived=false"),
+    ).resolves.toStrictEqual(["PLAT-DOC-4"]);
+    await expect(list("PLAT-12", "?includeArchived=1")).resolves.toMatchObject({
+      status: 400,
+    });
+  });
+
+  it("pages with a limit from 1 to 200, and 20 by default", async () => {
+    const [first, second] = await references("WEB-3");
+
+    const page = await call<{ nextCursor: string }>(
+      "/issues/WEB-3/issue-documents?limit=1",
+    );
+
+    await expect(references("WEB-3", "?limit=1")).resolves.toStrictEqual([
+      first,
+    ]);
+    await expect(
+      references("WEB-3", `?limit=1&cursor=${page.body.nextCursor}`),
+    ).resolves.toStrictEqual([second]);
+    await expect(list("WEB-3", "?limit=201")).resolves.toMatchObject({
+      status: 400,
+      body: { detail: "Use a limit from 1 to 200 (default 20)." },
+    });
+  });
+
+  it("answers 404 for an issue that is missing or out of reach", async () => {
     await expect(list("WEB-999")).resolves.toMatchObject({ status: 404 });
+    await expect(list("MOB-3")).resolves.toMatchObject({ status: 200 });
+
+    setPersona("viewer");
+
+    await expect(list("MOB-3")).resolves.toMatchObject({ status: 404 });
   });
 });

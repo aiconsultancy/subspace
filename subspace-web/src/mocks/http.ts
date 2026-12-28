@@ -136,9 +136,15 @@ export function mockRoute<Params extends PathParams>(
   };
 }
 
-/** Whether the API's schema takes a value for a record's ID. */
+const uuid =
+  /^(?:[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}|0{8}-(?:0{4}-){3}0{12}|f{8}-(?:f{4}-){3}f{12})$/iu;
+
+/**
+ * Whether the API's schema takes a value for a record's ID: a UUID with a
+ * version and variant, or the one of all zeros or all "f".
+ */
 export function isUuid(value: string) {
-  return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(value);
+  return uuid.test(value);
 }
 
 export interface PageLimits {

@@ -4,8 +4,6 @@ import { fleetRoleLabels } from "./fleet-access.ts";
 
 import type { FleetAccess } from "@/integrations/fleets/types.ts";
 
-const available = (enabled: boolean) => (enabled ? "Available" : "Unavailable");
-
 const granted = (enabled: boolean) => (enabled ? "Granted" : "No grant");
 
 /** The signed-in person’s permissions and the services configured on this fleet. */
@@ -16,13 +14,24 @@ export function FleetAccessSummary({
 }) {
   const { role, services, pairing, providers, canManage } = access;
 
+  const configured = [
+    services.stargate && "Stargate",
+    services.agentsview && "AgentsView",
+    services.officerCode && "OfficerCode",
+    services.pairing && "Pairing",
+    services.providers && "Provider management",
+  ].filter(Boolean);
+
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <>
+      <p className="text-sm text-muted-foreground">
+        Configured services: {configured.join(" · ") || "none"}
+      </p>
       <Panel title="Your effective access" headingLevel={2}>
         <p className="text-sm font-medium text-strong">
           {role === null ? "No fleet access" : fleetRoleLabels[role]}
         </p>
-        <ul className="space-y-1 text-sm text-muted-foreground">
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <li>Fleet read access · {granted(role !== null)}</li>
           <li>OfficerCode · {granted(access.officerCode)}</li>
           <li>Manage grants · {granted(canManage)}</li>
@@ -30,15 +39,6 @@ export function FleetAccessSummary({
           <li>Provider management · {granted(providers)}</li>
         </ul>
       </Panel>
-      <Panel title="Fleet services" headingLevel={2}>
-        <ul className="space-y-1 text-sm text-muted-foreground">
-          <li>Stargate · {available(Boolean(services.stargate))}</li>
-          <li>AgentsView · {available(Boolean(services.agentsview))}</li>
-          <li>OfficerCode · {available(services.officerCode)}</li>
-          <li>Pairing · {available(services.pairing)}</li>
-          <li>Provider management · {available(services.providers)}</li>
-        </ul>
-      </Panel>
-    </div>
+    </>
   );
 }
