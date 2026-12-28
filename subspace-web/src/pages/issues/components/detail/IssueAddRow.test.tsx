@@ -61,21 +61,61 @@ function dragOf(...files: File[]) {
 }
 
 const notes = new File(["notes"], "notes.md", { type: "text/markdown" });
+const more = new File(["more"], "more.md", { type: "text/markdown" });
 
 /** Leaves every upload to the issue waiting for its reply. */
-function holdUploads() {
+function holdUploads(route = attachmentsRoute) {
   const held = Promise.withResolvers<void>();
 
   onTestFinished(() => {
     held.resolve();
   });
   server.use(
-    http.post(attachmentsRoute, async () => {
+    http.post(route, async () => {
       await held.promise;
 
       return HttpResponse.json({}, { status: 500 });
     }),
   );
+}
+
+const othersFile = {
+  mediaId: "00000000-0000-4000-8000-0000000a0008",
+  version: 1,
+  kind: "file",
+  fileName: "notes.md",
+  contentType: "text/markdown",
+  sizeBytes: 5,
+  sha256: "0".repeat(64),
+  url: "/api/v1/issues/attachments/00000000-0000-4000-8000-0000000a0008",
+  expiresAt: null,
+  publicFileId: "00000000-0000-4000-8000-0000000a0008",
+  removal: "available",
+};
+
+/** Opens the empty issue; `change` is what someone else leaves it with. */
+async function openWithOthers() {
+  let items: readonly unknown[] = [];
+
+  server.use(
+    http.get(attachmentsRoute, () =>
+      HttpResponse.json({ items, nextCursor: null }),
+    ),
+  );
+  const opened = await openEmptyIssue();
+
+  return {
+    ...opened,
+    change: async (files: readonly unknown[]) => {
+      items = files;
+      await act(async () =>
+        opened.services.queryClient.invalidateQueries({
+          queryKey: issueKeys.attachments(key),
+          exact: true,
+        }),
+      );
+    },
+  };
 }
 
 describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
@@ -296,6 +336,20 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: false });
   });
 
+  it("scrolls to the button that a paste moved", async () => {
+    holdUploads();
+    await openEmptyIssue();
+    row().getByRole("button", { name: "Add files" }).focus();
+
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+
+    fireEvent.paste(document.body, {
+      clipboardData: { files: [notes], types: ["Files"] },
+    });
+    await screen.findByRole("region", { name: "Attachments" });
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: false });
+  });
+
   it("points Attachments to Evidence only while Evidence shows", async () => {
     const { user } = await openEmptyIssue();
 
@@ -309,43 +363,18 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
   });
 
   it("closes a panel that a change by someone else empties, and opens it again", async () => {
-    let items: readonly unknown[] = [];
+    const { user, change } = await openWithOthers();
 
-    server.use(
-      http.get(attachmentsRoute, () =>
-        HttpResponse.json({ items, nextCursor: null }),
-      ),
+    // An earlier press of their own, which is over.
+    await user.click(row().getByRole("button", { name: "Show removed files" }));
+    await user.click(
+      screen.getByRole("button", { name: "Hide removed files" }),
     );
-    const { services } = await openEmptyIssue();
-
-    const refresh = async () =>
-      act(async () =>
-        services.queryClient.invalidateQueries({
-          queryKey: issueKeys.attachments(key),
-          exact: true,
-        }),
-      );
-
-    items = [
-      {
-        mediaId: "00000000-0000-4000-8000-0000000a0008",
-        version: 1,
-        kind: "file",
-        fileName: "notes.md",
-        contentType: "text/markdown",
-        sizeBytes: 5,
-        sha256: "0".repeat(64),
-        url: "/api/v1/issues/attachments/00000000-0000-4000-8000-0000000a0008",
-        expiresAt: null,
-        publicFileId: "00000000-0000-4000-8000-0000000a0008",
-        removal: "available",
-      },
-    ];
     row().getByRole("button", { name: "Add files" }).focus();
 
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
 
-    await refresh();
+    await change([othersFile]);
 
     const panel = await screen.findByRole("region", { name: /^Attachments/u });
 
@@ -356,12 +385,23 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
     ).toHaveFocus();
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
 
-    items = [];
-    await refresh();
+    await change([]);
     await waitFor(() => {
       expect(boxes()).toStrictEqual([]);
     });
     expect(actions()).toContain("Add files");
+  });
+
+  it("does not take the focus back to a button that the person left", async () => {
+    const { user, change } = await openWithOthers();
+
+    row().getByRole("button", { name: "Add files" }).focus();
+    await user.click(document.body);
+    expect(document.body).toHaveFocus();
+
+    await change([othersFile]);
+    await screen.findByRole("region", { name: /^Attachments/u });
+    expect(document.body).toHaveFocus();
   });
 });
 
@@ -428,7 +468,6 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     holdUploads();
     await openEmptyIssue();
 
-    const more = new File(["more"], "more.md", { type: "text/markdown" });
     const place = row().getByRole("button", { name: "Add evidence" });
 
     fireEvent.drop(place, dragOf(notes));
@@ -442,6 +481,31 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     expect(
       screen.getByRole("progressbar", { name: "Adding notes.md" }),
     ).toBeInTheDocument();
+  });
+
+  it("still takes them on the row when nothing else is missing", async () => {
+    const route = "*/api/v1/issues/PLAT-31/attachments";
+
+    holdUploads(route);
+    server.use(
+      http.get(route, () => HttpResponse.json({ items: [], nextCursor: null })),
+    );
+    await openIssue("admin", "/issues/PLAT-31");
+    await waitFor(() => {
+      expect(actions()).toStrictEqual(["Add files", "Show removed files"]);
+    });
+
+    const place = screen.getByRole("group", { name: "Add to this issue" });
+
+    for (const file of [notes, more]) {
+      fireEvent.drop(place, dragOf(file));
+      await expect(
+        screen.findByRole("progressbar", { name: `Adding ${file.name}` }),
+      ).resolves.toBeInTheDocument();
+      expect(place).toHaveTextContent(
+        /^Files you drop here go to Attachments/u,
+      );
+    }
   });
 });
 

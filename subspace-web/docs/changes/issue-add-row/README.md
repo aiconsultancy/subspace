@@ -14,11 +14,15 @@ an editor's Activity section starts this far down the page:
   row says what is loading. **Add description** waits for nothing.
 - A failed refresh keeps the row and adds one notice under it, for viewers
   too. A failed first read keeps its section, with the button to try again.
-- The row takes dropped files at any time, also while Attachments shows.
-- Pressing a button that moves to its section scrolls to it if needed. A
-  change by someone else moves the focus with the button, not the page.
-- A removal of evidence that fails says why in a toast, as for files, because
-  the section goes with its last entry.
+- The row takes dropped files at any time, also while Attachments shows. After
+  a drop it stays until the reader leaves the issue, as one line of text if
+  nothing else is missing, so that the next file can go to the same place.
+- Pressing a button that moves to its section, or pasting a file, scrolls to it
+  if needed, with room for the new file. A change by someone else moves the
+  focus with the button, not the page.
+- A removal of evidence that fails says why in its question while that is open,
+  and in a toast for 10 seconds after, because the section goes with its last
+  entry.
 - `#issue-evidence` scrolls there again as each part arrives, until the reader
   scrolls, clicks or types.
 - To add an action, add an entry to `actions` in `IssueAddRow.tsx`.

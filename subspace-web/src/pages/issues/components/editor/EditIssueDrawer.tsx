@@ -14,7 +14,8 @@ export interface EditIssueDrawerProps {
   readonly issue: IssueDetail;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly first?: EditorField | undefined;
+  /** The field to focus. */
+  readonly first: EditorField;
   readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 

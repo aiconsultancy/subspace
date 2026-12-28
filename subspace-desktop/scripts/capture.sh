@@ -32,6 +32,9 @@
 #                              kept under its app ID as the Space keeps an install
 #   CAPTURE_TSX_KEY=<key id>   with CAPTURE_TSX_PACKAGE, its release key ID: the install is then
 #                              recorded as `capture`, so CAPTURE_CONFIG can grant its capabilities
+#   CAPTURE_SAMPLE_DATA=1      show the shared sample data (subspace-web/src/mocks, as in the web app's
+#                              mock mode and the public demo) in place of the Subspace API fixture;
+#                              it refuses the options below that change that fixture
 #   CAPTURE_NO_GH=1            no gh accounts, as for a user without the GitHub CLI
 #   CAPTURE_NO_API=1           no Subspace API variables for the app, for a build with no API
 #                              backend (SUBSPACE_BUILD_CONFIG naming {"api_backend": "none"}),
@@ -72,7 +75,8 @@
 #   CAPTURE_FLEET_TICK=<secs>  seconds between fictional crew changes (0 holds the fixture still)
 #   CAPTURE_FLEET_STALE=1      serve a retained fleet overview to exercise Starbase refresh
 #   CAPTURE_CREW_DETAIL_MODE=<full|old-200|not-found|over-cap|checkout-update>  the Fleet crew fixture mode
-#   CAPTURE_FLEET_IRC_PORT=<port>  with CAPTURE_FLEET=1, advertise the loopback Ergo fixture
+#   CAPTURE_FLEET_IRC_PORT=<port>  with CAPTURE_FLEET=1 or CAPTURE_SAMPLE_DATA=1, advertise the
+#                              loopback Ergo fixture
 #   CAPTURE_FLEET_TOKEN=<saved|none|moved>  with CAPTURE_FLEET_API=1, the aurora fleet's Settings > Fleets
 #                              token: saved for the fixture's address (the default), none saved, or
 #                              fixture-fleet-moved saved for https://aurora-old.example.test, so the
@@ -139,6 +143,55 @@ if [[ "$platform" = Linux ]]; then
         }
     done
 fi
+# The options of the Subspace API fixture: api_option <variable> [argument...]
+# passes the arguments when the caller set the variable.
+# shared_args are for the sample data's server too.
+shared_args=(--port 0)
+api_args=(--access-jwt fixture-access)
+api_options=()
+api_option() {
+    local option="$1"
+    shift
+    if [ -n "${!option:-}" ]; then
+        api_options+=("$option")
+        api_args+=("$@")
+    fi
+}
+api_option CAPTURE_NO_UPDATES_STREAM --no-updates-stream
+api_option CAPTURE_NO_EVIDENCE --no-evidence
+api_option CAPTURE_CHANGE_AFTER --change-after "${CAPTURE_CHANGE_AFTER:-}"
+api_option CAPTURE_DECISION_SCENARIO --decision-scenario "${CAPTURE_DECISION_SCENARIO:-}"
+api_option CAPTURE_IRC_CREDENTIAL --irc-credential
+api_option CAPTURE_HEADSCALE_SETTINGS --headscale-settings
+api_option CAPTURE_PHONE_PAIRING --headscale-settings --phone-pairing "${CAPTURE_PHONE_PAIRING:-}"
+api_option CAPTURE_FLEET_CHECKOUT --fleet-checkout
+api_option CAPTURE_MEMBER_MANAGEMENT --member-management
+api_option CAPTURE_INITIATIVE_SETTINGS --initiative-settings
+api_option CAPTURE_NO_MEMBERSHIPS --no-memberships
+api_option CAPTURE_DIRECT_PROJECT_ROLE --direct-project-role "${CAPTURE_DIRECT_PROJECT_ROLE:-}"
+api_option CAPTURE_INITIATIVES_DELAY --initiatives-delay "${CAPTURE_INITIATIVES_DELAY:-}"
+api_option CAPTURE_FLEET --fleet
+api_option CAPTURE_CHANNEL_STATUS --channel-status
+api_option CAPTURE_SHARED_FLEETS --shared-fleets
+api_option CAPTURE_SECONDARY_FLEET_IRC_PORT --secondary-fleet-irc-port "${CAPTURE_SECONDARY_FLEET_IRC_PORT:-}"
+api_option CAPTURE_MANAGED_IRC --managed-irc "${CAPTURE_MANAGED_IRC:-}" --fleet --irc-credential
+# The fixture reads this one itself.
+api_option CAPTURE_RELATIONS_UNAVAILABLE
+if [ -n "${CAPTURE_SAMPLE_DATA:-}" ]; then
+    # This starts another fleet's API.
+    if [ -n "${CAPTURE_FLEET_API:-}" ]; then api_options+=(CAPTURE_FLEET_API); fi
+    if [ "${#api_options[@]}" -gt 0 ]; then
+        echo "CAPTURE_SAMPLE_DATA replaces the Subspace API fixture, so it cannot take: ${api_options[*]}" >&2
+        exit 2
+    fi
+    # mise gives Node to the web app's project, not to this one.
+    web="$root/../subspace-web"
+    if [ ! -d "$web/node_modules" ] || ! (cd "$web" && mise exec -- node --version >/dev/null); then
+        echo "CAPTURE_SAMPLE_DATA needs the web app's Node and packages: run mise install and mise run deps in subspace-web." >&2
+        exit 2
+    fi
+fi
+
 # shellcheck source-path=SCRIPTDIR/..
 # shellcheck source=scripts/product.sh
 source "$root/scripts/product.sh"
@@ -195,35 +248,10 @@ python3 -u "$root/scripts/github_test_server.py" --port 0 --runs-delay "${CAPTUR
     --item-delay "${CAPTURE_ITEM_DELAY:-0}" \
     >"$fixture/github.log" 2>&1 &
 servers+=("$!")
-api_args=(--port 0 --access-jwt fixture-access)
-if [ -n "${CAPTURE_NO_UPDATES_STREAM:-}" ]; then api_args+=(--no-updates-stream); fi
-if [ -n "${CAPTURE_NO_EVIDENCE:-}" ]; then api_args+=(--no-evidence); fi
-if [ -n "${CAPTURE_CHANGE_AFTER:-}" ]; then api_args+=(--change-after "$CAPTURE_CHANGE_AFTER"); fi
-if [ -n "${CAPTURE_DECISION_SCENARIO:-}" ]; then api_args+=(--decision-scenario "$CAPTURE_DECISION_SCENARIO"); fi
-if [ -n "${CAPTURE_IRC_CREDENTIAL:-}" ]; then api_args+=(--irc-credential); fi
-if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then api_args+=(--headscale-settings); fi
-if [ -n "${CAPTURE_PHONE_PAIRING:-}" ]; then
-    api_args+=(--headscale-settings --phone-pairing "$CAPTURE_PHONE_PAIRING")
-fi
-if [ -n "${CAPTURE_FLEET_CHECKOUT:-}" ]; then api_args+=(--fleet-checkout); fi
-if [ -n "${CAPTURE_MEMBER_MANAGEMENT:-}" ]; then api_args+=(--member-management); fi
-if [ -n "${CAPTURE_INITIATIVE_SETTINGS:-}" ]; then api_args+=(--initiative-settings); fi
-if [ -n "${CAPTURE_NO_MEMBERSHIPS:-}" ]; then api_args+=(--no-memberships); fi
-if [ -n "${CAPTURE_DIRECT_PROJECT_ROLE:-}" ]; then api_args+=(--direct-project-role "$CAPTURE_DIRECT_PROJECT_ROLE"); fi
-if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
-    api_args+=(--initiatives-delay "$CAPTURE_INITIATIVES_DELAY")
-fi
-if [ -n "${CAPTURE_FLEET:-}" ]; then api_args+=(--fleet); fi
-if [ -n "${CAPTURE_CHANNEL_STATUS:-}" ]; then api_args+=(--channel-status); fi
-if [ -n "${CAPTURE_SHARED_FLEETS:-}" ]; then api_args+=(--shared-fleets); fi
-if [ -n "${CAPTURE_SECONDARY_FLEET_IRC_PORT:-}" ]; then
-    api_args+=(--secondary-fleet-irc-port "$CAPTURE_SECONDARY_FLEET_IRC_PORT")
-fi
 if [ -n "${CAPTURE_MANAGED_IRC:-}" ]; then
     CAPTURE_FLEET_IRC_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-    api_args+=(--managed-irc "$CAPTURE_MANAGED_IRC" --fleet --irc-credential)
 fi
-if [ -n "${CAPTURE_FLEET_IRC_PORT:-}" ]; then api_args+=(--fleet-irc-port "$CAPTURE_FLEET_IRC_PORT"); fi
+if [ -n "${CAPTURE_FLEET_IRC_PORT:-}" ]; then shared_args+=(--fleet-irc-port "$CAPTURE_FLEET_IRC_PORT"); fi
 fleet_api=""
 if [ -n "${CAPTURE_FLEET_API:-}" ]; then
     fleet_args=(--port 0 --token fixture-fleet --log-requests)
@@ -241,7 +269,13 @@ if [ -n "${CAPTURE_FLEET_API:-}" ]; then
     # The Subspace API fixture's aurora fleet records this address.
     api_args+=(--fleet-api-url "$fleet_api")
 fi
-python3 -u "$root/scripts/subspace_api_test_server.py" "${api_args[@]}" >"$fixture/subspace-api.log" 2>&1 &
+if [ -n "${CAPTURE_SAMPLE_DATA:-}" ]; then
+    (cd "$web" && exec mise exec -- node scripts/serve-mock-api.ts "${shared_args[@]}") \
+        >"$fixture/subspace-api.log" 2>&1 &
+else
+    python3 -u "$root/scripts/subspace_api_test_server.py" "${shared_args[@]}" "${api_args[@]}" \
+        >"$fixture/subspace-api.log" 2>&1 &
+fi
 servers+=("$!")
 github="$(server_address "$fixture/github.log")"
 subspace_api="$(server_address "$fixture/subspace-api.log")"

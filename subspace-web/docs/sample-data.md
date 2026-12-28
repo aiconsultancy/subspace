@@ -3,7 +3,9 @@
 Subspace has one set of sample data, so a reader meets the same people,
 projects and decisions wherever they look. It lives in
 [`src/mocks/fixtures/`](../src/mocks/fixtures/), and the web app's mock mode,
-its tests and [the public demo](../README.md#the-public-demo) use it.
+its tests and [the public demo](../README.md#the-public-demo) use it. The
+desktop app's captures show it with
+[`CAPTURE_SAMPLE_DATA=1`](../../subspace-desktop/docs/capture.md#sample-data).
 
 The iOS app cannot use it yet. Its captures show fixtures of the app's own, so
 take the names, keys and text of a new one from here, and bring an older one
@@ -27,18 +29,19 @@ Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
 
 ## Which record to show
 
-| To show                                                       | Open                              |
-| ------------------------------------------------------------- | --------------------------------- |
-| An approval that any one of two people can give               | `D-00021-WEB`                     |
-| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                     |
-| An approval that everyone gave                                | `D-00018-WEB`                     |
-| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`        |
-| An approval by one named person                               | `D-00022-WEB`                     |
-| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`      |
-| An issue with several open decisions                          | `WEB-3`                           |
-| Evidence by a person and by an agent, with pictures           | `WEB-2`                           |
-| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`       |
-| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27` |
+| To show                                                       | Open                                              |
+| ------------------------------------------------------------- | ------------------------------------------------- |
+| An approval that any one of two people can give               | `D-00021-WEB`                                     |
+| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                                     |
+| An approval that everyone gave                                | `D-00018-WEB`                                     |
+| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`                        |
+| An approval by one named person                               | `D-00022-WEB`                                     |
+| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`                      |
+| An issue with several open decisions                          | `WEB-3`                                           |
+| Evidence by a person and by an agent, with pictures           | `WEB-2`                                           |
+| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |
+| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
+| A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
 
 ## Adding to it
 
@@ -73,3 +76,11 @@ table above is lost, when a decision is not dated on the day it was logged,
 when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.
+
+The desktop's captures add a channel conversation, which this data does not
+hold. It names people, captains, channels, issues and decisions from here, and
+the web app's own checks do not compare them. After you change one of those,
+run `python3 -I scripts/test-sample-data.py` in `subspace-desktop/`, and bring
+`scripts/irc_sample_conversation.py` into line when it fails. The test compares
+keys and names, not what a line says about a record, so read the lines about it
+too.

@@ -7,6 +7,14 @@ import { writeProblem } from "@/lib/api/messages.ts";
 
 import { evidenceNeighbours } from "./use-evidence-item-focus.ts";
 
+/**
+ * Reads the reason out and keeps it for 10 seconds, from the last call. A toast
+ * stays when a failed removal takes the entry, its section and the question.
+ */
+function sayProblem(problem: string) {
+  toast.error(problem, { id: "evidence-removal", duration: 10_000 });
+}
+
 interface RemovalFocus {
   readonly opener: HTMLButtonElement;
   readonly neighbours: readonly string[];
@@ -26,6 +34,7 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 }: RemovalOptions<T>) {
   const { sessionResets } = useServices();
   const [selection, setSelection] = useState<T | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const focus = useRef<RemovalFocus>(null);
   const pending = useRef<{ dismissed: boolean }>(null);
@@ -35,6 +44,7 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 
   function open(target: T, opener: HTMLButtonElement, ids: readonly string[]) {
     focus.current = { opener, neighbours: evidenceNeighbours(ids, target.id) };
+    setProblem(null);
     setSelection(target);
   }
 
@@ -45,6 +55,7 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
     const attempt = { dismissed: false };
 
     pending.current = attempt;
+    setProblem(null);
     setBusy(true);
 
     let message: string | null = null;
@@ -69,18 +80,25 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 
     if (!scope.current) return;
 
-    // A toast, as the entry and its section can go with a failed removal.
-    if (message !== null) toast.error(message);
-    else if (attempt.dismissed) toast.success(successMessage);
+    if (message !== null) {
+      // Another question may be open by the time a dismissed try fails.
+      if (!attempt.dismissed) setProblem(message);
+
+      sayProblem(message);
+    } else if (attempt.dismissed) toast.success(successMessage);
   }
 
   return {
     selection,
     open,
     busy,
+    /** Why the last try failed, for as long as the question is open. */
+    problem,
     remove,
     handleDismiss: () => {
       if (pending.current !== null) pending.current.dismissed = true;
+
+      if (problem !== null) sayProblem(problem);
 
       setSelection(null);
     },

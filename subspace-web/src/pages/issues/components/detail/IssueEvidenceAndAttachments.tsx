@@ -8,7 +8,7 @@ import { IssueEvidencePanel } from "./IssueEvidencePanel.tsx";
 
 import { useIssueAttachments } from "./use-issue-attachments.ts";
 import { useLinkedScroll } from "./use-linked-scroll.ts";
-import { addIds, useMovingFocus } from "./use-moving-focus.ts";
+import { useMovingFocus } from "./use-moving-focus.ts";
 import { useRestoredEditor } from "./use-restored-editor.ts";
 import type {
   EvidenceIssue,
@@ -87,6 +87,7 @@ export function IssueEvidenceAndAttachments({
         id={evidenceLoading || evidenceClosed ? evidenceId : undefined}
         canEdit={canEdit}
         drop={files.rowDrop}
+        dropped={files.dropped}
         evidenceLoading={evidenceLoading}
         filesLoading={filesLoading}
         evidenceOpen={editor !== null}
@@ -111,7 +112,6 @@ export function IssueEvidenceAndAttachments({
             issue={issue}
             evidence={evidence}
             canEdit={canEdit}
-            addButtonId={addIds.evidence}
             addInRow={noEvidence}
             editor={editor}
             onEditorChange={changeEditor}

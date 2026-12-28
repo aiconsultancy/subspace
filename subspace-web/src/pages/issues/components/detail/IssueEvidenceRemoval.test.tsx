@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { toast } from "sonner";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { pageCap } from "@/lib/api/pages.ts";
@@ -490,6 +491,72 @@ describe("evidence removal", { timeout: 30_000 }, () => {
     expect(
       form.queryByRole("button", { name: "Add as new evidence" }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { kind: "entry", route: `${entryRoute}/remove`, label: "Remove evidence" },
+    { kind: "screenshot", route: imageRemoval, label: "Remove screenshot" },
+  ] as const)(
+    "keeps why the $kind was not removed with the question, and after Cancel",
+    async ({ kind, route, label }) => {
+      const issue = await openIssue();
+      const reason = "Evidence can't be removed just now.";
+
+      server.use(
+        http.post(route, () =>
+          HttpResponse.json({ detail: reason }, { status: 403 }),
+        ),
+      );
+      await remove(issue, kind);
+
+      const question = screen.getByRole("alertdialog", { name: `${label}?` });
+      const toasts = screen.getByRole("region", { name: /^Notifications/u });
+
+      await expect(within(question).findByText(reason)).resolves.toBeVisible();
+      await expect(within(toasts).findByText(reason)).resolves.toBeVisible();
+
+      const said = vi.spyOn(toast, "error");
+
+      await issue.user.click(
+        within(question).getByRole("button", { name: "Cancel" }),
+      );
+      // For ten seconds more, in the toast that is already there.
+      expect(said).toHaveBeenCalledWith(
+        reason,
+        expect.objectContaining({ duration: 10_000 }),
+      );
+      expect(within(toasts).getByText(reason)).toBeVisible();
+    },
+  );
+
+  it("keeps why a dismissed try failed out of the next question", async () => {
+    const issue = await openIssue();
+    const reason = "Evidence can't be removed just now.";
+    const release = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      release.resolve();
+    });
+    server.use(
+      http.post(`${entryRoute}/remove`, async () => {
+        await release.promise;
+
+        return HttpResponse.json({ detail: reason }, { status: 403 });
+      }),
+    );
+    await remove(issue, "entry");
+    await issue.user.keyboard("{Escape}");
+    await issue.user.click(
+      within(issue.article).getByRole("button", { name: "Remove" }),
+    );
+    release.resolve();
+
+    const toasts = screen.getByRole("region", { name: /^Notifications/u });
+
+    await expect(within(toasts).findByText(reason)).resolves.toBeVisible();
+    expect(
+      screen.getByRole("alertdialog", { name: "Remove evidence?" }),
+    ).not.toHaveTextContent(reason);
   });
 
   it("says why the last entry was not removed, though its section goes", async () => {

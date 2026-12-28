@@ -20,6 +20,30 @@ export async function signOut(page: Page) {
     .click();
 }
 
+/** Pastes a small picture, as a screenshot from the clipboard would be. */
+export async function pastePicture(page: Page, name: string) {
+  await page.locator("body").evaluate((body, fileName) => {
+    const view = body.ownerDocument.defaultView;
+
+    if (!view) throw new Error("Missing browser window.");
+
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPZ8AAAAASUVORK5CYII=";
+
+    const bytes = Uint8Array.from(atob(png), (value) => value.charCodeAt(0));
+    const data = new view.DataTransfer();
+
+    data.items.add(new view.File([bytes], fileName, { type: "image/png" }));
+    body.dispatchEvent(
+      new view.ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+  }, name);
+}
+
 /** A state update can cancel and replace a transition while axe waits for it. */
 export async function settled(control: Locator) {
   await expect

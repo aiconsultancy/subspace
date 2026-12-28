@@ -1,0 +1,62 @@
+import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+
+import { DocumentPending } from "./components/DocumentPending.tsx";
+import { OpenInProject } from "./OpenInProject.tsx";
+import { UnplacedDocument } from "./UnplacedDocument.tsx";
+import { missingRevision, parseRevision } from "./document-view.ts";
+
+import type { useDocumentPlace } from "@/integrations/documents/queries.ts";
+import type { DocumentPlace } from "@/integrations/documents/types.ts";
+import type { DocumentSearch } from "@/lib/document-search.ts";
+
+interface SharedDocumentProps {
+  /** Undefined while it loads or once the document is gone. */
+  readonly place: Extract<DocumentPlace, { kind: "shared" }> | undefined;
+  readonly query: ReturnType<typeof useDocumentPlace>;
+  readonly search: DocumentSearch;
+}
+
+/**
+ * A project's or an initiative's document, opened by its ID. It opens in a
+ * project, where its revisions and editing are, or here when there is none.
+ */
+export function SharedDocument({ place, query, search }: SharedDocumentProps) {
+  const directory = useProjectDirectory();
+  const project = directory.data?.find(({ id }) => id === place?.projectId);
+
+  if (place && directory.data && !project)
+    return (
+      <UnplacedDocument
+        document={place.document}
+        missing={missingRevision(
+          parseRevision(search.revision?.toString()),
+          place.document.revisionNumber,
+        )}
+        refreshFailed={query.isRefetchError}
+      />
+    );
+
+  const waitingFor = place ? directory : query;
+
+  return (
+    <>
+      <DocumentPending
+        kind="project"
+        search={search}
+        error={project ? null : waitingFor.error}
+        onRetry={() => {
+          void query.refetch();
+          void directory.refetch();
+        }}
+      />
+      {/* While it is read again, it may turn out to have left this project. */}
+      {place && project && !query.isFetching ? (
+        <OpenInProject
+          projectKey={project.key}
+          document={place.document}
+          readAt={query.dataUpdatedAt}
+        />
+      ) : null}
+    </>
+  );
+}

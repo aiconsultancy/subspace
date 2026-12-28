@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import { useAttachments } from "@/integrations/issues/queries.ts";
 import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
+import { usePastedFiles } from "@/pages/issues/components/files/use-pasted-files.ts";
 import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
 import { addIds } from "./use-moving-focus.ts";
@@ -22,7 +23,6 @@ export function useIssueAttachments(
   const uploads = useAttachmentUploads(
     { key: issueKey, kind: "attachment" },
     canEdit,
-    pasteEnabled,
   );
 
   const [removedOpen, setRemovedOpen] = useState(false);
@@ -34,8 +34,20 @@ export function useIssueAttachments(
     view = "loading";
   else if (!inUse && attachments.data?.length === 0) view = "empty";
 
+  const [dropped, setDropped] = useState(false);
+
   // Of its own, so that only the place under the files says it takes them.
-  const rowDrop = useFileDrop(canEdit, uploads.handleFiles);
+  const rowDrop = useFileDrop(canEdit, (files) => {
+    setDropped(true);
+    uploads.handleFiles(files);
+  });
+
+  const handleFiles = (files: readonly File[]) => {
+    onPress();
+    uploads.handleFiles(files);
+  };
+
+  usePastedFiles(canEdit && pasteEnabled, handleFiles);
 
   const { isError, isFetching, isFetched, isPending, refetch } = attachments;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -65,15 +77,11 @@ export function useIssueAttachments(
       retried.current = true;
       void refetch();
     },
-    uploads: {
-      ...uploads,
-      handleFiles: (files: readonly File[]) => {
-        onPress();
-        uploads.handleFiles(files);
-      },
-    },
+    uploads: { ...uploads, handleFiles },
     view,
     rowDrop,
+    /** Files were dropped on the row, so more may follow there. */
+    dropped: canEdit && dropped,
     removedOpen,
     handleRemovedOpen: (open: boolean) => {
       onPress();
