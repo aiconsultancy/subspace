@@ -1,9 +1,8 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse, delay, http } from "msw";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { decisions } from "@/mocks/fixtures/decisions.ts";
 import { notificationSeeds } from "@/mocks/fixtures/notifications.ts";
 import { failNext } from "@/mocks/state.ts";
 import { renderLive } from "@/test/live-transport.ts";
@@ -215,7 +214,10 @@ describe("mentions in Needs you", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("does not call a closed inbox failed when it could be read again", async () => {
+  it("does not call a closed inbox failed while it is read again, and lists it once it opens", async () => {
+    const held = Promise.withResolvers<undefined>();
+    let reads = 0;
+
     server.use(
       http.get(
         notificationsPath,
@@ -223,25 +225,36 @@ describe("mentions in Needs you", () => {
       ),
       http.get(decisionsPath, empty),
     );
-    const { live } = await renderLive("/", { persona: "contributor" });
+    const { live, router } = await renderLive("/", { persona: "contributor" });
 
     await screen.findByText("New decisions appear here.");
+    // The menu's Inbox entry passes live events on to the inbox.
     await screen.findByRole("link", { name: /^Inbox/u });
     server.use(
       http.get(notificationsPath, async () => {
-        await delay("infinite");
+        reads += 1;
+        await held.promise;
+
+        return undefined;
       }),
-      http.get(decisionsPath, () =>
-        HttpResponse.json({ items: [decisions[0]], nextCursor: null }),
-      ),
     );
     act(() => {
       live.decisionChanged();
     });
+    await waitFor(() => {
+      expect(reads).toBe(1);
+    });
+    expect(screen.getByText("New decisions appear here.")).toBeVisible();
 
-    // The menu passes the same event on to the inbox, which would wait by now.
-    await screen.findByRole("link", { name: /^Decision ·/u });
+    // The page opens again while the answer is still out.
+    await act(async () => router.navigate({ to: "/decisions" }));
+    await act(async () => router.navigate({ to: "/" }));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByText("Loading what needs you")).toBeNull();
+
+    server.resetHandlers();
+    held.resolve(undefined);
+    await expect(
+      screen.findByRole("link", { name: mentionRow }),
+    ).resolves.toBeVisible();
   });
 });
