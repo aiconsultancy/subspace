@@ -28,7 +28,7 @@ to both columns.
   and in a toast for 10 seconds after, because the section goes with its last
   entry.
 - `#issue-evidence` scrolls there again as each part arrives, until the reader
-  scrolls, clicks or types.
+  scrolls, clicks or types. After Back the page stays where the reader left it.
 - To add an action, add an entry to `actions` in `IssueAddRow.tsx`.
 
 Mock mode captures in Chromium: a phone at 393 × 852

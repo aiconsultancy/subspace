@@ -67,7 +67,7 @@ export function IssueEvidenceAndAttachments({
     evidence.status !== "unsupported" &&
     (canEdit || !evidenceEmpty);
 
-  useLinkedScroll(evidenceId, issue);
+  const section = useLinkedScroll(evidenceId, issue.id);
 
   function handleAddEvidence() {
     changeEditor({ kind: "new" });
@@ -82,7 +82,12 @@ export function IssueEvidenceAndAttachments({
   }
 
   return (
-    <div className="contents" onFocus={handleFocus} onBlur={handleBlur}>
+    <div
+      ref={section}
+      className="contents"
+      onFocus={handleFocus}
+      onBlur={handleBlur}
+    >
       <IssueAddRow
         id={evidenceLoading || evidenceClosed ? evidenceId : undefined}
         canEdit={canEdit}

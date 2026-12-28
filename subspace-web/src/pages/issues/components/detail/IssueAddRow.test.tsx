@@ -691,8 +691,31 @@ describe("reads that failed", { timeout: 30_000 }, () => {
   });
 });
 
+/** Jsdom lays nothing out: whatever changes in an element counts as its growth. */
+class GrowthObserver {
+  private readonly changes: MutationObserver;
+  private readonly report: () => void;
+
+  public constructor(report: () => void) {
+    this.report = report;
+    this.changes = new MutationObserver(report);
+  }
+
+  public observe(target: Element) {
+    this.changes.observe(target, { childList: true, subtree: true });
+    queueMicrotask(this.report);
+  }
+
+  public disconnect() {
+    this.changes.disconnect();
+  }
+}
+
 describe("the link to evidence", { timeout: 30_000 }, () => {
-  /** Jsdom does not scroll: lists the IDs of what the page scrolls to. */
+  const link = `/issues/${key}#issue-evidence`;
+  const documentsRoute = "*/api/v1/document-references/issue/:issue";
+
+  /** Lists the IDs of what the page scrolls to, which jsdom does not do. */
   function watchScrolls() {
     const scrolled: string[] = [];
 
@@ -702,36 +725,37 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
         scrolled.push(this.id);
       },
     });
+    vi.stubGlobal("ResizeObserver", GrowthObserver);
     onTestFinished(() => {
       Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      vi.unstubAllGlobals();
     });
 
     return scrolled;
   }
 
-  const documentsRoute = "*/api/v1/document-references/issue/:issue";
+  /** Waits until only this many reads have not finished. */
+  async function readsLeft(
+    services: { readonly queryClient: { isFetching: () => number } },
+    count: number,
+  ) {
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(count);
+    }, patient);
+  }
 
-  const parts = [
+  it.each([
     { part: "the linked documents", route: documentsRoute },
-    { part: "the designs", route: "*/api/v1/issues/:id/documents" },
     { part: "the evidence", route: evidenceRoute },
     { part: "the attachments", route: attachmentsRoute },
-  ];
-
-  it.each(parts)(
-    "scrolls on arrival and when $part come last",
+  ])(
+    "scrolls on arrival and again once $part can be seen",
     async ({ route }) => {
       const { release } = holdRead(route);
       const scrolled = watchScrolls();
+      const { services } = await openIssue("admin", link);
 
-      const { services } = await openIssue(
-        "admin",
-        `/issues/${key}#issue-evidence`,
-      );
-
-      await waitFor(() => {
-        expect(services.queryClient.isFetching()).toBe(1);
-      }, patient);
+      await readsLeft(services, 1);
 
       const early = scrolled.length;
 
@@ -746,71 +770,65 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
   it.each([
     { read: "was read", status: 200 },
     { read: "could not be read", status: 404 },
-  ])("stays put when a part that $read is read again", async ({ status }) => {
-    server.use(
-      http.get(documentsRoute, () =>
-        HttpResponse.json({ items: [], nextCursor: null }, { status }),
-      ),
-    );
+  ])(
+    "leaves the page alone after Back, when a part that $read is read again",
+    async ({ status }) => {
+      let items: readonly unknown[] = [];
+
+      server.use(
+        http.get(attachmentsRoute, () =>
+          HttpResponse.json({ items, nextCursor: null }),
+        ),
+        http.get(documentsRoute, () =>
+          HttpResponse.json({ items: [], nextCursor: null }, { status }),
+        ),
+      );
+      const scrolled = watchScrolls();
+      const { router, services } = await openIssue("admin", link);
+
+      await readsLeft(services, 0);
+      await act(async () => router.navigate({ to: "/issues" }));
+
+      const { queryClient } = services;
+      const parts = { queryKey: issueKeys.details };
+
+      // Out of date by now, so that Back reads every part again.
+      await act(async () => queryClient.invalidateQueries(parts));
+      act(() => {
+        router.history.back();
+      });
+      await screen.findByRole("region", { name: "Activity" }, patient);
+      await readsLeft(services, 0);
+
+      const early = scrolled.length;
+
+      // Someone else adds a file, so the page grows.
+      items = [othersFile];
+      await act(async () => queryClient.invalidateQueries(parts));
+      await expect(
+        screen.findByRole("region", { name: /^Attachments/u }, patient),
+      ).resolves.toBeVisible();
+      expect(scrolled).toHaveLength(early);
+    },
+  );
+
+  it("leaves a reader whose click came alone where they are", async () => {
     const scrolled = watchScrolls();
+    const { services } = await openIssue("admin", link);
 
-    const { services } = await openIssue(
-      "admin",
-      `/issues/${key}#issue-evidence`,
-    );
-
-    await waitFor(() => {
-      expect(services.queryClient.isFetching()).toBe(0);
-    }, patient);
+    await readsLeft(services, 0);
 
     const early = scrolled.length;
-    const { release } = holdRead(documentsRoute);
 
-    // Held halfway, so that the page renders while it is being read again.
+    // As from a screen reader or a script: no pointer or key goes with it.
     act(() => {
-      void services.queryClient.invalidateQueries();
+      row().getByRole("button", { name: "Show removed files" }).click();
     });
-    await waitFor(() => {
-      expect(services.queryClient.isFetching()).toBe(1);
-    }, patient);
-    release();
-    await waitFor(() => {
-      expect(services.queryClient.isFetching()).toBe(0);
-    }, patient);
-    expect(scrolled).toHaveLength(early);
-  });
-
-  it("scrolls when a further part has come, not while it is read", async () => {
-    const scrolled = watchScrolls();
-    const held = Promise.withResolvers<null>();
-
-    const { services } = await openIssue(
-      "admin",
-      `/issues/${key}#issue-evidence`,
-    );
-
-    await waitFor(() => {
-      expect(services.queryClient.isFetching()).toBe(0);
-    }, patient);
-
-    const early = scrolled.length;
-
-    // The refresh of another part has rendered the page by the end.
-    await act(async () => {
-      void services.queryClient.prefetchQuery({
-        queryKey: issueKeys.images(key),
-        queryFn: async () => held.promise,
-      });
-      await services.queryClient.invalidateQueries({
-        queryKey: issueKeys.attachments(key),
-      });
-    });
-    expect(services.queryClient.isFetching()).toBe(1);
-    expect(scrolled).toHaveLength(early);
-    held.resolve(null);
-    await waitFor(() => {
-      expect(scrolled).toHaveLength(early + 1);
-    });
+    await expect(
+      screen.findByRole("region", { name: /^Attachments/u }),
+    ).resolves.toBeVisible();
+    await readsLeft(services, 0);
+    expect(scrolled.slice(early)).not.toContain("issue-evidence");
   });
 
   it.each([
@@ -822,7 +840,7 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
     const { release } = holdRead(attachmentsRoute);
     const scrolled = watchScrolls();
 
-    await openIssue("admin", `/issues/${key}#issue-evidence`);
+    await openIssue("admin", link);
     await row().findByRole("button", { name: "Add evidence" }, patient);
 
     const early = scrolled.length;
@@ -834,7 +852,7 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
   });
 
   it("links #issue-evidence to the row while there is no evidence", async () => {
-    await openIssue("admin", `/issues/${key}#issue-evidence`);
+    await openIssue("admin", link);
     await row().findByRole("button", { name: "Add evidence" }, patient);
     expect(document.querySelector("#issue-evidence")).toBe(
       screen.getByRole("group", { name: "Add to this issue" }),

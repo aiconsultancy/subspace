@@ -1,56 +1,82 @@
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useRef } from "react";
 
-import { useIssuePartsLoading } from "@/integrations/issues/queries.ts";
-
-import type { EvidenceIssue } from "@/integrations/issues/types.ts";
-
-/** What a reader does to move on. Scrolling alone can be the page's doing. */
-const moves = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+import { useServices } from "@/app/services-context.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
 
 /**
- * Scrolls to the part the address links to. While parts load, the page can be
- * too short to get there, so it scrolls again as each one arrives, unless the
- * reader has moved on.
+ * What a reader does to move on. Scrolling alone can be the page's doing, and
+ * a screen reader can click without the rest.
  */
-export function useLinkedScroll(id: string, issue: EvidenceIssue) {
-  const partsLoading = useIssuePartsLoading(issue);
-  const waiting = useRef(partsLoading);
-  const movedOn = useRef(false);
-  const linked = useLocation({ select: ({ hash }) => hash === id });
+const moves = [
+  "wheel",
+  "touchmove",
+  "pointerdown",
+  "keydown",
+  "click",
+] as const;
 
-  const follow = useEffectEvent(() => {
-    const target = document.querySelector(`[id="${id}"]`);
+/**
+ * Scrolls to the part the address links to, and again as the issue's sections
+ * grow, until the reader moves on. Once every part has been answered, as on
+ * the way back to the issue, it scrolls on arrival only, so that the router
+ * can restore the reader's place. Put the ref on the last of the sections.
+ */
+export function useLinkedScroll(target: string, issueId: string) {
+  const { queryClient } = useServices();
+  const section = useRef<HTMLDivElement>(null);
+  const linked = useLocation({ select: ({ hash }) => hash === target });
 
-    if (linked && !movedOn.current && target && "scrollIntoView" in target)
-      target.scrollIntoView();
-  });
+  const isUnanswered = useEffectEvent(
+    () =>
+      queryClient.isFetching({
+        queryKey: issueKeys.detail(issueId),
+        predicate: (query) => !query.isFetched(),
+      }) > 0,
+  );
 
   useEffect(() => {
     if (!linked) return;
 
-    const reader = new AbortController();
-    const options = { capture: true, signal: reader.signal };
+    const align = () => {
+      // Read each time: the Add row and Evidence take turns with the ID.
+      const part = document.querySelector(`[id="${target}"]`);
 
-    const moveOn = () => {
-      movedOn.current = true;
+      if (part && "scrollIntoView" in part) part.scrollIntoView();
     };
 
-    movedOn.current = false;
-    follow();
+    align();
 
-    for (const move of moves) document.addEventListener(move, moveOn, options);
+    const sections = section.current?.parentElement;
 
-    return () => {
+    if (!sections || !("ResizeObserver" in globalThis)) return;
+
+    const reader = new AbortController();
+    let following = false;
+
+    const stop = () => {
+      observer.disconnect();
       reader.abort();
     };
-  }, [linked]);
 
-  useEffect(() => {
-    const arrived = partsLoading < waiting.current;
+    // The first call comes when every part has started its read.
+    const observer = new ResizeObserver(() => {
+      following ||= isUnanswered();
 
-    waiting.current = partsLoading;
+      if (following) align();
+      else stop();
+    });
 
-    if (arrived) follow();
-  }, [partsLoading]);
+    observer.observe(sections);
+
+    for (const move of moves)
+      document.addEventListener(move, stop, {
+        capture: true,
+        signal: reader.signal,
+      });
+
+    return stop;
+  }, [linked, target]);
+
+  return section;
 }
