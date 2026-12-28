@@ -75,14 +75,18 @@ export function useMessageRows(
     setAtNewest(fromEnd.current <= endPx);
   }, [list]);
 
-  /** Keeps who is near the end as near to it when the list changes its size. */
-  const keepPlace = (instance: RowVirtualizer) => {
-    const area = list.current;
+  /** Keeps who is near the end as near to it when the list or a row changes its size. */
+  const keepPlace = useCallback(
+    (instance: RowVirtualizer) => {
+      const area = list.current;
 
-    if (fromEnd.current <= veryEndPx) instance.scrollToEnd();
-    else if (fromEnd.current <= endPx && area !== null)
-      area.scrollTop = area.scrollHeight - area.clientHeight - fromEnd.current;
-  };
+      if (fromEnd.current <= veryEndPx) instance.scrollToEnd();
+      else if (fromEnd.current <= endPx && area !== null)
+        area.scrollTop =
+          area.scrollHeight - area.clientHeight - fromEnd.current;
+    },
+    [list],
+  );
 
   const getItemKey = useCallback(
     (index: number) => rows[index]?.key ?? index,
@@ -140,8 +144,8 @@ export function useMessageRows(
   // must not pull back a reader who begins to scroll up. A browser says
   // nothing of scrolling in a hidden tab, so this does not wait for that.
   useLayoutEffect(() => {
-    if (fromEnd.current <= veryEndPx) virtualizer.scrollToEnd();
-  }, [height, virtualizer]);
+    keepPlace(virtualizer);
+  }, [height, virtualizer, keepPlace]);
 
   // The list is known to be there at once, before the browser tells of it.
   const toEnd = useCallback(() => {

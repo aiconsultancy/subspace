@@ -258,7 +258,7 @@ describe("MessageList", () => {
     opened.chat.close();
   });
 
-  it("keeps the reader as near to the end while the box below changes its size", async () => {
+  it("keeps the reader as near to the end when the box below or the rows change their size", async () => {
     tellRowHeight(60);
 
     const opened = await openConversation(messages(90));
@@ -272,6 +272,9 @@ describe("MessageList", () => {
     tellListHeight(400);
     expect(fromEnd()).toBe(45);
     tellListHeight(420);
+    expect(fromEnd()).toBe(45);
+    // A panel that opens makes the rows narrower, and so higher.
+    tellRowHeight(90);
     expect(fromEnd()).toBe(45);
     opened.chat.close();
   });

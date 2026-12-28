@@ -6,7 +6,56 @@ export function setListHeight(height: number) {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(height);
 }
 
-/** Has the browser find, once a row is drawn, that it is this high. */
+/** Those who want to hear of sizes; jsdom, which lays nothing out, has none. */
+const observers = new Set<SizeObserver>();
+
+const isRow = (target: Element) => target instanceof HTMLLIElement;
+
+/** Tells of a row right after it is drawn, and later by `tellSizes`. */
+class SizeObserver {
+  private readonly targets = new Set<Element>();
+  private readonly report: (entries: readonly { target: Element }[]) => void;
+
+  public constructor(report: SizeObserver["report"]) {
+    this.report = report;
+    observers.add(this);
+  }
+
+  public observe(target: Element) {
+    this.targets.add(target);
+
+    if (isRow(target))
+      queueMicrotask(() => {
+        act(() => {
+          this.report([{ target }]);
+        });
+      });
+  }
+
+  public unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+
+  public disconnect() {
+    observers.delete(this);
+  }
+
+  public tell(which: (target: Element) => boolean) {
+    const entries = [...this.targets].flatMap((target) =>
+      which(target) ? [{ target }] : [],
+    );
+
+    if (entries.length > 0) this.report(entries);
+  }
+}
+
+function tellSizes(which: (target: Element) => boolean) {
+  act(() => {
+    for (const observer of observers) observer.tell(which);
+  });
+}
+
+/** Has the browser find that rows are this high, those to come too. */
 export function tellRowHeight(height: number) {
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
     function offsetHeight(this: HTMLElement) {
@@ -17,44 +66,13 @@ export function tellRowHeight(height: number) {
   onTestFinished(() => {
     vi.unstubAllGlobals();
   });
+  tellSizes(isRow);
 }
-
-/** Who wants to hear that a list, and not a row in it, has another size. */
-const listObservers = new Map<Element, SizeObserver["tell"]>();
 
 /** Has the browser find that lists are now this high, after `tellRowHeight`. */
 export function tellListHeight(height: number) {
   setListHeight(height);
-  act(() => {
-    for (const [target, tellOf] of listObservers) tellOf([{ target }]);
-  });
-}
-
-/** Tells of each row once, right after it is drawn, and of lists by `tellListHeight`; jsdom has none. */
-class SizeObserver {
-  private readonly tell: (entries: readonly { target: Element }[]) => void;
-
-  public constructor(tell: SizeObserver["tell"]) {
-    this.tell = tell;
-  }
-
-  public observe(target: Element) {
-    if (target instanceof HTMLLIElement)
-      queueMicrotask(() => {
-        act(() => {
-          this.tell([{ target }]);
-        });
-      });
-    else listObservers.set(target, this.tell);
-  }
-
-  public readonly unobserve = (target: Element) => {
-    listObservers.delete(target);
-  };
-
-  public readonly disconnect = () => {
-    // Each row was told of once.
-  };
+  tellSizes((target) => !isRow(target));
 }
 
 /** How far down a scroll area can be scrolled. */
