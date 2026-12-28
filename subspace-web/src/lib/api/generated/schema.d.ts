@@ -5068,6 +5068,7 @@ export interface components {
             answerNotes: string | null;
             answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
             decidedOn: string;
+            answeredAt?: (string | null) | null;
             /** Format: uuid */
             projectId: string;
             projectKey: string;
@@ -5248,6 +5249,7 @@ export interface components {
             answerNotes: string | null;
             answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
             decidedOn: string;
+            answeredAt?: (string | null) | null;
             /** Format: uuid */
             projectId: string;
             projectKey: string;
@@ -18081,6 +18083,8 @@ export interface operations {
                                 /** @enum {string} */
                                 status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
                                 decidedOn: string;
+                                /** @description When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made. */
+                                answeredAt: string | null;
                             }[];
                             hasMore: boolean;
                         };
@@ -22307,6 +22311,7 @@ export interface operations {
                             answerNotes: string | null;
                             answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
                             decidedOn: string;
+                            answeredAt?: (string | null) | null;
                             /** Format: uuid */
                             projectId: string;
                             projectKey: string;

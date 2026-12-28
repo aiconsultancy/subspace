@@ -84,16 +84,27 @@ round it. Capn and the helper run on Windows too.
 In the Subspace repository each app has a fixture-only capture. In another
 repository, use its own fixture capture and keep the same rules.
 
+In the Subspace repository every capture shows the **shared sample data**:
+the mock data in `subspace-web/src/mocks/`, which the public web demo also
+shows. Never make up data for one capture. Pick a record from
+`subspace-web/docs/sample-data.md`, and when the screen needs something the
+data lacks, add it there in the same pull request. Use an app's own test
+fixture only for a state the shared data cannot hold, such as a failure or an
+empty account, or for the iOS app, which cannot show it yet, and say so in the
+pull request.
+
 - **Desktop app**: from `subspace-desktop/`, run `make capture` (which runs
   `scripts/capture.sh`), for example
-  `make capture OUT=dist/capture STEPS='wait:5000;shot:main'`. It starts the
-  app with fictional accounts against loopback fixture APIs; on Linux it
-  uses a private Xvfb display and D-Bus session. Follow
+  `make capture CAPTURE_SAMPLE_DATA=1 OUT=dist/capture STEPS='wait:8000;shot:main'`.
+  It starts the app with fictional accounts against loopback fixture APIs, and
+  `CAPTURE_SAMPLE_DATA=1` makes the Subspace API one serve the shared sample
+  data; on Linux it uses a private Xvfb display and D-Bus session. Follow
   `subspace-desktop/docs/capture.md` and the desktop's UI change evidence
   rules for states, themes and sizes.
 - **Web app**: from `subspace-web/`, start mock mode with
-  `mise run dev:mock`, which serves the API from the browser with sample
-  data, then capture with Playwright, for example
+  `mise run dev:mock`, which serves the API from the browser with the shared
+  sample data and starts the page's clock at the data's own time, then capture
+  with Playwright, for example
   `pnpm exec playwright screenshot --full-page 'http://localhost:5173/?as=contributor' after.png`.
   Never point a capture at a real API.
 - **iOS app**: on macOS, from `subspace-ios/`, run

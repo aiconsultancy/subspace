@@ -29,8 +29,16 @@ pub(super) fn agent_process(executable: &Path) -> ProcessCommand {
     command
 }
 
+/// The variables that hold Subspace's own service tokens.
+pub(super) const SERVICE_SECRETS: [&str; 4] = [
+    "COPILOT_GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    subspace_core::mcp_token::TOKEN_VARIABLE,
+];
+
 fn filter_service_environment(command: &mut ProcessCommand) {
-    for name in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+    for name in SERVICE_SECRETS {
         command.env_remove(name);
     }
 }
