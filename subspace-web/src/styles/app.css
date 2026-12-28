@@ -96,6 +96,7 @@
   --container-projects-table: 1024px;
   --container-people-table: 720px;
   --container-members-table: 400px;
+  --container-grants-table: 560px;
   /* Below this, an issue's row leaves its date out, so that its details stay
      on one line beside the title (`@max-issue-date:`). */
   --container-issue-date: 720px;
