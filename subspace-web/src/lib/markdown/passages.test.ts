@@ -11,6 +11,7 @@ import {
 import { renderPlacedMarkdown } from "./render-markdown.ts";
 
 import type { Passage } from "./passages.ts";
+import type { TextRange } from "./source-positions.ts";
 
 const PATTERN = compileRefPattern(["WEB"]);
 
@@ -277,10 +278,17 @@ describe("passageOf", () => {
 /** The rendered text in which the stored passage shows. */
 function shownText(source: string, stored: Passage): string | null {
   const positions = positionsIn(source);
-  const found = findPassage(positions.source, stored);
-  const range = found === null ? null : renderedRange(positions, found);
+
+  const range = findPassage(positions.source, stored, (place) =>
+    renderedRange(positions, place),
+  );
 
   return range === null ? null : positions.text.slice(range.start, range.end);
+}
+
+/** Where a place starts, when it is one of those that count. */
+function startIn(counting: readonly number[], { start }: TextRange) {
+  return counting.includes(start) ? start : null;
 }
 
 describe("findPassage", () => {
@@ -300,23 +308,20 @@ describe("findPassage", () => {
     ["nowhere when it is there twice", "Up at dawn, off at dawn!", null],
     ["nowhere when it is gone", "We sail at noon.", null],
   ])("finds the quote %s", (_name, source, range) => {
-    expect(findPassage(source, stored)).toStrictEqual(range);
+    expect(findPassage(source, stored, (place) => place)).toStrictEqual(range);
   });
 
-  it("counts only the places it is asked to", () => {
+  it.each([
+    ["the first with the text around it", [26, 43], 26],
+    ["the next one when that does not count", [0, 9, 43], 43],
+    ["a place without the text around it when it is the only one", [0], 0],
+    ["nowhere when two such places count", [0, 9], null],
+  ])("takes %s", (_name, counting, start) => {
     const source = "at dawn, at dawn. We sail at dawn. We sail at dawn.";
 
-    const from = (start: number) => (place: { start: number }) =>
-      place.start >= start;
-
-    const starts = (counts?: (place: { start: number }) => boolean) =>
-      findPassage(source, stored, counts)?.start;
-
-    expect(starts()).toBe(26);
-    expect(starts(from(30))).toBe(43);
-    // Not with the text around it: one place, and then two.
-    expect(starts(({ start }) => start === 9)).toBe(9);
-    expect(starts(({ start }) => start < 20)).toBeUndefined();
+    expect(
+      findPassage(source, stored, (range) => startIn(counting, range)),
+    ).toBe(start);
   });
 
   it("finds what a selection made", () => {

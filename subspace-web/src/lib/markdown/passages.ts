@@ -115,32 +115,33 @@ function* placesOf(text: string, part: string) {
 /**
  * Finds a stored passage in the source as it is now, in the order the API
  * documents: with the text around it, else the quote when it is there once.
- * `null` means the passage is gone. Only places that `counts` takes count,
- * such as those that the rendered text shows.
+ * `at` gives what stands at a place, or `null` where a place does not count,
+ * such as one that the rendered text does not show. `null` means the passage
+ * is gone.
  */
-export function findPassage(
+export function findPassage<Place>(
   source: string,
   { quote, before, after }: Passage,
-  counts: (place: TextRange) => boolean = () => true,
-): TextRange | null {
-  const rangeAt = (start: number) => ({ start, end: start + quote.length });
+  at: (range: TextRange) => Place | null,
+): Place | null {
+  const placeAt = (start: number) => at({ start, end: start + quote.length });
 
-  for (const place of placesOf(source, before + quote + after)) {
-    const range = rangeAt(place + before.length);
+  for (const start of placesOf(source, before + quote + after)) {
+    const place = placeAt(start + before.length);
 
-    if (counts(range)) return range;
+    if (place !== null) return place;
   }
 
-  let only: TextRange | null = null;
+  let only: Place | null = null;
 
-  for (const place of placesOf(source, quote)) {
-    const range = rangeAt(place);
+  for (const start of placesOf(source, quote)) {
+    const place = placeAt(start);
 
-    if (!counts(range)) continue;
+    if (place === null) continue;
 
-    if (only) return null;
+    if (only !== null) return null;
 
-    only = range;
+    only = place;
   }
 
   return only;
