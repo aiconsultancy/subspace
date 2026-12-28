@@ -1,5 +1,5 @@
 import { Dialog } from "radix-ui";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { useGlobalSearch } from "@/integrations/search/queries.ts";
 
@@ -51,15 +51,16 @@ export function SearchPalette({
   onNewIssue,
   restoreFocus,
 }: SearchPaletteProps) {
-  const { openPage, openRecord, openGiveAccess } = useOpenRow();
+  const { openPage, openRecord, openAction, handleCloseAutoFocus } = useOpenRow(
+    { onNewIssue, restoreFocus },
+  );
+
   const id = useId();
   const [text, setText] = useState("");
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SearchFilter>("all");
   const [project, setProject] = useState("");
   const [chosen, setChosen] = useState<string>();
-  // An action opens a drawer, which returns focus to what has it by then.
-  const afterClose = useRef<() => void>(undefined);
 
   const { projects, recent, remember, offers } = usePaletteStart(identity);
   const input = text.trim();
@@ -124,11 +125,7 @@ export function SearchPalette({
     onClose();
 
     if (row.type === "page") void openPage(row);
-    else if (row.type === "action")
-      afterClose.current = () => {
-        if (row.id === "newIssue") onNewIssue(row.project);
-        else void openGiveAccess();
-      };
+    else if (row.type === "action") openAction(row);
     else {
       if (row.type === "record") remember(row.record);
 
@@ -164,11 +161,7 @@ export function SearchPalette({
       <Dialog.Overlay className="fixed inset-0 z-50 bg-overlay" />
       <Dialog.Content
         aria-describedby={undefined}
-        onCloseAutoFocus={(event) => {
-          restoreFocus(event);
-
-          afterClose.current?.();
-        }}
+        onCloseAutoFocus={handleCloseAutoFocus}
         className="fixed inset-x-3 top-[8dvh] z-50 mx-auto flex max-h-[84dvh] max-w-xl flex-col rounded-lg border border-line bg-card text-foreground shadow-2xl outline-none sm:inset-x-6"
       >
         <Dialog.Title className="sr-only">Global search</Dialog.Title>

@@ -7,14 +7,19 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { useSearchModal } from "./use-search-modal.ts";
 
+const loadNewIssue = async () => import("./NewIssue.tsx");
+
 const SearchPalette = lazy(async () => {
+  // New issue loads now, so that it comes at once when it is chosen.
+  void Promise.allSettled([loadNewIssue()]);
+
   const { SearchPalette: Palette } = await import("./SearchPalette.tsx");
 
   return { default: Palette };
 });
 
 const NewIssue = lazy(async () => {
-  const { NewIssue: Drawer } = await import("./NewIssue.tsx");
+  const { NewIssue: Drawer } = await loadNewIssue();
 
   return { default: Drawer };
 });
@@ -31,6 +36,9 @@ export function SearchAction() {
   const [newIssue, setNewIssue] = useState<string | null>();
 
   if (!supported) return null;
+
+  // Search is open again before the drawer came, so the person has gone on.
+  if (open && typeof newIssue === "string") setNewIssue(null);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>

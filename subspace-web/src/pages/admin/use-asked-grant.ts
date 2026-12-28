@@ -1,6 +1,8 @@
 import { getRouteApi } from "@tanstack/react-router";
 import { useEffect, useEffectEvent } from "react";
 
+import { modalOpen } from "@/lib/modal-open.ts";
+
 const route = getRouteApi("/_shell/admin/people");
 
 /**
@@ -13,7 +15,9 @@ export function useAskedGrant(ready: boolean, open: () => void) {
   const navigate = route.useNavigate();
 
   const handleAsked = useEffectEvent(() => {
-    open();
+    // Search is open again before the page was ready: the person has gone on.
+    if (!modalOpen()) open();
+
     void navigate({ search: ({ project }) => ({ project }), replace: true });
   });
 

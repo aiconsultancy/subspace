@@ -2,14 +2,50 @@ import { useRouter } from "@tanstack/react-router";
 
 import { isDocumentId } from "@/lib/document-search.ts";
 
+import { useAfterClose } from "./use-after-close.ts";
+
 import type { SearchPick } from "@/lib/search-recents.ts";
+import type { ActionOffer } from "./use-palette-start.ts";
 import type { PageOffer } from "./use-search-pages.ts";
 
+interface OpenRowOptions {
+  /** Starts an issue in the project search names; empty when it names none. */
+  readonly onNewIssue: (project: string) => void;
+  readonly restoreFocus: (event: Event) => void;
+}
+
 /** Where each row that search offers leads. */
-export function useOpenRow() {
+export function useOpenRow({ onNewIssue, restoreFocus }: OpenRowOptions) {
   const router = useRouter();
+  const { runAfterClose, handleCloseAutoFocus } = useAfterClose(restoreFocus);
+
+  /** Opens Give access on People, over what People is showing if it is open. */
+  const openGiveAccess = async () => {
+    const onPeople = router.state.location.pathname === "/admin/people";
+
+    return router.navigate({
+      to: "/admin/people",
+      search: ({ project }) => ({
+        project: onPeople ? project : undefined,
+        grant: true,
+      }),
+      replace: onPeople,
+    });
+  };
 
   return {
+    handleCloseAutoFocus,
+
+    openAction: ({
+      id,
+      project,
+    }: { readonly project: string } & ActionOffer) => {
+      runAfterClose(() => {
+        if (id === "newIssue") onNewIssue(project);
+        else void openGiveAccess();
+      });
+    },
+
     openPage: async ({ to, outcome }: PageOffer) =>
       router.navigate({ to, search: { outcome } }),
 
@@ -42,20 +78,6 @@ export function useOpenRow() {
       return router.navigate({
         to: "/documents/$reference",
         params: { reference: key },
-      });
-    },
-
-    /** Opens Give access on People, over what People is showing if it is open. */
-    openGiveAccess: async () => {
-      const onPeople = router.state.location.pathname === "/admin/people";
-
-      return router.navigate({
-        to: "/admin/people",
-        search: ({ project }) => ({
-          project: onPeople ? project : undefined,
-          grant: true,
-        }),
-        replace: onPeople,
       });
     },
   };

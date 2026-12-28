@@ -1,4 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http } from "msw";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -135,5 +141,76 @@ describe("the New issue drawer that search opens", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("the keyboard between search and a drawer", () => {
+  it("opens search again instead of New issue", async () => {
+    await renderApp("/decisions");
+
+    const { user, input } = await openSearch();
+
+    await user.type(input, "new issue");
+    // Both keys arrive before the drawer can.
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+    await screen.findByRole("dialog", { name: "Global search" });
+    await user.keyboard("{Escape}");
+    await closed();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("opens search again instead of Give access", async () => {
+    const release = hold("get", "*/api/v1/users");
+    const { router } = await renderApp("/decisions");
+    const { user, input } = await openSearch();
+
+    await user.type(input, "give{Enter}");
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/admin/people?grant=true");
+    });
+    await user.keyboard("{Control>}k{/Control}");
+    release();
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/admin/people");
+    });
+    expect(screen.getAllByRole("dialog", { hidden: true })).toStrictEqual([
+      screen.getByRole("dialog", { name: "Global search" }),
+    ]);
+  });
+
+  it("opens Give access only once the people are there", async () => {
+    const release = hold("get", "*/api/v1/users");
+
+    await renderApp("/decisions");
+
+    const { user, input } = await openSearch();
+
+    await user.type(input, "give{Enter}");
+    await screen.findByRole("heading", { level: 1, name: "People" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    release();
+    await expect(
+      screen.findByRole("dialog", { name: "Give access" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("takes no second Enter, and no held one, until the drawer has come", async () => {
+    await renderApp("/decisions");
+
+    const { user, input } = await openSearch();
+
+    await user.type(input, "new issue");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    // False when the key is kept from what it would otherwise press.
+    const enter = (repeat: boolean) =>
+      fireEvent.keyDown(document.body, { key: "Enter", repeat });
+
+    expect(enter(false)).toBe(false);
+    await drawer();
+    expect(enter(true)).toBe(false);
+    expect(enter(false)).toBe(true);
+    expect(enter(true)).toBe(true);
   });
 });
