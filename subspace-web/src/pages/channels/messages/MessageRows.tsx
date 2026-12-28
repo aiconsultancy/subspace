@@ -1,5 +1,5 @@
-import { moveBetweenMessages } from "./message-keys.ts";
 import { ChannelItem } from "./ChannelItem.tsx";
+import { RowList } from "./RowList.tsx";
 
 import type { Conversation } from "./conversation.ts";
 import type { ChannelRow } from "./channel-rows.ts";
@@ -16,19 +16,7 @@ export function MessageRows({ conversation, rows, state }: MessageRowsProps) {
   const { measureRow, items, height, stop, setFocused } = state;
 
   return (
-    // The keys and the focus are those of the messages in the list.
-    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-    <ol
-      onKeyDown={moveBetweenMessages}
-      onFocus={({ target }) => {
-        const row = rows[Number(target.closest("li")?.dataset["index"])];
-
-        // A preview that a row opens has the focus outside the list.
-        if (row !== undefined) setFocused(row.key);
-      }}
-      className="relative"
-      style={{ height }}
-    >
+    <RowList rows={rows} onFocusRow={setFocused} height={height}>
       {items.map(({ index, key, start }) => {
         const row = rows[index];
 
@@ -37,6 +25,7 @@ export function MessageRows({ conversation, rows, state }: MessageRowsProps) {
             key={key}
             ref={measureRow}
             data-index={index}
+            data-row={row.key}
             className="absolute inset-x-1 md:inset-x-3"
             style={{ top: start }}
           >
@@ -48,6 +37,6 @@ export function MessageRows({ conversation, rows, state }: MessageRowsProps) {
           </li>
         );
       })}
-    </ol>
+    </RowList>
   );
 }

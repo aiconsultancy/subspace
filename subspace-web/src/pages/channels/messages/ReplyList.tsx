@@ -2,9 +2,9 @@ import { useState } from "react";
 
 import { DateText } from "@/components/patterns/DateText.tsx";
 
-import { moveBetweenMessages } from "./message-keys.ts";
 import { MessageRow } from "./MessageRow.tsx";
 import { RequestSteps } from "./RequestSteps.tsx";
+import { RowList } from "./RowList.tsx";
 import { readTimeline } from "./timeline.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
@@ -28,23 +28,13 @@ export function ReplyList({ conversation, began, replies }: ReplyListProps) {
   const stop = rows.find(({ key }) => key === focused)?.key ?? rows.at(-1)?.key;
 
   return (
-    // The keys and the focus are those of the replies in the list.
-    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-    <ol
-      onKeyDown={moveBetweenMessages}
-      onFocus={({ target }) => {
-        const key = target.closest("li")?.dataset["message"];
-
-        // A preview that a reply opens has the focus outside the list.
-        if (key !== undefined) setFocused(key);
-      }}
-    >
+    <RowList rows={rows} onFocusRow={setFocused}>
       {rows.map((row) => {
         if (row.type === "event") return null;
 
         if (row.type === "message")
           return (
-            <li key={row.key} data-message={row.key}>
+            <li key={row.key} data-row={row.key}>
               <MessageRow
                 conversation={conversation}
                 line={row.line}
@@ -64,6 +54,6 @@ export function ReplyList({ conversation, began, replies }: ReplyListProps) {
           </li>
         );
       })}
-    </ol>
+    </RowList>
   );
 }

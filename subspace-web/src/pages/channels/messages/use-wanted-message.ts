@@ -1,6 +1,7 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 
+import { findMessage } from "./find-message.ts";
 import { threadOf } from "./threads.ts";
 
 import type { RefObject } from "react";
@@ -56,17 +57,17 @@ export function useWantedMessage(
       });
     };
 
-    if (index !== -1 && index !== focusedIndex) {
+    const row = rows[index];
+
+    if (row !== undefined && index !== focusedIndex) {
       // Has the row drawn, however far away it is.
-      setFocused(rows[index]?.key ?? null);
-    } else if (index !== -1) {
+      setFocused(row.key);
+    } else if (row !== undefined) {
       toRow(index);
 
       // An open thread shows the message itself, and has the focus.
       if (details !== "thread")
-        list.current
-          ?.querySelector<HTMLElement>(`[data-index="${index}"] article`)
-          ?.focus({ preventScroll: true });
+        findMessage(list.current, row.key)?.focus({ preventScroll: true });
 
       finish(true);
     } else if (details === "thread" && lines.some(({ id }) => id === message)) {

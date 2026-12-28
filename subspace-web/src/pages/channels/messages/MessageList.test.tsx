@@ -377,6 +377,21 @@ describe("MessageList", () => {
     opened.chat.close();
   });
 
+  it("goes to the next message also when the reader has scrolled far from it", async () => {
+    const opened = await openConversation(messages(90));
+    const list = await showMessageList(opened);
+
+    act(() => {
+      messageOf("Message 90").focus();
+    });
+    scrollList(list, 0);
+    await user.keyboard("{ArrowUp}");
+    expect(messageOf("Message 89")).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(messageOf("Message 88")).toHaveFocus();
+    opened.chat.close();
+  });
+
   it("keeps the focus in the list when the way to the newest goes", async () => {
     const opened = await openConversation(messages(90));
     const list = await showMessageList(opened);

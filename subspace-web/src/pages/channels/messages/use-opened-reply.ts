@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 
+import { findMessage } from "./find-message.ts";
+
 import type { RefObject } from "react";
 
 /**
@@ -17,11 +19,10 @@ export function useOpenedReply(
   useLayoutEffect(() => {
     if (hasGone.current) return;
 
-    const reply = [...(region.current?.querySelectorAll("li") ?? [])]
-      .find(({ dataset }) => dataset["message"] === opened)
-      ?.querySelector("article");
+    // A message with an ID has it as the key of its row.
+    const reply = findMessage(region.current, opened);
 
-    if (reply === null || reply === undefined) return;
+    if (!reply) return;
 
     hasGone.current = true;
     goTo(reply);
