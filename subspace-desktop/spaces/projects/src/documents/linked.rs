@@ -8,6 +8,16 @@ use subspace_framework::dashboard::{
     action::{Intent, action_button},
 };
 use subspace_framework::lucide::IconName;
+/// Its document type, and whether new documents can still take that type.
+pub(super) fn type_label(item: &ProjectDocument) -> Option<String> {
+    let kind = item.document_type.as_ref()?;
+    Some(if kind.is_active {
+        kind.name.clone()
+    } else {
+        format!("{} · Retired", kind.name)
+    })
+}
+
 pub(super) fn row(
     item: &ProjectDocument,
     attach: bool,
@@ -15,7 +25,6 @@ pub(super) fn row(
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> AnyElement {
-    let revision = item.revision_number;
     let id = item.id.clone();
     let title = item.title.clone();
     let main = if attach {
@@ -37,6 +46,7 @@ pub(super) fn row(
             )
             .into_any_element()
     } else {
+        let document = item.clone();
         action_button(
             format!("project-document:{id}"),
             Intent::Quiet,
@@ -44,23 +54,16 @@ pub(super) fn row(
             title,
         )
         .disabled(busy)
-        .on_click(
-            cx.listener(move |this, _, _, cx| this.open_project_document(id.clone(), revision, cx)),
-        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.open_project_document(document.clone(), cx);
+        }))
         .into_any_element()
     };
     h_flex()
         .min_w_0()
         .gap_3()
         .child(main)
-        .children(item.document_type.as_ref().map(|kind| {
-            let name = if kind.is_active {
-                kind.name.clone()
-            } else {
-                format!("{} · Retired", kind.name)
-            };
-            div().text_color(tokens.muted).child(name)
-        }))
+        .children(type_label(item).map(|name| div().text_color(tokens.muted).child(name)))
         .child(
             div()
                 .text_color(tokens.muted)

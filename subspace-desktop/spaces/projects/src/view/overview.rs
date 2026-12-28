@@ -11,12 +11,11 @@ use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button, row_button};
 use subspace_framework::lucide::IconName;
 
-use super::{date_label, failure, prose, timeline};
+use super::{FACT_MIN_WIDTH, date_label, failure, prose, timeline};
 use crate::{
     ProjectSection, Projects, Record, navigation::Destination::Page, project_editor::STAGES,
 };
 
-const FACT_MIN_WIDTH: Pixels = px(96.);
 const STAGE_HEIGHT: Pixels = px(3.);
 
 pub(super) fn properties(project: &PlanningProject) -> [(&'static str, String); 6] {
@@ -52,24 +51,6 @@ pub(super) fn properties(project: &PlanningProject) -> [(&'static str, String); 
         ("Start date", date_label(project.start_date.as_deref())),
         ("Target date", date_label(project.target_date.as_deref())),
     ]
-}
-
-/// Keep the properties in the content when the inspector is hidden.
-pub(super) fn facts(project: &PlanningProject, tokens: &Tokens) -> Div {
-    h_flex()
-        .flex_wrap()
-        .gap_x_7()
-        .gap_y_3()
-        .py_3()
-        .border_y_1()
-        .border_color(tokens.line)
-        .children(properties(project).map(|(label, value)| {
-            v_flex()
-                .min_w(FACT_MIN_WIDTH)
-                .gap_1()
-                .child(div().text_sm().text_color(tokens.muted).child(label))
-                .child(div().text_color(tokens.fg_strong).child(value))
-        }))
 }
 
 fn stage(status: &str) -> &str {
@@ -238,8 +219,7 @@ fn recent_row(
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> impl IntoElement {
-    let number = row.revision_number;
-    let id = row.id.clone();
+    let document = row.clone();
     let edited = row.last_edited_at.map(|date| {
         date.with_timezone(&chrono::Local)
             .format("%-d %b · %H:%M")
@@ -276,14 +256,16 @@ fn recent_row(
                 .child(edited)
         }));
     row_button(
-        format!("project-recent-document:{id}"),
+        format!("project-recent-document:{}", row.id),
         row.title.clone(),
         body,
     )
     .h_auto()
     .py_1()
     .disabled(busy)
-    .on_click(cx.listener(move |this, _, _, cx| this.open_project_document(id.clone(), number, cx)))
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.open_project_document(document.clone(), cx);
+    }))
 }
 
 fn section(title: &'static str, body: AnyElement, tokens: &Tokens) -> Div {

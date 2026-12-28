@@ -20,7 +20,7 @@ use subspace_framework::dashboard::{Dashboard, icon_button::IconButtonSize};
 use super::{Availability, Filters, PageResponse, Pending, Read, ReadResult};
 use crate::{
     ProjectSection, Projects,
-    view::tests::{Page, narrow, reachable, settle},
+    view::tests::{Page, narrow, reachable, settle, wide},
 };
 
 pub(super) fn page(group: Value, rows: Vec<Value>) -> ProjectEvidence {
@@ -60,7 +60,7 @@ pub(super) fn row(number: usize, group: &str, screenshots: usize) -> Value {
 
 #[gpui_kit::test]
 fn grouping_renders_the_directory_and_summary_counts(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
     let tracker = json!({"tracker":{"id":"tracker","identifier":"TST-1","title":"Playback"}});
     let milestone = json!({"milestone":{"id":"delivery","name":"First delivery"}});
     for (mode, key, bucket) in [
@@ -176,7 +176,7 @@ fn narrow_evidence_keeps_filters_reachable_and_wraps_thumbnails(cx: &mut TestApp
     });
     settle(view);
     reachable(
-        "workspace-toolbar-trailing",
+        "workspace-toolbar-leading",
         &[
             ("project-evidence-group-by", "Tracker"),
             ("project-evidence-state", "All states"),

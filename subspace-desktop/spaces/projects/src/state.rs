@@ -1,19 +1,36 @@
 //! Account, initiative and selection changes for the Projects Space.
-use crate::{ProjectSection, Projects, Record, initiative, milestone_page};
+use crate::{
+    ProjectSection, Projects, Record, documents::OpenDocuments, initiative, milestone_page,
+};
 use gpui_kit::{Context, Window};
 use subspace_api_client::{
     projects::PlanningProject, search_cache::Restored, signed_in_generation,
 };
 
+/// What a project opens at again: the section it was left at, and the
+/// documents open in tabs.
+#[derive(Default)]
+pub(crate) struct Resume {
+    section: ProjectSection,
+    pub(crate) documents: OpenDocuments,
+}
+
 // qual:allow(coupling, oi) reason: "The Space controls its own account, selection and request lifetimes."
 impl Projects {
-    /// Closes the initiative chooser and both toolbars' overflow menus: the
+    /// Closes the Space's own menu and both toolbars' overflow menus: the
     /// leading one through its anchors, the trailing one directly.
     pub(super) fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_anchors.dismiss(window, cx);
-        self.initiative_menu = None;
+        self.menu = None;
         if let Some(trailing) = &self.trailing {
             trailing.update(cx, |trailing, cx| trailing.dismiss(window, cx));
+        }
+    }
+
+    /// Closes the popup of a menu that a change of account or access dropped.
+    pub(super) fn close_expired_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.menu_expired) {
+            self.close_menus(window, cx);
         }
     }
 
@@ -44,6 +61,7 @@ impl Projects {
         self.projects = None;
         self.retained_directory.clear();
         self.selected = None;
+        self.resumes.clear();
         self.search_destination = None;
         self.record = None;
         self.retained = None;
@@ -57,7 +75,7 @@ impl Projects {
         self.milestone_pages = milestone_page::Pages::default();
         self.documents = Default::default();
         self.evidence.reset(cx);
-        self.initiative_menu = None;
+        self.menu_expired |= self.menu.take().is_some();
         if self.active {
             self.refresh(cx);
         }
@@ -88,17 +106,42 @@ impl Projects {
         {
             return;
         }
-        self.selected = first.map(|row| row.id.clone());
-        self.documents = Default::default();
+        let next = first.map(|row| row.id.clone());
+        self.change_project(next, cx);
+    }
+
+    /// Opens `next` where it was left, or at its overview, and keeps where the
+    /// project before it was left, while the person can still open that one.
+    fn change_project(&mut self, next: Option<String>, cx: &mut Context<Self>) {
+        let left = std::mem::replace(&mut self.selected, next);
+        let documents = std::mem::take(&mut self.documents).open;
+        if let Some(left) = left
+            && self.directory_projects().any(|row| row.id == left)
+        {
+            let resume = Resume {
+                section: self.section,
+                documents: documents.set_aside(),
+            };
+            self.resumes.insert(left, resume);
+        }
+        let resume = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.resumes.remove(id))
+            .unwrap_or_default();
+        self.section = resume.section;
+        self.documents.open = resume.documents;
+        self.folded = false;
         self.evidence.reset(cx);
         self.record = None;
         self.retained = None;
         self.milestones_stale = false;
         self.error = None;
         self.blocked_write = false;
-        self.section = ProjectSection::Overview;
         self.milestone_pages = milestone_page::Pages::default();
         self.read_record(cx);
+        self.read_section(cx);
+        cx.notify();
     }
 
     pub(super) fn in_scope(&self, project: &PlanningProject) -> bool {
@@ -141,17 +184,6 @@ impl Projects {
             return;
         }
         self.search_destination = None;
-        self.selected = Some(id.to_owned());
-        self.documents = Default::default();
-        self.evidence.reset(cx);
-        self.record = None;
-        self.retained = None;
-        self.milestones_stale = false;
-        self.error = None;
-        self.blocked_write = false;
-        self.section = ProjectSection::Overview;
-        self.milestone_pages = milestone_page::Pages::default();
-        self.read_record(cx);
-        cx.notify();
+        self.change_project(Some(id.to_owned()), cx);
     }
 }

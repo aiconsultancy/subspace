@@ -1,11 +1,16 @@
 mod inspector;
 mod milestone_preview;
+mod navigator;
+mod open_documents;
 mod recent;
+mod toolbar;
 
+use gpui_kit::component::h_flex;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, WindowBounds,
-    WindowOptions, px, size,
+    AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+    Styled as _, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, px,
+    size,
 };
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 use subspace_framework::dashboard::{
@@ -54,15 +59,18 @@ fn overview_and_milestones_center_the_issues_reading_width(cx: &mut TestAppConte
     }
 }
 
-/// Each leading control's id and its entry in the overflow menu.
-const LEADING: [(&str, &str); 5] = [
+/// Each leading control's id and its entry in the overflow menu, with the
+/// evidence filters while Project evidence shows.
+const LEADING: [(&str, &str); 3] = [
     ("projects-initiative-button", "Initiative: Design Studio…"),
-    ("Overview", "Overview"),
-    ("Milestones", "Milestones"),
-    ("Documents", "Documents"),
-    ("Project evidence", "Project evidence"),
+    ("project-evidence-group-by", "Tracker"),
+    ("project-evidence-state", "All states"),
 ];
 
+/// A window with room for the pane and both docks.
+const WIDE_PX: f32 = 1200.;
+/// What the shell draws beside the Space while Chat is closed.
+const NO_PANEL: f32 = 0.;
 const LEADING_SIDE: &str = "workspace-toolbar-leading";
 const TRAILING_SIDE: &str = "workspace-toolbar-trailing";
 
@@ -79,28 +87,65 @@ pub(crate) enum Page {
 }
 
 /// Projects in a pane at its least width showing `page`, at icon-button
-/// size `buttons`.
+/// size `buttons`. The window holds both docks back.
 pub(crate) fn narrow(
     buttons: IconButtonSize,
     page: Page,
     cx: &mut TestAppContext,
 ) -> (Entity<Projects>, &mut VisualTestContext) {
+    open(PANE_MIN_WIDTH_PX, NO_PANEL, buttons, page, cx).1
+}
+
+/// The same in a window with room for both docks.
+pub(crate) fn wide(
+    buttons: IconButtonSize,
+    page: Page,
+    cx: &mut TestAppContext,
+) -> (Entity<Projects>, &mut VisualTestContext) {
+    open(WIDE_PX, NO_PANEL, buttons, page, cx).1
+}
+
+/// The app's window: the Space, and a panel such as Chat that takes its width
+/// first.
+struct Shell {
+    board: Entity<Projects>,
+    beside: f32,
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let space = div().flex_1().min_w_0().h_full().child(self.board.clone());
+        let panel = div().flex_shrink_0().w(px(self.beside)).h_full();
+        h_flex().size_full().child(space).child(panel)
+    }
+}
+
+/// Projects in a window `width` wide with a panel `beside` it.
+fn open(
+    width: f32,
+    beside: f32,
+    buttons: IconButtonSize,
+    page: Page,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, (Entity<Projects>, &mut VisualTestContext)) {
     cx.update(gpui_kit::init);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             Default::default(),
-            size(px(500.), px(600.)),
+            size(px(width), px(600.)),
         ))),
         ..Default::default()
     };
     let opening = cx.update(|cx| {
         buttons.apply(cx);
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| Projects::new(window, cx))
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let board = cx.new(|cx| Projects::new(window, cx));
+            cx.new(|_| Shell { board, beside })
         })
     });
-    let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
+    let (window, shell) = cx.foreground_executor().block_test(opening).unwrap();
     let view = VisualTestContext::from_window(window, cx).into_mut();
+    let board = shell.read_with(view, |shell, _| shell.board.clone());
     board.update(view, |board, cx| {
         let initiative = serde_json::from_value(serde_json::json!({
             "id": "initiative-design", "name": "Design Studio", "channels": ""
@@ -140,11 +185,11 @@ pub(crate) fn narrow(
         cx.notify();
     });
     settle(view);
-    (board, view)
+    (shell, (board, view))
 }
 
 /// A project the person may edit, in the selected initiative.
-fn writable_record() -> Record {
+pub(crate) fn writable_record() -> Record {
     let project = serde_json::from_value(serde_json::json!({
         "id": "project-sub", "key": "SUB", "name": "Subspace fixture",
         "leadName": null, "status": "started", "health": null, "priority": 2,
@@ -174,6 +219,15 @@ fn menu_labels(window: &mut gpui_kit::Window) -> Vec<String> {
         .filter_map(|index| menu.try_find(index))
         .filter_map(|item| item.label().map(|label| label.to_string()))
         .collect()
+}
+
+/// Chooses `section` in the toolbar's view menu.
+pub(crate) fn choose_view(section: ProjectSection, view: &mut VisualTestContext) {
+    let index = ProjectSection::ALL.iter().position(|item| *item == section);
+    view.update(|window, cx| window.click("projects-view-button", cx));
+    settle(view);
+    view.update(|window, cx| window.click(("menu-option", index.unwrap()), cx));
+    settle(view);
 }
 
 /// Opens the leading side's overflow menu and chooses `entry` in it.
@@ -241,83 +295,4 @@ pub(crate) fn reachable(
         }
         hidden
     })
-}
-
-#[gpui_kit::test]
-fn a_narrow_pane_keeps_every_leading_control_reachable(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Milestone, cx);
-    let hidden = reachable(LEADING_SIDE, &LEADING, view);
-    assert!(
-        !hidden.is_empty(),
-        "the other leading controls can overflow"
-    );
-    view.update(|window, cx| window.click("milestone-back", cx));
-    view.update(|_, cx| {
-        assert!(
-            board.read(cx).milestone_pages.detail.is_none(),
-            "the toolbar Back left the milestone"
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn the_largest_icon_buttons_keep_every_leading_control_reachable(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::ExtraLarge, Page::Milestone, cx);
-    let hidden = reachable(LEADING_SIDE, &LEADING, view);
-    let initiative = LEADING[0].1;
-    assert!(hidden.contains(&initiative), "{hidden:?}");
-    choose(initiative, view);
-    view.update(|_, cx| {
-        assert!(
-            board.read(cx).initiative_menu.is_some(),
-            "the initiative entry opened the picker"
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn the_largest_icon_buttons_keep_edit_project_and_refresh_reachable(cx: &mut TestAppContext) {
-    let (_board, view) = narrow(IconButtonSize::ExtraLarge, Page::Overview, cx);
-    reachable(LEADING_SIDE, &LEADING[..3], view);
-    let actions = [
-        ("projects-edit", "Edit project"),
-        ("projects-refresh", "Refresh"),
-    ];
-    let hidden = reachable(TRAILING_SIDE, &actions, view);
-    assert!(!hidden.is_empty(), "the actions yield the line: {hidden:?}");
-}
-
-#[gpui_kit::test]
-fn the_largest_icon_buttons_keep_new_milestone_and_refresh_reachable(cx: &mut TestAppContext) {
-    let (_board, view) = narrow(IconButtonSize::ExtraLarge, Page::Milestones, cx);
-    let actions = [
-        ("projects-refresh", "Refresh"),
-        ("projects-new-milestone", "New milestone"),
-    ];
-    let hidden = reachable(TRAILING_SIDE, &actions, view);
-    assert!(!hidden.is_empty(), "the actions yield the line: {hidden:?}");
-}
-
-#[gpui_kit::test]
-fn leaving_projects_closes_the_trailing_overflow_menu(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::ExtraLarge, Page::Overview, cx);
-    view.update(|window, cx| {
-        window
-            .within(TRAILING_SIDE)
-            .click("overflow-toolbar-button", cx);
-    });
-    settle(view);
-    view.update(|window, _| assert!(window.try_find("popup-menu").is_some(), "the menu opened"));
-    view.update(|window, cx| {
-        board.update(cx, |board, cx| {
-            subspace_framework::dashboard::Dashboard::deactivate(board, window, cx);
-        });
-    });
-    settle(view);
-    view.update(|window, _| {
-        assert!(
-            window.try_find("popup-menu").is_none(),
-            "no menu left open behind another Space"
-        );
-    });
 }

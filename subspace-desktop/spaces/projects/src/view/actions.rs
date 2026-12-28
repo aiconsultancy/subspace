@@ -1,8 +1,8 @@
 //! The trailing side of the pane's toolbar: Refresh, then the page's own
 //! action at the right edge, where every Space keeps its primary action. In
-//! a narrow pane the strip's leading side keeps room for its overflow button,
-//! so these yield the rest of the line and move into their own overflow
-//! menu, the page action first.
+//! a narrow pane the toolbar's leading side keeps room for its overflow
+//! button, so these yield the rest of the line and move into their own
+//! overflow menu, the page action first. An open document has Refresh alone.
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::menu::PopupMenuItem;
@@ -17,7 +17,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{ProjectSection, Projects};
+use crate::{ProjectSection, Projects, navigation::Shown};
 
 const NEW_MILESTONE: &str = "New milestone";
 const EDIT_PROJECT: &str = "Edit project";
@@ -26,12 +26,12 @@ const EDIT_PROJECT: &str = "Edit project";
 pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> AnyElement {
     let owner = cx.entity().downgrade();
     let page = page_action(this, owner.clone());
-    let filters = crate::evidence::view::filter_units(this, &owner);
-    let units = filters
-        .into_iter()
-        .flatten()
-        .chain(std::iter::once(refresh_unit(owner)))
-        .chain(crate::members::units(this, cx))
+    let members = match this.shown() {
+        Shown::Document(_) => Vec::new(),
+        Shown::Section(_) | Shown::Milestone(_) => crate::members::units(this, cx),
+    };
+    let units = std::iter::once(refresh_unit(owner))
+        .chain(members)
         .chain(page)
         .collect();
     let trailing = OverflowToolbar::sync(&mut this.trailing, units, cx);
@@ -51,15 +51,15 @@ enum PageAction {
 
 impl PageAction {
     /// New milestone on the milestones page, or Edit project on the
-    /// overview; nothing on a milestone's page.
+    /// overview; nothing on a milestone's page or a document.
     fn of(this: &Projects) -> Option<Self> {
         let record = this
             .visible_record()
             .filter(|record| !record.project.archived)?;
-        if this.milestone_pages.detail.is_some() {
+        let Shown::Section(section) = this.shown() else {
             return None;
-        }
-        match this.section {
+        };
+        match section {
             ProjectSection::Milestones
                 if record.project.can_edit_work() && record.milestones.is_ok() =>
             {

@@ -1,11 +1,12 @@
 use gpui_kit::{Context, TestAppContext, point, px, test::TestWindowExt as _};
 use serde_json::json;
-use subspace_api_client::{documents::DocumentContent, project_evidence::ProjectEvidenceRead};
+use subspace_api_client::project_evidence::ProjectEvidenceRead;
 use subspace_framework::dashboard::{full_text::Hit, icon_button::IconButtonSize};
 
 use super::{Read, finish_read, hold_read};
 use crate::{
     ProjectSection, Projects,
+    documents::tests::{content, row},
     view::{
         scroll_state,
         tests::{Page, narrow, settle},
@@ -67,22 +68,26 @@ fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppCo
     for section in [ProjectSection::Overview, ProjectSection::Documents] {
         board.update(view, |board, cx| {
             board.section = section;
-            board.documents.reader = Some(DocumentContent {
-                issue_id: None,
-                title: "Fixture notes".into(),
-                content: "Project evidence notes.\n\n".repeat(60),
-                revision: 1,
-            });
+            let open = &mut board.documents.open;
+            open.open_for_test(row("notes", "Fixture notes"), content("Fixture notes"));
             cx.notify();
         });
         settle(view);
         let offset = point(px(0.), px(-240.));
         board.update(view, |board, cx| {
-            board.documents.reader_scroll.set_offset(offset);
+            let document = board.documents.open.active().unwrap();
+            document.scroll.set_offset(offset);
             open_search_milestone(board, cx);
         });
         settle(view);
-        view.update(|window, cx| window.click("milestone-back", cx));
+        view.update(|window, cx| {
+            window.click("milestone-back", cx);
+            board.update(cx, |board, _| {
+                assert!(board.documents.reading(), "Back reads the document");
+                let open = &mut board.documents.open;
+                open.open_for_test(row("notes", "Fixture notes"), content("Fixture notes"));
+            });
+        });
         settle(view);
         view.update(|window, cx| {
             let board = board.read(cx);
@@ -90,7 +95,7 @@ fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppCo
             assert!(board.section == section);
             assert!(board.milestone_pages.detail.is_none());
             assert_eq!(
-                board.documents.reader.as_ref().unwrap().title,
+                board.documents.open.active().unwrap().title(),
                 "Fixture notes"
             );
             assert!(window.try_find("project-document-back").is_some());

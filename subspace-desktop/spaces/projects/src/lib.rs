@@ -1,10 +1,12 @@
 //! Projects and their milestones, served by the active API account.
 
+mod docks;
 mod documents;
 mod editor;
 mod evidence;
 mod initiative;
 mod members;
+mod menus;
 mod milestone_page;
 mod navigation;
 mod project_editor;
@@ -17,7 +19,7 @@ mod state;
 mod test_workspace;
 mod view;
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task,
@@ -36,15 +38,13 @@ use subspace_framework::dashboard::{
     full_text::{Hit, ReadPermit},
     menu::{Menu, MenuAnchors},
     overflow_toolbar::OverflowToolbar,
-    prefs,
     settings::BoardSettings,
-    workspace::{SpaceDock, SpaceDocks},
+    workspace::{Docks, SpaceDock, SpaceDocks},
 };
 use subspace_framework::lucide::IconName;
 
 use navigation::ProjectSection;
 
-const INSPECTOR_KEY: &str = "projects.inspector";
 const ACCOUNT_WATCH: Duration = Duration::from_millis(250);
 
 enum Write {
@@ -61,7 +61,11 @@ pub struct Projects {
     initiatives: Entity<Catalog>,
     initiative_id: Option<String>,
     initiative_hidden: bool,
-    initiative_menu: Option<Entity<Menu>>,
+    /// The initiative picker, the view menu or the open documents' menu.
+    menu: Option<Entity<Menu>>,
+    /// Whether the account or its access changed under that menu. Its popup
+    /// needs the window to close, so the next render closes it.
+    menu_expired: bool,
     menu_anchors: MenuAnchors,
     /// The toolbar's leading controls, which overflow into a menu.
     leading: Option<Entity<OverflowToolbar>>,
@@ -70,7 +74,16 @@ pub struct Projects {
     projects: Option<Result<Vec<PlanningProject>, Error>>,
     retained_directory: Vec<Restored<PlanningProject>>,
     selected: Option<String>,
-    inspector_open: bool,
+    /// Whether the navigator hides the sections of the open project.
+    folded: bool,
+    /// What each project left opens at again, by project ID, until the account
+    /// or its access changes.
+    resumes: HashMap<String, state::Resume>,
+    docks: Docks,
+    /// The window's width at the last render, or zero before the first.
+    width: f32,
+    /// The width of what the shell drew beside the Space then, such as Chat.
+    beside: f32,
     record: Option<Result<Record, Error>>,
     retained: Option<Restored<Record>>,
     milestones_stale: bool,
@@ -160,14 +173,19 @@ impl Dashboard for Projects {
             initiatives,
             initiative_id,
             initiative_hidden,
-            initiative_menu: None,
+            menu: None,
+            menu_expired: false,
             menu_anchors: MenuAnchors::default(),
             leading: None,
             trailing: None,
             projects: None,
             retained_directory: Vec::new(),
             selected: None,
-            inspector_open: prefs::get(cx, INSPECTOR_KEY).as_deref() != Some("hidden"),
+            folded: false,
+            resumes: HashMap::new(),
+            docks: Docks::saved(Self::ID, cx),
+            width: f32::default(),
+            beside: f32::default(),
             record: None,
             retained: None,
             milestones_stale: false,
@@ -205,6 +223,7 @@ impl Dashboard for Projects {
         if !self.busy(cx) {
             self.refresh(cx);
         }
+        self.read_open_document(cx);
     }
 
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,14 +254,13 @@ impl Dashboard for Projects {
     }
 
     fn return_location(&self, _: &App) -> Option<ReturnLocation> {
-        self.milestone_place()
-            .or_else(|| self.evidence_place(None))
-            .or_else(|| self.catalogue_place())
+        self.place(None)
     }
 
     fn return_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key.split_once(':') {
             Some(("catalogue", _)) => self.return_to_catalogue(key, window, cx),
+            Some(("document", _)) => self.return_to_document(key, cx),
             Some(("evidence", _)) => self.return_to_evidence(key, cx),
             _ => self.return_to_milestone(key, cx),
         }
@@ -252,7 +270,7 @@ impl Dashboard for Projects {
         self.directory_task.is_some()
             || self.record_task.is_some()
             || self.write_task.is_some()
-            || self.documents.busy()
+            || self.documents.reading()
     }
 
     fn status(&self, _: &App) -> Option<SharedString> {
@@ -283,27 +301,17 @@ impl Dashboard for Projects {
         Some(status.into())
     }
 
-    fn docks(&self, _: &App) -> SpaceDocks {
-        SpaceDocks {
-            inspector: Some(self.inspector_open),
-            ..SpaceDocks::NONE
-        }
+    fn docks(&self, cx: &App) -> SpaceDocks {
+        let shown = self.shown_docks(cx);
+        SpaceDocks::both(shown.navigator, shown.inspector)
     }
 
     fn toggle_dock(&mut self, dock: SpaceDock, _: &mut Window, cx: &mut Context<Self>) {
-        if dock == SpaceDock::Inspector {
-            self.inspector_open = !self.inspector_open;
-            let visibility = if self.inspector_open {
-                "shown"
-            } else {
-                "hidden"
-            };
-            prefs::set(cx, INSPECTOR_KEY, visibility);
-            cx.notify();
-        }
+        self.switch_dock(dock, cx);
     }
 
     fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.read_open_document(cx);
         if self.section == ProjectSection::Documents && !self.documents.stays_open() {
             self.show_documents(cx);
         }
@@ -318,7 +326,7 @@ impl Dashboard for Projects {
         if self.editor.is_some() || self.member_editor.is_some() {
             Some(Modal::Dialog)
         } else {
-            self.initiative_menu.as_ref().map(|_| Modal::Menu)
+            self.menu.as_ref().map(|_| Modal::Menu)
         }
     }
 

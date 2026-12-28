@@ -11,7 +11,6 @@ use subspace_framework::dashboard::{Tokens, feedback};
 use subspace_framework::lucide::IconName;
 
 use super::Documents;
-use super::reader::reader;
 use crate::Projects;
 
 pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
@@ -31,11 +30,6 @@ pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects
     if let Some(form) = &docs.form {
         return page
             .child(super::form::render(form, projects, cx))
-            .into_any_element();
-    }
-    if let Some(document) = &docs.reader {
-        return page
-            .child(reader(document, projects.section, tokens, cx))
             .into_any_element();
     }
     if docs.task.is_some() && docs.list.is_none() && docs.matches.is_none() {

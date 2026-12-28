@@ -92,10 +92,7 @@ impl Projects {
         if self.account != signed_in_generation() {
             return;
         }
-        let origin = self
-            .milestone_place()
-            .or_else(|| self.evidence_place(Some(issue)))
-            .or_else(|| self.catalogue_place());
+        let origin = self.place(Some(issue));
         let scope = contracts::request(Self::ID, &CurrentScope, cx)
             .ok()
             .flatten();
@@ -117,8 +114,7 @@ impl Projects {
         }
     }
 
-    pub(crate) fn milestone_place(&self) -> Option<ReturnLocation> {
-        let detail = self.milestone_pages.detail.as_ref()?;
+    pub(crate) fn milestone_place(&self, detail: &Detail) -> Option<ReturnLocation> {
         let milestone = self.milestone(&detail.milestone)?;
         let previous = self.section.key();
         let offset = f32::from(self.milestone_pages.detail_scroll.offset().y);

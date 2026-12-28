@@ -23,7 +23,7 @@ use subspace_framework::dashboard::{
     media::{PreviewRequests, Thumb, thumbnail},
 };
 
-use crate::{ProjectSection, Projects, requests::ProjectScope};
+use crate::{Projects, requests::ProjectScope};
 
 const CACHE_ITEMS: usize = 96;
 const THUMBNAIL_REM: f32 = 6.;
@@ -172,10 +172,7 @@ fn update_visible(
     mut tiles: Vec<(Key, IssueMedia)>,
     cx: &mut Context<Projects>,
 ) {
-    if board.section != ProjectSection::Evidence
-        || board.milestone_pages.detail.is_some()
-        || !scope.current(board)
-    {
+    if !board.shows_evidence() || !scope.current(board) {
         return;
     }
     let thumbnails = &mut board.evidence.thumbnails;

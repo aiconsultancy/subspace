@@ -20,7 +20,7 @@ pub(crate) use navigation::EvidenceReturn;
 use navigation::RowAnchor;
 use pagination::{PageResponse, Pages, Read, ReadResult};
 
-use crate::{ProjectSection, Projects, requests::ProjectScope};
+use crate::{ProjectSection, Projects, navigation::Shown, requests::ProjectScope};
 
 // 10 issues × 6 entries × 60 KB of JSON-escaped notes, plus about 1.2 MB
 // of screenshot descriptors, is under 5 MB.
@@ -145,8 +145,13 @@ impl Evidence {
 
 // qual:allow(coupling, oi) reason: "The Projects lifecycle coordinates retained evidence with the selected project, filtering and navigation."
 impl Projects {
+    /// Whether the pane shows project evidence, with nothing open over it.
+    fn shows_evidence(&self) -> bool {
+        matches!(self.shown(), Shown::Section(ProjectSection::Evidence))
+    }
+
     pub(crate) fn evidence_summary(&self) -> Option<&ProjectEvidenceSummary> {
-        if self.section != ProjectSection::Evidence || self.milestone_pages.detail.is_some() {
+        if !self.shows_evidence() {
             return None;
         }
         self.visible_record()?;
