@@ -500,7 +500,7 @@ describe("evidence removal", { timeout: 30_000 }, () => {
     "keeps why the $kind was not removed with the question, and after Cancel",
     async ({ kind, route, label }) => {
       const issue = await openIssue();
-      const reason = "Evidence can't be removed just now.";
+      const reason = `The ${kind} can't be removed just now.`;
 
       server.use(
         http.post(route, () =>
@@ -531,7 +531,7 @@ describe("evidence removal", { timeout: 30_000 }, () => {
 
   it("keeps why a dismissed try failed out of the next question", async () => {
     const issue = await openIssue();
-    const reason = "Evidence can't be removed just now.";
+    const reason = "Someone else is changing this evidence.";
     const release = Promise.withResolvers<void>();
 
     onTestFinished(() => {
