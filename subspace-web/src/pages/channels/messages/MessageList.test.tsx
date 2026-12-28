@@ -273,8 +273,12 @@ describe("MessageList", () => {
     expect(fromEnd()).toBe(45);
     tellListHeight(420);
     expect(fromEnd()).toBe(45);
+
+    const before = list.scrollHeight;
+
     // A panel that opens makes the rows narrower, and so higher.
     tellRowHeight(90);
+    expect(list.scrollHeight).toBeGreaterThan(before);
     expect(fromEnd()).toBe(45);
     opened.chat.close();
   });

@@ -18,11 +18,11 @@ class SizeObserver {
 
   public constructor(report: SizeObserver["report"]) {
     this.report = report;
-    observers.add(this);
   }
 
   public observe(target: Element) {
     this.targets.add(target);
+    observers.add(this);
 
     if (isRow(target))
       queueMicrotask(() => {
@@ -34,9 +34,12 @@ class SizeObserver {
 
   public unobserve(target: Element) {
     this.targets.delete(target);
+
+    if (this.targets.size === 0) observers.delete(this);
   }
 
   public disconnect() {
+    this.targets.clear();
     observers.delete(this);
   }
 
