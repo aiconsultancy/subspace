@@ -88,6 +88,7 @@ export function ProjectRevisionReader({
     <DocumentColumns
       document={document}
       shown={record}
+      latest={shown === latest}
       below={below}
       revisions={
         <ProjectRevisionList

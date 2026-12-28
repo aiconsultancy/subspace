@@ -58,6 +58,7 @@ export function UnplacedDocument({
       <DocumentColumns
         document={document}
         shown={document}
+        latest
         below={<ChildPages document={document} search={search} />}
       >
         <ProjectRevisionLine
