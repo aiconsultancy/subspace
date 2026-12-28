@@ -51,7 +51,7 @@ function NativeSelect({ className, ...props }: React.ComponentProps<"select">) {
     <select
       data-slot="native-select"
       className={cn(
-        "h-8 min-w-0 rounded-md border border-input bg-background px-2 text-sm text-foreground outline-none disabled:opacity-60",
+        "h-8 max-w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm text-foreground outline-none disabled:opacity-60",
         "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring",
         "aria-invalid:border-danger",
         className,
