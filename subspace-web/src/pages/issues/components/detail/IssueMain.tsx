@@ -34,8 +34,7 @@ export function IssueMain({
   evidence,
   onAddDescription,
 }: IssueMainProps) {
-  const { summary, description } = issue;
-  const described = `${summary ?? ""}${description ?? ""}`.trim() !== "";
+  const described = (issue.description ?? "").trim() !== "";
 
   return (
     <div className="flex min-w-0 flex-col gap-4">

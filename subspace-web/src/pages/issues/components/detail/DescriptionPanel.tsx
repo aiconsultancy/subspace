@@ -8,7 +8,7 @@ import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 export interface DescriptionPanelProps {
   readonly issue: IssueDetail;
-  /** The issue has a summary or a description. */
+  /** The issue has a description, not only a summary. */
   readonly described: boolean;
 }
 
@@ -21,7 +21,7 @@ export function DescriptionPanel({ issue, described }: DescriptionPanelProps) {
     <>
       <section
         id={described ? addIds.description : undefined}
-        hidden={!described}
+        hidden={!described && summary === ""}
         tabIndex={-1}
         aria-label="Description"
         className={`${panelClass} flex flex-col gap-3 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring`}
@@ -29,7 +29,7 @@ export function DescriptionPanel({ issue, described }: DescriptionPanelProps) {
         {summary === "" ? null : (
           <p className="text-[15px] text-foreground">{summary}</p>
         )}
-        {description === "" ? null : <Markdown source={description} />}
+        {described ? <Markdown source={description} /> : null}
       </section>
       <DesignScreenshots
         key={issue.id}
