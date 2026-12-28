@@ -88,6 +88,8 @@ describe("the New issue drawer that search opens", () => {
     await act(async () => router.navigate({ href: "/inbox" }));
     await screen.findByRole("heading", { level: 1, name: "Inbox" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // Enter is no longer kept from the page for a drawer that will not come.
+    expect(fireEvent.keyDown(document.body, { key: "Enter" })).toBe(true);
   });
 
   it("tells of an issue saved after it closed, and does not go there later", async () => {

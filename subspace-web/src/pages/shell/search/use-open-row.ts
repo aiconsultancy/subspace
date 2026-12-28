@@ -40,9 +40,9 @@ export function useOpenRow({ onNewIssue, restoreFocus }: OpenRowOptions) {
       id,
       project,
     }: { readonly project: string } & ActionOffer) => {
-      runAfterClose(() => {
+      runAfterClose(async () => {
         if (id === "newIssue") onNewIssue(project);
-        else void openGiveAccess();
+        else await openGiveAccess();
       });
     },
 

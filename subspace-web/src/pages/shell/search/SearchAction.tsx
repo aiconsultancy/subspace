@@ -36,7 +36,7 @@ export function SearchAction() {
   // The project search names, or empty; null once the drawer has gone.
   const [newIssue, setNewIssue] = useState<string | null>();
 
-  // The drawer closes itself, but not before it has come.
+  // Leaving the page takes the drawer away, whether or not it has come.
   useOnLeave(() => {
     setNewIssue((project) => (project === undefined ? project : null));
   });

@@ -1,3 +1,4 @@
+import { useRouter } from "@tanstack/react-router";
 import { useRef } from "react";
 
 import { modalOpen } from "@/lib/modal-open.ts";
@@ -23,6 +24,8 @@ function holdEnter() {
 
   globalThis.addEventListener("keydown", handle, options);
   globalThis.addEventListener("pointerdown", handle, options);
+
+  return holding;
 }
 
 /**
@@ -30,16 +33,28 @@ function holdEnter() {
  * returns focus to what has it by then.
  */
 export function useAfterClose(restoreFocus: (event: Event) => void) {
-  const action = useRef<() => void>(undefined);
+  const router = useRouter();
+  const action = useRef<() => Promise<void>>(undefined);
 
   return {
-    runAfterClose: (next: () => void) => {
-      action.current = next;
-      holdEnter();
+    runAfterClose: (next: () => Promise<void>) => {
+      const holding = holdEnter();
+
+      action.current = async () => {
+        await next();
+
+        // The drawer does not come once the person has gone to another page.
+        // Going where the action itself leads does not count.
+        const stop = router.subscribe("onBeforeNavigate", ({ pathChanged }) => {
+          if (pathChanged) holding.abort();
+        });
+
+        holding.signal.addEventListener("abort", stop);
+      };
     },
     handleCloseAutoFocus: (event: Event) => {
       restoreFocus(event);
-      action.current?.();
+      void action.current?.();
     },
   };
 }
