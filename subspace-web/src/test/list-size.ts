@@ -1,9 +1,48 @@
 import { act } from "@testing-library/react";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 
 /** Gives everything this height, 0 for a screen that is hidden. */
 export function setListHeight(height: number) {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(height);
+}
+
+/** Has the browser find, once a row is drawn, that it is this high. */
+export function tellRowHeight(height: number) {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+    function offsetHeight(this: HTMLElement) {
+      return this instanceof HTMLLIElement ? height : 0;
+    },
+  );
+  vi.stubGlobal("ResizeObserver", RowObserver);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+}
+
+/** Tells of each row once, right after it is drawn; jsdom has none. */
+class RowObserver {
+  private readonly tell: (entries: readonly { target: Element }[]) => void;
+
+  public constructor(tell: RowObserver["tell"]) {
+    this.tell = tell;
+  }
+
+  public observe(target: Element) {
+    if (target instanceof HTMLLIElement)
+      queueMicrotask(() => {
+        act(() => {
+          this.tell([{ target }]);
+        });
+      });
+  }
+
+  public readonly unobserve = () => {
+    // Each row was told of once.
+  };
+
+  public readonly disconnect = () => {
+    // The same.
+  };
 }
 
 /** How far down a scroll area can be scrolled. */

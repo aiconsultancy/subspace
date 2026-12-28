@@ -26,6 +26,9 @@ const heights: Readonly<Record<ChannelRow["type"], number>> = {
 /** This close to its end, the list is at the newest message. */
 const endPx = 48;
 
+/** At the very end; a browser that zooms rounds what it says. */
+const veryEndPx = 1;
+
 type RowVirtualizer = Virtualizer<HTMLElement, HTMLLIElement>;
 
 /** The height of a row; a list that is hidden has none, and keeps those it had. */
@@ -56,8 +59,9 @@ export function useMessageRows(
   const [focused, setFocused] = useState<string | null>(null);
   const focusedIndex = rows.findIndex(({ key }) => key === focused);
   const [atNewest, setAtNewest] = useState(true);
-  /** The same, for when the list changes size and nothing is rendered. */
-  const staysAtNewest = useRef(true);
+  /** How far it is from the end, as last read, in pixels. */
+  const fromEnd = useRef(0);
+  const newest = rows.at(-1)?.key;
   const id = useId();
 
   /** Reads from the list itself where it is, however it came there. */
@@ -67,8 +71,8 @@ export function useMessageRows(
 
     if (clientHeight === 0) return;
 
-    staysAtNewest.current = scrollHeight - clientHeight - scrollTop <= endPx;
-    setAtNewest(staysAtNewest.current);
+    fromEnd.current = scrollHeight - clientHeight - scrollTop;
+    setAtNewest(fromEnd.current <= endPx);
   }, [list]);
 
   const getItemKey = useCallback(
@@ -102,7 +106,7 @@ export function useMessageRows(
         report(rect);
 
         // The box below grows, or a panel opens or closes.
-        if (staysAtNewest.current) instance.scrollToEnd();
+        if (fromEnd.current <= endPx) instance.scrollToEnd();
       }),
     observeElementOffset: (instance, report) =>
       observeElementOffset(instance, (offset, isScrolling) => {
@@ -118,10 +122,16 @@ export function useMessageRows(
     if (list.current !== null) list.current.dataset["scrollRestorationId"] = id;
   }, [id, list]);
 
-  // More messages come, or a row proves higher than expected. A browser says
+  // A new message takes along who is near the end.
+  useLayoutEffect(() => {
+    if (fromEnd.current <= endPx) fromEnd.current = 0;
+  }, [newest]);
+
+  // More messages come, or a row proves higher or lower than expected, which
+  // must not pull back a reader who begins to scroll up. A browser says
   // nothing of scrolling in a hidden tab, so this does not wait for that.
   useLayoutEffect(() => {
-    if (staysAtNewest.current) virtualizer.scrollToEnd();
+    if (fromEnd.current <= veryEndPx) virtualizer.scrollToEnd();
   }, [height, virtualizer]);
 
   // The list is known to be there at once, before the browser tells of it.

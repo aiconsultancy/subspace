@@ -5,7 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { reactTag, replyTag } from "@/lib/irc/read-line.ts";
 import { openConversation } from "@/test/chat.ts";
-import { listEnd, scrollList, sizeLists } from "@/test/list-size.ts";
+import {
+  listEnd,
+  scrollList,
+  sizeLists,
+  tellRowHeight,
+} from "@/test/list-size.ts";
 import {
   messageOf,
   messages,
@@ -227,6 +232,28 @@ describe("MessageList", () => {
     await hear(opened, "Fourth");
     expect(list.scrollTop).toBe(listEnd(list));
     expect(queryJump()).not.toBeInTheDocument();
+    opened.chat.close();
+  });
+
+  it("lets the reader scroll up a little, but goes on to a new message", async () => {
+    // Lower than expected, which shows once a row is drawn.
+    tellRowHeight(30);
+
+    const opened = await openConversation(messages(90));
+    const list = await showMessageList(opened);
+
+    expect(list.scrollTop).toBe(listEnd(list));
+
+    const high = listEnd(list);
+
+    scrollList(list, high - 45);
+    await waitFor(() => {
+      expect(listEnd(list)).toBeLessThan(high);
+    });
+    expect(listEnd(list) - list.scrollTop).toBe(45);
+
+    await hear(opened, "First");
+    expect(list.scrollTop).toBe(listEnd(list));
     opened.chat.close();
   });
 
