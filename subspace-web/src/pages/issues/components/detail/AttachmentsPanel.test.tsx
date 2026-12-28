@@ -8,7 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { failNext } from "@/mocks/state.ts";
@@ -135,6 +135,14 @@ function tileItem(tile: HTMLElement) {
   if (item === null) throw new Error("The tile is not in a list item");
 
   return item;
+}
+
+function firstButton(name: string | RegExp) {
+  const [button] = screen.getAllByRole("button", { name });
+
+  if (button === undefined) throw new Error("There is no such button");
+
+  return button;
 }
 
 function file(name: string, type = "") {
@@ -367,17 +375,19 @@ describe("adding files to an issue", () => {
   });
 
   it("uploads nothing a viewer drops or pastes", async () => {
-    const sent = vi.fn<() => Response>(() =>
-      HttpResponse.json({}, { status: 500 }),
-    );
-
-    server.use(http.post("*/api/v1/issues/PLAT-31/attachments", sent));
-
-    const { panel } = await attachmentsOf("PLAT-31", "viewer");
+    const { panel, services } = await attachmentsOf("PLAT-31", "viewer");
 
     const tile = await within(panel).findByRole("button", {
       name: /^budget\.xlsx/u,
     });
+
+    const asked: string[] = [];
+
+    server.use(
+      http.all("*/api/v1/issues/PLAT-31/attachments", ({ request }) => {
+        asked.push(request.method);
+      }),
+    );
 
     const files = { files: [file("notes.md")], types: ["Files"] };
 
@@ -385,9 +395,15 @@ describe("adding files to an issue", () => {
     // The browser would open the file if the page left the drop alone.
     expect(fireEvent.drop(tile, { dataTransfer: files })).toBe(false);
     fireEvent.paste(document.body, { clipboardData: files });
-    expect(within(panel).queryByText("Drop to add the files.")).toBeNull();
-    expect(screen.queryByRole("progressbar", { name: /^Adding/u })).toBeNull();
-    expect(sent).not.toHaveBeenCalled();
+
+    // Reading the list again takes as long as an upload would to be sent.
+    await act(async () =>
+      services.queryClient.invalidateQueries({
+        queryKey: issueKeys.attachments("PLAT-31"),
+        exact: true,
+      }),
+    );
+    expect(asked).toStrictEqual(["GET"]);
   });
 
   it("does not take a paste while a confirmation is open", async () => {
@@ -410,6 +426,50 @@ describe("adding files to an issue", () => {
     await expect(
       within(panel).findByRole("list", { name: "Files being added" }),
     ).resolves.toHaveTextContent("late.md");
+  });
+
+  it.each([
+    { cover: "the file viewer", button: /^budget\.xlsx/u, role: "dialog" },
+    { cover: "the Edit drawer", button: "Edit", role: "dialog" },
+  ])("takes no paste while $cover is open", async ({ button, role }) => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+    const tile = { name: /^budget\.xlsx/u };
+
+    await within(panel).findByRole("button", tile);
+
+    await user.click(firstButton(button));
+
+    const paste = {
+      clipboardData: { files: [file("late.md")], types: ["Files"] },
+    };
+
+    fireEvent.paste(await screen.findByRole(role), paste);
+    // Nothing in the dialog has focus after a click beside its content.
+    fireEvent.paste(document.body, paste);
+    expect(within(panel).queryByText("late.md")).toBeNull();
+  });
+
+  it("takes one drop after another, wherever Add files is", async () => {
+    const names = ["one.md", "two.md", "three.md"];
+
+    acceptUploads(names.map((name) => attachment(name, "text/markdown")));
+    await withoutFiles();
+
+    const drop = async (name: string) => {
+      fireEvent.drop(screen.getByRole("button", { name: "Add files" }), {
+        dataTransfer: { files: [file(name)], types: ["Files"] },
+      });
+      await screen.findByRole("button", { name: new RegExp(`^${name}`, "u") });
+    };
+
+    await drop("one.md");
+    await drop("two.md");
+    await drop("three.md");
+    expect(
+      within(screen.getByRole("list", { name: "Attachments" })).getAllByRole(
+        "listitem",
+      ),
+    ).toHaveLength(names.length);
   });
 
   it("adds a page paste to Attachments when the evidence editor is closed", async () => {

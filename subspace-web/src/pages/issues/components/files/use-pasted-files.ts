@@ -2,12 +2,12 @@ import { useEffect, useEffectEvent } from "react";
 
 import { pastedFileName } from "@/lib/files/attachment-rules.ts";
 
+import { openDialog } from "./open-dialog.ts";
+
 import type { RefObject } from "react";
 
 const fields =
   "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
-
-const dialogs = "dialog, [role='dialog']";
 
 /**
  * A paste belongs to its page or dialog. A field keeps the paste unless
@@ -18,13 +18,17 @@ function takesPaste(
   where: PasteScope,
   filesInFields: HTMLElement | null,
 ) {
+  const dialog = openDialog();
+
+  // A confirmation takes no files, and neither does the drawer it covers.
+  const covered =
+    where === "page"
+      ? dialog !== undefined
+      : dialog?.getAttribute("role") !== "dialog";
+
+  if (covered) return false;
+
   const element = target instanceof Element ? target : document.activeElement;
-
-  // An open confirmation covers its page or drawer, and takes no files itself.
-  if (document.querySelector("[role='alertdialog']") !== null) return false;
-
-  if (Boolean(element?.closest(dialogs)) !== (where === "dialog")) return false;
-
   const field = element?.closest(fields);
 
   return !field || filesInFields?.contains(field) === true;
