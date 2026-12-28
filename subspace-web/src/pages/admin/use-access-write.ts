@@ -65,6 +65,8 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   const { sessionResets } = useServices();
   const session = useMemo(() => sessionResets.scope(), [sessionResets]);
   const removing = useRef(new Set<string>());
+  /** The removals on their way, by initiative and person. */
+  const sent = useRef(new Set<string>());
   const removed = useRef(false);
   const openId = useRef<string | null | undefined>(null);
 
@@ -127,7 +129,16 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   }
 
   async function remove(target: AccessTarget, userId: string, name: string) {
+    const removal = `${target.initiative.id}/${userId}`;
+
+    // The second press of a double click comes before the button is off.
+    if (sent.current.has(removal)) return;
+
+    sent.current.add(removal);
+
     const error = await write(target, userId, name, null);
+
+    sent.current.delete(removal);
 
     if (error === null) return;
 
@@ -146,7 +157,10 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   return {
     notice,
     noticeRef,
-    setNotice,
+    say,
+    clearNotice: () => {
+      setNotice(null);
+    },
     write,
     remove,
     /**
