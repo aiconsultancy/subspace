@@ -1,8 +1,12 @@
 /*
- * The fonts that load with the app hold basic Latin only. They come first in
- * the font stacks of `app.css`, and `all-fonts.css` follows with every other
- * letter. They have names of their own because `all-fonts.css` declares basic
- * Latin too: under one name the browser would ask for the same files again.
+ * The fonts that load with the app hold basic Latin only. `all-fonts.css`
+ * follows with extended Latin, Vietnamese, Greek and Cyrillic. Other scripts
+ * show in the device's own fonts.
+ *
+ * The two here have names of their own, first in the font stacks of `app.css`,
+ * because `all-fonts.css` declares basic Latin too. Under one name its fonts
+ * would replace these, and the browser would load the same files again, which
+ * could show the fallback font for a moment.
  */
 @font-face {
   font-family: "Inter Latin";

@@ -382,8 +382,9 @@ API is. The desktop's `make capture` starts this server for
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`. Basic Latin loads
-with the app (`src/styles/fonts.css`), and every other letter once the app
-has started (`src/styles/all-fonts.css`).
+with the app (`src/styles/fonts.css`), and extended Latin, Vietnamese, Greek
+and Cyrillic once the app has started (`src/styles/all-fonts.css`). Other
+scripts show in the device's own fonts.
 
 ## Signing in
 

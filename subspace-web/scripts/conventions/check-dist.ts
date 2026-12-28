@@ -132,16 +132,17 @@ export function entrySize(files: readonly DistFile[]) {
 /** Fonts beyond basic Latin in the entry: `all-fonts.css` loads them later. */
 function entryFonts(files: readonly DistFile[]): Finding[] {
   return entryFiles(files).flatMap(({ path, content }) =>
-    [...content.toString("utf8").matchAll(/url\([^)]+\.woff2/gu)].flatMap(
-      ([font]) =>
-        font.includes("-latin-wght-")
-          ? []
-          : [
-              {
-                file: path,
-                message: `the entry declares ${font}); only basic Latin loads with it`,
-              },
-            ],
+    [
+      ...content.toString("utf8").matchAll(/url\([^)]+\.(?:woff2?|ttf|otf)/gu),
+    ].flatMap(([font]) =>
+      /-latin-(?!ext-)/u.test(font)
+        ? []
+        : [
+            {
+              file: path,
+              message: `the entry declares ${font}); only basic Latin loads with it`,
+            },
+          ],
     ),
   );
 }
