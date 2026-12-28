@@ -1,8 +1,31 @@
 /** Helpers for tests that use workspace search. */
-import { screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { vi } from "vitest";
+
+import { renderApp } from "./render.tsx";
 
 import type { UserEvent } from "@testing-library/user-event";
+
+/**
+ * Loads the files of the app, of the page at `path` and of search. That can
+ * take a busy machine longer than one test has, so call it in a `beforeAll`
+ * with a limit of its own.
+ */
+export async function loadSearch(path: string) {
+  await renderApp(path);
+  await userEvent.click(
+    await screen.findByRole(
+      "button",
+      { name: "Search workspace" },
+      { timeout: 50_000 },
+    ),
+  );
+  await vi.dynamicImportSettled();
+  cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
+}
 
 /** Opens the palette from the top bar. */
 export async function openSearch() {

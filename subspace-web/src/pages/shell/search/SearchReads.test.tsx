@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -6,7 +6,12 @@ import { holdRefusal } from "@/test/held-refusal.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
-import { chosenRow, openSearch, searchRows } from "@/test/search.ts";
+import {
+  chosenRow,
+  loadSearch,
+  openSearch,
+  searchRows,
+} from "@/test/search.ts";
 
 import type { Services } from "@/app/services.ts";
 
@@ -29,19 +34,7 @@ function menuLink(name: RegExp) {
 }
 
 describe("what search takes from the reads of the menu", () => {
-  // Loading the app's files can take a busy machine longer than a test has.
-  beforeAll(async () => {
-    await renderApp("/issues/mine");
-    await screen.findByRole("list", { name: "Work" }, { timeout: 50_000 });
-    await Promise.all([
-      import("./SearchPalette.tsx"),
-      import("./NewIssue.tsx"),
-    ]);
-    await vi.dynamicImportSettled();
-    cleanup();
-    localStorage.clear();
-    sessionStorage.clear();
-  }, 60_000);
+  beforeAll(async () => loadSearch("/issues/mine"), 60_000);
 
   it("asks only for the projects when everything is old", async () => {
     const { services } = await renderApp("/issues/mine");

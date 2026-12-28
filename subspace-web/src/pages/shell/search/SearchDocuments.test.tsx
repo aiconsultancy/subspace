@@ -1,18 +1,24 @@
 import { screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { clearRecentSearches } from "@/lib/search-recents.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
-import { openSearch, searchRows } from "@/test/search.ts";
+import { loadSearch, openSearch, searchRows } from "@/test/search.ts";
 
 import type { Me } from "@/integrations/identity/types.ts";
 
 const empty = { items: [], hasMore: false };
+const checklist = "00000000-0000-4000-8000-000000000902";
 
 describe("documents in search", () => {
+  beforeAll(
+    async () => loadSearch(`/projects/MOB/documents/${checklist}`),
+    60_000,
+  );
+
   afterEach(() => {
     clearRecentSearches();
   });
@@ -20,7 +26,6 @@ describe("documents in search", () => {
   it("opens a document in the project chosen in search", async () => {
     const { router } = await renderApp("/issues/mine");
     const { user, input } = await openSearch();
-    const id = "00000000-0000-4000-8000-000000000902";
 
     // MOB links to this document, whose home is PLAT.
     server.use(
@@ -30,7 +35,7 @@ describe("documents in search", () => {
           decisions: empty,
           projects: empty,
           documents: {
-            items: [{ id, title: "Release checklist" }],
+            items: [{ id: checklist, title: "Release checklist" }],
             hasMore: false,
           },
         }),
@@ -46,7 +51,7 @@ describe("documents in search", () => {
     );
     await screen.findByRole("article", { name: "Release checklist" });
     expect(router.state.location.pathname).toBe(
-      `/projects/MOB/documents/${id}`,
+      `/projects/MOB/documents/${checklist}`,
     );
   });
 

@@ -1,11 +1,12 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
 import {
   chosenRow,
+  loadSearch,
   openSearch,
   searchGroups,
   searchRows,
@@ -25,6 +26,8 @@ const searchButton = () =>
   screen.getByRole("button", { name: "Search workspace" });
 
 describe("the actions search offers", () => {
+  beforeAll(async () => loadSearch("/issues/PLAT-31"), 60_000);
+
   it.each([
     ["admin", ["New issue", "Give accessAdmin"]],
     ["contributor", ["New issue"]],
@@ -47,7 +50,9 @@ describe("the actions search offers", () => {
     // Which records come first is up to the sample data.
     expect(searchGroups().slice(-2)).toStrictEqual(["Go to", "Actions"]);
     await user.clear(input);
-    await user.type(input, "New I");
+    await user.type(input, "NEW");
+    // A document that would come first, were it not for the action.
+    await screen.findByRole("option", { name: /the new platform/u });
     expect(searchGroups()[0]).toBe("Actions");
   });
 });
@@ -270,6 +275,31 @@ describe("Give access from search", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(searchButton()).toHaveFocus();
+    });
+  });
+
+  it("gives focus back to the control the person was on", async () => {
+    await renderApp("/admin/people");
+
+    const user = userEvent.setup();
+    const control = await screen.findByRole("button", { name: "Export" });
+
+    // It takes focus only once the people are there.
+    await waitFor(() => {
+      expect(control).toBeEnabled();
+    });
+    act(() => {
+      control.focus();
+    });
+    await user.keyboard("{Control>}k{/Control}");
+    await user.type(
+      await screen.findByRole("combobox", { name: /Search issues/u }),
+      "give{Enter}",
+    );
+    await screen.findByRole("dialog", { name: "Give access" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(control).toHaveFocus();
     });
   });
 });
