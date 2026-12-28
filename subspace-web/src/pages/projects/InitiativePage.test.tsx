@@ -44,7 +44,7 @@ describe("an initiative's page", () => {
 
     await expect(
       within(list).findByRole("link", { name: "Legacy importer" }),
-    ).resolves.toHaveAttribute("href", "/projects/LEG");
+    ).resolves.toHaveAttribute("href", "/projects/LEG/settings#repositories");
 
     const remove = within(list).getByRole("button", {
       name: "Remove marsh/tracker",
@@ -123,7 +123,11 @@ describe("an initiative's page", () => {
 
   it("allows removal from the catalogue once the project releases the repository", async () => {
     const user = userEvent.setup();
-    const { router } = await renderApp("/projects/PLAT/settings");
+    const access = `/admin/access?initiative=${initiativeIds.platform}`;
+    const { router } = await renderApp(access);
+
+    // The link beside the repository leads to where the project releases it.
+    await user.click(await screen.findByRole("link", { name: "Platform API" }));
 
     const option = await screen.findByRole("checkbox", {
       name: "marsh/tracker",
@@ -135,12 +139,8 @@ describe("an initiative's page", () => {
     await user.click(save);
     await waitFor(() => expect(save).toBeDisabled());
 
-    await act(async () =>
-      router.navigate({
-        to: "/admin/access",
-        search: { initiative: initiativeIds.platform },
-      }),
-    );
+    expect(router.state.location.hash).toBe("repositories");
+    await act(async () => router.navigate({ to: access }));
 
     const remove = await screen.findByRole("button", {
       name: "Remove marsh/tracker",

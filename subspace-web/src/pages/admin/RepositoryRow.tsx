@@ -34,8 +34,9 @@ export function RepositoryRow({
                 <li key={project.id} className="ml-2 inline">
                   <Link
                     className="underline underline-offset-2"
-                    to="/projects/$projectKey"
+                    to="/projects/$projectKey/settings"
                     params={{ projectKey: project.key }}
+                    hash="repositories"
                   >
                     {project.name}
                   </Link>
