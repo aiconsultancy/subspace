@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations, pastePicture } from "./helpers.ts";
+import {
+  expectBelowTopBar,
+  expectNoViolations,
+  pastePicture,
+} from "./helpers.ts";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -567,9 +571,20 @@ test.describe("the issue page by keyboard", () => {
 
   test("follows a link to evidence down the page", async ({ page }) => {
     await openIssue(page, "PLAT-31", `${asAdmin}#issue-evidence`);
-    await expect(
-      page.getByRole("heading", { name: /^Evidence/u }),
-    ).toBeInViewport();
+    await expectBelowTopBar(page.getByRole("heading", { name: /^Evidence/u }));
+  });
+
+  test("follows a link to evidence to the Add row when there is none", async ({
+    page,
+  }) => {
+    // The row is below the fold here, so only the link brings it into view.
+    await page.setViewportSize({ width: 320, height: 568 });
+    await openIssue(page, "PLAT-5", `${asAdmin}#issue-evidence`);
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+
+    await expect(row).toHaveAttribute("id", "issue-evidence");
+    await expectBelowTopBar(row.getByRole("button", { name: "Add evidence" }));
   });
 
   test("ticks a to-do and posts a comment", async ({ page }) => {
