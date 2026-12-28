@@ -3,6 +3,7 @@ import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 import { ChildPages } from "@/pages/documents/ChildPages.tsx";
 import { DocumentPath } from "@/pages/documents/DocumentPath.tsx";
+import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
 
 import { ProjectRevisionReader } from "./ProjectRevisionReader.tsx";
 
@@ -32,6 +33,7 @@ export function ProjectDocumentContent({
 
   return (
     <>
+      <CatalogueReturn search={search} />
       <DocumentPath document={document} search={search} openedIn={projectKey} />
       {readOnly && project ? (
         <ReadOnlyNotice initiative={project.name} />

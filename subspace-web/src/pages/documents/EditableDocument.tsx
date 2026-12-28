@@ -5,14 +5,12 @@ import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-import { BesideDraft } from "./comments/BesideDraft.tsx";
 import { useDocumentDraft } from "./use-document-draft.ts";
 
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   DraftState,
   DraftTarget,
-  ProjectDocument,
   SaveDraft,
 } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -47,8 +45,8 @@ interface EditableDocumentProps {
   readonly startEditing?: boolean;
   /** The header's button when the document can't be edited. */
   readonly action?: ReactNode;
-  /** The document when it takes comments, which stand beside its editor. */
-  readonly commented?: ProjectDocument;
+  /** Puts something beside the open editor, such as comments. */
+  readonly renderEditor?: (editor: ReactElement) => ReactElement;
   readonly onRefresh: () => void;
   readonly onPublished: () => void;
   readonly children: ReactNode;
@@ -71,7 +69,7 @@ export function EditableDocument({
   ready,
   startEditing = false,
   action,
-  commented,
+  renderEditor,
   onRefresh,
   onPublished,
   children,
@@ -134,13 +132,7 @@ export function EditableDocument({
       </Suspense>
     );
 
-    return commented ? (
-      <BesideDraft document={commented} hidden={hidden}>
-        {editor}
-      </BesideDraft>
-    ) : (
-      editor
-    );
+    return renderEditor ? renderEditor(editor) : editor;
   }
 
   if (hidden) return null;
