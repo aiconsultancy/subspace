@@ -2,6 +2,7 @@ import { useId, useRef } from "react";
 
 import { Markdown } from "@/components/content/Markdown.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { useIssuePullRequests } from "@/integrations/issues/queries.ts";
 
 import { IssueEvidenceByline } from "./IssueEvidenceByline.tsx";
 import { IssueEvidenceGallery } from "./IssueEvidenceGallery.tsx";
@@ -11,7 +12,6 @@ import type { FocusEventHandler } from "react";
 import type {
   EvidenceIssue,
   IssueEvidence,
-  IssuePullRequest,
 } from "@/integrations/issues/types.ts";
 
 interface IssueEvidenceEntryProps {
@@ -19,7 +19,6 @@ interface IssueEvidenceEntryProps {
   readonly issue: EvidenceIssue;
   readonly canEdit: boolean;
   readonly orphaned: boolean;
-  readonly linkedPull: IssuePullRequest | undefined;
   readonly editing: boolean;
   readonly editorOpen: boolean;
   readonly focus: {
@@ -39,7 +38,6 @@ export function IssueEvidenceEntry({
   issue,
   canEdit,
   orphaned,
-  linkedPull,
   editing,
   editorOpen,
   focus,
@@ -52,6 +50,11 @@ export function IssueEvidenceEntry({
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
+
+  const { data: pulls } = useIssuePullRequests(
+    issue.identifier,
+    entry.pullRequestUrl !== null,
+  );
 
   return (
     // The article observes focus from its controls for restoration after removal.
@@ -104,7 +107,10 @@ export function IssueEvidenceEntry({
               </div>
             ) : null}
           </div>
-          <IssueEvidenceByline entry={entry} linkedPull={linkedPull} />
+          <IssueEvidenceByline
+            entry={entry}
+            linkedPull={pulls?.find(({ url }) => url === entry.pullRequestUrl)}
+          />
           {entry.note ? (
             <Markdown source={entry.note} fileImages="link" />
           ) : null}

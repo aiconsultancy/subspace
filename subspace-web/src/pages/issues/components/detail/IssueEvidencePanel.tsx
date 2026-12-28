@@ -4,7 +4,6 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { useIssuePullRequests } from "@/integrations/issues/queries.ts";
 
 import { IssueEvidenceEntry } from "./IssueEvidenceEntry.tsx";
 import { IssueEvidenceEntryRemoval } from "./IssueEvidenceEntryRemoval.tsx";
@@ -15,6 +14,7 @@ import {
   useIssueEvidenceRemoval,
   useSettleMissingEvidence,
 } from "./use-issue-evidence-state.ts";
+import { addIds } from "./use-moving-focus.ts";
 import type {
   EvidenceIssue,
   IssueEvidence,
@@ -29,8 +29,6 @@ interface IssueEvidencePanelProps {
     { readonly status: "unsupported" }
   >;
   readonly canEdit: boolean;
-  /** The ID of "Add evidence", here or in the Add row. */
-  readonly addButtonId: string;
   /** The Add row has the button and the notice, as there is no entry yet. */
   readonly addInRow: boolean;
   readonly editor: IssueEvidenceEditor | null;
@@ -42,7 +40,6 @@ export function IssueEvidencePanel({
   issue,
   evidence,
   canEdit,
-  addButtonId,
   addInRow,
   editor,
   onEditorChange,
@@ -51,19 +48,15 @@ export function IssueEvidencePanel({
   const heading = useRef<HTMLHeadingElement>(null);
   const entryHeadings = useRef(new Map<string, HTMLHeadingElement>());
 
-  const { data: linked } = useIssuePullRequests(
-    issue.identifier,
-    evidence.status === "ready" &&
-      evidence.entries.some(({ pullRequestUrl }) => pullRequestUrl !== null),
-  );
-
   function openForm(mode: IssueEvidenceEditor, button: HTMLButtonElement) {
     opener.current = button;
     onEditorChange(mode);
   }
 
   function focusPanel() {
-    const add = document.querySelector<HTMLButtonElement>(`#${addButtonId}`);
+    const add = document.querySelector<HTMLButtonElement>(
+      `#${addIds.evidence}`,
+    );
 
     (add?.disabled === false ? add : heading.current)?.focus();
   }
@@ -168,7 +161,7 @@ export function IssueEvidencePanel({
         </p>
         {canEdit && !addInRow ? (
           <Button
-            id={addButtonId}
+            id={addIds.evidence}
             size="sm"
             variant="outline"
             disabled={editor?.kind === "edit"}
@@ -201,9 +194,6 @@ export function IssueEvidencePanel({
                 entry={entry}
                 canEdit={canEdit && entry.canEdit}
                 orphaned={editing && orphaned}
-                linkedPull={linked?.find(
-                  ({ url }) => url === entry.pullRequestUrl,
-                )}
                 editing={editing}
                 editorOpen={editor !== null}
                 focus={itemFocus(entry.id)}
