@@ -93,6 +93,29 @@ describe("Global search", () => {
       }),
     ).toBeVisible();
   });
+
+  it.each([
+    ["a page", "inbox", "1 result"],
+    ["an action", "give access", "1 result"],
+    ["nothing", "unmatched", "0 results"],
+  ])("counts %s when no record matches", async (_, text, count) => {
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({
+          issues: empty,
+          decisions: empty,
+          documents: empty,
+          projects: empty,
+        }),
+      ),
+    );
+    await renderApp("/issues/mine");
+
+    const { user, input } = await openSearch();
+
+    await user.type(input, text);
+    await expect(screen.findByText(count)).resolves.toBeVisible();
+  });
 });
 
 describe("documents in search", () => {
