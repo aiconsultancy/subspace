@@ -62,7 +62,7 @@ export function ChannelsRailItem({
         ) : undefined
       }
       collapsedLabel={
-        requests > 0 ? `Channels ${requestCount(requests)}` : undefined
+        requests > 0 ? `${title} ${requestCount(requests)}` : undefined
       }
     />
   );
