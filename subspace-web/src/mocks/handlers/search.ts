@@ -1,17 +1,20 @@
 import { HttpResponse, http } from "msw";
 
-import { initiativeDocuments } from "@/mocks/fixtures/documents.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import {
   accessMode,
-  initiativeAccess,
   readableProject,
   readableProjects,
   waitsForAccess,
 } from "@/mocks/scope.ts";
 
-import { allRecords, canReadKey } from "./decisions-store.ts";
-import { projectDocuments } from "./documents-store.ts";
+import { allRecords, answerTime, canReadKey } from "./decisions-store.ts";
+import {
+  isLinkedToProject,
+  readableHome,
+  savedDocuments,
+  snippetOf,
+} from "./documents-store.ts";
 import {
   canRead,
   issueStore,
@@ -24,7 +27,7 @@ import type { SearchResults } from "@/integrations/search/types.ts";
 
 export const handlers = [
   http.get(
-    "/api/v1/search",
+    "*/api/v1/search",
     mockRoute(({ request }) => {
       if (accessMode() === "scoped" && waitsForAccess())
         return problem(403, "You are waiting for initiative access.");
@@ -120,16 +123,15 @@ export const handlers = [
                 right.createdAt.localeCompare(left.createdAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map(
-              ({ id, identifier, title, projectKey, status, decidedOn }) => ({
-                status,
-                decidedOn,
-                id,
-                identifier,
-                title,
-                projectKey,
-              }),
-            )
+            .map((decision) => ({
+              status: decision.status,
+              decidedOn: decision.decidedOn,
+              answeredAt: answerTime(decision),
+              id: decision.id,
+              identifier: decision.identifier,
+              title: decision.title,
+              projectKey: decision.projectKey,
+            }))
         : [];
 
       const projects = wants("projects")
@@ -149,20 +151,14 @@ export const handlers = [
         : [];
 
       const documents = wants("documents")
-        ? [
-            ...projectDocuments.filter(
-              ({ projectKey }) =>
-                readableProject(projectKey) && scoped(projectKey),
-            ),
-            // The API adds these when no project is asked for.
-            ...initiativeDocuments.filter(
-              ({ initiativeId }) =>
-                !scope && initiativeAccess(initiativeId) !== undefined,
-            ),
-          ]
+        ? savedDocuments()
             .filter(
               (document) =>
                 !document.archivedAt &&
+                readableHome(document) &&
+                (scopedKey === undefined
+                  ? !scope
+                  : isLinkedToProject(document, scopedKey)) &&
                 (matches(document.title) || matches(document.content)),
             )
             .toSorted(
@@ -171,7 +167,11 @@ export const handlers = [
                 right.lastSavedAt.localeCompare(left.lastSavedAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map(({ id, title }) => ({ id, title }))
+            .map(({ id, title, content }) => ({
+              id,
+              title,
+              snippet: snippetOf(content, text),
+            }))
         : [];
 
       return HttpResponse.json({

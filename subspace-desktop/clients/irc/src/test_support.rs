@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use crate::model::{BufferKey, Command, Event, NetworkConfig, Reaction, ReactionChange, Update};
 use crate::proto::{parse, serialise};
 use crate::session::Casemapping;
-use crate::session::{Carry, Session};
+use crate::session::{Carry, Output, Session};
 
 /// A session registered on a server offering `caps` (a `CAP LS` value,
 /// such as `batch draft/multiline=max-bytes=4096,max-lines=1`), joined to
@@ -13,6 +13,8 @@ use crate::session::{Carry, Session};
 // qual:api - used by the IRC board's tests through the test-support feature.
 pub struct Rehearsal {
     session: Session,
+    config: NetworkConfig,
+    caps: String,
     now: DateTime<Utc>,
 }
 
@@ -62,34 +64,59 @@ impl Rehearsal {
     /// right after a reconnect.
     pub fn registering(mut config: NetworkConfig, caps: &str, now: DateTime<Utc>) -> Self {
         config.sasl = None;
-        let nick = config.nickname.clone();
         let mut rehearsal = Self {
-            session: Session::new(config, Carry::default()),
+            session: Session::new(config.clone(), Carry::default()),
+            config,
+            caps: caps.to_owned(),
             now,
         };
-        rehearsal.session.start(now);
-        let acked: Vec<&str> = caps
+        rehearsal.agree();
+        rehearsal
+    }
+
+    /// The connection ends, and the next one agrees the same capabilities,
+    /// as [`Self::registering`] leaves it. Returns what the end reported.
+    pub fn reconnect(&mut self) -> Vec<Event> {
+        let events = self.session.abandon();
+        let next = Session::new(self.config.clone(), Carry::default());
+        let ended = std::mem::replace(&mut self.session, next);
+        self.session = Session::new(self.config.clone(), ended.into_carry());
+        self.agree();
+        events
+    }
+
+    fn agree(&mut self) {
+        let nick = self.config.nickname.clone();
+        self.session.start(self.now);
+        let acked: Vec<&str> = self
+            .caps
             .split_whitespace()
             .map(|cap| cap.split('=').next().unwrap_or(cap))
             .collect();
         for line in [
-            format!(":irc.test CAP * LS :{caps}"),
+            format!(":irc.test CAP * LS :{}", self.caps),
             format!(":irc.test CAP {nick} ACK :{}", acked.join(" ")),
         ] {
-            rehearsal.receive(&line);
+            self.receive(&line);
         }
-        rehearsal
     }
 
-    fn receive(&mut self, line: &str) {
-        if let Ok(message) = parse(line) {
-            self.session.receive(message, self.now);
-        }
+    /// The session's answer to a line from the server. A line that is no
+    /// IRC message gets none.
+    pub fn receive(&mut self, line: &str) -> Answer {
+        let out = parse(line)
+            .map(|message| self.session.receive(message, self.now))
+            .unwrap_or_default();
+        self.answer(out)
     }
 
     /// The session's answer to `command`.
     pub fn command(&mut self, command: Command) -> Answer {
         let out = self.session.command(command, self.now);
+        self.answer(out)
+    }
+
+    fn answer(&mut self, out: Output) -> Answer {
         self.session.written(&out.written);
         let reported = |after: Vec<Event>| out.events.iter().cloned().chain(after).collect();
         let updated = |after: Vec<Update>| out.updates.now.iter().cloned().chain(after).collect();

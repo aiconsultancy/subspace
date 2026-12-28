@@ -11,7 +11,6 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
-import { loaded } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -88,7 +87,7 @@ async function openDrawer() {
   const user = userEvent.setup();
   const rendered = await renderApp("/issues?project=PLAT");
 
-  await loaded("Live updates for the web app");
+  await screen.findByText("Live updates for the web app");
   await user.click(screen.getByRole("button", { name: "New issue" }));
 
   const drawer = await screen.findByRole("dialog", { name: "New issue" });

@@ -21,8 +21,10 @@ export interface ProjectChoice {
 export interface FilterBarProps {
   readonly filters: DecisionFilters;
   readonly search: SearchDraft;
-  /** Projects to choose from; the select shows only with more than one. */
+  /** Projects to choose from. */
   readonly projects: readonly ProjectChoice[];
+  /** The project filtered to is not one of them, so its key stands for it. */
+  readonly projectUnnamed: boolean;
   /** A filter change; `replace` for search typing. */
   readonly onChange: (
     change: Partial<DecisionFilters>,
@@ -49,6 +51,7 @@ export function FilterBar({
   filters,
   search,
   projects,
+  projectUnnamed,
   onChange,
   onClear,
   moreStatuses,
@@ -75,6 +78,17 @@ export function FilterBar({
 
     return () => {
       if (document.activeElement === button) assignee.current?.focus();
+    };
+  }, []);
+
+  const maker = useRef<HTMLSelectElement>(null);
+
+  // Without other projects, the select goes as soon as it leaves the project.
+  const projectSelect = useCallback((select: HTMLSelectElement | null) => {
+    if (!select) return;
+
+    return () => {
+      if (document.activeElement === select) maker.current?.focus();
     };
   }, []);
 
@@ -110,12 +124,13 @@ export function FilterBar({
       }
     >
       {moreStatuses}
-      {projects.length > 1 ? (
+      {projects.length > 1 || projectUnnamed ? (
         <>
           <label htmlFor="decisions-project" className="sr-only">
             Project
           </label>
           <NativeSelect
+            ref={projectSelect}
             id="decisions-project"
             className="w-auto max-w-[200px]"
             value={filters.project ?? ""}
@@ -130,6 +145,9 @@ export function FilterBar({
             }}
           >
             <option value="">All projects</option>
+            {projectUnnamed && filters.project !== null ? (
+              <option value={filters.project}>{filters.project}</option>
+            ) : null}
             {projects.map((project) => (
               <option key={project.key} value={project.key}>
                 {project.name}
@@ -142,6 +160,7 @@ export function FilterBar({
         Proposed by
       </label>
       <NativeSelect
+        ref={maker}
         id="decisions-maker"
         className="w-auto max-w-[200px]"
         value={filters.maker ?? ""}

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
-import { addArchivedLabel, headerEdit, loaded } from "@/test/issues.ts";
+import { addArchivedLabel, headerEdit } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -14,7 +14,7 @@ async function openEdit(key = "PLAT-31") {
   const user = userEvent.setup();
   const rendered = await renderApp(`/issues/${key}`);
 
-  await loaded("Add a comment");
+  await screen.findByText("Add a comment");
   await user.click(headerEdit());
 
   const drawer = await screen.findByRole("dialog", { name: /^Edit/u });
@@ -47,7 +47,7 @@ describe("the Edit drawer", () => {
     const user = userEvent.setup();
 
     await renderApp("/issues/PLAT-1");
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     await user.click(headerEdit());
 
     const drawer = await screen.findByRole("dialog", { name: "Edit tracker" });

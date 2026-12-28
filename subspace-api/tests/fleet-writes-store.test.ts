@@ -412,7 +412,7 @@ function sqliteBackend(db: SqliteDatabase): Backend {
           .values(seedShips.map((ship) => ({ ...ship, ...shipNameValues(ship) })));
         yield* db.insert(sqlite.users).values(seedUsers);
       }),
-    transact: runFleetWritesSqlite(db),
+    transact: runFleetWritesSqlite(db, () => Effect.void),
     member: (memberId) =>
       db
         .select()

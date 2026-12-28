@@ -340,13 +340,15 @@ contains `items` and `hasMore`, including groups left out of `types`.
 - Documents match the title or text of the current published revision, with
   title matches first and then most recent saves. The group excludes archived
   documents and documents authored on issues. With `project`, a document must
-  have its home in that project or be linked to it. Each hit has an `id` and
-  `title`.
+  have its home in that project or be linked to it. Each hit has an `id`,
+  `title` and `snippet`, which is null when only the title matches. See
+  [document list search](#documents-of-projects-and-initiatives) for the
+  snippet format.
 
 Issue and decision hits contain an ID, identifier, title and project key.
 Issue hits include `type`, `stateName` and `stateType`. Decision hits include
-`status` and `decidedOn` (YYYY-MM-DD). Project hits contain an ID, key, name
-and archive flag.
+`status`, `decidedOn` (YYYY-MM-DD) and [`answeredAt`](#decisions). Project hits
+contain an ID, key, name and archive flag.
 
 ## Issue attachments and recent project documents
 
@@ -668,6 +670,15 @@ when documents have a `home`. `documentIssueLinks` enables issue reference targe
 | `POST /document-references/{kind}/{target}/add`           | Links 1 to 50 `documentIds`. Send the target's `version`. `/remove` unlinks them.                                            |
 | `GET`, `POST /document-types`, `PUT /document-types/{id}` | Lists, creates and edits document types. Writing needs an organisation admin.                                                |
 
+Use `q` on `GET /documents` to search titles and the current published text.
+Each row has a `snippet` with the first match in the text, about 60 characters
+before it and 100 after it. The excerpt keeps the original Markdown marks,
+collapses whitespace to single spaces and marks cut ends with an ellipsis
+(`…`). The field is null without a query or when only the title matches. The
+MCP tool `subspace_list_documents` returns it too.
+`q` searches the same way on the lists of linked documents and of documents to
+link, without a `snippet`. There it wins over `query`.
+
 `home` is `{"kind": "project", "projectId": "…"}` or
 `{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
 `{"target": {"kind": "project", "id": "…"}, "version": 7}` with the project's
@@ -702,8 +713,9 @@ the templates you can read. Send `homeKind` and `homeId` to see the templates
 for a new document in that project or initiative. Organisation templates
 apply to both homes. Project templates apply only to their own project.
 The list is paged by title, and `includeArchived=true` includes archived
-templates you can manage. A row leaves out the text and says whether you can
-manage the template.
+templates you can manage. Rows and individual responses include `updatedAt`,
+the UTC time of the last change to the template. A row leaves out the text
+and says whether you can manage the template.
 
 Read one with `GET /document-templates/{id}`. To create one, send `title`,
 `content`, an optional `documentTypeId` and `home` to `POST /document-templates`.
@@ -712,8 +724,8 @@ home. `PUT /document-templates/{id}` replaces the title and content and needs
 the current `version`. Leave out the type to keep it or send null to clear
 it. `POST /document-templates/{id}/archive` and `/unarchive` take no body
 and can be repeated. Organisation admins manage organisation templates.
-Project leads and organisation admins manage project templates while the
-project is active.
+Human project leads and organisation admins can manage templates for an
+active project they can edit.
 
 Send `templateId` to `POST /documents` to copy a template's content and type
 when those fields are omitted. Send the new document's title as usual.
@@ -1466,7 +1478,7 @@ it does not know.
 ### Security headers
 
 The app's pages and files carry a Content Security Policy that allows only
-the app's own origin and the sign-in hosts that are on:
+the app's own origin, the fleets' IRC servers and the sign-in hosts that are on:
 `https://api.workos.com` (or `WEB_WORKOS_API_HOSTNAME`) with WorkOS and
 `https://login.microsoftonline.com` with Entra, in `connect-src` for token
 requests and `frame-src` for silent renewal. Inline scripts are refused. They
@@ -1477,6 +1489,11 @@ renewal frames the app's own redirect page), a `Permissions-Policy` that turns
 off device features, and `Cross-Origin-Opener-Policy: same-origin-allow-popups`,
 which keeps the link to a sign-in popup the app opens. The API's own answers
 keep their headers.
+
+`connect-src` names the origin of every registered fleet's `ircWebsocketUrl`,
+before anyone signs in: `wss:` addresses, and `ws:` only on `localhost`,
+`127.0.0.1` or `[::1]`. A new or changed address reaches the policy within a
+minute, and a page that is already open needs a reload.
 
 ## IRC sign-in
 
@@ -2356,11 +2373,11 @@ belongs to a project, or to an initiative.
 
 | Tool                                                          | What to pass                                                                                                                                       |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subspace_list_project_documents`                             | `project` (key or UUID), with optional `query` for titles, `sort`, `direction`, `cursor` and `limit`. Also returns the project's `version`.        |
+| `subspace_list_project_documents`                             | `project` (key or UUID). Optional: `q` (titles and text), `query` (titles), `sort`, `direction`, `cursor`, `limit`. Also returns its `version`.    |
 | `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
 | `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
-| `subspace_list_documents`                                     | `issue` to list issue documents, or omit it to list project and initiative documents. Use `parentId` and `sort=position` for sibling pages.        |
+| `subspace_list_documents`                                     | `issue`, or nothing for project and initiative documents. With `q`, each has a `snippet`. Use `parentId` and `sort=position` for sibling pages.    |
 | `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
 | `subspace_set_document_parent`                                | `document` (UUID), its current `version`, a `parentId` UUID or null, and an optional `position`.                                                   |
 | `subspace_update_document`                                    | An issue document's reference or UUID as `document`, `baseRevision`, and the fields to change.                                                     |
@@ -2795,9 +2812,7 @@ are deferred to PR B.
     can answer in the project.
   - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
-    comment or its replies);
-  - list its fleet roles (`GET /api/v1/me/fleets`), which always returns an
-    empty list for a service identity.
+    comment or its replies).
 
   Every other endpoint, including the decision counts, issues, fleets and
   ships, enrolment, `/me`, the administrator routes and MCP, answers 403
@@ -3823,6 +3838,17 @@ explicit crew provenance. A deactivated member stays named with
 `available` set to false. Revision snapshots retain the attribution saved
 with that revision.
 
+`decidedOn` is the calendar date given when the decision was logged, or by an
+edit while it was proposed. Answering a proposal does not change it.
+`answeredAt` is the time a proposal got its current answer, on list items,
+detail responses and search hits. It is null for a decision logged once it was
+already decided, and for a proposal without an answer: open, withdrawn, or an
+approval superseded before anyone answered it. Show the date of `answeredAt`
+as the day a decision was made, and `decidedOn` when `answeredAt` is null.
+`answeredAt` is also null for some older answers: a proposal without options
+that was logged before `humanResponseRequired` existed, and answered before
+`answerProvenance` did. These still show `decidedOn`.
+
 `GET /api/v1/decisions/counts` counts the decisions the list would return in
 each status, as `{"proposed":1,"accepted":4,"rejected":1,"superseded":2,"total":8}`.
 Every key is always present and `total` is the sum of the other four. It takes
@@ -4249,7 +4275,7 @@ earlier database in this order.
 Suppress live notifications during the import and use an isolated target for
 verification. File storage supports local disk and private S3-compatible storage.
 
-## Images and files in IRC
+## Looking up references
 
 Call `POST /api/v1/resolve` or `subspace_resolve` with `references` to look up
 1–50 references at once, each up to 160 characters. The result echoes each
@@ -4269,6 +4295,8 @@ input in order, including duplicates.
   null `pullRequest`.
 
 Inaccessible references have the same status as unknown references.
+
+## Images and files in IRC
 
 Use `subspace_read_chat_upload` with a visible `UPL-…` reference to read a
 shared file as the signed-in member or officer. It returns text for a small

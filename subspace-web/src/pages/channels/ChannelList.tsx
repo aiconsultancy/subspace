@@ -1,73 +1,42 @@
-import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
+import { useRef } from "react";
 
-import { Icon } from "@/components/patterns/Icon.tsx";
-import { NativeSelect } from "@/components/ui/input.tsx";
-
+import { countComms } from "./comms-count.ts";
+import { CommsLink } from "./CommsLink.tsx";
 import { FleetGroup } from "./FleetGroup.tsx";
-import { listCaptionClass, listRowClass } from "./list-row.ts";
-import { RequestCount } from "./RequestCount.tsx";
+import { InitiativeSelect } from "./InitiativeSelect.tsx";
 import { useChannels } from "./use-channels.ts";
+import { useCommsMessages, useReadStart } from "./use-comms.ts";
+import { useReturnFocus } from "./use-return-focus.ts";
 
 /** Every channel the person can open, by fleet, with what each needs from them. */
 export function ChannelList({ className }: { readonly className?: string }) {
-  const { listed = [], requests, filters, filter, statuses } = useChannels();
-  const navigate = useNavigate();
+  const { fleets = [], listed = [], requests, filters, filter } = useChannels();
+
+  const list = useRef<HTMLElement>(null);
+  const messages = useCommsMessages(listed);
+
+  useReadStart(fleets);
+  useReturnFocus(list);
 
   return (
     <nav
+      ref={list}
       aria-label="Channels"
       className={cn(
-        "flex min-h-0 flex-col gap-0.5 overflow-y-auto border-line px-2 py-3 max-md:px-3 md:border-r",
+        "relative flex min-h-0 flex-col gap-0.5 overflow-y-auto border-line px-2 py-3 max-md:px-3 md:border-r",
         className,
       )}
     >
       {filters.length === 0 ? null : (
-        <>
-          <label
-            htmlFor="channels-initiative"
-            className={cn(listCaptionClass, "px-2 pb-1")}
-          >
-            Initiative
-          </label>
-          <NativeSelect
-            id="channels-initiative"
-            value={filter?.id ?? ""}
-            onChange={(event) => {
-              void navigate({
-                to: ".",
-                search: (previous) => ({
-                  ...previous,
-                  initiative: event.target.value || undefined,
-                }),
-                replace: true,
-              });
-            }}
-            className="mb-2 w-full max-md:h-11"
-          >
-            <option value="">All initiatives</option>
-            {filters.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </NativeSelect>
-        </>
+        <InitiativeSelect initiatives={filters} selected={filter} />
       )}
-      <Link
-        to="/channels/comms"
-        activeOptions={{ includeSearch: false }}
-        className={listRowClass}
-      >
-        <Icon name="inbox" className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">Comms</span>
-        <RequestCount count={requests.length} />
-      </Link>
+      <CommsLink count={countComms(requests.length, messages)} />
       {listed.map((fleet) => (
         <FleetGroup
           key={fleet.id}
           fleet={fleet}
-          statuses={statuses.get(fleet.id)?.items}
+          messages={messages.filter((message) => message.fleet.id === fleet.id)}
         />
       ))}
     </nav>

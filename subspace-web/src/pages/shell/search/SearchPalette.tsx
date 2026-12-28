@@ -24,6 +24,7 @@ interface SearchPaletteProps {
 const types = {
   all: undefined,
   issue: "issues",
+  document: "documents",
   decision: "decisions",
   project: "projects",
 };
@@ -61,8 +62,10 @@ export function SearchPalette({
     ({ archived }) => !archived,
   );
 
-  const recent = recentSearches(user).filter((row) =>
-    projects.some((entry) => entry.key === row.projectKey),
+  const recent = recentSearches(user).filter(
+    (row) =>
+      row.projectKey === null ||
+      projects.some((entry) => entry.key === row.projectKey),
   );
 
   const input = text.trim();
@@ -97,6 +100,7 @@ export function SearchPalette({
 
   const resultCount = results
     ? results.issues.items.length +
+      (results.documents?.items.length ?? 0) +
       results.decisions.items.length +
       results.projects.items.length
     : 0;
@@ -132,6 +136,12 @@ export function SearchPalette({
       void navigate({
         to: "/issues/$issueKey",
         params: { issueKey: record.key },
+      });
+
+    if (record.kind === "document")
+      void navigate({
+        to: "/documents/$reference",
+        params: { reference: record.key },
       });
 
     if (record.kind === "decision")

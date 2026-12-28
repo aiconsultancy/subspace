@@ -13,8 +13,7 @@ const labels = {
 
 /**
  * Opens what a request is about. Opening never answers or clears it. A
- * question answered in the channel has no button: the web app cannot
- * reply yet.
+ * question answered in the channel has no record to open, and so no button.
  */
 export function RequestLink({
   request,

@@ -27249,6 +27249,17 @@
                               },
                               "decidedOn": {
                                 "type": "string"
+                              },
+                              "answeredAt": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
                               }
                             },
                             "required": [
@@ -27257,7 +27268,8 @@
                               "title",
                               "projectKey",
                               "status",
-                              "decidedOn"
+                              "decidedOn",
+                              "answeredAt"
                             ],
                             "additionalProperties": false
                           }
@@ -27287,11 +27299,22 @@
                               },
                               "title": {
                                 "type": "string"
+                              },
+                              "snippet": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               }
                             },
                             "required": [
                               "id",
-                              "title"
+                              "title",
+                              "snippet"
                             ],
                             "additionalProperties": false
                           }
@@ -35720,6 +35743,24 @@
                           "type": "string",
                           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
                         },
+                        "answeredAt": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "projectId": {
                           "type": "string",
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -40210,7 +40251,7 @@
                     "items": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/DocumentListItem"
+                        "$ref": "#/components/schemas/DocumentSearchListItem"
                       }
                     },
                     "nextCursor": {
@@ -41252,6 +41293,14 @@
             "required": false
           },
           {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
             "name": "query",
             "in": "query",
             "schema": {
@@ -41494,6 +41543,14 @@
                 "asc",
                 "desc"
               ]
+            },
+            "required": false
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
             },
             "required": false
           },
@@ -74091,6 +74148,12 @@
           "baseBranch": {
             "type": "string"
           },
+          "githubUpdatedAt": {
+            "type": "string"
+          },
+          "lastObservedAt": {
+            "type": "string"
+          },
           "referenceKind": {
             "type": "string",
             "enum": [
@@ -74129,12 +74192,6 @@
                 "type": "null"
               }
             ]
-          },
-          "githubUpdatedAt": {
-            "type": "string"
-          },
-          "lastObservedAt": {
-            "type": "string"
           }
         },
         "required": [
@@ -74148,14 +74205,14 @@
           "isDraft",
           "headBranch",
           "baseBranch",
+          "githubUpdatedAt",
+          "lastObservedAt",
           "referenceKind",
           "referenceSources",
           "referenceActive",
           "completion",
           "mergedAt",
-          "closedAt",
-          "githubUpdatedAt",
-          "lastObservedAt"
+          "closedAt"
         ],
         "additionalProperties": false
       },
@@ -75246,6 +75303,9 @@
             "minimum": 1,
             "maximum": 2147483647
           },
+          "updatedAt": {
+            "type": "string"
+          },
           "archivedAt": {
             "anyOf": [
               {
@@ -75269,6 +75329,7 @@
           "title",
           "documentTypeId",
           "version",
+          "updatedAt",
           "archivedAt",
           "canManage",
           "content"
@@ -75343,6 +75404,9 @@
             "minimum": 1,
             "maximum": 2147483647
           },
+          "updatedAt": {
+            "type": "string"
+          },
           "archivedAt": {
             "anyOf": [
               {
@@ -75363,6 +75427,7 @@
           "title",
           "documentTypeId",
           "version",
+          "updatedAt",
           "archivedAt",
           "canManage"
         ],
@@ -75636,6 +75701,164 @@
           "mentions",
           "media",
           "subscription"
+        ],
+        "additionalProperties": false
+      },
+      "DocumentSearchListItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "revisionNumber": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "lastSavedAt": {
+            "type": "string"
+          },
+          "lastSavedBy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Person"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "archivedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "documentType": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "minLength": 1
+                  },
+                  "isActive": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "isActive"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "home": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "project",
+                      "initiative"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parentId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "childCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "usedIn": {
+            "$ref": "#/components/schemas/DocumentUses"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "version",
+          "revisionNumber",
+          "lastSavedAt",
+          "lastSavedBy",
+          "archivedAt",
+          "documentType",
+          "home",
+          "parentId",
+          "childCount",
+          "usedIn",
+          "snippet"
         ],
         "additionalProperties": false
       },
@@ -76687,6 +76910,24 @@
           "decidedOn": {
             "type": "string",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "answeredAt": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "projectId": {
             "type": "string",
@@ -77836,6 +78077,24 @@
             "type": "string",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
           },
+          "answeredAt": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "projectId": {
             "type": "string",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -78647,6 +78906,12 @@
           "baseBranch": {
             "type": "string"
           },
+          "githubUpdatedAt": {
+            "type": "string"
+          },
+          "lastObservedAt": {
+            "type": "string"
+          },
           "review": {
             "anyOf": [
               {
@@ -78660,12 +78925,6 @@
                 "type": "null"
               }
             ]
-          },
-          "githubUpdatedAt": {
-            "type": "string"
-          },
-          "lastObservedAt": {
-            "type": "string"
           }
         },
         "required": [
@@ -78678,9 +78937,9 @@
           "isDraft",
           "headBranch",
           "baseBranch",
-          "review",
           "githubUpdatedAt",
-          "lastObservedAt"
+          "lastObservedAt",
+          "review"
         ],
         "additionalProperties": false
       },

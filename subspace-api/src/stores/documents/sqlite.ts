@@ -35,6 +35,7 @@ import type {
 import { documentCommentQueries } from "./comment-query";
 import { documentFollowers } from "./followers";
 import { documentRevisionQueries, projectDocumentQueries } from "./query";
+import { readDocumentSnippets } from "./snippets";
 import { documentReadStoreSqlite } from "../document-reads/sqlite";
 import { documentPath, treeEdits } from "./tree-queries";
 import { documentUses, documentUsesQuery, type UseRow } from "./uses";
@@ -141,6 +142,14 @@ function projectDocumentReadsSqlite(
         .orderBy(...query.ordering(order));
       return limit === undefined ? rows : rows.limit(limit);
     },
+    snippets: (ids, text) =>
+      readDocumentSnippets(
+        "sqlite",
+        (statement) => tx.all(statement),
+        member.organisationId,
+        ids,
+        text,
+      ),
     path: (id) => tx.all(documentPath(member.organisationId, id)),
     countDocuments: (filter) =>
       tx
@@ -259,7 +268,7 @@ function editsSqlite(
     updateTemplate: (id, changes) =>
       tx
         .update(templates)
-        .set(changes)
+        .set({ ...changes, updatedAt: sqlite.epochMilliseconds })
         .where(and(eq(templates.organisationId, organisationId), eq(templates.id, id)))
         .pipe(Effect.asVoid),
     issueEdits: issueEditsSqlite(tx, member, append, publishAfterCommit),

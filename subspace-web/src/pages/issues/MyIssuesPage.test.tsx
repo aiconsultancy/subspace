@@ -5,7 +5,7 @@ import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { server } from "@/test/msw-server.ts";
-import { loaded, rowKeys } from "@/test/issues.ts";
+import { rowKeys } from "@/test/issues.ts";
 import { directoryOfProjectOnlyMember } from "@/test/project-only-member.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -54,7 +54,7 @@ async function myIssues(
 }
 
 async function rowsShown() {
-  await loaded("Refresh open lists when a watched project changes");
+  await screen.findByText("Refresh open lists when a watched project changes");
 }
 
 describe("my issues", () => {
@@ -92,7 +92,7 @@ describe("my issues", () => {
     await waitFor(() => {
       expect(router.state.location.search).toHaveProperty("tab", "owned");
     });
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
   });
 
   it("searches as you type and says when nothing matches", async () => {
@@ -243,7 +243,7 @@ describe("my issues", () => {
     const user = userEvent.setup();
 
     await myIssues("/issues/mine?tab=owned");
-    await loaded("Show the live status in the rail");
+    await screen.findByText("Show the live status in the rail");
     expect(screen.getAllByText("Sub-issue of PLAT-1:")).not.toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Hide sub-issues" }));
 
@@ -279,7 +279,7 @@ describe("my issues", () => {
         within(tabs).getByRole("button", { name: /^Following/u }),
       ).toHaveAttribute("aria-pressed", "true");
     });
-    await loaded("Search across issues and decisions");
+    await screen.findByText("Search across issues and decisions");
     expect(router.state.location.search).not.toHaveProperty("tab");
     expect(
       within(tabs).getByRole("button", { name: /^Assigned to me/u }),
@@ -328,7 +328,7 @@ describe("my issues", () => {
     await user.click(retry);
 
     await expect(
-      loaded("Refresh open lists when a watched project changes"),
+      screen.findByText("Refresh open lists when a watched project changes"),
     ).resolves.toBeInTheDocument();
   });
 

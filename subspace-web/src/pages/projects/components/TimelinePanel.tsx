@@ -1,15 +1,14 @@
-import { panelClass } from "@/components/patterns/classes.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { layoutTimeline, localToday } from "@/pages/projects/timeline.ts";
 
 import { MilestoneList } from "./MilestoneList.tsx";
-import { OverviewRetry } from "./OverviewRetry.tsx";
+import { OverviewPanel } from "./OverviewPanel.tsx";
 import { TimelineDrawing } from "./TimelineDrawing.tsx";
 
 import type { Milestone } from "@/integrations/milestones/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
-import type { OverviewQuery } from "./OverviewRetry.tsx";
+import type { OverviewQuery } from "./OverviewPanel.tsx";
 
 export interface TimelinePanelProps {
   readonly project: Project;
@@ -34,19 +33,18 @@ export function TimelinePanel({ project, query }: TimelinePanelProps) {
         });
 
   return (
-    <section
-      aria-labelledby="timeline-heading"
-      className={`${panelClass} mb-4`}
-    >
-      <OverviewRetry query={query} subject="milestones">
-        Timeline
-        {layout === null ? null : (
-          <span className="font-normal text-muted-foreground">
-            {" "}
+    <OverviewPanel
+      title="Timeline"
+      count={
+        layout === null ? undefined : (
+          <>
             <DateText value={layout.from} /> to <DateText value={layout.to} />
-          </span>
-        )}
-      </OverviewRetry>
+          </>
+        )
+      }
+      query={query}
+      subject="milestones"
+    >
       {layout === null ? null : (
         <>
           <TimelineDrawing layout={layout} />
@@ -63,6 +61,6 @@ export function TimelinePanel({ project, query }: TimelinePanelProps) {
             : "No milestones yet."}
         </p>
       ) : null}
-    </section>
+    </OverviewPanel>
   );
 }

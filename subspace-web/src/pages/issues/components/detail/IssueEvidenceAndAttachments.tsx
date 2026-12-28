@@ -67,7 +67,7 @@ export function IssueEvidenceAndAttachments({
     evidence.status !== "unsupported" &&
     (canEdit || !evidenceEmpty);
 
-  useLinkedScroll(evidenceId, evidenceLoading, filesLoading);
+  useLinkedScroll(evidenceId, issue.id, evidenceLoading, filesLoading);
 
   function handleAddEvidence() {
     changeEditor({ kind: "new" });
@@ -106,7 +106,6 @@ export function IssueEvidenceAndAttachments({
         <div
           id={evidenceClosed ? undefined : evidenceId}
           hidden={evidenceClosed}
-          className="scroll-mt-20"
         >
           <IssueEvidencePanel
             issue={issue}

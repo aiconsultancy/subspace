@@ -13,7 +13,9 @@ export interface PanelProps {
   /** Makes the heading a programmatic focus target. */
   readonly headingRef?: Ref<HTMLHeadingElement>;
   /** Muted text after the title, such as "2 of 5 done". */
-  readonly count?: string | undefined;
+  readonly count?: ReactNode;
+  /** A control at the end of the heading's row. */
+  readonly action?: ReactNode;
   /** The panel's name when it has no title. */
   readonly label?: string;
   /** Keeps the panel's state while it has nothing to show. */
@@ -37,6 +39,7 @@ export function Panel({
   headingLevel = 3,
   headingRef,
   count,
+  action,
   label,
   hidden,
   className,
@@ -45,6 +48,24 @@ export function Panel({
   const id = useId();
   const Heading = headingLevel === 2 ? "h2" : "h3";
 
+  const heading =
+    title === undefined ? null : (
+      <Heading
+        ref={headingRef}
+        id={id}
+        tabIndex={headingRef === undefined ? undefined : -1}
+        // Not through `cn`, which takes `text-heading` for a colour and drops it.
+        className={`${panelHeadingClass} flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring`}
+      >
+        {title}{" "}
+        {count === undefined ? null : (
+          <span className="text-[13px] font-normal text-muted-foreground">
+            {count}
+          </span>
+        )}
+      </Heading>
+    );
+
   return (
     <section
       hidden={hidden}
@@ -52,23 +73,13 @@ export function Panel({
       aria-labelledby={title === undefined ? undefined : id}
       className={cn(panelClass, "flex min-w-0 flex-col gap-3", className)}
     >
-      {title === undefined ? null : (
-        <Heading
-          ref={headingRef}
-          id={id}
-          tabIndex={headingRef === undefined ? undefined : -1}
-          className={cn(
-            panelHeadingClass,
-            "flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
-          )}
-        >
-          {title}
-          {count === undefined ? null : (
-            <span className="text-[13px] font-normal text-muted-foreground">
-              {count}
-            </span>
-          )}
-        </Heading>
+      {action === undefined ? (
+        heading
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {heading}
+          {action}
+        </div>
       )}
       {children}
     </section>

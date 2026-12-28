@@ -3,8 +3,8 @@
 
 use super::logic::context_snapshot;
 use super::{
-    ChatPanel, Context, Div, FULL_FRACTION, PENDING_HEIGHT, Pending, Stateful, Tokens, h_flex, px,
-    relative, v_flex,
+    ChatPanel, Context, Div, FULL_FRACTION, PENDING_HEIGHT, PENDING_MIN_TEXT, Pending, Stateful,
+    Tokens, div, h_flex, px, relative, v_flex,
 };
 use crate::action::{Intent, action_button, icon_button};
 use crate::truncated;
@@ -12,6 +12,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::attachment::{Attachment, AttachmentContent, AttachmentTitle};
 use gpui_kit::{
     InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _,
 };
 use subspace_lucide::IconName;
 
@@ -69,7 +70,10 @@ impl ChatPanel {
             .children(image_pills)
     }
 
-    /// The card body for an approval: the summary, Deny and Allow.
+    /// The card body for an approval: the request, which scrolls when it is
+    /// long and gives way first in a short pane, then Deny and Allow, which
+    /// stay in view. The scroll position belongs to the request, so the next
+    /// one starts at its top.
     fn pending_approval(
         card: Stateful<Div>,
         id: String,
@@ -81,12 +85,21 @@ impl ChatPanel {
             format!("chat-approval-title-{id}"),
             "Approve this exact action?",
         ))
-        .child(crate::rich::plain_text(
-            format!("chat-approval-{id}"),
-            &summary,
-        ))
+        .child(
+            div()
+                .id(format!("chat-approval-text-{id}"))
+                .test_support()
+                .min_h(px(PENDING_MIN_TEXT))
+                .max_h(px(PENDING_HEIGHT))
+                .overflow_y_scroll()
+                .child(crate::rich::plain_text(
+                    format!("chat-approval-{id}"),
+                    &summary,
+                )),
+        )
         .child(
             h_flex()
+                .flex_shrink_0()
                 .gap_2()
                 .child(
                     action_button("chat-deny", Intent::Reject, Some(IconName::X), "Deny").on_click(
@@ -110,6 +123,7 @@ impl ChatPanel {
         choices: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let card = card.max_h(px(PENDING_HEIGHT));
         card.child(crate::rich::plain_text(
             format!("chat-question-{id}"),
             &text,
@@ -138,11 +152,14 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         self.tab().pending.first().cloned().map(|pending| {
+            let (Pending::Approval { id, .. } | Pending::Question { id, .. }) = &pending;
+            // In a short pane the card shrinks to the room above the input,
+            // and scrolls when its own parts do not fit. GPUI keeps the scroll
+            // position by ID, so each request has its own.
             let card = v_flex()
-                .id("chat-pending")
-                .max_h(px(PENDING_HEIGHT))
+                .id(format!("chat-pending-{id}"))
+                .min_h_0()
                 .overflow_y_scroll()
-                .flex_shrink_0()
                 .gap_2()
                 .p_2()
                 .border_1()
@@ -156,3 +173,6 @@ impl ChatPanel {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

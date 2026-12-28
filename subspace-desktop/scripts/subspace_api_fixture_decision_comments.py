@@ -34,6 +34,8 @@ def seed_conversation(detail, row, people, now):
     """Gives the decision one answer change, its flag and three comments."""
     ada, grace = people
     row['canChangeAnswer'] = True
+    # The latest answer dates the decision, as the API reports it.
+    row['answeredAt'] = detail['acceptedAt'] = stamp(now, 20)
     detail['answerChanges'] = [dict(
         id=f"{row['id']}-change-1",
         **{'from': dict(status='rejected', selectedOptionId=None, optionLabel=None,
@@ -41,7 +43,7 @@ def seed_conversation(detail, row, people, now):
         to=dict(status='accepted', selectedOptionId=None, optionLabel=None,
                 answerNotes='Start with the shared queue and review it after a week.'),
         reason='The trial week showed reviews were not being missed.',
-        changedBy=member(ada), changedAt=stamp(now, 20),
+        changedBy=member(ada), changedAt=row['answeredAt'],
     )]
 
     def comment(key, author, body, minutes, parent=None, replies=0, edited=False, mentions=()):

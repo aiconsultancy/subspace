@@ -7,11 +7,11 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
-import { homePath } from "@/lib/auth/return-url.ts";
+import { NeedsYouPage } from "@/pages/needs-you/NeedsYouPage.tsx";
 
 import { projectRoute, useLandingProjects } from "./use-landing-projects.ts";
 
-/** The signed-in root uses project landing for direct contributors. */
+/** The signed-in root: Needs you, or project landing for direct contributors. */
 export function LandingPage() {
   const landing = useLandingProjects();
 
@@ -21,7 +21,11 @@ export function LandingPage() {
     }
 
     case "mine": {
-      return <Navigate to={homePath} replace />;
+      return <Navigate to="/issues/mine" replace />;
+    }
+
+    case "needsYou": {
+      return <NeedsYouPage />;
     }
 
     case "project": {

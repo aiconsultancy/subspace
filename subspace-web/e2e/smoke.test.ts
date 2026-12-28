@@ -4,19 +4,31 @@ import { expect, test } from "@playwright/test";
 const asAdmin = "?as=admin&latency=0";
 
 test.describe("the app shell", () => {
-  test("opens My issues inside the shell, in the dark theme", async ({
+  test("opens Needs you inside the shell, in the dark theme", async ({
     page,
   }) => {
     await page.goto(`/${asAdmin}`);
 
-    await expect(page).toHaveURL(/\/issues\/mine$/u);
-    await expect(page).toHaveTitle("My issues · Subspace");
+    await expect(page).toHaveTitle("Home · Subspace");
     await expect(page.locator("html")).toHaveClass(/\bdark\b/u);
     await expect(
       page.getByRole("navigation", { name: "Main menu" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { level: 1, name: "My issues" }),
+      page.getByRole("heading", { level: 1, name: "Needs you" }),
+    ).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/");
+
+    await page
+      .getByRole("banner")
+      .getByRole("link", { name: "My issues" })
+      .click();
+    await expect(page).toHaveURL(/\/issues\/mine$/u);
+    await expect(page).toHaveTitle("My issues · Subspace");
+
+    await page.getByRole("link", { name: "Subspace", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Needs you" }),
     ).toBeVisible();
   });
 

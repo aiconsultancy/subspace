@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { people } from "@/mocks/fixtures/people.ts";
 import { issueByKey } from "@/mocks/handlers/issues-store.ts";
-import { loaded } from "@/test/issues.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { send } from "@/test/mock-requests.ts";
 
@@ -33,7 +32,7 @@ async function openBoard(
 ) {
   const rendered = await renderLive(path);
 
-  await loaded("Live updates for the web app");
+  await screen.findByText("Live updates for the web app");
 
   return {
     ...rendered,

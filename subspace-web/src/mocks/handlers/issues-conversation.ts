@@ -134,7 +134,7 @@ function addComment(
   // Commenting follows the issue, unless the person chose otherwise.
   if (!issue.followChoiceIds.has(signedInPerson().id))
     issue.followerIds.add(signedInPerson().id);
-  liveChange(issue, "issueCommentAdded");
+  liveChange(issue, "commentCreated");
 
   return HttpResponse.json(commentOf(comment), { status: 201 });
 }
@@ -168,7 +168,7 @@ function editComment(
     comment.needsAttention = body["needsAttention"];
   comment.version += 1;
   comment.editedAt = new Date().toISOString();
-  liveChange(issue, "issueCommentEdited");
+  liveChange(issue, "commentEdited");
 
   return null;
 }
@@ -204,7 +204,7 @@ function resolveComment(
   comment.version += 1;
   // As the API: the entry names the comment, not whether it was resolved.
   recordActivity(issue, "comment.resolved", me, { commentId: comment.id });
-  liveChange(issue, "issueCommentResolved");
+  liveChange(issue, "commentResolutionChanged");
 
   return null;
 }
@@ -254,10 +254,8 @@ function archiveThread(
       signedInPerson().id,
       { commentId: comment.id },
     );
-    liveChange(
-      issue,
-      archived ? "issueCommentArchived" : "issueCommentRestored",
-    );
+    // The API has no name of its own for this change.
+    liveChange(issue, "issueUpdated");
   }
 
   return HttpResponse.json(commentOf(comment));
@@ -321,12 +319,17 @@ function setTodo(
   todo.version += 1;
   todo.updatedById = me;
   todo.updatedAt = at;
-  const action = done ? "item.completed" : "item.reopened";
 
-  recordActivity(issue, completionChanged ? action : "item.edited", me, {
-    todoId: todo.id,
-  });
-  liveChange(issue, "issueTodoChanged");
+  const completion = done
+    ? ({ kind: "item.completed", action: "issueTodoCompleted" } as const)
+    : ({ kind: "item.reopened", action: "issueTodoReopened" } as const);
+
+  const { kind, action } = completionChanged
+    ? completion
+    : ({ kind: "item.edited", action: "issueTodoUpdated" } as const);
+
+  recordActivity(issue, kind, me, { todoId: todo.id });
+  liveChange(issue, action);
 
   return HttpResponse.json(todoOf(todo));
 }

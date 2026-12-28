@@ -38,6 +38,8 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
   const [busy, setBusy] = useState(false);
   const focus = useRef<RemovalFocus>(null);
   const pending = useRef<{ dismissed: boolean }>(null);
+  /** The toast of the last failure for each target, which outlives its question. */
+  const reasons = useRef(new Map<string, RemovalProblem["toastId"]>());
 
   // Retire the selection before children render if a read or access change closes it.
   if (selection !== null && !canRemove(selection)) setSelection(null);
@@ -53,6 +55,11 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 
     const scope = sessionResets.scope();
     const attempt = { dismissed: false };
+
+    const earlier = reasons.current.get(selection.id);
+
+    // Without an id it would dismiss every toast.
+    if (earlier !== undefined) toast.dismiss(earlier);
 
     pending.current = attempt;
     setProblem(null);
@@ -83,6 +90,8 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
     if (message !== null) {
       // Reads it out, and stays if the failure takes the entry and its section.
       const toastId = toast.error(message, { duration: reasonTime });
+
+      reasons.current.set(selection.id, toastId);
 
       // Another question may be open by the time a dismissed try fails.
       if (!attempt.dismissed) setProblem({ message, toastId });

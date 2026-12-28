@@ -81,7 +81,7 @@ function apply(project: Project, scale: Scale) {
       previous: change.from,
       estimate: change.to,
     });
-    liveChange(issue, "issue.changed");
+    liveChange(issue, "issueUpdated");
     issuesMapped += 1;
   }
 

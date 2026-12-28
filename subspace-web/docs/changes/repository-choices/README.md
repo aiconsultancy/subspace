@@ -1,6 +1,6 @@
 # Choose project repositories
 
-Open **GitHub repositories** on the project overview or in **Project settings**.
+Open **GitHub repositories** in the project's **Settings**.
 Select up to 50 repositories. At 50, clear a selection to choose another.
 **Save repositories** becomes available when the selection differs from the
 saved links and both the catalogue and project links are up to date.
@@ -17,7 +17,7 @@ first request and the two automatic retries. Choose **Retry** to load the
 saved link. Clear it and select it again to check that saving is disabled.
 
 ```text
-/projects/PLAT?as=admin&latency=0&fail=503:/projects/PLAT/repositories&fail=503:/projects/PLAT/repositories&fail=503:/projects/PLAT/repositories
+/projects/PLAT/settings?as=admin&latency=0&fail=503:/projects/PLAT/repositories&fail=503:/projects/PLAT/repositories&fail=503:/projects/PLAT/repositories
 ```
 
 ![Dark theme comparison](evidence/card-dark.png)

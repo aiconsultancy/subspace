@@ -5,6 +5,11 @@ screen on both **iPhone** and **iPad** (landscape), using fixture data only
 (selected via launch arguments — never real hosts, names, tokens or
 credentials).
 
+Take the names, keys and text of a new fixture from the shared
+[sample data](../../subspace-web/docs/sample-data.md), so that every client's
+screenshots show the same project. The app's older fixtures have records of
+their own: bring one into line with the shared data when you change its screen.
+
 ## Prerequisites
 
 Capture needs macOS with the Xcode tools, plus Node 22 or later, Git and uv

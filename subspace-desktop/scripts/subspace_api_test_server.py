@@ -163,7 +163,7 @@ def decision_record(key, title, status, at, decided, project_row, linked_issues,
                       madeByAgentModel='fixture-model' if agent else None,
                       evidenceKind='documentOrUrl', evidenceReference='https://example.invalid/fixture-review',
                       evidenceExcerpt='A fictional review note for Desktop capture.')
-    row = dict(id=uid('decision-' + key), title=title, status=status, decidedOn=decided,
+    row = dict(id=uid('decision-' + key), title=title, status=status, decidedOn=decided, answeredAt=None,
                projectId=project_row['id'], projectKey=project_row['key'],
                project=dict(id=project_row['id'], name=project_row['name'], archived=False),
                supersedesId=None, supersededById=None, supersedes=None, supersededBy=None,
@@ -971,6 +971,7 @@ def update_decision(fixture, row, detail, payload, review, scenario):
     detail.update({key: payload[key] for key in DECISION_TEXT if key in changed})
     if review:
         status = row['status']
+        row['answeredAt'] = now
         detail.update({f'{status}At': now, f'{status}ByUserId': ADA['userId']})
         if status == 'accepted' and row['supersedesId']:
             old, older_detail = fixture.decisions[row['supersedesId']]

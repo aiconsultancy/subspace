@@ -28,8 +28,12 @@ import type { Finding } from "./shared.ts";
  * Raised to 122,000 on 27 December 2026: the rules that stack wide tables and
  * wrap the top bar on a phone brought it to 121,063 bytes. All styles load
  * with the entry.
+ * Raised to 123,000 on 28 December 2026: #871, #881, #886 and #896 will bring
+ * it from about 121,500 to about 121,950 bytes, mostly with the rules that
+ * stack issue and decision rows by their own width. Any edit can move it by
+ * some 130 bytes, as the entry lists the hashed name of every lazy file.
  */
-export const entryBudgetBytes = 122_000;
+export const entryBudgetBytes = 123_000;
 
 /** Strings that exist only in mock code (see src/mocks/markers.ts). */
 export const mockMarkers = ["subspace-web-mock-api", "example.test"];

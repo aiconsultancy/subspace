@@ -117,6 +117,46 @@ for (const engine of ["sqlite", "postgres"] as const) {
     60_000,
   );
 
+  test.skipIf(engine === "postgres" && !testDatabase)(
+    `streams new and renamed fleets to an administrator on ${engine}`,
+    async () => {
+      const api = await collaborationFixture(engine);
+      const { admin, projectId } = api;
+      try {
+        const stream = await decisionStream(api, projectId, admin);
+        try {
+          expect(await stream.next()).toEqual({ event: "ready", data: null });
+          const { id: fleet } = await api.json<{ id: string }>(201, admin, "/fleets", "POST", {
+            slug: "new",
+            name: "New fleet",
+            ircHost: "irc.example.com",
+            ircPort: 6697,
+            ircTls: true,
+          });
+          expect(await stream.next()).toEqual({ event: "accessChanged", data: null });
+          await api.json(200, admin, `/fleets/${fleet}`, "PATCH", { name: "Renamed fleet" });
+          expect(await stream.next()).toEqual({ event: "accessChanged", data: null });
+          // An edit the fleet list does not show leaves the stream alone.
+          await api.json(200, admin, `/fleets/${fleet}`, "PATCH", { ircHost: "chat.example.com" });
+          const issue = await api.json<{ id: string }>(201, admin, "/issues", "POST", {
+            projectId,
+            title: "Example issue",
+            summary: "Example issue",
+          });
+          expect(await stream.next()).toMatchObject({
+            event: "issueChanged",
+            data: { issueId: issue.id },
+          });
+        } finally {
+          await stream.close();
+        }
+      } finally {
+        await api.close();
+      }
+    },
+    60_000,
+  );
+
   for (const mode of ["organisation", "scoped"] as const) {
     test.skipIf(engine === "postgres" && !testDatabase)(
       `streams only the caller's fleet role changes on ${engine} in ${mode} mode`,

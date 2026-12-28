@@ -8,10 +8,16 @@ use subspace_framework::client_test_support::Mock;
 
 use crate::{Client, documents::NewProjectDocument};
 
+mod comments;
+mod core;
+mod drafts;
+mod favourites;
 mod issues;
 mod older;
+mod pages;
 mod reads;
 mod refusals;
+mod templates;
 mod writes;
 
 const ORG: &str = "00000000-0000-4000-8000-000000000001";
@@ -49,10 +55,27 @@ impl Service {
         }
     }
 
+    fn identity_path(self) -> &'static str {
+        match self {
+            Self::Nett => "/api/v1/auth/context",
+            _ => "/api/v1/me",
+        }
+    }
+
     fn me(self) -> String {
         let mut me = json!({"userId":"fixture", "kind":"human", "displayName":"Example Person"});
         match self {
-            Self::Subspace => me["features"] = json!(["search", "documents", "issueDocuments"]),
+            Self::Subspace => {
+                me["features"] = json!([
+                    "search",
+                    "documents",
+                    "issueDocuments",
+                    "documentNesting",
+                    "documentComments",
+                    "documentTemplates",
+                    "documentFavourites"
+                ])
+            }
             Self::ProjectsOnly => me["features"] = json!(["search", "documents"]),
             Self::Nett | Self::Older => {}
         }
@@ -102,7 +125,7 @@ fn run(service: Service, exchanges: Vec<Exchange>, exercise: impl FnOnce(Client)
         .collect();
     let next = AtomicUsize::new(0);
     let mock = Mock::with_headers(move |request| {
-        if request.path == "/api/v1/me" {
+        if request.path == service.identity_path() {
             return (200, vec![], service.me());
         }
         let Some((status, body)) = replies.get(next.fetch_add(1, Ordering::SeqCst)) else {
@@ -110,13 +133,19 @@ fn run(service: Service, exchanges: Vec<Exchange>, exercise: impl FnOnce(Client)
         };
         let problem = body.get("detail").is_some();
         let headers = problem.then(|| ("Content-Type".into(), "application/problem+json".into()));
-        (*status, headers.into_iter().collect(), body.to_string())
+        let body = if *status == 204 {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        (*status, headers.into_iter().collect(), body)
     });
     exercise(service.client(&mock));
     let requests = mock.requests();
-    let (identity, documents): (Vec<_>, Vec<_>) =
-        requests.iter().partition(|r| r.path == "/api/v1/me");
-    assert_eq!(identity.is_empty(), service == Service::Nett, "{service:?}");
+    let (identity, documents): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .partition(|r| r.path == service.identity_path());
+    assert!(service == Service::Nett || !identity.is_empty());
     assert!(
         identity
             .iter()
@@ -146,6 +175,18 @@ fn run(service: Service, exchanges: Vec<Exchange>, exercise: impl FnOnce(Client)
                 exchange.body
             );
         }
+    }
+}
+
+fn capability(service: Service, features: &[&str]) -> Vec<Exchange> {
+    if service == Service::Nett {
+        vec![Exchange::get(
+            "/desktop/capabilities",
+            &[],
+            json!({"features": features}),
+        )]
+    } else {
+        vec![]
     }
 }
 

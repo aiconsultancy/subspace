@@ -25,7 +25,8 @@ Kim, an administrator, who still has to sign off a release.
 
 The Example fleet does much of the work: rear admiral Rowan, and captains
 Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
-`WEB` with Lynx.
+`WEB` with Lynx. The fleet's chat, in `fixtures/chat.ts`, is only in mock mode:
+the public demo has no chat server, and unit tests start with empty channels.
 
 ## Which record to show
 
@@ -39,9 +40,14 @@ Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
 | A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`                      |
 | An issue with several open decisions                          | `WEB-3`                                           |
 | Evidence by a person and by an agent, with pictures           | `WEB-2`                                           |
+| Documents of a project and an initiative linked to an issue   | `WEB-19`                                          |
+| A document that another project and several issues use        | **Customer portal brief** in `WEB`                |
 | Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |
 | Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
 | A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
+| Chat with a request that is done, reactions and issue tiles   | `#example-starbase`                               |
+| Chat with a request in progress, a thread, code and old pages | `#example-beacon`                                 |
+| Chat that is read to the end                                  | `#example-command`                                |
 
 ## Adding to it
 
@@ -77,10 +83,13 @@ when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.
 
-The desktop's captures add a channel conversation, which this data does not
-hold. It names people, captains, channels, issues and decisions from here, and
-the web app's own checks do not compare them. After you change one of those,
-run `python3 -I scripts/test-sample-data.py` in `subspace-desktop/`, and bring
-`scripts/irc_sample_conversation.py` into line when it fails. The test compares
-keys and names, not what a line says about a record, so read the lines about it
-too.
+The desktop's captures add what this data does not hold: the diffs and checks
+of pull requests, and the crew's work on the Example fleet. In
+`#example-beacon` they play a conversation of their own, not the one in
+`fixtures/chat.ts`. They name people, captains, channels, issues, decisions and
+pull requests from here. The web app's `mise run check` does not compare them.
+The push hook does, when you change `src/mocks/` or
+`scripts/serve-mock-api.ts`, with `python3 -I scripts/test-sample-data.py` in
+`subspace-desktop/`. When it fails, bring the desktop's fixtures into line. The
+test compares keys, names and the fields of pull requests, not what a line says
+about a record, so read the lines about it too.

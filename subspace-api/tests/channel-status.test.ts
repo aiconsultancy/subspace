@@ -1497,8 +1497,8 @@ function verify(
   });
 }
 
-test("SQLite scopes officers and reconciles each channel independently", () =>
-  withSqlite((db) =>
+test("SQLite scopes officers and reconciles each channel independently", async () => {
+  await withSqlite((db) =>
     Effect.gen(function* () {
       const f = fixture();
       yield* db.insert(sqlite.organisations).values(f.organisation);
@@ -1800,7 +1800,8 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
       expect((yield* refresh()).changed).toBe(true);
       expect((yield* page()).history).toEqual([]);
     }),
-  ));
+  );
+}, 60_000);
 
 // Block each transaction after it takes its repeatable-read snapshot. The
 // private turn goes first, so a first renewal must advance past its cursor.

@@ -36,8 +36,17 @@ interface MockClock {
   readonly sampleTime: string;
 }
 
+interface IrcServer {
+  readonly host: string;
+  readonly port: number;
+  readonly tls: boolean;
+  readonly websocketUrl: null;
+}
+
 interface MockFleets {
-  readonly exampleFleet: { readonly irc: object };
+  readonly exampleFleet: object;
+  readonly ircFields: (irc: IrcServer) => object;
+  readonly removeIrcServers: () => void;
 }
 
 const { values } = parseArgs({
@@ -70,23 +79,24 @@ const clock = await ssr.runner.import<MockClock>("/src/mocks/clock.ts");
 
 clock.startClock(clock.sampleTime);
 
-const { exampleFleet } = await ssr.runner.import<MockFleets>(
-  "/src/mocks/fixtures/fleets.ts",
-);
+const { exampleFleet, ircFields, removeIrcServers } =
+  await ssr.runner.import<MockFleets>("/src/mocks/fixtures/fleets.ts");
+
+// The sample chat runs in the browser, where no other client reaches it.
+removeIrcServers();
 
 const fleetIrcPort = values["fleet-irc-port"];
 
-if (fleetIrcPort !== undefined) {
-  const host = "127.0.0.1";
-  const port = Number(fleetIrcPort);
-
-  Object.assign(exampleFleet, {
-    ircHost: host,
-    ircPort: port,
-    ircTls: false,
-    irc: { ...exampleFleet.irc, host, port, tls: false },
-  });
-}
+if (fleetIrcPort !== undefined)
+  Object.assign(
+    exampleFleet,
+    ircFields({
+      host: "127.0.0.1",
+      port: Number(fleetIrcPort),
+      tls: false,
+      websocketUrl: null,
+    }),
+  );
 
 const fleetApiUrl = values["fleet-api-url"];
 
