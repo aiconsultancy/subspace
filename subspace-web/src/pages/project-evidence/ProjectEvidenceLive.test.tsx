@@ -141,7 +141,7 @@ describe("live project evidence", () => {
     );
 
     act(() => {
-      live.change("PLAT", second.id, second.identifier, "evidence.added");
+      live.change("PLAT", second.id, second.identifier, "issueUpdated");
     });
     await waitFor(() => {
       expect(cursors).toStrictEqual([null]);
@@ -177,7 +177,7 @@ describe("live project evidence", () => {
 
     server.use(http.get(pageEndpoint, () => problem(400, "Could not reload.")));
     act(() => {
-      live.change("PLAT", first.id, first.identifier, "evidence.added");
+      live.change("PLAT", first.id, first.identifier, "issueUpdated");
     });
 
     const retry = await content().findByRole("button", { name: "Retry" });
