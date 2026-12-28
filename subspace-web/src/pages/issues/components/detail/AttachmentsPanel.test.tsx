@@ -8,7 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { failNext } from "@/mocks/state.ts";
@@ -230,6 +230,91 @@ describe("reading issue attachments", () => {
   );
 });
 
+/** The app refuses stray files from when its toasts are there. */
+async function appRefusesFiles() {
+  await screen.findByRole("region", { name: /^Notifications/u });
+}
+
+/** Waits for a list that did not load, then holds the next read of it. */
+async function failedList(key: string, persona: Persona) {
+  failAttachmentList(key);
+  const opened = await attachmentsOf(key, persona);
+
+  const retry = await within(opened.panel).findByRole("button", {
+    name: "Retry",
+  });
+
+  const held = Promise.withResolvers<void>();
+
+  onTestFinished(() => {
+    held.resolve();
+  });
+  server.use(
+    http.get(`*/api/v1/issues/${key}/attachments`, async () => {
+      await held.promise;
+    }),
+  );
+
+  return { ...opened, retry, release: held.resolve };
+}
+
+describe("focus after Retry", () => {
+  it("stays on Retry while the files are read, then goes to the heading", async () => {
+    const { user, panel, retry, release } = await failedList(
+      "PLAT-31",
+      "viewer",
+    );
+
+    await user.click(retry);
+    await within(panel).findByText("Loading attachments…");
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+
+    release();
+    await waitFor(() => {
+      expect(within(panel).getByRole("heading")).toHaveFocus();
+    });
+    expect(retry).not.toBeInTheDocument();
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+  });
+
+  it("goes to Add files in the Add row when there are no files", async () => {
+    const { user, retry, release } = await failedList("PLAT-4", "admin");
+
+    await user.click(retry);
+    release();
+    await waitFor(() => {
+      expect(attachmentsPanel()).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Add files" })).toHaveFocus();
+  });
+
+  it("goes to Activity for a viewer when there are no files", async () => {
+    const { user, retry, release } = await failedList("PLAT-4", "viewer");
+
+    await user.click(retry);
+    release();
+    await waitFor(() => {
+      expect(attachmentsPanel()).toBeNull();
+    });
+    expect(screen.getByRole("heading", { name: "Activity" })).toHaveFocus();
+  });
+
+  it("stays with a person who has moved on", async () => {
+    const { user, retry, release } = await failedList("PLAT-31", "viewer");
+
+    await user.click(retry);
+    await user.click(document.body);
+    release();
+    await waitFor(() => {
+      expect(retry).not.toBeInTheDocument();
+    });
+    expect(document.body).toHaveFocus();
+  });
+});
+
 describe("adding files to an issue", () => {
   it("offers Add files to editors, even before there are files", async () => {
     const { user, container } = await withoutFiles();
@@ -434,23 +519,26 @@ describe("adding files to an issue", () => {
   });
 
   it.each([
+    { cover: "a confirmation", button: "Remove", role: "alertdialog" },
     { cover: "the file viewer", button: /^budget\.xlsx/u, role: "dialog" },
     { cover: "the Edit drawer", button: "Edit", role: "dialog" },
-  ])("takes no paste while $cover is open", async ({ button, role }) => {
+  ])("takes no files while $cover is open", async ({ button, role }) => {
     const { user, panel } = await attachmentsOf("PLAT-31");
     const tile = { name: /^budget\.xlsx/u };
 
     await within(panel).findByRole("button", tile);
 
+    await appRefusesFiles();
     await user.click(firstButton(button));
 
-    const paste = {
-      clipboardData: { files: [file("late.md")], types: ["Files"] },
-    };
+    const files = { files: [file("late.md")], types: ["Files"] };
 
-    fireEvent.paste(await screen.findByRole(role), paste);
     // Nothing in the dialog has focus after a click beside its content.
-    fireEvent.paste(document.body, paste);
+    for (const place of [await screen.findByRole(role), document.body]) {
+      expect(fireEvent.drop(place, { dataTransfer: files })).toBe(false);
+      fireEvent.paste(place, { clipboardData: files });
+    }
+
     expect(within(panel).queryByText("late.md")).toBeNull();
   });
 

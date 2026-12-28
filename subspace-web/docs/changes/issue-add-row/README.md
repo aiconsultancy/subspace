@@ -31,8 +31,8 @@ to both columns.
   scrolls, clicks or types. After Back the page stays where the reader left it,
   once every part has loaded, for as long as the issue is kept in memory.
 - A reader who follows that link and moves on in a way the page is not told of,
-  such as find in page, is taken back to Evidence when a section next changes
-  size. Project settings do the same.
+  such as find in page from the browser's menu or on a phone, is taken back to
+  Evidence when a section next changes size. Project settings do the same.
 - To add an action, add an entry to `actions` in `IssueAddRow.tsx`.
 
 Mock mode captures in Chromium: a phone at 393 × 852

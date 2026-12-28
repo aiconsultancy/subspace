@@ -47,8 +47,15 @@ export function useIssueAttachments(
 
   usePastedFiles(canEdit && pasteEnabled, handleFiles);
 
+  const { isError, isFetching, isFetched, isPending, refetch } = attachments;
+
   return {
     attachments,
+    /** A failed read, also while it is tried again. */
+    failed: isError || (isPending && isFetched),
+    handleRetry: () => {
+      if (!isFetching) void refetch();
+    },
     uploads: { ...uploads, handleFiles },
     view,
     rowDrop,

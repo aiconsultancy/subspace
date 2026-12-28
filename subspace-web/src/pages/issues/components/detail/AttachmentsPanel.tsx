@@ -7,7 +7,7 @@ import { FileDropArea } from "@/pages/issues/components/files/FileDropArea.tsx";
 import { AttachmentTiles } from "./AttachmentTiles.tsx";
 import { RemovedAttachments } from "./RemovedAttachments.tsx";
 import { useAttachmentRemoval } from "./use-attachment-removal.ts";
-import { addIds } from "./use-moving-focus.ts";
+import { addIds, retryIds } from "./use-moving-focus.ts";
 
 import type { ReactNode, RefObject } from "react";
 import type { IssueAttachments } from "./use-issue-attachments.ts";
@@ -45,6 +45,7 @@ export function AttachmentsPanel({
   return (
     <Panel
       title="Attachments"
+      headingId={empty ? undefined : retryIds.files}
       count={items.length > 0 ? String(items.length) : undefined}
       hidden={empty}
     >
@@ -57,15 +58,15 @@ export function AttachmentsPanel({
           {attachments.isPending ? "Loading attachments…" : null}
           {attachments.isLoadingError ? "Attachments did not load." : null}
         </output>
-        {attachments.isError ? (
+        {files.failed ? (
           <Button
+            id={retryIds.button}
             type="button"
             size="sm"
             variant="outline"
-            disabled={attachments.isFetching}
-            onClick={() => {
-              void attachments.refetch();
-            }}
+            className="aria-disabled:opacity-50"
+            aria-disabled={attachments.isFetching}
+            onClick={files.handleRetry}
           >
             Retry
           </Button>

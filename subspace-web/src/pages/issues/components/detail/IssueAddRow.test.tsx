@@ -50,6 +50,11 @@ async function openEmptyIssue() {
   return opened;
 }
 
+/** The app refuses stray files from when its toasts are there. */
+async function appRefusesFiles() {
+  await screen.findByRole("region", { name: /^Notifications/u }, patient);
+}
+
 function boxes() {
   return screen
     .queryAllByRole("region", { name: /^(Description|Evidence|Attachments)/u })
@@ -425,15 +430,36 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     expect(row().queryByText("Drop to add the files.")).toBeNull();
   });
 
-  it("leaves files dropped anywhere else on the page alone", async () => {
+  // The browser opens a file if the page leaves its drop alone.
+  it("refuses files dropped anywhere else on the page", async () => {
     await openEmptyIssue();
+    await appRefusesFiles();
 
     const activity = screen.getByRole("region", { name: "Activity" });
 
-    expect(fireEvent.dragOver(activity, dragOf(notes))).toBe(true);
+    expect(fireEvent.dragEnter(activity, dragOf(notes))).toBe(false);
+    expect(fireEvent.dragOver(activity, dragOf(notes))).toBe(false);
     expect(row().queryByText("Drop to add the files.")).toBeNull();
-    expect(fireEvent.drop(activity, dragOf(notes))).toBe(true);
+    expect(fireEvent.drop(activity, dragOf(notes))).toBe(false);
     expect(boxes()).toStrictEqual([]);
+  });
+
+  it("refuses files dropped while the Edit drawer covers the page", async () => {
+    const { user } = await openEmptyIssue();
+    const add = row().getByRole("button", { name: "Add files" });
+
+    await appRefusesFiles();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+
+    const drawer = await screen.findByRole("dialog", { name: "Edit issue" });
+
+    for (const place of [drawer, document.body, add]) {
+      fireEvent.dragEnter(place, dragOf(notes));
+      expect(fireEvent.drop(place, dragOf(notes))).toBe(false);
+    }
+
+    expect(screen.queryByText("notes.md")).toBeNull();
+    expect(screen.queryByText("Drop to add the files.")).toBeNull();
   });
 
   it("still takes them on the row after the first opened Attachments", async () => {
