@@ -12,6 +12,7 @@ mod core;
 mod drafts;
 mod issues;
 mod older;
+mod pages;
 mod reads;
 mod refusals;
 mod writes;
@@ -158,6 +159,18 @@ fn run(service: Service, exchanges: Vec<Exchange>, exercise: impl FnOnce(Client)
                 exchange.body
             );
         }
+    }
+}
+
+fn capability(service: Service, features: &[&str]) -> Vec<Exchange> {
+    if service == Service::Nett {
+        vec![Exchange::get(
+            "/desktop/capabilities",
+            &[],
+            json!({"features": features}),
+        )]
+    } else {
+        vec![]
     }
 }
 

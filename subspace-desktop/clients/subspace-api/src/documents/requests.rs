@@ -7,7 +7,7 @@ use serde_json::Value;
 use ureq::http::StatusCode;
 
 use super::{CoreDocument, ServerDocumentDraft, older};
-use crate::{Backend, Client, Error, projects::PlanningWriteError, transport};
+use crate::{Backend, Client, Error, backend::Feature, projects::PlanningWriteError, transport};
 
 #[derive(Clone, Copy)]
 pub(super) enum WriteMethod {
@@ -15,20 +15,21 @@ pub(super) enum WriteMethod {
     Put,
 }
 
-/// A document request, as NETT and a Subspace API with its [`Request::feature`]
-/// take it.
+/// A document request in the shared route format.
 #[derive(Default)]
 pub(super) struct Request<'a> {
     pub path: Vec<&'a str>,
     pub query: Vec<(String, String)>,
     pub body: Value,
+    /// An additional capability required for requests with no legacy route.
+    pub feature: Option<Feature>,
     /// The project the document is used in, for `older` alone.
     pub project: Option<&'a str>,
 }
 
 impl Request<'_> {
-    /// The feature of `/me` that a Subspace API lists when it takes this request.
-    fn feature(&self) -> &'static str {
+    /// The `/me` feature that selects shared routes for a base request.
+    fn base_feature(&self) -> &'static str {
         match self.path.first() {
             Some(&"issues") => "issueDocuments",
             _ => "documents",
@@ -135,10 +136,11 @@ fn refusal(response: ureq::http::Response<ureq::Body>) -> DocumentWriteError {
 impl Client {
     /// The one place that tells the two kinds of server apart.
     fn document_request<'a>(&self, request: Request<'a>) -> Result<Request<'a>, Error> {
-        if self.shared_document_routes(request.feature())? {
-            Ok(request)
-        } else {
-            older::translate(request)
+        match request.feature {
+            Some(feature) if self.supports_document_feature(feature)? => Ok(request),
+            Some(_) => Err(Error::Unsupported),
+            None if self.shared_document_routes(request.base_feature())? => Ok(request),
+            None => older::translate(request),
         }
     }
 
@@ -148,12 +150,16 @@ impl Client {
         self.shared_document_routes("documents")
     }
 
-    /// Whether the archive action can offer a choice for child pages.
+    /// Whether the server supports the page tree and its archive choices.
     pub fn supports_document_nesting(&self) -> Result<bool, Error> {
+        self.supports_document_feature(Feature::DocumentNesting)
+    }
+
+    pub(super) fn supports_document_feature(&self, feature: Feature) -> Result<bool, Error> {
         self.current()?;
         let supported = match self.service() {
-            Backend::Subspace => self.me()?.has_feature("documentNesting"),
-            Backend::Nett => self.nett_serves(crate::backend::Feature::DocumentNesting)?,
+            Backend::Subspace => self.me()?.has_feature(feature.name()),
+            Backend::Nett => self.nett_serves(feature)?,
         };
         self.current()?;
         Ok(supported)

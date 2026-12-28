@@ -27,7 +27,7 @@ pub enum Feature {
     /// The person's notification inbox with Subspace API's routes, unread
     /// counts and filters. NETT does not name it yet.
     NotificationInbox,
-    /// Archiving pages with child pages requires a choice.
+    /// Pages have parents, sibling order and an archive choice for children.
     DocumentNesting,
 }
 

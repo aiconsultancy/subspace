@@ -20,6 +20,18 @@ pub struct CoreDocument {
     pub home: Option<DocumentHome>,
     pub last_saved_at: DateTime<Utc>,
     pub last_saved_by: Option<DocumentPerson>,
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub child_count: u32,
+    #[serde(default)]
+    pub path: Vec<DocumentAncestor>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DocumentAncestor {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
