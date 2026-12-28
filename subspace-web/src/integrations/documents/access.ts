@@ -1,4 +1,5 @@
 /** Who may create and archive the pages of a home, as the API decides it. */
+import { accessFor } from "@/integrations/identity/identity.ts";
 import { canEditWorkIn } from "@/integrations/issues/access.ts";
 
 import { maxDocumentLevels } from "./types.ts";
@@ -75,6 +76,32 @@ export function canAddChildPage(
     path.length + 1 < maxDocumentLevels &&
     canManageProjectPages(identity, homeProject)
   );
+}
+
+/**
+ * Whether to offer commenting: the right to change work in the home. Only the
+ * API knows who may change a document without one.
+ */
+export function canComment(
+  identity: Identity,
+  { home, archivedAt }: Pick<ProjectDocument, "home" | "archivedAt">,
+  homeProject: Project | undefined,
+) {
+  if (archivedAt !== null) return false;
+
+  switch (home?.kind) {
+    case "project": {
+      return canEditWorkIn(identity, homeProject);
+    }
+
+    case "initiative": {
+      return accessFor(identity, home.id)?.canEditWork === true;
+    }
+
+    case undefined: {
+      return true;
+    }
+  }
 }
 
 export function canUnarchive(

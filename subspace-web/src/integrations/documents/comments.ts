@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServices } from "@/app/services-context.ts";
 import { MAX_THREAD_REPLY_CONCURRENCY } from "@/integrations/issues/api.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
+import { useOnDocumentComment } from "@/integrations/live/hooks.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency.ts";
 
@@ -86,10 +87,16 @@ async function fetchThreads(
 export function useDocumentThreads(documentId: string) {
   const { api } = useServices();
 
-  return useQuery({
+  const query = useQuery({
     queryKey: documentKeys.comments(documentId),
     queryFn: async ({ signal }) => fetchThreads(api, documentId, signal),
   });
+
+  useOnDocumentComment((id) => {
+    if (id === null || id === documentId) void query.refetch();
+  });
+
+  return query;
 }
 
 async function writeComment(

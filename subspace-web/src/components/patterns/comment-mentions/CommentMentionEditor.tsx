@@ -2,7 +2,7 @@ import { cn } from "cn";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { Textarea } from "@/components/ui/input.tsx";
-import { useAssignable } from "@/integrations/people/queries.ts";
+import { useMentionable } from "@/integrations/people/queries.ts";
 
 import { editHistory, readSelection } from "./history.ts";
 import { MentionPaint } from "./paint.tsx";
@@ -30,7 +30,8 @@ import type { MentionText } from "./text.ts";
 
 interface CommentMentionEditorProps {
   readonly id: string;
-  readonly project: string;
+  /** Whose people the text can mention; null for a text in no project. */
+  readonly project: string | null;
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly placeholder?: string;
@@ -57,12 +58,12 @@ export function CommentMentionEditor({
   const [caret, setCaret] = useState<number | null>(null);
   const model = readMentionText(value);
   const query = caret === null ? null : mentionQuery(model, caret);
-  const assignable = useAssignable(project, caret !== null);
+  const mentionable = useMentionable(project, caret !== null);
 
   const people =
     query === null
       ? []
-      : (assignable.data ?? [])
+      : (mentionable.data ?? [])
           .filter(({ displayName }) =>
             displayName.toLowerCase().includes(query.text.toLowerCase()),
           )
@@ -203,7 +204,7 @@ export function CommentMentionEditor({
       insert.text !== visible ||
       insert.mentions.length === 0 ||
       !insert.mentions.every(({ from, to, memberId }) =>
-        assignable.data?.some(
+        mentionable.data?.some(
           ({ id: choiceId, displayName }) =>
             choiceId.toLowerCase() === memberId &&
             makeMention(displayName, choiceId).text.trimEnd() ===

@@ -5,8 +5,8 @@ import { Button } from "@/components/ui/button.tsx";
 
 export interface CommentFormProps {
   readonly label: string;
-  /** The project whose people the text can mention. */
-  readonly project: string;
+  /** Whose people the text can mention; null for a text in no project. */
+  readonly project: string | null;
   /** The draft, kept outside the form so that it can outlast it. */
   readonly value: string;
   readonly submitLabel: string;
@@ -16,7 +16,9 @@ export interface CommentFormProps {
   readonly focusOnOpen?: boolean;
   readonly onChange: (value: string) => void;
   readonly onSubmit: () => void;
-  readonly onCancel?: () => void;
+  readonly onCancel?: (() => void) | undefined;
+  /** False while it is not known how a save went. */
+  readonly canCancel?: boolean;
 }
 
 /** A comment, a reply or an edit: a labelled text box with its buttons. */
@@ -31,6 +33,7 @@ export function CommentForm({
   onChange,
   onSubmit,
   onCancel,
+  canCancel = true,
 }: CommentFormProps) {
   const id = useId();
   const blocked = busy || value.trim() === "";
@@ -62,7 +65,13 @@ export function CommentForm({
       ) : null}
       <div className="flex justify-end gap-2">
         {onCancel === undefined ? null : (
-          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={!canCancel}
+            onClick={onCancel}
+          >
             Cancel
           </Button>
         )}

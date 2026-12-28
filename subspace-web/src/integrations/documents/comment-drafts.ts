@@ -95,8 +95,9 @@ export function createCommentDrafts() {
     },
     close,
     /**
-     * Sends the draft and closes it. What was typed in the meantime stays, as
-     * does everything after a refusal.
+     * Sends the draft, closes it and gives what was saved. What was typed in
+     * the meantime stays, as does everything after a refusal, which gives
+     * null.
      */
     send: async (
       key: string,
@@ -104,15 +105,18 @@ export function createCommentDrafts() {
     ) => {
       const draft = drafts.get().get(key);
 
-      if (draft === undefined || draft.sending) return;
+      if (draft === undefined || draft.sending) return null;
 
       set(key, { ...draft, sending: true, problem: null });
 
       try {
-        const { version } = await deliver(draft);
+        const saved = await deliver(draft);
+        const { version } = saved;
 
         if (drafts.get().get(key)?.text === draft.text) close(key);
         else settle(key, { original: draft.text, passage: null, version });
+
+        return saved;
       } catch (error) {
         const failure = toApiError(error);
 
@@ -121,6 +125,8 @@ export function createCommentDrafts() {
           version: failure.currentVersion ?? draft.version,
           problem: commentProblem(failure),
         });
+
+        return null;
       }
     },
     clear: () => {
