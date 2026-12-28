@@ -16,8 +16,8 @@ import type { ApiError } from "@/lib/api/errors.ts";
 
 /** The panel a change is in, which may close before it is saved. */
 export interface WaitingPanel {
-  /** Counts the changes that wait, to ask about them before it closes. */
-  readonly onWaiting: (count: (waiting: number) => number) => void;
+  /** Counts the changes that wait, where closing asks about them first. */
+  readonly onWaiting?: (count: (waiting: number) => number) => void;
   /**
    * False once the person closed, left or dropped the row, and so read what it
    * said. An answer after that is told on the page.
@@ -32,7 +32,7 @@ export interface WaitingChangeOptions<Value> {
   readonly onSave: (draft: Value) => Promise<ApiError | null>;
   /** The error in words, for the row to say. */
   readonly explain: (error: ApiError) => string;
-  readonly panel?: Partial<WaitingPanel> & Pick<WaitingPanel, "isOpen">;
+  readonly panel?: WaitingPanel;
 }
 
 /**
