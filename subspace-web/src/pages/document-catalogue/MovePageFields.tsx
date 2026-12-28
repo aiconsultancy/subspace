@@ -20,8 +20,8 @@ function movesAlong(count: number) {
   if (count === 0) return null;
 
   return count === 1
-    ? "Its child page moves with it."
-    : `Its ${String(count)} child pages move with it.`;
+    ? "The page below it moves with it."
+    : `The ${String(count)} pages below it move with it.`;
 }
 
 /** Every place in the tree, why the chosen one does not fit, and what moves along. */

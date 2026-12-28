@@ -69,7 +69,9 @@ test("creates a page, nests, moves, archives and unarchives it from the keyboard
   await move
     .getByLabel("Put it under")
     .selectOption({ label: "How billing fits together" });
-  await expect(move.getByText("Its child page moves with it.")).toBeVisible();
+  await expect(
+    move.getByText("The page below it moves with it."),
+  ).toBeVisible();
   await move.getByRole("button", { name: "Move page" }).press("Enter");
   await expect(
     page.getByRole("list", {

@@ -69,7 +69,7 @@ describe("moving a page under another", () => {
       "Part-month charges",
     ]);
     expect(place).toHaveAccessibleDescription(
-      "Its 2 child pages move with it.",
+      "The 2 pages below it move with it.",
     );
     expect(move).toBeDisabled();
     await expect(axe(dialog)).resolves.toHaveNoViolations();
@@ -148,7 +148,7 @@ describe("moving a page under another", () => {
       // oxlint-disable-next-line eslint/no-await-in-loop
       await user.selectOptions(place, option);
       expect(place).toHaveAccessibleDescription(
-        `${reason} Its 3 child pages move with it.`,
+        `${reason} The 3 pages below it move with it.`,
       );
       expect(move).toBeDisabled();
     }

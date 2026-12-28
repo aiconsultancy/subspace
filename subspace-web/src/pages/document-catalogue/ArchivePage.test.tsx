@@ -112,6 +112,11 @@ describe("archiving a page", () => {
     await within(dialog).findByText(
       "It has 3 pages below it. What should happen to them?",
     );
+    expect(
+      within(dialog).getByRole("radio", { name: "Move them up a level" }),
+    ).toHaveAccessibleDescription(
+      `Its child page goes under “${guide}”, with the pages below it.`,
+    );
     await user.click(
       within(dialog).getByRole("radio", { name: "Archive them too" }),
     );
@@ -121,6 +126,17 @@ describe("archiving a page", () => {
 
     expect(within(others).getAllByRole("link")).toHaveLength(4);
     expect(others).toHaveTextContent("The same words in Portuguese");
+  });
+
+  it("says where the child pages of a page at the top go, and those below them", async () => {
+    const { user } = await openPages();
+    const { dialog } = await ask(user, guide);
+
+    expect(
+      within(dialog).getByRole("radio", { name: "Move them up a level" }),
+    ).toHaveAccessibleDescription(
+      "Its 3 child pages go to the top level, with the pages below them.",
+    );
   });
 
   it("speaks of one page when there is one", async () => {

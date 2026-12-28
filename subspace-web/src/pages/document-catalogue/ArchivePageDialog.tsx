@@ -18,24 +18,16 @@ interface ArchivePageDialogProps {
   readonly page: DocumentListItem;
 }
 
-/** The two choices for the pages below, worded for one page or for more. */
-function childChoices(one: boolean, above: string) {
-  return [
-    {
-      value: "moveUp",
-      label: one ? "Move it up a level" : "Move them up a level",
-      help: one
-        ? `It goes ${above}.`
-        : `They go ${above} and keep their order.`,
-    },
-    {
-      value: "archive",
-      label: one ? "Archive it too" : "Archive them too",
-      help: one
-        ? "You can unarchive it later."
-        : "You can unarchive any of them later.",
-    },
-  ] as const;
+/** Where the pages directly below go. Deeper ones stay under their own page. */
+function movesUp(count: number, deeper: boolean, above: string) {
+  if (deeper)
+    return count === 1
+      ? `Its child page goes ${above}, with the pages below it.`
+      : `Its ${String(count)} child pages go ${above}, with the pages below them.`;
+
+  return count === 1
+    ? `It goes ${above}.`
+    : `They go ${above} and keep their order.`;
 }
 
 /**
@@ -49,8 +41,24 @@ export function ArchivePageDialog({ tree, page }: ArchivePageDialogProps) {
   const error = archive.error && toApiError(archive.error);
   const below = activePagesBelow(tree.pages, page.id).length;
   const one = below === 1;
+  const direct = tree.childrenOf(page.id).length;
   const parent = tree.findPage(page.parentId);
   const above = parent ? `under “${parent.title}”` : "to the top level";
+
+  const choices = [
+    {
+      value: "moveUp",
+      label: one ? "Move it up a level" : "Move them up a level",
+      help: movesUp(direct, below > direct, above),
+    },
+    {
+      value: "archive",
+      label: one ? "Archive it too" : "Archive them too",
+      help: one
+        ? "You can unarchive it later."
+        : "You can unarchive any of them later.",
+    },
+  ] as const;
 
   return (
     <ConfirmDialog
@@ -82,7 +90,7 @@ export function ArchivePageDialog({ tree, page }: ArchivePageDialogProps) {
       {below > 0 ? (
         <fieldset className="flex flex-col gap-2.5 text-[13px]">
           <legend className="sr-only">Pages below it</legend>
-          {childChoices(one, above).map(({ value, label, help }) => (
+          {choices.map(({ value, label, help }) => (
             <div key={value} className="flex items-start gap-2.5">
               <input
                 id={`archive-children-${value}`}
