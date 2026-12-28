@@ -237,6 +237,39 @@ test.describe("beside the text", () => {
     await expect.poll(async () => scrolled(page)).toStrictEqual(shown);
   });
 
+  test("a comment without a mark shows from the top of the text", async ({
+    page,
+  }) => {
+    await page.goto(`${brief}?${asContributor}`);
+
+    const card = thread(page, goal);
+
+    // A resolved thread has no mark.
+    await card.getByRole("button", { name: "Resolve thread" }).click();
+    await expect(card).toContainText("Resolved by Rui Barros");
+    await page.getByRole("link", { name: /^Inbox/u }).click();
+
+    const link = page.getByRole("link", { name: "Customer portal brief" });
+
+    await expect(link.first()).toBeVisible();
+    await page.mouse.move(500, 300);
+    await page.mouse.wheel(0, 100);
+    await expect(page.locator("html")).not.toHaveJSProperty("scrollTop", 0);
+    await link.first().click();
+    await expect(card.getByRole("article").first()).toBeFocused();
+    await expectWhole(card.getByRole("article").first());
+    await expect(page.locator("html")).toHaveJSProperty("scrollTop", 0);
+
+    // Its mark comes back later, and moves nothing.
+    const shown = await scrolled(page);
+
+    await card.getByRole("button", { name: "Reopen thread" }).click();
+    await expect(
+      page.locator("mark").filter({ hasText: "under 8" }),
+    ).toHaveCount(1);
+    expect(await scrolled(page)).toStrictEqual(shown);
+  });
+
   test("the comments scroll by keyboard", async ({ page }) => {
     await page.goto(`${brief}?${asContributor}`);
     await expect(thread(page, goal)).toBeVisible();

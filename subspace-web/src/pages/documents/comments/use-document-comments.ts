@@ -45,16 +45,21 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
   const arrived = useRef<string>(undefined);
 
   // The comment that a link names takes the focus. Where it stands beside
-  // the text, the page can show the passage as well.
+  // the text, the page still has the scroll of the page before it, and shows
+  // the passage, or else the top.
   useLayoutEffect(() => {
-    if (!linked?.mark || arrived.current === target) return;
+    if (!linked || arrived.current === target) return;
 
     arrived.current = target;
 
     const thread = find(threadSelector(linked.root.id));
 
-    if (thread && staysInPlace(thread))
-      find(markSelector(linked.root.id))?.scrollIntoView({ block: "center" });
+    if (!thread || !staysInPlace(thread)) return;
+
+    const mark = find(markSelector(linked.root.id));
+
+    if (mark) mark.scrollIntoView({ block: "center" });
+    else globalThis.scrollTo(0, 0);
   }, [linked, target]);
 
   /** Shows a thread and moves there. */
