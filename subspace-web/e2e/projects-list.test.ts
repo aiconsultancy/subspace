@@ -49,3 +49,30 @@ test.describe("the projects list by keyboard", () => {
     await expect(page).toHaveTitle("Platform API · Subspace");
   });
 });
+
+test("a link to the document types brings them into view from further down", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.goto("/projects?as=viewer&latency=0");
+
+  const button = page.getByRole("button", { name: "Document types" });
+  const types = page.getByRole("heading", { name: "Document types" });
+  const html = page.locator("html");
+
+  // The button opens them where the person is.
+  await button.press("Enter");
+  await expect(types).toBeInViewport();
+  await button.press("Enter");
+  await expect(types).toBeHidden();
+
+  await page.mouse.move(200, 300);
+  await page.mouse.wheel(0, 2000);
+  await expect
+    .poll(async () => html.evaluate((root) => root.scrollTop))
+    .toBeGreaterThan(200);
+  await html.evaluate((root) => {
+    root.ownerDocument.location.hash = "document-types";
+  });
+  await expect(types).toBeInViewport();
+});

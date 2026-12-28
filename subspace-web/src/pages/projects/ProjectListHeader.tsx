@@ -54,6 +54,7 @@ export function ProjectListHeader({
                     hash: showTypes ? "" : "document-types",
                     replace: true,
                     resetScroll: false,
+                    hashScrollIntoView: false,
                   });
                 }}
               >
@@ -81,7 +82,11 @@ export function ProjectListHeader({
       {showTypes && isAdmin ? (
         <Navigate to="/admin/document-types" replace />
       ) : null}
-      {showTypes && !isAdmin ? <DocumentTypes /> : null}
+      {showTypes && !isAdmin ? (
+        <div id="document-types">
+          <DocumentTypes />
+        </div>
+      ) : null}
       {showArchived && hasArchived ? (
         <ul
           aria-label="Archived projects"
