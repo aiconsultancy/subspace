@@ -123,6 +123,7 @@ fn a_device_publish_with_a_lost_reply_is_recognised_after_reopen() {
                     let mut edit = DocumentDraft::new(&basis);
                     edit.content = "Local edit".into();
                     let draft = save(&session, &edit).unwrap();
+                    assert!(!draft.maybe_published());
                     assert!(matches!(
                         session.publish(&mut draft.clone()),
                         Err(DocumentWriteError::Unconfirmed)
@@ -131,6 +132,7 @@ fn a_device_publish_with_a_lost_reply_is_recognised_after_reopen() {
                 let session = directory.open(&client, &basis);
                 let draft = session.read().unwrap().unwrap();
                 assert_eq!(draft.content, "Local edit");
+                assert!(draft.maybe_published());
                 assert_eq!(session.publish(&mut draft.clone()).unwrap(), 5);
                 assert!(session.read().unwrap().is_none());
             },

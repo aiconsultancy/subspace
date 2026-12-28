@@ -48,6 +48,10 @@ pub struct DocumentDraft {
     /// limit, as it grows only when they choose, or type in two windows at once.
     #[serde(default)]
     pub set_aside: Vec<DraftText>,
+    /// Whether this text was sent to be published and no answer has said that
+    /// it was not. A newer revision with the same text is then probably its own.
+    #[serde(default)]
+    maybe_published: bool,
     delivery: Delivery,
     generation: Option<Uuid>,
 }
@@ -66,6 +70,7 @@ impl DocumentDraft {
             content: normalise_lines(&document.content),
             base_revision: document.revision_number,
             set_aside: Vec::new(),
+            maybe_published: false,
             delivery: Delivery::Device,
             generation: None,
         }
@@ -74,6 +79,11 @@ impl DocumentDraft {
     /// Whether it is on disk, unlike text the person has yet to change.
     pub fn is_stored(&self) -> bool {
         self.generation.is_some()
+    }
+
+    /// Whether a publication of this text went unconfirmed.
+    pub fn maybe_published(&self) -> bool {
+        self.maybe_published
     }
 
     pub fn text(&self) -> DraftText {
@@ -277,6 +287,7 @@ impl DocumentDraftSession {
                     _ => edit.base_revision,
                 },
                 set_aside: edit.set_aside.clone(),
+                maybe_published: false,
                 delivery,
                 generation: Some(Uuid::new_v4()),
             };

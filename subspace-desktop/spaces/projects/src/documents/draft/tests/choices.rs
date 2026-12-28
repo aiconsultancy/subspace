@@ -5,7 +5,7 @@ use subspace_api_client::documents::DraftText;
 
 use super::{
     Board, Kind, SHARED, Service, VisualTestContext, click, document, editing, editor, elsewhere,
-    open_served, published, rest, settle, shows, text, write,
+    open_served, published, rest, settle, shows, text, toasts, write,
 };
 use crate::documents::tests::service::DOCUMENT;
 
@@ -69,6 +69,51 @@ fn a_newer_revision_can_be_used_and_the_edits_brought_back(cx: &mut TestAppConte
         assert_eq!(aside(&board, view)[0].content, "Rewritten meanwhile.");
         click("document-draft-publish", view);
         assert!(published(&service).contains("Rest first. "));
+    }
+}
+
+#[gpui_kit::test]
+fn a_revision_with_the_same_text_leaves_the_draft_and_the_text_set_aside(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = Service::start(kind);
+        let (board, view) = overtaken(&service, cx);
+        click("document-draft-take", view);
+        write(&board, "Rest first. ", view);
+        rest(1, view);
+        let (same, own) = (text(&board, view), aside(&board, view));
+        let said = toasts(&board, view);
+        service.record().publish("Runbook", &same, "Rui Barros");
+        board.update(view, |board, cx| board.read_open_document(cx));
+        settle(view);
+        assert!(shows("document-draft", view), "{kind:?}");
+        assert!(!shows("document-draft-clash", view), "nothing to ask");
+        assert!(said.borrow().is_empty());
+        assert_eq!((base(&board, view), text(&board, view)), (4, same));
+        assert!(shows("document-draft-aside", view) && aside(&board, view) == own);
+        rest(1, view);
+        let stored = elsewhere(&document(&board, view)).draft();
+        assert!(stored.base_revision == 4 && stored.set_aside == own);
+        click("document-draft-publish", view);
+        assert_eq!(service.record().revisions.len(), 4);
+        assert!(!shows("document-draft", view), "now they chose to");
+    }
+}
+
+#[gpui_kit::test]
+fn a_revision_with_the_same_text_makes_no_draft_of_text_that_is_none(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = Service::start(kind);
+        let (board, view) = editing(cx);
+        let same = text(&board, view);
+        for content in ["Rewritten meanwhile.", &same] {
+            service.record().publish("Runbook", content, "Mira Fenwick");
+        }
+        board.update(view, |board, cx| board.read_open_document(cx));
+        settle(view);
+        assert!(shows("document-draft", view), "{kind:?}");
+        assert_eq!(base(&board, view), 4);
+        let editor = editor(&board, view);
+        assert!(!editor.read_with(view, |editor, _| editor.draft.is_stored()));
     }
 }
 
@@ -183,6 +228,8 @@ fn a_draft_that_ends_in_another_window_ends_here_too(cx: &mut TestAppContext) {
         rest(10, view);
         assert_eq!(service.requests(), requests, "there is nothing to ask");
 
+        board.update(view, |board, cx| board.read_open_document(cx));
+        settle(view);
         board.update(view, |board, cx| board.close_document(DOCUMENT, cx));
         open_served(&board, view);
         assert!(!shows("document-draft-offer", view), "nothing is left");

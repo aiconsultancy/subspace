@@ -188,6 +188,26 @@ fn remote_publish_keeps_the_draft_and_returns_the_newer_published_document() {
 }
 
 #[test]
+fn a_refused_publication_leaves_no_doubt_about_the_text() {
+    let saved = || remote_read(4, server_draft(FIRST, "Saved here"));
+    let refusal = json!({"detail":"The project is locked."});
+    let publication = [
+        read_document(document(7, 4, "Published")),
+        saved(),
+        finish("publish", FIRST, (403, refusal)),
+    ];
+    let exchanges = std::iter::once(saved()).chain(publication).collect();
+    run(Service::Subspace, exchanges, |client| {
+        let directory = DraftDirectory::new();
+        let session = directory.open(&client, &published());
+        let mut draft = session.read().unwrap().unwrap();
+        let error = session.publish(&mut draft).unwrap_err();
+        assert_eq!(error.to_string(), "The project is locked.");
+        assert!(!session.retained_draft().unwrap().unwrap().maybe_published());
+    });
+}
+
+#[test]
 fn a_draft_write_refusal_keeps_local_text_and_server_words() {
     run(
         Service::Subspace,
@@ -263,6 +283,7 @@ fn publish_uses_the_supplied_normalised_text_and_recovers_a_lost_reply() {
                 Err(DocumentWriteError::Unconfirmed)
             ));
             assert_eq!(edit.location(), DocumentDraftLocation::Server);
+            assert!(edit.maybe_published());
             assert_eq!(session.retained_draft().unwrap(), Some(edit.clone()));
             assert_eq!(edit.content, content);
             assert_eq!(session.publish(&mut edit).unwrap(), 5);

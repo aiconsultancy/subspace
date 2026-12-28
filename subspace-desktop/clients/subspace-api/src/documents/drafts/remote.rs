@@ -116,6 +116,7 @@ impl DocumentDraftSession {
             content: remote.content,
             base_revision: remote.base_revision,
             set_aside,
+            maybe_published: false,
             delivery: Delivery::Server {
                 token: remote.token,
             },

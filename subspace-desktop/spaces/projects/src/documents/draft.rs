@@ -131,9 +131,9 @@ impl Editing {
                         }
                         this.follow_text(&document, cx);
                     }
-                    // To publish it again finds that out, and ends the draft.
-                    DraftEvent::IsRevision => {
-                        editor.update(cx, |editor, cx| editor.publish(window, cx));
+                    DraftEvent::SameText(revision) => {
+                        let revision = revision.clone();
+                        editor.update(cx, |editor, cx| editor.go_on_from(revision, window, cx));
                     }
                     DraftEvent::Published(revision) => {
                         this.draft_published(&document, *revision, window, cx);

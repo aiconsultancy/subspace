@@ -61,6 +61,26 @@ fn a_refresh_after_a_lost_reply_ends_the_draft_too(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_lost_reply_is_known_after_the_app_starts_again(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = Service::start(kind);
+        let (board, view) = unconfirmed(&service, cx);
+        board.update(view, |board, cx| board.close_document(DOCUMENT, cx));
+        open_served(&board, view);
+        // A service that keeps drafts has said that this one ended.
+        let here = shows("document-draft-offer", view);
+        assert_eq!(here, kind == Kind::Nett);
+        if here {
+            let said = toasts(&board, view);
+            click("document-draft-resume", view);
+            assert_eq!(*said.borrow(), ["Revision 3 published."]);
+        }
+        assert!(!shows("document-draft", view) && shows("document-edit", view));
+        assert_eq!(service.record().revisions.len(), 3);
+    }
+}
+
+#[gpui_kit::test]
 fn why_a_draft_was_not_published_stays_until_the_person_goes_on(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
     let (board, view) = editing(cx);

@@ -88,6 +88,7 @@ fn a_document_the_person_may_no_longer_edit_keeps_its_draft_and_says_why() {
                 assert_eq!(refusal.to_string(), "Draft unavailable.");
             }
             assert_eq!(draft.location(), DocumentDraftLocation::Pending);
+            assert!(!draft.maybe_published());
         },
     );
 }

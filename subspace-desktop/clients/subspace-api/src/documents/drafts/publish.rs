@@ -1,6 +1,7 @@
 use super::{
     Change, CoreDocument, Delivery, DocumentDraft, DocumentDraftSession, DraftResult,
     remote::{Finish, once_more},
+    storage,
 };
 use crate::documents::{DocumentEdit, DocumentWriteError};
 
@@ -32,7 +33,6 @@ impl DocumentDraftSession {
         })
     }
 
-    // qual:allow(iosp) reason: "Publication checks current text, delivers the private draft, and publishes in that order under one delivery lock."
     fn publish_staged(&self, draft: &DocumentDraft) -> DraftResult<u32> {
         let current = self.client.read_core_document(&self.document)?;
         if current.archived_at.is_none()
@@ -53,7 +53,8 @@ impl DocumentDraftSession {
         }
         match &staged.delivery {
             Delivery::Server { token } => {
-                if let Some(state) = self.available(self.finish_remote(Finish::Publish, token))? {
+                let published = self.send(&staged, || self.finish_remote(Finish::Publish, token));
+                if let Some(state) = self.available(published)? {
                     return Ok(state.latest_revision);
                 }
                 self.keep_on_device(&staged)?;
@@ -61,7 +62,32 @@ impl DocumentDraftSession {
             Delivery::Pending { .. } => return Err(DocumentWriteError::DraftChanged),
             Delivery::Device => {}
         }
-        self.publish_device(&staged, version)
+        self.send(&staged, || self.publish_device(&staged, version))
+    }
+
+    /// Notes in the draft's file that its text is on its way to be published,
+    /// until an answer says that it was not. A lost answer leaves the note.
+    fn send<T>(
+        &self,
+        draft: &DocumentDraft,
+        publish: impl FnOnce() -> DraftResult<T>,
+    ) -> DraftResult<T> {
+        self.note_publication(draft, true)?;
+        let result = publish();
+        if result.as_ref().is_err_and(|error| !error.retryable()) {
+            self.note_publication(draft, false)?;
+        }
+        result
+    }
+
+    fn note_publication(&self, sent: &DocumentDraft, maybe_published: bool) -> DraftResult<()> {
+        self.with_storage_lock(|| match storage::read(&self.file)? {
+            Some(mut draft) if draft.generation == sent.generation => {
+                draft.maybe_published = maybe_published;
+                storage::write(&self.file, &draft)
+            }
+            _ => Ok(()),
+        })
     }
 
     // qual:allow(iosp) reason: "Retry only a metadata version change, using the current version from that write's conflict."

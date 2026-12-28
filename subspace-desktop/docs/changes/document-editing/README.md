@@ -61,7 +61,7 @@ and the [editing client](../document-editing-client/README.md).
   else, although deliveries go on under it.
 - **A lost reply** to **Publish revision** leaves the draft as it is. Publishing
   again, or a refresh that finds the text published, ends it without another
-  revision.
+  revision, also after the app has started again.
 - **An archived document** keeps its draft, on the service too. The editor says
   that the document is archived. Publishing waits until it is unarchived, and so
   does discarding a draft that the service has.
@@ -70,6 +70,8 @@ and the [editing client](../document-editing-client/README.md).
   typing on starts a new draft with it.
 - **A newer revision** brings a notice, **Keep my edits** and **Use revision**,
   and the comparison. A draft changed on another device asks in the same way.
+  A revision with the draft's own text leaves nothing to ask: the draft goes on
+  from it, with the text it has set aside.
 - **Neither choice loses the other text.** The text that was not chosen is set
   aside in the draft's file on this computer. A notice offers to go back to it
   or to copy it, until the draft is published or discarded. Text that another

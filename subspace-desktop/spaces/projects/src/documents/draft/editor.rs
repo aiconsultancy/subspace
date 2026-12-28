@@ -57,9 +57,8 @@ pub(in crate::documents) struct DraftEditor {
 pub(in crate::documents) enum DraftEvent {
     /// The service has this newer document.
     Newer(Box<CoreDocument>),
-    /// A newer revision has the draft's own title and text, such as after a
-    /// publication whose reply was lost.
-    IsRevision,
+    /// This newer revision has the draft's own title and text.
+    SameText(Box<CoreDocument>),
     /// The draft is published as this revision, or was no different from it.
     Published(u32),
     /// The draft is gone from this computer, with what went wrong elsewhere.
@@ -281,7 +280,7 @@ impl DraftEditor {
         if (&self.draft.title, &self.draft.content) != (&current.title, &current.content) {
             self.ask(Other::Revision(Box::new(current.clone())), cx);
         } else if !archived {
-            cx.emit(DraftEvent::IsRevision);
+            cx.emit(DraftEvent::SameText(Box::new(current.clone())));
         }
     }
 

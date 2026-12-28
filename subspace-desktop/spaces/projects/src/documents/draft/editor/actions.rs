@@ -3,7 +3,7 @@
 
 use chrono::Local;
 use gpui_kit::{AppContext as _, Context, Window};
-use subspace_api_client::documents::DocumentWriteError;
+use subspace_api_client::documents::{CoreDocument, DocumentWriteError};
 
 use super::{DraftEditor, DraftEvent};
 use crate::documents::draft::keeper::{DraftResult, Keeper, bring_back};
@@ -53,6 +53,39 @@ impl DraftEditor {
         self.lock_for(
             |keeper| keeper.with_session(|session, draft| session.publish(draft)),
             |_, revision, _, cx| cx.emit(DraftEvent::Published(revision)),
+            window,
+            cx,
+        );
+    }
+
+    /// Goes on from a newer revision that has the draft's own text, so there is
+    /// nothing to ask. If that is this draft, whose publication lost its reply,
+    /// to publish it again finds that out and ends it.
+    pub(in crate::documents::draft) fn go_on_from(
+        &mut self,
+        revision: Box<CoreDocument>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft.maybe_published() {
+            return self.publish(window, cx);
+        }
+        self.lock_for(
+            move |keeper| {
+                keeper.with_session(|session, draft| {
+                    if draft.is_stored() {
+                        *draft = session.rebase(draft, &revision)?;
+                    } else {
+                        // Text that is no draft does not become one.
+                        draft.base_revision = revision.revision_number;
+                    }
+                    Ok(())
+                })
+            },
+            |this, (), window, cx| {
+                this.clash = None;
+                this.deliver(window, cx);
+            },
             window,
             cx,
         );

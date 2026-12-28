@@ -63,7 +63,10 @@ can resume from disk after an interruption. Lock the editor while publishing.
 Publication first retains the supplied text, updates the caller's draft to that
 copy, and can recover a lost reply when the current revision contains that
 text. After a failure the caller has the copy that is stored, with what was
-delivered before it. Device drafts use the current metadata
+delivered before it. The draft's file notes when its text is sent to be
+published, and `maybe_published` stays true until an answer says that it was
+not published or the text changes. Only then does a newer revision with the
+same text mean that the draft has ended. Device drafts use the current metadata
 version and keep document type changes.
 
 The client tests exercise shared routes against both backends, older API
