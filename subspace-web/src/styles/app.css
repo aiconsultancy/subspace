@@ -10,6 +10,25 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* A table's rows stack where its region has less room than its columns need.
+   Each region names its table (`@container/people-table`). In rem, that room
+   grows with the text. At the app's 14 px text it is 1024, 784, 504 and
+   560 px. */
+@custom-variant stacked {
+  @container projects-table (width < 73.1rem) {
+    @slot;
+  }
+  @container people-table (width < 56rem) {
+    @slot;
+  }
+  @container members-table (width < 36rem) {
+    @slot;
+  }
+  @container grants-table (width < 40rem) {
+    @slot;
+  }
+}
+
 /*
  * An issue row with too little room for one line, whatever the window has: it
  * takes three. On touch screens it also names the people, which needs more.
@@ -96,12 +115,6 @@
   --radius-lg: 8px;
   --radius-surface: 8px;
 
-  /* The room a table needs for its columns. With less, its rows stack
-     (`@max-projects-table:`). */
-  --container-projects-table: 1024px;
-  --container-people-table: 720px;
-  --container-members-table: 400px;
-  --container-grants-table: 560px;
   /* Below this, an issue's row leaves its date out, so that its details stay
      on one line beside the title (`@max-issue-date:`). */
   --container-issue-date: 720px;

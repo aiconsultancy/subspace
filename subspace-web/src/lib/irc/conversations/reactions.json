@@ -1,0 +1,98 @@
+{
+  "about": "Reactions that come live, from history, and in the wrong order.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 332 mira #ops :Work in progress",
+        ":irc.test 353 mira = #ops :@aurora-lark mira tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test MARKREAD #ops *",
+        ":irc.test BATCH +h1 chathistory #ops",
+        "@batch=h1;account=tavi;msgid=m1;time=2026-11-13T09:01:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Shall we?",
+        "@batch=h1;account=aurora-lark;msgid=x1;time=2026-11-13T09:02:00.000Z;+draft/react=👍;+draft/reply=m1 :aurora-lark!u@fleet.test TAGMSG #ops",
+        "@batch=h1;account=mira;msgid=x2;time=2026-11-13T09:03:00.000Z;+draft/react=🎉;+draft/reply=m1 :mira!u@fleet.test TAGMSG #ops",
+        "@batch=h1;account=oren;msgid=x3;time=2026-11-13T09:04:00.000Z;+draft/react=👎;+draft/reply=m1 :oren!u@fleet.test TAGMSG #ops",
+        "@batch=h1;account=oren;msgid=x4;time=2026-11-13T09:05:00.000Z;+draft/unreact=👎;+draft/reply=m1 :oren!u@fleet.test TAGMSG #ops",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "receive": [
+        "@account=mira;msgid=x5;time=2026-11-13T09:10:00.000Z;+draft/react=👍;+draft/reply=m1 :mira!u@fleet.test TAGMSG #ops",
+        "@account=tavi;msgid=x6;time=2026-11-13T09:11:00.000Z;+draft/react=🚀;+draft/reply=m1 :tavi!u@fleet.test TAGMSG #ops",
+        "@account=tavi;msgid=x7;time=2026-11-13T09:12:00.000Z;+draft/unreact=🚀;+draft/reply=m1 :tavi!u@fleet.test TAGMSG #ops",
+        "@account=tavi;msgid=x6;time=2026-11-13T09:11:00.000Z;+draft/react=🚀;+draft/reply=m1 :tavi!u@fleet.test TAGMSG #ops",
+        "@account=corvin;msgid=x8;time=2026-11-13T09:13:00.000Z;+draft/react=👍;+draft/reply=elsewhere :corvin!u@fleet.test TAGMSG #ops",
+        "@account=tavi;time=2026-11-13T09:14:00.000Z;+draft/react=👍 :tavi!u@fleet.test TAGMSG #ops",
+        "@account=tavi;msgid=m2;time=2026-11-13T09:15:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Yes",
+        "@account=aurora-lark;msgid=x9;time=2026-11-13T09:16:00.000Z;+draft/react=✅;+draft/reply=m2 :aurora-lark!u@fleet.test TAGMSG #ops"
+      ]
+    },
+    {
+      "expect": {
+        "sent": ["JOIN #ops", "CHATHISTORY LATEST #ops * 100"],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Shall we?",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m2",
+            "time": "2026-11-13T09:15:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Yes",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 1,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {},
+        "reactions": {
+          "elsewhere": [
+            {
+              "reaction": "👍",
+              "nicks": ["corvin"],
+              "own": false
+            }
+          ],
+          "m1": [
+            {
+              "reaction": "👍",
+              "nicks": ["aurora-lark", "mira"],
+              "own": true
+            },
+            {
+              "reaction": "🎉",
+              "nicks": ["mira"],
+              "own": true
+            }
+          ],
+          "m2": [
+            {
+              "reaction": "✅",
+              "nicks": ["aurora-lark"],
+              "own": false
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
