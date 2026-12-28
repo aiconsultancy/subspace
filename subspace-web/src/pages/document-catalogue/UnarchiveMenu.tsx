@@ -3,7 +3,7 @@ import { DropdownMenu } from "radix-ui";
 import { menuItemClass } from "@/components/patterns/classes.ts";
 
 import { RowMenu } from "./RowMenu.tsx";
-import { useUnarchivePage } from "./use-unarchive-page.ts";
+import { useUnarchivePage } from "@/pages/documents/use-unarchive-page.ts";
 
 import type { ProjectDocumentSummary } from "@/integrations/documents/types.ts";
 

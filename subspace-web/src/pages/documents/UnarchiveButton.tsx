@@ -1,7 +1,9 @@
 import { Button } from "@/components/ui/button.tsx";
-import { useUnarchivePage } from "@/pages/document-catalogue/use-unarchive-page.ts";
+import { canUnarchive } from "@/integrations/documents/access.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { useDocumentRights } from "./use-document-rights.ts";
+import { useDocumentHome } from "./use-document-home.ts";
+import { useUnarchivePage } from "./use-unarchive-page.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 
@@ -11,10 +13,11 @@ export function UnarchiveButton({
 }: {
   readonly document: ProjectDocument;
 }) {
-  const { mayUnarchive } = useDocumentRights(document);
+  const identity = useIdentity();
+  const { project } = useDocumentHome(document.home);
   const { busy, handleUnarchive } = useUnarchivePage();
 
-  if (!mayUnarchive) return null;
+  if (!canUnarchive(identity, document, project)) return null;
 
   return (
     <Button

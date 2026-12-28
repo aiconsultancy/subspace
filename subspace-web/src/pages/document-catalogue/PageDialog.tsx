@@ -1,6 +1,7 @@
+import { NewDocumentDrawer } from "@/pages/documents/NewDocumentDrawer.tsx";
+
 import { ArchivePageDialog } from "./ArchivePageDialog.tsx";
 import { MovePageDrawer } from "./MovePageDrawer.tsx";
-import { NewDocumentDrawer } from "./NewDocumentDrawer.tsx";
 
 import type { PageAction, PageTreeState } from "./use-page-tree.ts";
 
@@ -16,9 +17,12 @@ export function PageDialog({
     case "create": {
       return (
         <NewDocumentDrawer
-          project={tree.project}
-          parent={page}
-          search={tree.search}
+          target={{
+            kind: "child",
+            project: tree.project,
+            parent: page,
+            search: tree.search,
+          }}
           onClose={tree.handleClose}
           onCloseAutoFocus={tree.handleClosed}
         />

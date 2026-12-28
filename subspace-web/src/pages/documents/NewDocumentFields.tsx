@@ -5,7 +5,8 @@ import { FormField } from "@/components/patterns/FormField.tsx";
 import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
 import { useDocumentTypes } from "@/integrations/projects/document-types.ts";
-import { projectLabel } from "@/pages/documents/use-document-home.ts";
+
+import { projectLabel } from "./use-document-home.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
 import type { NewDocumentForm } from "./use-new-document.ts";

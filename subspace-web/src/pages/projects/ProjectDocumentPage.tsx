@@ -2,11 +2,11 @@ import { getRouteApi, useLocation } from "@tanstack/react-router";
 
 import { revisionSearch } from "@/lib/document-search.ts";
 import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
+import { UnarchiveButton } from "@/pages/documents/UnarchiveButton.tsx";
 import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
 import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
-import { UnarchiveButton } from "./UnarchiveButton.tsx";
 import { projectDocumentDescription } from "./project-documents.ts";
 import { useProjectDocumentPage } from "./use-project-document-page.ts";
 import { useTabTitle } from "./use-tab-title.ts";

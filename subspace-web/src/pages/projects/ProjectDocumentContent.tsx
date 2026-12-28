@@ -2,10 +2,10 @@ import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
+import { ChildPages } from "@/pages/documents/ChildPages.tsx";
+import { useDocumentPath } from "@/pages/documents/use-document-path.ts";
 
-import { ChildPages } from "./ChildPages.tsx";
 import { ProjectRevisionReader } from "./ProjectRevisionReader.tsx";
-import { useDocumentPath } from "./use-document-path.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
@@ -51,7 +51,6 @@ export function ProjectDocumentContent({
         below={
           <ChildPages
             projectKey={projectKey}
-            project={project}
             document={document}
             search={search}
           />

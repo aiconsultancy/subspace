@@ -58,30 +58,30 @@ describe("who may create and archive a project's pages", () => {
 });
 
 describe("who may add a page below a document", () => {
-  it("follows the document's own home, not the project it is read in", async () => {
+  it("follows the project that is its home, and is nobody when that is an initiative", async () => {
     const lead = await identityOf("contributor");
-    const owner = await identityOf("owner");
+    const admin = await identityOf("admin");
 
     expect(canAddChildPage(lead, page, project("MOB"))).toBe(true);
     expect(canAddChildPage(lead, page, project("PLAT"))).toBe(false);
-    expect(canAddChildPage(lead, { ...page, home: client }, undefined)).toBe(
-      false,
-    );
-    expect(canAddChildPage(owner, { ...page, home: client }, undefined)).toBe(
-      true,
-    );
+    expect(canAddChildPage(admin, page, undefined)).toBe(false);
   });
 
-  it("is nobody for a document at level five, archived or without a home", async () => {
+  it("is nobody for a document at level five or archived", async () => {
     const admin = await identityOf("admin");
 
-    const add = (change: Partial<Parameters<typeof canAddChildPage>[1]>) =>
+    const add = (change: Partial<typeof page>) =>
       canAddChildPage(admin, { ...page, ...change }, project("MOB"));
 
     expect(add({ path: above(3) })).toBe(true);
     expect(add({ path: above(4) })).toBe(false);
-    expect(add({ archivedAt: "2026-12-01T09:00:00Z" })).toBe(false);
-    expect(add({ home: null })).toBe(false);
+    expect(
+      canAddChildPage(
+        admin,
+        { ...page, archivedAt: "2026-12-01T09:00:00Z" },
+        project("MOB"),
+      ),
+    ).toBe(false);
   });
 });
 

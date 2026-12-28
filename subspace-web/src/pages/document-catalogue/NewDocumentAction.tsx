@@ -1,10 +1,6 @@
-import { useState } from "react";
-
-import { Button } from "@/components/ui/button.tsx";
 import { canManageProjectPages } from "@/integrations/documents/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-
-import { NewDocumentDrawer } from "./NewDocumentDrawer.tsx";
+import { NewDocumentButton } from "@/pages/documents/NewDocumentButton.tsx";
 
 import type { Project } from "@/integrations/projects/types.ts";
 
@@ -17,33 +13,12 @@ export function NewDocumentAction({
   readonly projects: readonly Project[];
 }) {
   const identity = useIdentity();
-  const [open, setOpen] = useState(false);
+
+  if (!canManageProjectPages(identity, project)) return null;
 
   const homes = projects.filter((item) =>
     canManageProjectPages(identity, item),
   );
 
-  if (!canManageProjectPages(identity, project)) return null;
-
-  return (
-    <>
-      <Button
-        size="sm"
-        onClick={() => {
-          setOpen(true);
-        }}
-      >
-        New document
-      </Button>
-      {open ? (
-        <NewDocumentDrawer
-          project={project}
-          homes={homes}
-          onClose={() => {
-            setOpen(false);
-          }}
-        />
-      ) : null}
-    </>
-  );
+  return <NewDocumentButton target={{ kind: "top", project, homes }} />;
 }

@@ -5,7 +5,8 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { DocumentColumns } from "@/pages/projects/DocumentColumns.tsx";
 import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
-import { useDocumentPath } from "@/pages/projects/use-document-path.ts";
+
+import { useDocumentPath } from "./use-document-path.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";

@@ -73,6 +73,30 @@ describe("a document's child pages", () => {
     ).toBe(webDocumentIds.brief);
   });
 
+  it("opens a new one in its own project, and leads back to where the person came from", async () => {
+    const { router } = await renderApp(
+      `/projects/MOB/documents/${webDocumentIds.brief}?catalogueProject=MOB`,
+    );
+
+    const user = userEvent.setup();
+
+    await user.click(
+      within(await findPanel()).getByRole("button", { name: "New child page" }),
+    );
+    await user.type(
+      within(await screen.findByRole("dialog")).getByLabelText("Title"),
+      "Who asked{Enter}",
+    );
+    await screen.findByRole("textbox", { name: "Markdown content" });
+    expect(router.state.location.pathname).toMatch(
+      /^\/projects\/WEB\/documents\//u,
+    );
+    await user.click(screen.getByRole("button", { name: "Close editor" }));
+    await expect(
+      screen.findByRole("link", { name: "Back to Documents" }),
+    ).resolves.toHaveAttribute("href", "/documents?project=MOB");
+  });
+
   it("does not show without child pages or the right to add one", async () => {
     await renderApp(pageOf(webDocumentIds.brief), { persona: "contributor" });
     await findDocument("Customer portal brief");
@@ -109,9 +133,16 @@ describe("a document's child pages", () => {
     );
     await renderApp(pageOf(supportPageIds.refunds));
 
+    const panel = within(await findPanel());
+
     await expect(
-      within(await findPanel()).findByRole("alert"),
-    ).resolves.toHaveTextContent("The child pages did not load.");
+      panel.findByText("The child pages did not load."),
+    ).resolves.toBeVisible();
+    server.resetHandlers();
+    await userEvent.click(panel.getByRole("button", { name: "Try again" }));
+    await expect(
+      panel.findByRole("link", { name: /^When to give a credit note/u }),
+    ).resolves.toBeVisible();
   });
 });
 

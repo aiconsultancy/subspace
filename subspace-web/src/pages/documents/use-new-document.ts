@@ -11,14 +11,22 @@ import type { DocumentListItem } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
 
-export interface NewDocumentTarget {
-  /** The project on screen, whose pages open the new one. It is the home already chosen. */
-  readonly project: Project;
-  /** The page that a child page goes under, which gives it its home. */
-  readonly parent?: Pick<DocumentListItem, "id" | "title">;
-  /** The catalogue view that a child page leads back to. */
-  readonly search?: DocumentSearch;
-}
+/** What to create: a page at the top of a home to choose, or one below a page, which has its home. */
+export type NewDocumentTarget =
+  | {
+      readonly kind: "top";
+      /** The home already chosen. */
+      readonly project: Project;
+      readonly homes: readonly Project[];
+    }
+  | {
+      readonly kind: "child";
+      /** The home of the page above. */
+      readonly project: Project;
+      readonly parent: Pick<DocumentListItem, "id" | "title">;
+      /** The catalogue view that the new page leads back to. */
+      readonly search: DocumentSearch;
+    };
 
 export type NewDocumentForm = ReturnType<typeof useNewDocument>;
 
@@ -44,13 +52,13 @@ function placeProblem(cause: Error | null) {
 
 /** A new document's fields. Once it is created, `onCreated` runs and its page opens, ready to write. */
 export function useNewDocument(
-  { project, parent, search }: NewDocumentTarget,
+  target: NewDocumentTarget,
   onCreated: () => void,
 ) {
   const { catalogueTrail, sessionResets } = useServices();
   const navigate = useNavigate();
   const create = useCreateDocument();
-  const [home, setHome] = useState(project);
+  const [home, setHome] = useState(target.project);
   const [title, setTitle] = useState("");
   const [typeId, setTypeId] = useState("");
   const [unnamed, setUnnamed] = useState(false);
@@ -85,21 +93,25 @@ export function useNewDocument(
         {
           title: name,
           ...(typeId !== "" && { documentTypeId: typeId }),
-          ...(parent
-            ? { parentId: parent.id }
+          ...(target.kind === "child"
+            ? { parentId: target.parent.id }
             : { home: { kind: "project", projectId: home.id } }),
         },
         {
           onSuccess: ({ document }) => {
             if (!scope.current) return;
 
-            if (parent) catalogueTrail.setOpen(parent.id, true);
+            for (const { id } of document.path)
+              catalogueTrail.setOpen(id, true);
 
             onCreated();
             void navigate({
               to: "/projects/$projectKey/documents/$documentId",
               params: { projectKey: home.key, documentId: document.id },
-              search: search ?? { catalogueProject: home.key },
+              search:
+                target.kind === "child"
+                  ? target.search
+                  : { catalogueProject: home.key },
               state: createdState,
             });
           },

@@ -44,22 +44,20 @@ function managesHome(
   }
 }
 
-/** Whether the person may add a page below a document. One without a home can't have child pages. */
+/**
+ * Whether the person may add a page below a document. Only a project's
+ * page is offered one: a new page is edited in its home project.
+ */
 export function canAddChildPage(
   identity: Identity,
-  {
-    home,
-    archivedAt,
-    path,
-  }: Pick<ProjectDocument, "home" | "archivedAt" | "path">,
+  { archivedAt, path }: Pick<ProjectDocument, "archivedAt" | "path">,
   homeProject: Project | undefined,
 ) {
   // The path holds the pages above, so the document is one level below them.
   return (
-    home !== null &&
     archivedAt === null &&
     path.length + 1 < maxDocumentLevels &&
-    managesHome(identity, home, homeProject)
+    canManageProjectPages(identity, homeProject)
   );
 }
 

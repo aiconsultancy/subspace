@@ -32,14 +32,19 @@ import type {
  */
 export const treeRefreshMs = 60_000;
 
-/** The pages directly below another, in their set order. */
-export function useChildDocuments(projectKey: string, parentId: string) {
+/** The pages directly below another, in their set order; pass `enabled: false` without any. */
+export function useChildDocuments(
+  projectKey: string,
+  parentId: string,
+  enabled: boolean,
+) {
   const { api } = useServices();
 
   return useQuery({
     queryKey: documentKeys.children(projectKey, parentId),
     queryFn: async ({ signal }) => fetchDocuments(api, { parentId }, signal),
     refetchInterval: treeRefreshMs,
+    enabled,
   });
 }
 

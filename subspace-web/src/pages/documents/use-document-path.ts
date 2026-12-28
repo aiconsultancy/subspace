@@ -1,5 +1,6 @@
 import { revisionSearch } from "@/lib/document-search.ts";
-import { useDocumentHome } from "@/pages/documents/use-document-home.ts";
+
+import { useDocumentHome } from "./use-document-home.ts";
 
 import type { Crumb } from "@/components/patterns/Breadcrumbs.tsx";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
