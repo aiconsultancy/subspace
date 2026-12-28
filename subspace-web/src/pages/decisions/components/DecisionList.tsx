@@ -63,7 +63,7 @@ export function DecisionList({
     <>
       <ul
         aria-label="Decisions"
-        className={`${panelFrameClass} overflow-hidden`}
+        className={`${panelFrameClass} @container overflow-hidden`}
       >
         {decisions.map((decision) => (
           <DecisionRow

@@ -49,7 +49,7 @@ export function DecisionsPanel({ projectKey }: DecisionsPanelProps) {
       ) : null}
       {open.length === 0 ? null : (
         <>
-          <ul className={`${panelFrameClass} mb-3 overflow-hidden`}>
+          <ul className={`${panelFrameClass} @container mb-3 overflow-hidden`}>
             {open.slice(0, rowLimit).map((decision) => (
               <DecisionRow
                 key={decision.id}

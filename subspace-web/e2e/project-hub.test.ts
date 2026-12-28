@@ -50,6 +50,53 @@ for (const [name, viewport] of [
   });
 }
 
+/** Logs a proposal in the page that is open, so that it stays until a reload. */
+async function propose(page: Page, title: string) {
+  await page.getByRole("button", { name: "Log a decision" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Log a decision" });
+
+  await dialog.getByRole("radio", { name: "Proposed" }).check();
+  await dialog.getByLabel("Title").fill(title);
+  await dialog
+    .getByLabel("Decision", { exact: true })
+    .fill("As the title says.");
+  await dialog.getByLabel("Link or reference").fill("Planning call");
+  await dialog.getByRole("button", { name: "Log decision" }).click();
+  await expect(dialog).toBeHidden();
+}
+
+test("a decision's title has the room it needs in the log and on the overview", async ({
+  page,
+}) => {
+  const word = "connectionpool".repeat(6);
+  const row = page.getByRole("listitem").filter({ hasText: word });
+  const title = row.getByText(word);
+
+  await page.goto(`/decisions?project=PLAT&${asAdmin}`);
+  await propose(page, `Rename ${word}`);
+  await page.getByRole("link", { name: "PLAT · Platform API" }).click();
+
+  for (const name of ["Overview", "Decisions"]) {
+    await tabs(page).filter({ hasText: name }).click();
+
+    for (const width of [320, 667, 981, 1024]) {
+      await page.setViewportSize({ width, height: 700 });
+
+      // The long word is not cut short, nor does it run under the status.
+      await expect
+        .poll(async () =>
+          title.evaluate((text) => text.scrollWidth - text.clientWidth),
+        )
+        .toBe(0);
+
+      const room = (await row.boundingBox())?.width ?? Number.NaN;
+
+      expect((await title.boundingBox())?.width).toBeGreaterThan(room * 0.6);
+    }
+  }
+});
+
 test("a settings link stops its section below the top bar on a narrow phone", async ({
   page,
 }) => {

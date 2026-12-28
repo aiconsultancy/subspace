@@ -81,6 +81,10 @@
   --container-people-table: 720px;
   --container-members-table: 400px;
 
+  /* The room a decision's row needs to put its ID and status beside the title.
+     With less, they go above it (`@min-decision-row:`). */
+  --container-decision-row: 480px;
+
   /* The room a page needs to show its filters. With less, they fold behind a
      button (`@max-filters:`). */
   --container-filters: 720px;
