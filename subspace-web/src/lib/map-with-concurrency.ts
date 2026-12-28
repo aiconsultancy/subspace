@@ -1,3 +1,6 @@
+/** Maximum simultaneous reply-thread requests in flight per issue or document. */
+export const MAX_THREAD_REPLY_CONCURRENCY = 4;
+
 /**
  * Maps the items in order, at most `limit` at a time. The first failure
  * aborts the signal of the others and is thrown.

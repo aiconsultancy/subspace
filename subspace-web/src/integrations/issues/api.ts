@@ -1,6 +1,9 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
-import { mapWithConcurrency } from "@/lib/map-with-concurrency.ts";
+import {
+  MAX_THREAD_REPLY_CONCURRENCY,
+  mapWithConcurrency,
+} from "@/lib/map-with-concurrency.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 import { progressFetch } from "@/lib/api/progress-fetch.ts";
 
@@ -366,9 +369,6 @@ export async function fetchActivity(
 export type { Thread } from "./types.ts";
 
 export type ThreadPage = Awaited<ReturnType<typeof fetchThreads>>;
-
-/** Maximum simultaneous reply-thread requests in flight per issue or document. */
-export const MAX_THREAD_REPLY_CONCURRENCY = 4;
 
 export async function fetchReplies(
   api: ApiClient,

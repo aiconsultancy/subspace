@@ -2,11 +2,13 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { MAX_THREAD_REPLY_CONCURRENCY } from "@/integrations/issues/api.ts";
 import { useWatchAllProjects } from "@/integrations/live/activity.ts";
 import { useOnDocumentComment } from "@/integrations/live/hooks.ts";
 import { collectPages } from "@/lib/api/pages.ts";
-import { mapWithConcurrency } from "@/lib/map-with-concurrency.ts";
+import {
+  MAX_THREAD_REPLY_CONCURRENCY,
+  mapWithConcurrency,
+} from "@/lib/map-with-concurrency.ts";
 
 import { documentKeys } from "./keys.ts";
 
