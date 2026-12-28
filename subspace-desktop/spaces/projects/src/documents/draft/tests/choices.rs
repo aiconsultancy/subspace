@@ -5,8 +5,10 @@ use subspace_api_client::documents::DraftText;
 
 use super::{
     Board, Kind, SHARED, Service, VisualTestContext, click, document, editing, editor, elsewhere,
-    published, rest, settle, shows, text, write,
+    open_served, published, rest, settle, shows, text, write,
 };
+use crate::documents::tests::service::DOCUMENT;
+
 /// The draft as its tab shows it after somebody published revision 3.
 fn overtaken<'a>(
     service: &Service,
@@ -132,6 +134,58 @@ fn text_from_another_window_shows_and_the_text_here_is_set_aside(cx: &mut TestAp
     write(&board, "Third. ", view);
     assert!(text(&board, view).contains("Third. "));
     assert!(text(&board, view).contains("From the other window."));
+}
+
+/// Another window of the app publishes or discards the draft, before this one
+/// has delivered it.
+fn end_elsewhere(publish: bool, board: &Board, view: &VisualTestContext) {
+    let window = elsewhere(&document(board, view));
+    let ended = window.change(|session, draft| {
+        if publish {
+            session.publish(draft).map(drop)
+        } else {
+            session.discard(draft)
+        }
+    });
+    ended.unwrap();
+}
+
+#[gpui_kit::test]
+fn a_draft_that_ends_in_another_window_ends_here_too(cx: &mut TestAppContext) {
+    for publish in [true, false] {
+        let service = Service::start(Kind::Subspace);
+        let (board, view) = editing(cx);
+        write(&board, "Rest first. ", view);
+        end_elsewhere(publish, &board, view);
+        rest(1, view);
+        assert!(text(&board, view).contains("Rest first. "));
+        let editor = editor(&board, view);
+        editor.read_with(view, |editor, _| {
+            assert!(!editor.draft.is_stored(), "published: {publish}");
+        });
+        let requests = service.requests();
+        rest(10, view);
+        rest(10, view);
+        assert_eq!(service.requests(), requests, "there is nothing to ask");
+
+        board.update(view, |board, cx| board.close_document(DOCUMENT, cx));
+        open_served(&board, view);
+        assert!(!shows("document-draft-offer", view), "nothing is left");
+    }
+}
+
+#[gpui_kit::test]
+fn typing_on_after_the_draft_ended_elsewhere_starts_another(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    write(&board, "Rest first. ", view);
+    end_elsewhere(false, &board, view);
+    rest(1, view);
+    assert!(service.record().draft.is_none());
+    write(&board, "Then go. ", view);
+    rest(1, view);
+    let draft = service.record().draft.take().unwrap();
+    assert!(draft.content.contains("Rest first. ") && draft.content.contains("Then go. "));
 }
 
 #[gpui_kit::test]

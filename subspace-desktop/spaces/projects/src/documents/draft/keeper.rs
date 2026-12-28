@@ -3,7 +3,7 @@
 //! newest text on disk. That write shares the keeper, so it ends even if the
 //! tab closes meanwhile.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use subspace_api_client::{
     Client,
@@ -19,10 +19,8 @@ pub(super) type DraftResult<T> = Result<T, DocumentWriteError>;
 
 pub(in crate::documents) struct Keeper {
     session: DocumentDraftSession,
-    /// The published text it was opened with, which starts a new draft.
-    start: DocumentDraft,
-    /// The draft as the session last returned it. Holding it keeps writes in
-    /// order.
+    /// The draft as the session last returned it. A write holds it until the
+    /// text is on disk, which keeps writes in order.
     draft: Mutex<DocumentDraft>,
     newest: Mutex<Newest>,
 }
@@ -34,6 +32,13 @@ struct Newest {
     unkept: bool,
 }
 
+/// What the session has stored since the last write.
+pub(super) struct Followed {
+    pub(super) draft: DocumentDraft,
+    /// Whether that is other text.
+    pub(super) other: bool,
+}
+
 /// A draft made ready for its editor.
 pub(in crate::documents) struct Opened {
     pub(super) keeper: Arc<Keeper>,
@@ -42,14 +47,13 @@ pub(in crate::documents) struct Opened {
 }
 
 impl Keeper {
-    fn new(session: DocumentDraftSession, start: DocumentDraft, draft: DocumentDraft) -> Self {
+    fn new(session: DocumentDraftSession, draft: DocumentDraft) -> Self {
         let newest = Newest {
             text: draft.text(),
             unkept: false,
         };
         Self {
             session,
-            start,
             draft: Mutex::new(draft),
             newest: Mutex::new(newest),
         }
@@ -64,7 +68,6 @@ impl Keeper {
         left: &[Arc<Self>],
     ) -> DraftResult<Opened> {
         let session = open_session(client, document, project)?;
-        let start = DocumentDraft::new(document);
         left.iter()
             .filter(|left| lock(&left.newest).unkept && left.session.same_draft(&session))
             .try_for_each(|left| left.keep_in(&session))?;
@@ -72,9 +75,9 @@ impl Keeper {
             .read()
             .map(|draft| (draft, None))
             .or_else(|refusal| unless_hidden(session.retained_draft()?, refusal))?;
-        let draft = draft.unwrap_or_else(|| start.clone());
+        let draft = draft.unwrap_or_else(|| DocumentDraft::new(document));
         Ok(Opened {
-            keeper: Arc::new(Self::new(session, start, draft)),
+            keeper: Arc::new(Self::new(session, draft)),
             refusal,
         })
     }
@@ -82,11 +85,13 @@ impl Keeper {
     /// Puts text that was left behind on disk through `session`, which the
     /// person has signed in for since.
     fn keep_in(&self, session: &DocumentDraftSession) -> DraftResult<()> {
-        let again = Self::new(session.clone(), self.start.clone(), self.draft());
+        let again = Self::new(session.clone(), self.draft());
         again.typed(lock(&self.newest).text.clone());
-        again.keep_now()
+        again.keep_now().map(drop)
     }
 
+    /// Waits for a write that is running, so not for the editor to call while
+    /// the person types.
     pub(super) fn draft(&self) -> DocumentDraft {
         lock(&self.draft).clone()
     }
@@ -105,32 +110,28 @@ impl Keeper {
         new
     }
 
-    /// Puts the newest text on disk.
-    pub(super) fn keep(&self) -> DraftResult<()> {
+    /// Puts the newest text on disk, and returns the draft with it.
+    pub(super) fn keep(&self) -> DraftResult<DocumentDraft> {
         let mut draft = lock(&self.draft);
         let mut edit = draft.clone();
         {
             let mut newest = lock(&self.newest);
             if !std::mem::take(&mut newest.unkept) {
-                return Ok(());
+                return Ok(edit);
             }
             set_text(&mut edit, newest.text.clone());
         }
-        match self.session.retain(&edit) {
-            Ok(stored) => {
-                *draft = stored;
-                Ok(())
-            }
-            Err(error) => {
-                lock(&self.newest).unkept = true;
-                Err(error)
-            }
+        let stored = self.session.retain(&edit);
+        match &stored {
+            Ok(stored) => draft.clone_from(stored),
+            Err(_) => lock(&self.newest).unkept = true,
         }
+        stored
     }
 
     /// Puts the newest text on disk before its editor goes, whatever another
     /// window has stored.
-    pub(super) fn keep_now(&self) -> DraftResult<()> {
+    pub(super) fn keep_now(&self) -> DraftResult<DocumentDraft> {
         match self.keep() {
             Err(DocumentWriteError::DraftChanged) => self.take_over(),
             result => result,
@@ -139,64 +140,77 @@ impl Keeper {
 
     /// Goes on with the text another window has stored since, and sets the
     /// text of this one aside. If the draft ended there, this text starts one
-    /// of its own.
-    pub(super) fn take_over(&self) -> DraftResult<()> {
+    /// of its own. It belongs on the UI thread, as `follow` does.
+    pub(super) fn take_over(&self) -> DraftResult<DocumentDraft> {
         let mut draft = lock(&self.draft);
         let mut newest = lock(&self.newest);
         let own = newest.text.clone();
-        let edit = match self.session.retained_draft()? {
-            Some(mut stored) => {
-                if stored.text() != own {
-                    stored.set_aside.push(own);
-                }
-                stored
-            }
-            None => {
-                let mut edit = self.start.clone();
-                edit.base_revision = draft.base_revision;
-                edit.set_aside = draft.set_aside.clone();
-                set_text(&mut edit, own);
-                edit
-            }
-        };
+        let mut edit = self.session.follow(&draft)?;
+        if !edit.is_stored() {
+            set_text(&mut edit, own);
+        } else if edit.text() != own {
+            edit.set_aside.push(own);
+        }
         *draft = self.session.retain(&edit)?;
         *newest = Newest {
             text: draft.text(),
             unkept: false,
         };
-        Ok(())
+        Ok(draft.clone())
     }
 
     /// Has the draft delivered in the background, for an editor that goes. If
     /// its last text cannot be put on disk, there is nothing new to deliver.
     pub(super) fn leave(&self) {
-        if self.keep().is_ok() && self.draft().location() == DocumentDraftLocation::Pending {
-            self.session.deliver_in_background(self.draft());
+        if let Ok(draft) = self.keep()
+            && draft.location() == DocumentDraftLocation::Pending
+        {
+            self.session.deliver_in_background(draft);
         }
     }
 
-    /// Sends the draft to the service and waits for the answer.
+    /// Sends the draft to the service and waits for the answer. If the draft
+    /// changed or ended elsewhere meanwhile, `follow` takes that up.
     pub(super) fn deliver(&self) -> DraftResult<()> {
-        self.session.read().map(drop)
+        match self.session.read() {
+            Err(DocumentWriteError::DraftChanged) => Ok(()),
+            result => result.map(drop),
+        }
     }
 
-    /// Takes up what the session has stored since, unless newer text is on its
-    /// way there. Says whether that is other text.
-    pub(super) fn follow(&self) -> DraftResult<bool> {
-        let mut draft = lock(&self.draft);
+    /// Takes up what the session has stored since. If the draft has ended, such
+    /// as in another window, its text goes on without one. `None` while newer
+    /// text is on its way to the disk, as the answer to that write brings more.
+    ///
+    /// Call it on the UI thread, although it reads the file, and show the text
+    /// at once. If a key could come in between, its text would replace that of
+    /// the other window.
+    pub(super) fn follow(&self) -> DraftResult<Option<Followed>> {
+        let mut draft = match self.draft.try_lock() {
+            Ok(draft) => draft,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+        };
         let mut newest = lock(&self.newest);
         if newest.unkept {
-            return Ok(false);
+            return Ok(None);
         }
-        let Some(stored) = self.session.retained_draft()? else {
-            return Ok(false);
-        };
+        let stored = self.session.follow(&draft)?;
         let other = stored.text() != draft.text();
         if other {
             newest.text = stored.text();
         }
-        *draft = stored;
-        Ok(other)
+        draft.clone_from(&stored);
+        Ok(Some(Followed {
+            draft: stored,
+            other,
+        }))
+    }
+
+    /// Holds the draft as a write does.
+    #[cfg(test)]
+    pub(super) fn hold(&self) -> MutexGuard<'_, DocumentDraft> {
+        lock(&self.draft)
     }
 
     /// Changes the draft as a whole. The editor is locked meanwhile, so no

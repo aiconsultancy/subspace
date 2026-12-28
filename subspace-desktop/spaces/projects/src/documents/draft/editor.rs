@@ -30,7 +30,8 @@ const RETRY: Duration = Duration::from_secs(10);
 
 pub(in crate::documents) struct DraftEditor {
     pub(super) keeper: Arc<Keeper>,
-    /// The draft as the keeper last had it.
+    /// The draft as the keeper last returned it. A copy, because a write holds
+    /// the keeper's own, and the person would wait for the disk to draw it.
     pub(super) draft: DocumentDraft,
     pub(super) title: Entity<InputState>,
     pub(super) content: Entity<MarkdownEditor>,
@@ -118,11 +119,13 @@ impl DraftEditor {
     /// Puts what was typed on disk before the editor closes, and says whether
     /// there is a draft to come back to. `None` if that failed.
     pub(super) fn keep_now(&mut self, cx: &mut Context<Self>) -> Option<bool> {
-        let kept = self.keeper.keep_now();
-        self.draft = self.keeper.draft();
-        self.error = kept
-            .err()
-            .map(|error| format!("{error} Copy your text before you close it."));
+        self.error = match self.keeper.keep_now() {
+            Ok(draft) => {
+                self.draft = draft;
+                None
+            }
+            Err(error) => Some(format!("{error} Copy your text before you close it.")),
+        };
         cx.notify();
         self.error.is_none().then(|| self.draft.is_stored())
     }
@@ -165,7 +168,6 @@ impl DraftEditor {
 
     /// Shows the draft's text in place of what the editor has.
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft = self.keeper.draft();
         let DraftText { title, content } = self.draft.text();
         self.title
             .update(cx, |input, cx| input.set_value(title, window, cx));
@@ -188,11 +190,20 @@ impl DraftEditor {
         .detach();
     }
 
-    fn kept(&mut self, kept: DraftResult<()>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(error) = kept {
-            return self.refused(error, window, cx);
+    pub(super) fn kept(
+        &mut self,
+        kept: DraftResult<DocumentDraft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A change to the whole draft takes this text along, and says how that went.
+        if self.locked() {
+            return;
         }
-        self.draft = self.keeper.draft();
+        self.draft = match kept {
+            Ok(draft) => draft,
+            Err(error) => return self.refused(error, window, cx),
+        };
         self.kept_at = Some(Local::now());
         self.error = None;
         self.deliver(window, cx);
@@ -222,24 +233,26 @@ impl DraftEditor {
     }
 
     /// Whether the draft still waits to be delivered.
-    fn delivered(
+    pub(super) fn delivered(
         &mut self,
         sent: DraftResult<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let other = match sent.and_then(|()| self.keeper.follow()) {
-            Ok(other) => other,
+        let followed = match sent.and_then(|()| self.keeper.follow()) {
+            Ok(Some(followed)) => followed,
+            // The answer to the write that is running has it delivered.
+            Ok(None) => return false,
             Err(error) => {
                 self.undelivered = true;
                 self.refused(error, window, cx);
                 return false;
             }
         };
-        self.draft = self.keeper.draft();
+        self.draft = followed.draft;
         self.undelivered = self.draft.location() == DocumentDraftLocation::Pending;
         self.error = None;
-        if other {
+        if followed.other {
             self.show(window, cx);
         }
         cx.notify();
@@ -283,10 +296,13 @@ impl DraftEditor {
 
     /// Another window has stored newer text, which shows from here on.
     fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(error) = self.keeper.take_over() {
-            self.error = Some(error.to_string());
-            return;
-        }
+        self.draft = match self.keeper.take_over() {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return;
+            }
+        };
         let clash = self.clash.take();
         self.show(window, cx);
         if let Some(Other::Revision(current)) = clash.as_ref().map(|clash| &*clash.other) {

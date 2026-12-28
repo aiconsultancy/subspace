@@ -1,6 +1,9 @@
 //! What a person typed survives whatever happens to its editor.
 
-use std::time::Duration;
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::TestAppContext;
 use serde_json::json;
@@ -177,6 +180,36 @@ fn a_closed_tab_leaves_its_draft_to_the_background(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(sent());
+}
+
+#[gpui_kit::test]
+fn a_key_never_waits_for_a_write_that_is_running(cx: &mut TestAppContext) {
+    let _service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    write(&board, "Rest first. ", view);
+    let editor = editor(&board, view);
+    let keeper = editor.read_with(view, |editor, _| editor.keeper.clone());
+    let (writing, held) = mpsc::channel();
+    let (answered, answers) = mpsc::channel();
+    let write = std::thread::spawn(move || {
+        let draft = keeper.hold();
+        writing.send(draft.clone()).unwrap();
+        // A write this slow, unless both answers come first.
+        _ = answers.recv_timeout(Duration::from_secs(2));
+    });
+    let draft = held.recv().unwrap();
+    let began = Instant::now();
+    view.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.kept(Ok(draft), window, cx);
+            assert!(!editor.delivered(Ok(()), window, cx));
+        });
+    });
+    assert!(began.elapsed() < Duration::from_secs(1));
+    answered.send(()).unwrap();
+    write.join().unwrap();
+    rest(1, view);
+    assert!(status(&board, view).contains("Draft saved privately, "));
 }
 
 #[gpui_kit::test]

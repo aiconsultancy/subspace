@@ -179,6 +179,18 @@ impl DocumentDraftSession {
         self.with_storage_lock(|| storage::read(&self.file))
     }
 
+    /// The draft as it is on this computer now, for an editor that has `draft`.
+    /// If it has ended, such as in another window, that is the same text without
+    /// a stored draft. Retaining it starts another.
+    pub fn follow(&self, draft: &DocumentDraft) -> DraftResult<DocumentDraft> {
+        let stored = self.retained_draft()?;
+        Ok(stored.unwrap_or_else(|| DocumentDraft {
+            delivery: Delivery::Device,
+            generation: None,
+            ..draft.clone()
+        }))
+    }
+
     /// Deliver retained edits, refresh the private draft and surface a refusal.
     pub fn read(&self) -> DraftResult<Option<DocumentDraft>> {
         match self.with_delivery_lock(|| self.refresh()) {
