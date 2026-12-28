@@ -543,6 +543,49 @@ test.describe("a phone with a notch, turned sideways", () => {
     expect(file.x).toBeGreaterThanOrEqual(turned.left);
     expect(file.right).toBeLessThanOrEqual(viewport.width - turned.right);
   });
+
+  test("shows one column where the notch leaves no room for two", async ({
+    page,
+  }) => {
+    await setInsets(page, turned);
+    await open(page, `/channels?${asAdmin}`);
+
+    const channels = page.getByRole("navigation", { name: "Channels" });
+
+    await channels.getByRole("link", { name: "Comms" }).tap();
+    await expect(
+      page.getByRole("heading", { name: "Comms", level: 2 }),
+    ).toBeVisible();
+    await expect(channels).toBeHidden();
+    await page.getByRole("link", { name: "Back to channels" }).tap();
+    await expect(channels).toBeVisible();
+
+    await page.setViewportSize({ width: 932, height: 430 });
+    await open(page, `/admin/access?api=organisation&${asAdmin}`);
+
+    const people = page.getByRole("region", { name: /^Members of/u });
+
+    await expect(people).toBeVisible();
+    expect((await edges(people)).x).toBeLessThan(viewport.width / 2);
+  });
+});
+
+test("a small phone turned sideways has no blank room below Channels", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await open(page, `/channels?${asAdmin}`);
+  await expect(
+    page.getByRole("navigation", { name: "Channels" }).getByRole("link").last(),
+  ).toBeAttached();
+
+  await expect
+    .poll(async () =>
+      page
+        .locator("html")
+        .evaluate((root) => root.scrollHeight - root.clientHeight),
+    )
+    .toBe(0);
 });
 
 test("a wide screen keeps its menu and search buttons, without the bar", async ({

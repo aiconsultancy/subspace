@@ -16,9 +16,9 @@ export function AccessGrid({ page }: AccessGridProps) {
   const { selected } = page;
 
   return (
-    <>
+    <div className="@container">
       <RefreshNotice failed={page.initiatives.isRefetchError} />
-      <div className="grid grid-cols-1 items-start gap-6 min-[901px]:grid-cols-[280px_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-6 @min-[640px]:grid-cols-[280px_minmax(0,1fr)]">
         <InitiativePicker
           tree={page.tree}
           selectedId={selected?.id ?? null}
@@ -35,6 +35,6 @@ export function AccessGrid({ page }: AccessGridProps) {
           <AccessPanel page={page} initiative={selected} />
         )}
       </div>
-    </>
+    </div>
   );
 }

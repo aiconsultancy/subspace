@@ -1,17 +1,17 @@
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 
-import { useMediaQuery } from "@/lib/hooks/use-media-query.ts";
+import { useSingleColumn } from "./use-single-column.ts";
 
 import type { RefObject } from "react";
 
 /**
- * On a phone, where the list is a screen of its own, going back to it puts
- * the focus on the row just left.
+ * In a single column, where the list is a screen of its own, going back to it
+ * puts the focus on the row just left.
  */
 export function useReturnFocus(list: RefObject<HTMLElement | null>) {
   const { pathname } = useLocation();
-  const narrow = useMediaQuery("(max-width: 767px)");
+  const single = useSingleColumn();
   const open = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -23,7 +23,7 @@ export function useReturnFocus(list: RefObject<HTMLElement | null>) {
       return;
     }
 
-    if (!narrow) return;
+    if (!single) return;
 
     // After the shell, which moves the focus to the page on every new address.
     const frame = requestAnimationFrame(() => {
@@ -33,5 +33,5 @@ export function useReturnFocus(list: RefObject<HTMLElement | null>) {
     return () => {
       cancelAnimationFrame(frame);
     };
-  }, [list, narrow, pathname]);
+  }, [list, pathname, single]);
 }

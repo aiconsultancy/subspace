@@ -1,16 +1,15 @@
 import { Navigate } from "@tanstack/react-router";
 
-import { useMediaQuery } from "@/lib/hooks/use-media-query.ts";
-
 import { useChannels } from "./use-channels.ts";
+import { useSingleColumn } from "./use-single-column.ts";
 
-/** Opens the first channel. On a narrow window the list is the page (Tailwind's `md`). */
+/** Opens the first channel. In a single column the list is the page. */
 export function ChannelsIndexPage() {
-  const narrow = useMediaQuery("(max-width: 767px)");
+  const single = useSingleColumn();
   const { listed } = useChannels();
   const first = listed?.[0];
 
-  return narrow || first === undefined ? null : (
+  return single || first === undefined ? null : (
     <Navigate
       to="/channels/$fleet/$channel"
       params={{ fleet: first.id, channel: first.starbase.id }}

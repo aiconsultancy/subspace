@@ -48,6 +48,13 @@
 /* A phone turned sideways: little height, and room for labels beside icons. */
 @custom-variant short (@media (max-height: 480px) and (min-width: 560px));
 
+/*
+ * A list beside what is open in it. A phone turned sideways can be wide enough
+ * and yet lose that room to its camera, which no media query knows, so a low
+ * window has to be wider. `useSingleColumn` asks the opposite.
+ */
+@custom-variant split (@media (((min-width: 768px) and (min-height: 481px)) or (min-width: 900px)));
+
 /* Maps the theme tokens to Tailwind utilities (bg-pane, text-strong…). */
 @theme inline {
   --color-background: var(--background);
