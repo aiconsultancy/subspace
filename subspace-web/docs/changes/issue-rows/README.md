@@ -16,7 +16,8 @@ nothing in a window of 980 px.
   13 rem, however deep the issue is nested. With less than 720 px the row leaves
   out its date, as a stacked row does, and details that still do not fit wrap.
 - **Every list.** My issues, Issues, Trackers and an issue's own lists all use
-  the same row. The board's cards have not changed.
+  the same row. The board's cards have not changed: they still go by the window,
+  and list rows no longer do.
 
 A row in a wide window looks as it did. The line below a parent's icon now meets
 the line of its sub-issues, and a stacked row no longer has a piece of it.
@@ -25,8 +26,8 @@ the line of its sub-issues, and a stacked row no longer has a piece of it.
 the sub-issues of one issue, with a mouse and with touch. At window widths from
 320 to 1440 px, with the menu open and closed, it checks that every title keeps
 110 px or all of itself, and that nothing runs out of a row. It also checks where
-rows stack with each pointer, that a touch row names its people, and how far a
-sub-issue is indented.
+rows stack with each pointer, that a touch row names its people, how far a
+sub-issue is indented, and that the window does not decide which labels show.
 
 The captures are from mock mode in Chromium, before and after: a project's
 issues on a phone turned sideways, at 932 × 430 ([dark](evidence/card-sideways-dark.png),

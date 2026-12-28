@@ -166,3 +166,23 @@ for (const [pointer, limit, step, use] of [
     });
   });
 }
+
+test.describe("issue rows with the menu closed", () => {
+  test("show as many labels in a row at any window it fits on one line", async ({
+    page,
+  }) => {
+    await page.goto(`/issues?${asAdmin}&project=PLAT`);
+    await page.getByRole("button", { name: "Collapse menu" }).click();
+
+    const more = page
+      .getByRole("main")
+      .getByRole("link", { name: /PLAT-31 .*Assignee: / })
+      .getByText(/^\+\d+ more labels: /);
+
+    // Just under and just over the width at which the board's cards change.
+    for (const width of [1440, 780, 740]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(more, `at ${width} px`).toBeVisible();
+    }
+  });
+});
