@@ -17,9 +17,10 @@ keeps a document in the main menu.
   **Start from** says that it is no longer offered. Nothing is created until
   you choose again, and your title stays.
 - **Document templates** in the project settings lists the project's templates
-  and those from the organisation. Project leads and administrators add, edit,
-  archive and unarchive the project's. Administrators manage the
-  organisation's in **Admin → Organisation**, under the document types.
+  and those from the organisation. The project's lead and administrators add,
+  edit, archive and unarchive its own while they can edit the project.
+  Administrators manage the organisation's in **Admin → Organisation**, under
+  the document types.
 - An archived template is no longer offered. It stays in the list for the
   people who can unarchive it.
 - The form stays open until the template is saved. A refusal or a lost
@@ -49,8 +50,8 @@ keeps a document in the main menu.
 What follows **Work** in the menu now loads as one piece after the first
 render. It shows after **Inbox** and **Channels**, once the favourites have
 answered, and after three seconds at the latest. So nothing moves under the
-pointer when they arrive, a read that never answers does not hide **Admin**, and
-the entry bundle stays within its budget.
+pointer when they arrive in that time, a read that never answers does not hide
+**Admin**, and the entry bundle stays within its budget.
 
 ## Evidence
 

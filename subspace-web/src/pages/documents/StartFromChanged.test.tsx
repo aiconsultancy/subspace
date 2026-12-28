@@ -21,7 +21,9 @@ import type { UserEvent } from "@testing-library/user-event";
 
 const releasePlan = "Release plan";
 const handover = "Handover to another team";
-const typeRefused = "Choose an active document type in this organisation.";
+
+const typeRetired =
+  "The template’s type has been retired. Choose Create document again to go on without a type.";
 
 /** Creates a document from a template that someone archives meanwhile, which the API refuses. */
 async function refuse(user: UserEvent) {
@@ -92,9 +94,9 @@ describe("a template that changed", () => {
       );
     });
     // The refusal is about this template only.
-    expect(drawer.getByText(typeRefused)).toBeVisible();
+    expect(drawer.getByText(typeRetired)).toBeVisible();
     await user.click(drawer.getByRole("radio", { name: handover }));
-    expect(drawer.queryByText(typeRefused)).toBeNull();
+    expect(drawer.queryByText(typeRetired)).toBeNull();
     await user.click(drawer.getByRole("radio", { name: releasePlan }));
     await user.click(drawer.getByRole("button", { name: "Create document" }));
     await expect(writtenText()).resolves.toHaveDisplayValue(

@@ -19,6 +19,10 @@ function copied(type: StartFromState["copiedType"]) {
   );
 }
 
+// The API asks for another type then, which a template's copy can't choose.
+const typeRetired =
+  "The template’s type has been retired. Choose Create document again to go on without a type.";
+
 /** The type of a new document: a choice for a blank one, and else what its template says, if it has one. */
 export function NewDocumentType({
   start,
@@ -39,13 +43,17 @@ export function NewDocumentType({
 
   if (start.template === undefined) return null;
 
+  const retired = error !== undefined && start.copiedType?.isActive === false;
+
   return (
     <div className="flex flex-col gap-1.5">
       <p className="text-xs text-muted-foreground">
         {copied(start.copiedType)} You get an ordinary copy: later changes to
         the template leave it alone.
       </p>
-      <FieldError id="new-document-type-error">{error}</FieldError>
+      <FieldError id="new-document-type-error">
+        {retired ? typeRetired : error}
+      </FieldError>
     </div>
   );
 }
