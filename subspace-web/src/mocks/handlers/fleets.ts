@@ -225,7 +225,10 @@ export const handlers = [
         grants.push({ subject, role, officerCode, pairing, providers });
       const updated = { version: state.version + 1, grants };
       stores.set(fleet.id, updated);
-      emitLive({ event: "accessChanged", data: {} });
+
+      // Only those whose own access changed are told.
+      if (subject === self.id || subject === "all")
+        emitLive({ event: "accessChanged", data: {} });
 
       return HttpResponse.json(accessFor(fleet, updated));
     }),
