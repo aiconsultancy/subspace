@@ -8,18 +8,10 @@ import type {
 } from "@/integrations/documents/types.ts";
 
 // The editor for the text is large, so the page loads without it.
-const forms = async () => import("./template-forms.ts");
+const WriteTemplate = lazy(async () => {
+  const module = await import("./WriteTemplate.tsx");
 
-const EditTemplate = lazy(async () => {
-  const module = await forms();
-
-  return { default: module.EditTemplate };
-});
-
-const NewTemplate = lazy(async () => {
-  const module = await forms();
-
-  return { default: module.NewTemplate };
+  return { default: module.WriteTemplate };
 });
 
 /** Whose templates they are, and its name. */
@@ -43,33 +35,16 @@ interface TemplateDialogProps {
 }
 
 export function TemplateDialog({ owner, task, onClose }: TemplateDialogProps) {
-  switch (task.kind) {
-    case "new": {
-      return (
-        <Suspense fallback={null}>
-          <NewTemplate
-            home={owner.home}
-            caption={owner.name}
-            onClose={onClose}
-          />
-        </Suspense>
-      );
-    }
+  if (task.kind === "archive")
+    return <ArchiveTemplate template={task.template} onClose={onClose} />;
 
-    case "edit": {
-      return (
-        <Suspense fallback={null}>
-          <EditTemplate
-            id={task.template.id}
-            caption={owner.name}
-            onClose={onClose}
-          />
-        </Suspense>
-      );
-    }
-
-    case "archive": {
-      return <ArchiveTemplate template={task.template} onClose={onClose} />;
-    }
-  }
+  return (
+    <Suspense fallback={null}>
+      <WriteTemplate
+        owner={owner}
+        template={task.kind === "edit" ? task.template : undefined}
+        onClose={onClose}
+      />
+    </Suspense>
+  );
 }
