@@ -2,6 +2,7 @@ import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
+import { canRetry } from "@/lib/api/messages.ts";
 
 import type { FleetStatuses } from "@/integrations/channels/queries.ts";
 
@@ -12,7 +13,12 @@ export function RequestsState({
   readonly reads: readonly FleetStatuses[];
 }) {
   const unread = reads.filter(({ items }) => items === undefined);
-  const refused = unread.find(({ error }) => error !== null);
+  const refused = unread.filter(({ error }) => error !== null);
+  const failures = refused.map(({ error }) => toApiError(error));
+
+  // The API has no statuses for a person who sees none of a fleet's projects.
+  // That must not hide a failure that another try can settle.
+  const failure = failures.find((error) => canRetry(error)) ?? failures[0];
 
   return (
     <>
@@ -21,17 +27,17 @@ export function RequestsState({
           ({ items, error }) => items !== undefined && error !== null,
         )}
       />
-      {refused?.error ? (
+      {failure === undefined ? null : (
         <ProblemState
           level={3}
-          error={toApiError(refused.error)}
-          what="requests"
+          error={failure}
+          what="list of requests"
           onRetry={() => {
-            void refused.refetch();
+            for (const { refetch } of refused) void refetch();
           }}
         />
-      ) : null}
-      {unread.length > 0 && refused === undefined ? (
+      )}
+      {unread.length > 0 && refused.length === 0 ? (
         <Skeleton variant="rows" label="Loading requests" />
       ) : null}
     </>
