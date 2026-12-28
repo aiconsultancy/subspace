@@ -47,3 +47,21 @@ To add one:
 
 The API then allows the address in the web app's security policy within a
 minute. A page that is already open needs a reload.
+
+## Evidence
+
+All captures come from mock mode with sample data. Nothing scrolls sideways at
+any of these widths.
+
+| Screen                         | Twilight Two                                                                              | Subspace Channel Light                                                                      |
+| ------------------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| A channel's messages, 1440 px  | [Card](evidence/card-messages-1440-dark.png) · [Capture](evidence/messages-1440-dark.png) | [Card](evidence/card-messages-1440-light.png) · [Capture](evidence/messages-1440-light.png) |
+| 820 px                         | [Card](evidence/card-messages-820-dark.png) · [Capture](evidence/messages-820-dark.png)   | [Card](evidence/card-messages-820-light.png) · [Capture](evidence/messages-820-light.png)   |
+| 390 px                         | [Card](evidence/card-messages-390-dark.png) · [Capture](evidence/messages-390-dark.png)   | [Card](evidence/card-messages-390-light.png) · [Capture](evidence/messages-390-light.png)   |
+| 320 px                         | [Card](evidence/card-messages-320-dark.png) · [Capture](evidence/messages-320-dark.png)   | [Card](evidence/card-messages-320-light.png) · [Capture](evidence/messages-320-light.png)   |
+| A thread, 1440 px              | [Card](evidence/card-thread-1440-dark.png) · [Capture](evidence/thread-1440-dark.png)     | [Card](evidence/card-thread-1440-light.png) · [Capture](evidence/thread-1440-light.png)     |
+| 820 px                         | [Card](evidence/card-thread-820-dark.png) · [Capture](evidence/thread-820-dark.png)       | [Card](evidence/card-thread-820-light.png) · [Capture](evidence/thread-820-light.png)       |
+| 390 px                         | [Card](evidence/card-thread-390-dark.png) · [Capture](evidence/thread-390-dark.png)       | [Card](evidence/card-thread-390-light.png) · [Capture](evidence/thread-390-light.png)       |
+| Who is in the channel, 1440 px | [Card](evidence/card-people-1440-dark.png) · [Capture](evidence/people-1440-dark.png)     | [Card](evidence/card-people-1440-light.png) · [Capture](evidence/people-1440-light.png)     |
+| Comms, 1440 px                 | [Card](evidence/card-comms-1440-dark.png) · [Capture](evidence/comms-1440-dark.png)       | [Card](evidence/card-comms-1440-light.png) · [Capture](evidence/comms-1440-light.png)       |
+| 390 px                         | [Card](evidence/card-comms-390-dark.png) · [Capture](evidence/comms-390-dark.png)         | [Card](evidence/card-comms-390-light.png) · [Capture](evidence/comms-390-light.png)         |
