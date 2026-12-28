@@ -64,12 +64,18 @@ const notes = new File(["notes"], "notes.md", { type: "text/markdown" });
 
 /** Leaves every upload to the issue waiting for its reply. */
 function holdUploads() {
-  const held = Promise.withResolvers<Response>();
+  const held = Promise.withResolvers<void>();
 
   onTestFinished(() => {
-    held.resolve(HttpResponse.json({}, { status: 500 }));
+    held.resolve();
   });
-  server.use(http.post(attachmentsRoute, async () => held.promise));
+  server.use(
+    http.post(attachmentsRoute, async () => {
+      await held.promise;
+
+      return HttpResponse.json({}, { status: 500 });
+    }),
+  );
 }
 
 describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
