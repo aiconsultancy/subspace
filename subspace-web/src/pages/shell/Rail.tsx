@@ -2,8 +2,6 @@ import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Suspense, lazy } from "react";
 
-import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
-
 import { RailBadge } from "./RailBadge.tsx";
 import { RailBrand } from "./RailBrand.tsx";
 import { RailItem } from "./RailItem.tsx";
@@ -13,14 +11,21 @@ import { workPages } from "./work-pages.ts";
 
 import type { Ref } from "react";
 
+/** The items with a count load together, so that the menu moves only once. */
+const countedItems = async () =>
+  Promise.all([
+    import("./InboxRailItem.tsx"),
+    import("./ChannelsRailItem.tsx"),
+  ]);
+
 const InboxRailItem = lazy(async () => {
-  const { InboxRailItem: Item } = await import("./InboxRailItem.tsx");
+  const [{ InboxRailItem: Item }] = await countedItems();
 
   return { default: Item };
 });
 
 const ChannelsRailItem = lazy(async () => {
-  const { ChannelsRailItem: Item } = await import("./ChannelsRailItem.tsx");
+  const [, { ChannelsRailItem: Item }] = await countedItems();
 
   return { default: Item };
 });
@@ -56,7 +61,6 @@ export function Rail({
   closeRef,
 }: RailProps) {
   const { identity, adminPages, pending } = useRailAccess();
-  const projectEvidence = useProjectEvidenceSupport();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
@@ -102,9 +106,7 @@ export function Rail({
         Work
       </p>
       <ul aria-labelledby="rail-work" className="flex flex-col gap-0.5">
-        {workPages.map(({ id, to, title }) => {
-          if (id === "projectEvidence" && !projectEvidence) return null;
-
+        {workPages(identity.me).map(({ id, to, title }) => {
           if (id === "inbox" || id === "channels") {
             const Item = id === "inbox" ? InboxRailItem : ChannelsRailItem;
 

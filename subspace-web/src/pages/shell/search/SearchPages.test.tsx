@@ -21,7 +21,7 @@ async function searchedPages({
   });
 
   const { body: administrator } = await call<Me>("/me");
-  const known = [...workPages, ...adminPages(administrator)];
+  const known = [...workPages(administrator), ...adminPages(administrator)];
 
   return new Set(
     searchRows("Go to").map(

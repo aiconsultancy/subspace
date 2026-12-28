@@ -7,7 +7,6 @@ import {
   inboxReadDenied,
   useUnreadCounts,
 } from "@/integrations/notifications/queries.ts";
-import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 import { adminPages } from "@/pages/admin/admin-pages.ts";
 import { workPages } from "@/pages/shell/work-pages.ts";
 
@@ -35,14 +34,13 @@ export function useSearchPages(): readonly PageOffer[] {
   const { me } = useIdentity();
   const fleets = useQuery(operatedFleetsQuery(api));
 
-  // The menu's items decide this for themselves. A test compares the two.
+  // Their menu items decide this for themselves. A test compares the two.
   const hidden: Partial<Record<WorkPage["id"], boolean>> = {
     inbox: inboxReadDenied(useUnreadCounts().error),
     channels: (fleets.data ?? []).length === 0,
-    projectEvidence: !useProjectEvidenceSupport(),
   };
 
-  const work = workPages.filter(({ id }) => hidden[id] !== true);
+  const work = workPages(me).filter(({ id }) => hidden[id] !== true);
 
   return [
     // My issues comes first, so that Enter opens it before anything is typed.

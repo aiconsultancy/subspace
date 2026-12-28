@@ -47,7 +47,7 @@ export async function linkedPages(user: UserEvent) {
 
   if (rail === null) throw new Error("No main menu");
 
-  const paths = linkPaths(rail);
+  const paths = linkPaths(within(rail).getByRole("list", { name: "Work" }));
   const admin = within(rail).queryByRole("link", { name: /^Admin/u });
 
   if (admin === null) return new Set(paths);
