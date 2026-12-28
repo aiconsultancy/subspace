@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import {
   useAfterRosterChange,
@@ -11,7 +12,10 @@ import {
   replacedRole,
   rosterWriteProblem,
 } from "./roster.ts";
+import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
+
+import { describeRefusal } from "./use-waiting-change.ts";
 
 import type { Notice } from "./StatusNotice.tsx";
 import type {
@@ -59,7 +63,10 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const noticeRef = useRef<HTMLOutputElement>(null);
+  const { sessionResets } = useServices();
+  const session = useMemo(() => sessionResets.scope(), [sessionResets]);
   const removing = useRef(new Set<string>());
+  const removed = useRef(false);
   const openId = useRef<string | null | undefined>(null);
 
   // Cleared before the rows go, so that they know the person left them.
@@ -70,6 +77,15 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
       openId.current = null;
     };
   }, [initiativeId]);
+
+  // The button that removed someone went with their row.
+  useEffect(() => {
+    if (notice === null || !removed.current) return;
+
+    removed.current = false;
+
+    if (document.activeElement === document.body) noticeRef.current?.focus();
+  }, [notice]);
 
   async function write(
     target: AccessTarget,
@@ -93,6 +109,7 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
         role,
         version: target.roster.version,
       });
+      removed.current = role === null;
       setNotice({ tone: "success", text });
       afterChange(userId);
     } catch (error) {
@@ -108,11 +125,19 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   async function remove(target: AccessTarget, userId: string, name: string) {
     const error = await write(target, userId, name, null);
 
-    if (error !== null)
-      setNotice({
-        tone: error.kind === "versionConflict" ? "warning" : "error",
-        text: rosterWriteProblem(error),
-      });
+    if (error === null) return;
+
+    const text = rosterWriteProblem(error);
+    const subject = `${name}’s role in ${target.initiative.name}`;
+
+    setNotice({
+      tone: error.kind === "versionConflict" ? "warning" : "error",
+      text,
+    });
+
+    // The page that would say so was left.
+    if (session.current && openId.current === null)
+      toast.error(describeRefusal(subject, error, text));
   }
 
   return {
