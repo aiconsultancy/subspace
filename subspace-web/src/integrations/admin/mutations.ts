@@ -10,6 +10,7 @@ import { adminKeys } from "./keys.ts";
 
 import type { MemberChange, ProjectMemberChange } from "./api.ts";
 import type { MemberWrite, Roster } from "./types.ts";
+import type { QueryClient } from "@tanstack/react-query";
 
 /** The roster after a write: the new version, and the member set or gone. */
 export function rosterAfter(
@@ -26,16 +27,44 @@ export function rosterAfter(
   };
 }
 
+/** The version that our own writes, and nobody else's, have made of `version`. */
+function ownVersion(
+  queryClient: QueryClient,
+  initiativeId: string,
+  version: number,
+): number {
+  const next = queryClient.getQueryData<number>(
+    adminKeys.rosterVersionAfter(initiativeId, version),
+  );
+
+  return next === undefined || next <= version
+    ? version
+    : ownVersion(queryClient, initiativeId, next);
+}
+
 /**
  * Sets or removes a membership, then puts the answer into the cached
- * roster so the next write uses its new version. Never retried: a 409 is
- * for the person to look at.
+ * roster so the next write uses its new version. Writes are sent one after
+ * the other: one confirmed before the last was answered builds on it. Never
+ * retried: a 409 is for the person to look at.
  */
 export function useMemberChange() {
   const { api, queryClient } = useServices();
 
   return useMutation({
-    mutationFn: async (change: MemberChange) => changeMember(api, change),
+    scope: { id: "roster" },
+    mutationFn: async (change: MemberChange) => {
+      const { initiativeId } = change;
+      const version = ownVersion(queryClient, initiativeId, change.version);
+      const result = await changeMember(api, { ...change, version });
+
+      queryClient.setQueryData(
+        adminKeys.rosterVersionAfter(initiativeId, version),
+        result.version,
+      );
+
+      return result;
+    },
     onSuccess: (result, change) => {
       queryClient.setQueryData<Roster>(
         adminKeys.roster(change.initiativeId),
