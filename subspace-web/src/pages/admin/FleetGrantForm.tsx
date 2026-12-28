@@ -10,7 +10,9 @@ import { StatusNotice } from "./StatusNotice.tsx";
 import {
   allMembers,
   eligibleForOptions,
+  grantLimit,
   sameGrant,
+  savedGrant,
   withinGrantLimit,
 } from "./fleet-access.ts";
 
@@ -47,17 +49,10 @@ export function FleetGrantForm({
 }: FleetGrantFormProps) {
   const mutation = useFleetGrantChange(fleetId);
 
-  const base = {
-    version,
-    role: grant?.role ?? null,
-    officerCode: grant?.officerCode ?? false,
-    pairing: grant?.pairing ?? false,
-    providers: grant?.providers ?? false,
-  };
+  const base = savedGrant(grant, version);
 
   const value = draft ?? base;
   const { role, pairing, providers } = value;
-  const isAll = subject === allMembers;
   const error = mutation.error === null ? null : toApiError(mutation.error);
   const conflict = error?.kind === "versionConflict";
 
@@ -73,17 +68,9 @@ export function FleetGrantForm({
 
   const needsReview = draft !== null && (draft.version !== version || conflict);
   const blocked = stale || mutation.isPending || needsReview;
-  const optionalGrants = !isAll && eligibleForOptions(role);
+  const optionalGrants = subject !== allMembers && eligibleForOptions(role);
 
-  const maximum = self
-    ? base
-    : ({
-        version,
-        role: isAll ? "observer" : "fleetAdmin",
-        officerCode: !isAll,
-        pairing: !isAll,
-        providers: !isAll,
-      } as const);
+  const maximum = grantLimit(subject, self, base);
 
   const canSave =
     !blocked &&

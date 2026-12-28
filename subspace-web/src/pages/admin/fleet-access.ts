@@ -1,3 +1,5 @@
+import { isApiError } from "@/lib/api/errors.ts";
+
 import type {
   FleetAccessUpdate,
   FleetGrant,
@@ -47,6 +49,44 @@ export function grantSummary(grant: Omit<GrantDraft, "version"> | undefined) {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** The grant as it is saved, to change against the version read. */
+export function savedGrant(
+  grant: Omit<GrantDraft, "version"> | undefined,
+  version: number,
+): GrantDraft {
+  return {
+    version,
+    role: grant?.role ?? null,
+    officerCode: grant?.officerCode ?? false,
+    pairing: grant?.pairing ?? false,
+    providers: grant?.providers ?? false,
+  };
+}
+
+/** The most the reader may give: nobody raises their own access. */
+export function grantLimit(
+  subject: string,
+  self: boolean,
+  saved: GrantDraft,
+): GrantDraft {
+  if (self) return saved;
+
+  const one = subject !== allMembers;
+
+  return {
+    version: saved.version,
+    role: one ? "fleetAdmin" : "observer",
+    officerCode: one,
+    pairing: one,
+    providers: one,
+  };
+}
+
+/** The reader may no longer read the fleet's access. */
+export function fleetAccessLost(error: Error | null) {
+  return isApiError(error, "forbidden") || isApiError(error, "notFound");
 }
 
 /** True when saving the draft would change nothing. */
