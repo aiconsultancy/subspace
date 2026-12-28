@@ -1,22 +1,10 @@
 //! What the chat's approval card shows for one `session/request_permission`.
 use super::Value;
-use super::protocol::permission_summary;
+use super::protocol::{permission_choice, permission_summary};
 use crate::runtime::summary;
 
 /// The longest request an approval card shows, in characters.
 const CARD_LIMIT: usize = 16 * 1024;
-
-/// Whether a yes can only be the lasting choice.
-fn only_lasting_approval(options: &Value) -> bool {
-    let offers = |kind: &str| {
-        options.as_array().is_some_and(|options| {
-            options
-                .iter()
-                .any(|option| option["kind"].as_str() == Some(kind))
-        })
-    };
-    offers("allow_always") && !offers("allow_once")
-}
 
 /// The approval card's text for one `session/request_permission`: its
 /// summary, then all of the request when the summary leaves some out.
@@ -30,7 +18,8 @@ pub(super) fn approval_card(agent: &str, params: &Value) -> String {
         .find(|details| !details.is_empty())
         .unwrap_or_default();
     let mut card = summary.clone();
-    if only_lasting_approval(&params["options"]) {
+    let allow = permission_choice(&params["options"], true);
+    if allow.is_some_and(|option| option["kind"] == "allow_always") {
         card.push_str(
             "\nThis agent offers no one-time approval. Allow also applies to later requests.",
         );
@@ -106,5 +95,8 @@ mod tests {
         let once = json!({"optionId": "once", "kind": "allow_once"});
         assert!(ask(json!([lasting])).contains("no one-time approval"));
         assert_eq!(ask(json!([lasting, once])), "OpenCode asks to Run tests");
+        // Allow cannot send an option without an id, so the lasting one it is.
+        let nameless = json!({"kind": "allow_once"});
+        assert!(ask(json!([nameless, lasting])).contains("no one-time approval"));
     }
 }

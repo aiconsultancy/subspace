@@ -163,9 +163,9 @@ pub(super) fn capabilities(result: &Value) -> Result<Capabilities, String> {
     })
 }
 
-/// The permission option for Subspace's yes or no: a one-time choice when the
-/// agent offers one, else the lasting one. `None` answers `cancelled`.
-pub(super) fn permission_option(options: &Value, allow: bool) -> Option<String> {
+/// The option that answers Subspace's yes or no: a one-time choice when the
+/// agent offers one, else the lasting one.
+pub(super) fn permission_choice(options: &Value, allow: bool) -> Option<&Value> {
     let kinds = if allow {
         ["allow_once", "allow_always"]
     } else {
@@ -175,10 +175,15 @@ pub(super) fn permission_option(options: &Value, allow: bool) -> Option<String> 
     kinds.iter().find_map(|kind| {
         options
             .iter()
-            .find(|option| option["kind"].as_str() == Some(kind))
-            .and_then(|option| option["optionId"].as_str())
-            .map(str::to_owned)
+            .find(|option| option["kind"].as_str() == Some(kind) && option["optionId"].is_string())
     })
+}
+
+/// The id of the [`permission_choice`]. `None` answers `cancelled`.
+pub(super) fn permission_option(options: &Value, allow: bool) -> Option<String> {
+    permission_choice(options, allow)?["optionId"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 pub(super) fn permission_outcome(option: Option<&str>) -> Value {
