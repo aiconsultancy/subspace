@@ -1,0 +1,130 @@
+import type { SourcePositions, TextRange } from "./source-positions.ts";
+
+/**
+ * Passages of a document's Markdown, as the API stores them: the exact
+ * Markdown, with the text on both sides that tells it apart. The API takes
+ * a passage only when the three together are in the text exactly once.
+ */
+
+export interface Passage {
+  readonly quote: string;
+  readonly before: string;
+  readonly after: string;
+}
+
+/**
+ * Why selected text cannot be a passage: it holds nothing the source has,
+ * as in part of a diagram; it is longer than the API takes; or the same
+ * text, with the same text around it, is there twice.
+ */
+export type PassageProblem = "long" | "repeated" | "unplaced";
+
+/** The longest quote the API takes, in UTF-16 code units. */
+const MAX_QUOTE = 10_000;
+
+/** The most text on each side that the API takes, in UTF-16 code units. */
+const MAX_CONTEXT = 200;
+
+/** Whether `index` falls between the two halves of one character, such as an emoji. */
+function splitsCharacter(text: string, index: number): boolean {
+  return (text.codePointAt(index - 1) ?? 0) > 0xff_ff;
+}
+
+/** `range` with the markers of emphasis, links and code that it holds and goes beyond. */
+function withMarkers({ inline }: SourcePositions, range: TextRange): TextRange {
+  const held = inline.filter(
+    ({ shown }) =>
+      range.start <= shown.start &&
+      shown.end <= range.end &&
+      (range.start < shown.start || shown.end < range.end),
+  );
+
+  return {
+    start: Math.min(range.start, ...held.map(({ start }) => start)),
+    end: Math.max(range.end, ...held.map(({ end }) => end)),
+  };
+}
+
+/** The source of the rendered text in `selected`, without space at its ends. */
+function sourceOf(
+  positions: SourcePositions,
+  selected: TextRange,
+): TextRange | null {
+  const text = positions.text.slice(selected.start, selected.end);
+  const first = selected.start + (text.length - text.trimStart().length);
+  const last = selected.start + text.trimEnd().length - 1;
+  const start = positions.from[first] ?? -1;
+  const end = positions.to[last] ?? -1;
+
+  if (last < first || start === -1 || end === -1) return null;
+
+  return withMarkers(positions, {
+    start: splitsCharacter(positions.source, start) ? start - 1 : start,
+    end: splitsCharacter(positions.source, end) ? end + 1 : end,
+  });
+}
+
+/** Where `text` holds `part`, or -1 when it does not hold it exactly once. */
+function onlyPlace(text: string, part: string): number {
+  const place = text.indexOf(part);
+
+  return place !== -1 && text.includes(part, place + 1) ? -1 : place;
+}
+
+/** The passage for the rendered text in `selected`, or why there is none. */
+export function passageOf(
+  positions: SourcePositions,
+  selected: TextRange,
+): Passage | PassageProblem {
+  const range = sourceOf(positions, selected);
+  const { source } = positions;
+
+  if (range === null) return "unplaced";
+
+  if (range.end - range.start > MAX_QUOTE) return "long";
+
+  let contextStart = Math.max(0, range.start - MAX_CONTEXT);
+  let contextEnd = Math.min(source.length, range.end + MAX_CONTEXT);
+
+  if (splitsCharacter(source, contextStart)) contextStart += 1;
+
+  if (splitsCharacter(source, contextEnd)) contextEnd -= 1;
+
+  if (onlyPlace(source, source.slice(contextStart, contextEnd)) === -1)
+    return "repeated";
+
+  return {
+    quote: source.slice(range.start, range.end),
+    before: source.slice(contextStart, range.start),
+    after: source.slice(range.end, contextEnd),
+  };
+}
+
+/**
+ * Finds a stored passage in the source as it is now, in the order the API
+ * documents: with the text around it, else the quote when it is there once.
+ * `null` means the passage is gone.
+ */
+export function findPassage(
+  source: string,
+  { quote, before, after }: Passage,
+): TextRange | null {
+  const inContext = source.indexOf(before + quote + after);
+
+  const start =
+    inContext === -1 ? onlyPlace(source, quote) : inContext + before.length;
+
+  return start === -1 ? null : { start, end: start + quote.length };
+}
+
+/** The rendered text that shows any of `range` of the source, or `null` when none does. */
+export function renderedRange(
+  { from, to }: SourcePositions,
+  range: TextRange,
+): TextRange | null {
+  const start = to.findIndex((end) => end > range.start);
+
+  const last = from.findLastIndex((place) => place !== -1 && place < range.end);
+
+  return start === -1 || last < start ? null : { start, end: last + 1 };
+}

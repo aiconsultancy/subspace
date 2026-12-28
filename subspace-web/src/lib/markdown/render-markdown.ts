@@ -15,8 +15,10 @@ import {
 } from "./markdown-parser.ts";
 import { MENTION_CLASS, MENTION_MEMBER_ATTRIBUTE } from "./mentions.ts";
 import { sanitiseMarkdownHtml } from "./sanitise.ts";
+import { placeTokens, readPositions } from "./source-positions.ts";
 
 import type { MarkdownParserOptions } from "./markdown-parser.ts";
+import type { SourcePositions } from "./source-positions.ts";
 import type { Ref, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
 
 /**
@@ -196,23 +198,20 @@ function collectMentions(root: ParentNode): MarkdownMention[] {
   return [...mentions.values()];
 }
 
-/** Renders Markdown from the API to sanitised HTML and what it holds. Needs a DOM. */
-export function renderMarkdown(
-  source: string | null | undefined,
-  options: RenderMarkdownOptions = {},
-): RenderedMarkdown {
-  if (source === null || source === undefined || source.trim() === "")
-    return EMPTY;
-
-  const parser = sharedMarkdownParser({
+function parserFor(options: RenderMarkdownOptions) {
+  return sharedMarkdownParser({
     origin: options.origin === undefined ? pageOrigin() : options.origin,
     fileImages: options.fileImages ?? "inline",
   });
+}
 
-  const fragment = sanitiseMarkdownHtml(parser.parse(source, { async: false }));
+/** Marks the keys and files in sanitised HTML and says what it holds. */
+function finishMarkdown(
+  fragment: DocumentFragment,
+  { refPattern: pattern = null }: RenderMarkdownOptions,
+): RenderedMarkdown {
   const document = fragment.ownerDocument;
   const references = new Map<string, MarkdownReference>();
-  const pattern = options.refPattern ?? null;
 
   markPullRequestLinks(fragment, pattern);
   linkRefs(
@@ -240,4 +239,35 @@ export function renderMarkdown(
     references: [...references.values()],
     files,
   };
+}
+
+/** Renders Markdown from the API to sanitised HTML and what it holds. Needs a DOM. */
+export function renderMarkdown(
+  source: string | null | undefined,
+  options: RenderMarkdownOptions = {},
+): RenderedMarkdown {
+  if (source === null || source === undefined || source.trim() === "")
+    return EMPTY;
+
+  const html = parserFor(options).parse(source, { async: false });
+
+  return finishMarkdown(sanitiseMarkdownHtml(html), options);
+}
+
+export interface PlacedMarkdown extends RenderedMarkdown {
+  readonly positions: SourcePositions;
+}
+
+/** Renders as `renderMarkdown` does, and says where the text stands in the source. */
+export function renderPlacedMarkdown(
+  source: string,
+  options: RenderMarkdownOptions = {},
+): PlacedMarkdown {
+  const parser = parserFor(options);
+  const text = source.replaceAll(/\r\n?/gu, "\n");
+  const placed = placeTokens(parser.lexer(text), text);
+  const fragment = sanitiseMarkdownHtml(parser.parser(placed.tokens));
+  const positions = readPositions(fragment, placed, text);
+
+  return { ...finishMarkdown(fragment, options), positions };
 }
