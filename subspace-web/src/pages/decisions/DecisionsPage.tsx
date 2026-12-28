@@ -79,16 +79,16 @@ export function DecisionsPage() {
           }
         />
       </div>
-      {log.waiting > 0 ? (
+      {log.waiting === undefined ? null : (
         <Button
           variant="outline"
-          aria-pressed={filters.assignedToMe}
+          aria-pressed={log.onlyWaiting}
           className="mb-4 w-full aria-pressed:bg-primary/12 aria-pressed:text-strong"
           onClick={log.handleToggleWaiting}
         >
           {log.waiting} waiting for you
         </Button>
-      ) : null}
+      )}
       <RefreshNotice failed={list.data !== undefined && list.isRefetchError} />
       {/* Focus lands here from a button that goes with the empty state. */}
       <section

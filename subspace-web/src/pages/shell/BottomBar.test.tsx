@@ -176,6 +176,80 @@ describe("the bottom bar", () => {
     expect(router.state.location.searchStr).toBe("");
   });
 
+  it.each(["&status=accepted", "&q=tokens", "&maker=agent"])(
+    "offers what waits while the list is narrowed otherwise, as by %s",
+    async (narrowed) => {
+      const user = userEvent.setup();
+
+      serveCounts(() => 3);
+
+      const { router } = await renderLive(
+        `/decisions?assignedToMe=true${narrowed}`,
+      );
+
+      await user.click(
+        await screen.findByRole("button", {
+          name: "3 waiting for you",
+          pressed: false,
+        }),
+      );
+      await expect(
+        screen.findByRole("button", {
+          name: "3 waiting for you",
+          pressed: true,
+        }),
+      ).resolves.toBeVisible();
+      expect(router.state.location.searchStr).toBe("?assignedToMe=true");
+    },
+  );
+
+  it("keeps the button, with focus, once nothing waits any more", async () => {
+    const user = userEvent.setup();
+    let waiting = 1;
+
+    serveCounts(() => waiting);
+
+    const { live } = await renderLive("/decisions");
+
+    const button = await screen.findByRole("button", {
+      name: "1 waiting for you",
+    });
+
+    await user.click(button);
+    waiting = 0;
+    act(() => {
+      live.decisionChanged();
+    });
+    await waitFor(() => {
+      expect(button).toHaveAccessibleName("0 waiting for you");
+    });
+    expect(button).toHaveFocus();
+  });
+
+  it("clears the count when the person's access changes", async () => {
+    serveCounts(() => 3);
+
+    const { live } = await renderLive("/issues/mine");
+    const bar = await findBar();
+
+    await bar.findByText("waiting for you");
+    // The stream connects again as the page says what it watches.
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+    server.use(
+      http.get("*/api/v1/decisions/counts", () =>
+        HttpResponse.json({ status: 500, title: "Down" }, { status: 500 }),
+      ),
+    );
+    act(() => {
+      live.accessChanged();
+    });
+    await waitFor(() => {
+      expect(bar.queryByText("waiting for you")).not.toBeInTheDocument();
+    });
+  });
+
   it("keeps the count of every project off one project's Decisions page", async () => {
     serveCounts(() => 3);
     await renderLive("/decisions?project=PLAT");
@@ -264,5 +338,24 @@ describe("the bottom bar", () => {
     await waitFor(() => {
       expect(search).toHaveFocus();
     });
+  });
+});
+
+describe("a wide screen", () => {
+  it("does not read the bar's count", async () => {
+    const asked = serveCounts(() => 3);
+    const { live, services } = await renderLive("/decisions");
+
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+    act(() => {
+      live.decisionChanged();
+    });
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+
+    expect(asked).not.toContain("me");
   });
 });

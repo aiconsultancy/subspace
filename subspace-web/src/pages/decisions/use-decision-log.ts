@@ -14,14 +14,13 @@ import {
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
 import { useServices } from "@/app/services-context.ts";
-import { usePhone } from "@/lib/hooks/use-phone.ts";
 import {
   loggableProjects,
   projectChoices,
   viewOnlyInitiatives,
 } from "./access.ts";
 import { useDecisionFilters } from "./use-decision-filters.ts";
-import { useWaitingDecisions } from "./use-waiting-decisions.ts";
+import { useWaitingOnPhone } from "./use-waiting-decisions.ts";
 
 /**
  * The decisions log's state: the filters from the address, the pages and
@@ -36,9 +35,7 @@ export function useDecisionLog() {
 
   const list = useDecisionList(filters);
   const counts = useDecisionCounts(filters);
-  // The count on the phone's bottom bar, which is of every project. Elsewhere,
-  // and on one project's page, nothing shows it.
-  const waiting = useWaitingDecisions(usePhone() && filters.project === null);
+  const waiting = useWaitingOnPhone(filters.project === null);
   const projects = directory.data ?? [];
 
   const project =

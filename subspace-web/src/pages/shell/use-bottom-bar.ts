@@ -5,7 +5,7 @@ import {
   useUnreadCounts,
 } from "@/integrations/notifications/queries.ts";
 import { useSearchSupport } from "@/integrations/search/support.ts";
-import { useWaitingDecisions } from "@/pages/decisions/use-waiting-decisions.ts";
+import { useLiveWaitingDecisions } from "@/pages/decisions/use-waiting-decisions.ts";
 
 import { activeRailItem } from "./rail-active.ts";
 
@@ -28,7 +28,7 @@ export function useBottomBar() {
   const searchable = useSearchSupport();
   // The rail's Inbox entry keeps these counts fresh.
   const inbox = useUnreadCounts();
-  const waiting = useWaitingDecisions();
+  const waiting = useLiveWaitingDecisions();
 
   const pages: readonly BottomBarPage[] = [
     { id: "myIssues", to: "/issues/mine", title: "My issues" },
