@@ -134,6 +134,18 @@ describe("New issue from search", () => {
     },
   );
 
+  it("is not offered in a chosen project the person can only read", async () => {
+    await renderApp("/issues/mine", { persona: "owner" });
+
+    const { user } = await openSearch();
+    const projects = screen.getByRole("combobox", { name: "Search project" });
+
+    await user.selectOptions(projects, "MOB");
+    expect(searchRows("Actions")).toStrictEqual(["New issue"]);
+    await user.selectOptions(projects, "WEB");
+    expect(searchRows("Actions")).toStrictEqual([]);
+  });
+
   it("is not offered for a key in a project the person cannot edit", async () => {
     await renderApp("/issues/mine", { persona: "one-project" });
 

@@ -112,12 +112,20 @@ export function resultGroups(
     if (rows.length > 0) groups.push({ name, rows, hasMore });
   };
 
+  // New issue starts in the project chosen in search, or is not offered.
+  const possible = offers.actions.filter(
+    ({ id }) =>
+      id !== "newIssue" ||
+      project === "" ||
+      offers.editable.some(({ key }) => key === project),
+  );
+
   // A typed key finds no action by name, but says where an issue would go.
   const typed = offers.editable.find(({ key }) => key === direct?.projectKey);
 
   const actions: ActionOffer[] =
     typed === undefined
-      ? matching(offers.actions, text)
+      ? matching(possible, text)
       : [{ id: "newIssue", title: "New issue", context: typed.name }];
 
   const appendActions = () => {

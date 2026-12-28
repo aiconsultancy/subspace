@@ -11,8 +11,10 @@ does not search them.
   the pages unless an action's own name is being typed, so Enter still opens
   the page it did before.
 - **The project of a new issue.** It is the one chosen in search, else the one
-  in a typed key, else the one in the page's address. After a typed key such as
-  `PLAT-12`, search offers New issue in that project, below the record itself.
+  in a typed key, else the one in the page's address, else in the first
+  project you can edit. After a typed key such as `PLAT-12`, search offers New
+  issue in that project, below the record itself. With a project chosen that
+  you can only read, New issue is not offered.
 - **Drafts.** Creating an issue goes to it. When an unsaved draft keeps the
   person on the page instead, a notice there links to the new issue.
 - **Documents.** [Search already finds them](../linked-documents/README.md).
