@@ -35,9 +35,8 @@ Fixes for faults that later reviews found in
 - **Try again in Comms** reads every fleet that failed, not only the first. It
   is also offered when the first of them has nothing for the person to read.
 - **Failures use the shared wording.** A status that could not be refreshed
-  shows the same notice as other pages, and a screen reader announces it. A
-  history that did not load says why, and offers another try only where one can
-  help.
+  shows the same notice as other pages, marked up as a status message. A history
+  that did not load says why, and offers another try only where one can help.
 
 ## Checks
 
