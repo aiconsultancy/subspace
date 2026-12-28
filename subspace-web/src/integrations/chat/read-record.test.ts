@@ -96,17 +96,13 @@ describe("the record of what was seen", () => {
     expect(openRecord().get(starbase)).toStrictEqual(expected);
   });
 
-  it("is another one for each person who uses the browser", async () => {
-    const services = createTestServices();
-    await signInAs(services);
-    const [ada, tavi] = [readRecordFor(services, "ada"), openRecord("tavi")];
+  it("is another one for each person who uses the browser", () => {
+    const [ada, tavi] = [openRecord("ada"), openRecord("tavi")];
 
     ada.start([{ ...starbase, since: 10 }]);
     tavi.start([{ ...starbase, since: 20 }]);
     expect(ada.get(starbase)?.since).toBe(10);
-    await services.auth.signOut();
-
-    expect(openRecord("ada").get(starbase)).toBeUndefined();
+    expect(openRecord("ada").get(starbase)?.since).toBe(10);
     expect(openRecord("tavi").get(starbase)?.since).toBe(20);
   });
 
@@ -138,7 +134,7 @@ describe("the record of what was seen", () => {
     expect(read?.seen.has("message-3")).toBe(true);
   });
 
-  it("is forgotten when the session ends", async () => {
+  it("is still there when the person signs in again", async () => {
     const services = createTestServices();
     await signInAs(services);
     const record = readRecordFor(services, "ada");
@@ -147,7 +143,11 @@ describe("the record of what was seen", () => {
     record.see([{ ...starbase, lines: [line("one", 1)] }]);
     await services.auth.signOut();
 
-    expect(record.get(starbase)).toBeUndefined();
-    expect(globalThis.localStorage.getItem(readRecordKey("ada"))).toBeNull();
+    const expected = { since: 0, seen: new Map([["one", 1]]) };
+
+    expect(readRecordFor(services, "ada").get(starbase)).toStrictEqual(
+      expected,
+    );
+    expect(openRecord().get(starbase)).toStrictEqual(expected);
   });
 });

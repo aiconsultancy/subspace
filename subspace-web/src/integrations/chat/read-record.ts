@@ -3,7 +3,8 @@
  * server keeps one position for a whole channel, and that says nothing about
  * a reply in a thread nobody opened. So this browser keeps, for each channel,
  * from when messages count and which were seen since. It holds IDs and times,
- * never text. Each person has their own, which ends with their session.
+ * never text. Each person has their own, which stays when they sign out: what
+ * they have not opened is still new to them when they are back.
  */
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
@@ -111,7 +112,7 @@ function createReadRecord(personId: string) {
     writeStored("local", storageKey, format(channels.get()));
   };
 
-  // Another tab saw something, or its session ended.
+  // Another tab saw something.
   globalThis.addEventListener("storage", ({ key }) => {
     if (key === storageKey || key === null) channels.set(load());
   });
@@ -157,10 +158,6 @@ function createReadRecord(personId: string) {
 
       change(changed);
     },
-    clear: () => {
-      channels.set(new Map());
-      writeStored("local", storageKey, null);
-    },
   };
 }
 
@@ -168,17 +165,12 @@ type ReadRecord = ReturnType<typeof createReadRecord>;
 
 const recordsOf = oncePer<Services, Map<string, ReadRecord>>(() => new Map());
 
-/** A person's record for these services, forgotten when their session ends. */
+/** A person's record for these services. */
 export function readRecordFor(services: Services, personId: string) {
   const records = recordsOf(services);
-  const existing = records.get(personId);
-
-  if (existing !== undefined) return existing;
-
-  const record = createReadRecord(personId);
+  const record = records.get(personId) ?? createReadRecord(personId);
 
   records.set(personId, record);
-  services.sessionResets.register(record.clear);
 
   return record;
 }
