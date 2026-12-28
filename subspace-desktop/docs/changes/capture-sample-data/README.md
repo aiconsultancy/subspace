@@ -14,18 +14,23 @@ one set, so a reader meets the same names wherever they look.
 - `make capture CAPTURE_SAMPLE_DATA=1` serves the web app's mock API on
   loopback in place of the Subspace API fixture. Issues, Projects, Documents
   and Decisions then show the shared data, signed in as Ada Kim.
-- Options that only change the Subspace API fixture, and
-  `CAPTURE_FLEET_API`, are refused with it, by name and before the build. So
-  is a checkout whose `subspace-web/` has no tools or dependencies.
+- With it, the GitHub fixture serves the open pull requests of
+  `marsh/portal` and `marsh/tracker`, as `ada` sees them, and
+  `CAPTURE_FLEET_API=1` serves the Example fleet, held still unless
+  `CAPTURE_FLEET_TICK` is set. The sample data lists that fixture's address as
+  the fleet's Fleet API.
+- Options that only change the Subspace API fixture, and the crew detail
+  modes that belong to the aurora fleet, are refused with it, by name and
+  before the build. So is a checkout whose `subspace-web/` has no tools or
+  dependencies.
 - `irc-history-fixture.py --sample-data` plays the data's Channels
   conversation, with its threads, reactions and Status, to a loopback server.
 - The aurora conversation moves unchanged to a module of its own, beside the
   new one.
 - Without the option, a capture is as before. The app does not change.
 
-PRs and Actions still show the GitHub fixture's repositories, and Channels
-says that the Example fleet has no Fleet API address. Fleet Console and pull
-requests are the next change.
+This came in two pull requests: Channels, Projects, Documents and Issues
+first, then Fleet Console and pull requests.
 
 [Desktop capture](../../capture.md#sample-data) has the commands.
 
@@ -36,6 +41,9 @@ terminal in the build:
 
 - `scripts/test-capture.sh` covers the refusals. The project's checks ran in
   the pre-push hook.
+- `scripts/test-sample-data.py` compares the fleet, the pull requests and the
+  conversation with the web app's data. It needs `subspace-web/`'s
+  dependencies and skips itself without them.
 - An Issues capture without the option, taken with the old scripts and with
   the new ones from the same build, gave the same PNG, byte for byte.
 - The constants, channels and roles of the aurora conversation are the same
@@ -55,9 +63,17 @@ The old fixture has no equivalent of the Channels picture.
 
 [An open document](evidence/document-after.png) is a capture on its own.
 
+For Fleet Console, both captures also have `CAPTURE_FLEET_API=1`. The card is
+cropped to the map; the [before](evidence/fleet-before.png) and
+[after](evidence/fleet-after.png) captures show the whole window.
+
+![Fleet Console, before and after](evidence/fleet-review.png)
+![Pull requests, before and after](evidence/prs-review.png)
+![Lynx's checkout in PRs](evidence/crew-review.png)
+
 ## Tasks
 
 - [x] Serve the sample data to a capture, and refuse what cannot apply to it.
 - [x] Play the sample conversation in Channels.
 - [x] Tests, docs and captures.
-- [ ] Fleet Console and pull requests, in the next change.
+- [x] Fleet Console and pull requests.

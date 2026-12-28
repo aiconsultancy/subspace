@@ -1,0 +1,18 @@
+{
+  "title": "Fleet Console: the aurora fleet, then the Example fleet",
+  "description": "Without and with CAPTURE_SAMPLE_DATA=1, both with CAPTURE_FLEET_API=1. The app is unchanged.",
+  "crop": [
+    0,
+    76,
+    1062,
+    834
+  ],
+  "panels": [
+    {
+      "image": "fleet-before.png"
+    },
+    {
+      "image": "fleet-after.png"
+    }
+  ]
+}
