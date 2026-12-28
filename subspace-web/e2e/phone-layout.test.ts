@@ -124,6 +124,27 @@ async function expectNoZoomingFields(page: Page) {
   );
 }
 
+/** Makes PLAT's release checklist a document that no project has. */
+async function takeOutOfProjects(page: Page, id: string) {
+  await page.addInitScript((path) => {
+    const send = globalThis.fetch;
+
+    globalThis.fetch = async (...request) => {
+      const response = await send(...request);
+      const { pathname } = new URL(response.url);
+
+      if (pathname === `${path}/references`)
+        return Response.json({ items: [], nextCursor: null, totalCount: 0 });
+
+      if (pathname !== path) return response;
+
+      const document = (await response.json()) as object;
+
+      return Response.json({ ...document, home: null });
+    };
+  }, `/api/v1/documents/${id}`);
+}
+
 /** Opens a page and waits for its title; the first load can be slow. */
 async function open(page: Page, path: string, title: string) {
   await page.goto(path);
@@ -160,6 +181,22 @@ test.describe("on the narrowest phone", () => {
       await expectNoZoomingFields(page);
     });
   }
+
+  test("a document in no project fits the screen, whatever revision is asked for", async ({
+    page,
+  }) => {
+    const id = "00000000-0000-4000-8000-000000000902";
+    const revision = "x".repeat(120);
+
+    await takeOutOfProjects(page, id);
+    await open(
+      page,
+      `/documents/${id}?revision=${revision}&${asAdmin}`,
+      "Release checklist",
+    );
+    await expect(page.getByText(`Revision ${revision}`)).toBeVisible();
+    await expectPageWidth(page, width);
+  });
 
   for (const [path, title] of [
     [`/projects?${asAdmin}`, "Projects"],

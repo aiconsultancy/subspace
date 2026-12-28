@@ -41,7 +41,7 @@ export function UnplacedDocument({
         </Callout>
       )}
       {missing === null ? null : (
-        <Callout tone="info" className="mb-4">
+        <Callout tone="info" className="mb-4 wrap-anywhere">
           Revision {missing} isn’t available here. This is revision {revision},
           the latest.
         </Callout>
