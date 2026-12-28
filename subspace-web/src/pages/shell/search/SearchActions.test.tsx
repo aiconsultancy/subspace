@@ -234,10 +234,18 @@ describe("New issue from search", () => {
       await screen.findByRole("region", { name: /^Notifications/u }),
     );
 
-    await expect(
-      notices.findByRole("link", { name: /^PLAT-\d+$/u }),
-    ).resolves.toBeVisible();
+    const link = await notices.findByRole("link", { name: /^PLAT-\d+$/u });
+
     expect(router.state.location.pathname).toBe("/issues/PLAT-31");
+    act(() => {
+      link.focus();
+    });
+    await user.keyboard("{Enter}");
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await screen.findByRole("heading", { level: 1, name: link.textContent });
+    await waitFor(() => {
+      expect(link).not.toBeInTheDocument();
+    });
   });
 });
 
