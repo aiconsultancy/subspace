@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { expectBelowTopBar } from "./helpers.ts";
+
 import type { Locator, Page } from "@playwright/test";
 
 const width = 320;
@@ -217,17 +219,7 @@ test.describe("on the narrowest phone", () => {
       );
       await open(page, `${path}${section}`, title);
 
-      const target = page.locator(section);
-
-      await expect(target).toBeInViewport();
-      await expect
-        .poll(async () => {
-          const bar = await page.getByRole("banner").boundingBox();
-          const box = await target.boundingBox();
-
-          return (box?.y ?? 0) - (bar?.y ?? 0) - (bar?.height ?? 0);
-        })
-        .toBeGreaterThanOrEqual(0);
+      await expectBelowTopBar(page.locator(section));
       // The link moved the page by more than a screen.
       await expect(
         page.evaluate<number>("scrollY - innerHeight"),

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectBelowTopBar, expectNoViolations } from "./helpers.ts";
 
 const asAdmin = "?as=admin&latency=0";
 
@@ -73,7 +73,7 @@ test("the document types come into view from further down the page", async ({
   ).toBeVisible();
   await scrollDown();
   await button.press("Enter");
-  await expect(types).toBeInViewport();
+  await expectBelowTopBar(types);
   await button.press("Enter");
   await expect(types).toBeHidden();
 
@@ -82,5 +82,5 @@ test("the document types come into view from further down the page", async ({
   await html.evaluate((root) => {
     root.ownerDocument.location.hash = "document-types";
   });
-  await expect(types).toBeInViewport();
+  await expectBelowTopBar(types);
 });
