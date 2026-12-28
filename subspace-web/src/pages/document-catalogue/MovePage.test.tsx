@@ -4,7 +4,7 @@ import { http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
-import { replace } from "@/mocks/handlers/document-pages-store.ts";
+import { replace } from "@/mocks/handlers/documents-store.ts";
 import { holdNextWrite } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {

@@ -4,7 +4,12 @@ import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 
-import { appendRevision, drafts, resolveTarget } from "./documents-store.ts";
+import {
+  appendRevision,
+  drafts,
+  resolveTarget,
+  savedTitle,
+} from "./documents-store.ts";
 
 import type { Draft, Params, Target } from "./documents-store.ts";
 
@@ -25,13 +30,11 @@ function save(
   draft: Draft | undefined,
   input: Record<string, unknown>,
 ) {
-  const { title, content, baseRevision } = input;
+  const { content, baseRevision } = input;
+  const title = savedTitle(input["title"]);
 
   if (
-    typeof title !== "string" ||
-    !title.trim() ||
-    title.trim().length > 200 ||
-    /\p{Cc}/u.test(title.trim()) ||
+    title === null ||
     typeof content !== "string" ||
     content.length > documentContentLimit ||
     content.includes("\0")
@@ -42,7 +45,7 @@ function save(
     return stale(latestRevision);
 
   const saved = {
-    title: title.trim(),
+    title,
     content,
     baseRevision,
     token: crypto.randomUUID(),

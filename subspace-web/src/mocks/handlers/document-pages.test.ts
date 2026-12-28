@@ -344,6 +344,18 @@ describe("archiving a page in the mock", () => {
     ]);
   });
 
+  it("moves an archived child page up too, so that it can come back there", async () => {
+    await archive(supportPageIds.creditNotes);
+    await archive(supportPageIds.refunds, "?children=moveUp");
+
+    const { body } = await unarchive(supportPageIds.creditNotes);
+
+    expect(body).toMatchObject({
+      archivedAt: null,
+      parentId: webDocumentIds.supportGuide,
+    });
+  });
+
   it("archives every page below with it", async () => {
     const { body } = await archive(
       supportPageIds.partMonth,

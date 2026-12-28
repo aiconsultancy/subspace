@@ -3,6 +3,7 @@ import {
   issueDocuments as issues,
   projectDocuments as projects,
 } from "@/mocks/fixtures/documents.ts";
+import { isRecord } from "@/lib/is-record.ts";
 import { initiatives } from "@/mocks/fixtures/initiatives.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
 import {
@@ -57,6 +58,71 @@ export function ancestorsOf({
   const parent = projectDocuments.find((item) => item.id === parentId);
 
   return parent ? [...ancestorsOf(parent), parent] : [];
+}
+
+/** Every page below a document, archived ones included. */
+export function pagesBelow(id: string): FixtureProjectDocument[] {
+  return projectDocuments.flatMap((item) =>
+    item.parentId === id ? [item, ...pagesBelow(item.id)] : [],
+  );
+}
+
+/** How many levels a page and those below it take. */
+export function levelsFrom(id: string): number {
+  const children = projectDocuments.filter((item) => item.parentId === id);
+
+  return 1 + Math.max(0, ...children.map((child) => levelsFrom(child.id)));
+}
+
+/** Changes a document, as a write of someone else does too. */
+export function replace(id: string, change: Partial<FixtureProjectDocument>) {
+  const index = projectDocuments.findIndex((item) => item.id === id);
+  const current = projectDocuments[index];
+
+  if (!current) throw new Error(`No document ${id}.`);
+
+  const next = { ...current, ...change, version: current.version + 1 };
+
+  projectDocuments[index] = next;
+
+  return next;
+}
+
+/** Moves a page under a parent, to the place in the store that `index` has now. */
+export function putAt(id: string, parentId: string | null, index: number) {
+  const moved = replace(id, { parentId });
+  const from = projectDocuments.indexOf(moved);
+
+  projectDocuments.splice(from, 1);
+  projectDocuments.splice(index > from ? index - 1 : index, 0, moved);
+}
+
+/** Where a position puts a page among its new siblings, as an index in the store. */
+export function placeAmong(
+  siblings: FixtureProjectDocument[],
+  position: unknown,
+) {
+  const { before, after, at } = isRecord(position) ? position : {};
+  const anchor = before ?? after;
+  const end = at === "first" ? siblings[0] : siblings.at(-1);
+
+  const beside =
+    anchor === undefined ? end : siblings.find((item) => item.id === anchor);
+
+  if (!beside) return anchor === undefined ? projectDocuments.length : null;
+
+  const first = before !== undefined || at === "first";
+
+  return projectDocuments.indexOf(beside) + (first ? 0 : 1);
+}
+
+/** A document's title as it is saved, or null when it does not fit. */
+export function savedTitle(title: unknown) {
+  const trimmed = typeof title === "string" ? title.trim() : "";
+
+  return trimmed === "" || trimmed.length > 200 || /\p{Cc}/u.test(trimmed)
+    ? null
+    : trimmed;
 }
 
 /** A project's document by its ID, if the persona can open the project. */

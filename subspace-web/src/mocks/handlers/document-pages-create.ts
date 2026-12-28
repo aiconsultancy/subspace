@@ -11,23 +11,20 @@ import {
   refuseManaging,
   refuseParent,
   saved,
-} from "./document-pages-store.ts";
+} from "./document-pages-rules.ts";
 import { documentTypeById } from "./document-types.ts";
 import {
   projectDocuments,
   readableProjectDocument,
+  savedTitle,
 } from "./documents-store.ts";
 import { nextId } from "./issues-store.ts";
 
 export function createPage(input: Record<string, unknown>) {
-  const { title, home, parentId, documentTypeId } = input;
+  const { home, parentId, documentTypeId } = input;
+  const title = savedTitle(input["title"]);
 
-  if (
-    typeof title !== "string" ||
-    !title.trim() ||
-    title.trim().length > 200 ||
-    /\p{Cc}/u.test(title.trim())
-  )
+  if (title === null)
     return fieldProblem("title", "Use 1 to 200 characters on one line.");
 
   const parent =
@@ -73,7 +70,7 @@ export function createPage(input: Record<string, unknown>) {
     ...savedOnce,
     projectKey: project.key,
     id,
-    title: title.trim(),
+    title,
     content: "",
     parentId: parent?.document.id ?? null,
     documentType: type && {

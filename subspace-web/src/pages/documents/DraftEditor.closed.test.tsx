@@ -5,7 +5,7 @@ import { delay, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { architectureId } from "@/mocks/fixtures/documents.ts";
-import { replace } from "@/mocks/handlers/document-pages-store.ts";
+import { replace } from "@/mocks/handlers/documents-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";

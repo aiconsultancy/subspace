@@ -3,7 +3,7 @@ import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { supportPageIds, webId } from "@/mocks/fixtures/web/ids.ts";
-import { replace } from "@/mocks/handlers/document-pages-store.ts";
+import { replace } from "@/mocks/handlers/documents-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { openPages, pageTitles } from "@/test/page-tree.ts";
 

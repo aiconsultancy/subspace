@@ -15,18 +15,18 @@ import {
   archivedProject,
   fieldProblem,
   missing,
-  pagesBelow,
-  placeAmong,
-  putAt,
   refuseManaging,
   refuseParent,
-  replace,
   saved,
-} from "./document-pages-store.ts";
+} from "./document-pages-rules.ts";
 import {
   activeChildren,
+  pagesBelow,
+  placeAmong,
   projectDocuments,
+  putAt,
   readableProjectDocument,
+  replace,
 } from "./documents-store.ts";
 import { savedDocumentDetail } from "./documents.ts";
 
@@ -97,18 +97,19 @@ function archive(
 
   if (refusal) return refusal;
 
-  const children = activeChildren(document.id);
-
   if (document.archivedAt === null) {
-    if (children.length > 0 && choice === null) {
+    if (activeChildren(document.id).length > 0 && choice === null) {
       const detail =
         "This document has active children. Send children=archive or children=moveUp.";
 
       return problem(409, detail, { errors: { children: [detail] } });
     }
 
+    // The archived ones among them go up too.
     if (choice === "moveUp")
-      for (const { id } of children)
+      for (const { id } of projectDocuments.filter(
+        ({ parentId }) => parentId === document.id,
+      ))
         putAt(
           id,
           document.parentId,
