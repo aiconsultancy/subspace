@@ -39,7 +39,11 @@ export function useLandingProjects() {
   const { api, accessResets } = useServices();
   const router = useRouter();
 
+  const saved = readLastProject();
+
+  // All projects leads to Needs you, whatever the projects are.
   const enabled =
+    saved !== allProjects &&
     !waiting &&
     me.kind === "human" &&
     !me.isAdmin &&
@@ -82,21 +86,16 @@ export function useLandingProjects() {
     return unconfirmed;
 
   const active = landingProjects(directory.data);
-  const saved = readLastProject();
   const preferred = saved === null ? undefined : projectByKey(active, saved);
   const automatic = preferred ?? (active.length === 1 ? active[0] : undefined);
 
-  if (saved === allProjects || active.length === 0 || automatic) {
-    if (!confirmed) return unconfirmed;
+  // Like the chooser, it stays while the projects are read again.
+  if (active.length === 0) return { status: "needsYou" } as const;
 
-    if (saved !== allProjects && automatic !== undefined)
-      return { status: "project", key: automatic.key } as const;
-
-    // Nothing can wait for someone who can read no project.
-    return {
-      status: directory.data.length === 0 ? "mine" : "needsYou",
-    } as const;
-  }
+  if (automatic)
+    return confirmed
+      ? ({ status: "project", key: automatic.key } as const)
+      : unconfirmed;
 
   const choose = async ({ id, key }: Project) => {
     const scope = accessResets.scope();

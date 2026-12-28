@@ -75,14 +75,14 @@ describe("contributor landing", () => {
     expect(readLastProject()).toBeNull();
   });
 
-  it("opens My issues for an empty project directory", async () => {
+  it("opens Needs you for an empty project directory", async () => {
     server.use(
       http.get("*/api/v1/projects", () => HttpResponse.json({ items: [] })),
     );
 
     await renderApp("/", { persona: "one-project" });
     await expect(
-      screen.findByRole("heading", { name: "My issues", level: 1 }),
+      screen.findByRole("heading", { name: "Needs you", level: 1 }),
     ).resolves.toBeVisible();
   });
 
