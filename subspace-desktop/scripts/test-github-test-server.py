@@ -1,13 +1,15 @@
 """Offline contract checks for the Sign in with GitHub part of the GitHub fixture."""
 import json
 import os
+import subprocess
+import sys
 import tempfile
-from unittest.mock import patch
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
-from urllib.error import HTTPError
+from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
@@ -132,8 +134,9 @@ class SampleDataTests(unittest.TestCase):
                 said.append(github_test_server.rest(f"/repos/{repo}/{path}", {}, "ada"))
         for run in MARSH.runs:
             said.append(github_test_server.jobs_json(run))
-        said.append(github_test_server.granted())
+        said += [github_test_server.granted(), github_test_server.device_code()]
         self.assertNotRegex(json.dumps(said), "(?i)acme|octo|mona|hubot")
+        self.assertNotIn('"name": null', json.dumps(said), "a login that is not one of Marsh's people")
 
     def test_a_pull_request_shows_the_files_its_crew_pushed(self):
         files = github_test_server.rest("/repos/marsh/portal/pulls/26/files", {}, "ada")[1]
@@ -142,6 +145,12 @@ class SampleDataTests(unittest.TestCase):
         pr = github_test_server.find_item("marsh", "portal", 26)[0]
         self.assertEqual([pr["additions"], pr["deletions"]],
                          [sum(file[key] for file in files) for key in ("additions", "deletions")])
+
+
+class IsolatedStartTests(unittest.TestCase):
+    def test_it_starts_without_its_folder_on_the_path(self):
+        script = Path(github_test_server.__file__)
+        subprocess.run([sys.executable, "-I", script, "--help"], cwd="/", check=True, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

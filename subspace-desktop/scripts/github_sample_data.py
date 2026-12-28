@@ -63,6 +63,7 @@ MARSH = Story(
     viewer="ada",
     work_viewer="ada_work",
     sign_in="rui",
+    user_code="MRSH-1234",
     people={"ada": "Ada Kim", "rui": "Rui Barros", "perseus": "Perseus", "lynx": "Lynx", "ada_work": "Ada Kim"},
     repos={PORTAL: 5101, TRACKER: 5102},
     prs=PRS,

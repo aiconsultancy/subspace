@@ -20,7 +20,8 @@ SUBSPACE_GITHUB_API_URL=http://127.0.0.1:<port>.
 
 --sample-data answers with the pull requests of the web app's sample data
 instead (scripts/github_sample_data.py): the organisation `marsh`, seen by
-ada.
+ada. Below, ada then stands for octo-dev, rui for mona, and MRSH-1234 for
+OCTO-1234.
 
 The token selects the viewer: `fixture-<login>` (the capture script's fake
 gh CLI hands these out) answers as <login>; any other token is octo-dev.
@@ -44,7 +45,10 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
 
 from github_sample_data import MARSH
 from github_story import Story
@@ -919,7 +923,7 @@ def access_token(form):
 
 
 def device_code():
-    return {"device_code": DEVICE_CODE, "user_code": USER_CODE,
+    return {"device_code": DEVICE_CODE, "user_code": story.user_code,
             "verification_uri": f"{BASE_URL}/login/device", "expires_in": 900, "interval": DEVICE_INTERVAL}
 
 
@@ -1138,10 +1142,10 @@ def job_log(job_id):
 
 # The default story. `main` picks the one that the answers above tell.
 ACME = Story(
-    viewer=VIEWER, work_viewer=WORK_VIEWER, sign_in=SIGN_IN, people=PEOPLE, repos=REPOS, prs=PRS, issues=ISSUES,
-    pr_bodies=PR_BODIES, diffs={}, teams={"acme/web": [("acme/frontend", "Frontend")]}, comments=COMMENTS, tasks=TASKS,
-    runs=RUNS, reruns=RERUNS, environments=ENVIRONMENTS, releases=RELEASES, searchable_repos=SEARCHABLE_REPOS,
-    job_log=JOB_LOG)
+    viewer=VIEWER, work_viewer=WORK_VIEWER, sign_in=SIGN_IN, user_code=USER_CODE, people=PEOPLE, repos=REPOS,
+    prs=PRS, issues=ISSUES, pr_bodies=PR_BODIES, diffs={}, teams={"acme/web": [("acme/frontend", "Frontend")]},
+    comments=COMMENTS, tasks=TASKS, runs=RUNS, reruns=RERUNS, environments=ENVIRONMENTS, releases=RELEASES,
+    searchable_repos=SEARCHABLE_REPOS, job_log=JOB_LOG)
 story = ACME
 
 

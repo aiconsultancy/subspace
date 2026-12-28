@@ -9,6 +9,7 @@ class Story(NamedTuple):
     viewer: str
     work_viewer: str
     sign_in: str  # who signs in through the browser or with a device code
+    user_code: str  # that device code
     people: dict  # names by login
     repos: dict  # database ids by full name
     prs: list
