@@ -5,10 +5,9 @@ import { describe, expect, it } from "vitest";
 import { supportPageIds, webId } from "@/mocks/fixtures/web/ids.ts";
 import { replace } from "@/mocks/handlers/document-pages-store.ts";
 import { failNext } from "@/mocks/state.ts";
-import { changeAnswer } from "@/test/msw-server.ts";
-import { openMenu, openPages, pageTitles, pick } from "@/test/page-tree.ts";
+import { openPages, pageTitles } from "@/test/page-tree.ts";
 
-import type { ProjectDocumentSummary } from "@/integrations/documents/types.ts";
+import type { UserEvent } from "@testing-library/user-event";
 
 const guide = "Billing questions: a guide for support";
 const refunds = "Refunds and credit notes";
@@ -32,13 +31,19 @@ async function expectToast(text: string) {
 const findOthers = async () =>
   screen.findByRole("list", { name: "Other documents" });
 
+async function unarchive(user: UserEvent, title: string) {
+  await user.click(
+    await screen.findByRole("button", { name: `Unarchive ${title}` }),
+  );
+}
+
 describe("unarchiving a page", () => {
   it("puts it back under its page, shows it there and says so", async () => {
     archived(refundsId);
 
     const { user } = await openPages();
 
-    await pick(user, refunds, "Unarchive");
+    await unarchive(user, refunds);
     await expectToast(`“${refunds}” unarchived. It is back under “${guide}”.`);
 
     const pages = await screen.findByRole("list", {
@@ -56,7 +61,7 @@ describe("unarchiving a page", () => {
 
     const { user } = await openPages();
 
-    await pick(user, creditNotes, "Unarchive");
+    await unarchive(user, creditNotes);
     await expectToast(
       `“${creditNotes}” unarchived. The page it was under is still archived, so it went to the end of the top level.`,
     );
@@ -69,21 +74,25 @@ describe("unarchiving a page", () => {
 
     const { user } = await openPages();
 
-    await pick(user, brief, "Unarchive");
+    await unarchive(user, brief);
     await expectToast(`“${brief}” unarchived. It is back at the top level.`);
     expect(pageTitles()[0]).toBe(brief);
   });
 
-  it("keeps the focus in the list, and moves on to the page after the last one", async () => {
+  it("moves the focus to the next row, and from the last one to the page", async () => {
     archived(refundsId, creditNotesId);
 
     const { user } = await openPages();
 
-    await pick(user, refunds, "Unarchive");
+    await unarchive(user, refunds);
     await waitFor(() => {
-      expect(section()).toHaveFocus();
+      expect(
+        within(section()).getByRole("link", {
+          name: new RegExp(`^${creditNotes}`, "u"),
+        }),
+      ).toHaveFocus();
     });
-    await pick(user, creditNotes, "Unarchive");
+    await unarchive(user, creditNotes);
     await waitFor(() => {
       expect(screen.getByRole("main")).toHaveFocus();
     });
@@ -95,7 +104,7 @@ describe("unarchiving a page", () => {
     const { user } = await openPages();
 
     failNext({ status: 403, path: "/api/v1/documents/", method: "POST" });
-    await pick(user, refunds, "Unarchive");
+    await unarchive(user, refunds);
     await expectToast(
       `“${refunds}” was not unarchived. You do not have permission to do that.`,
     );
@@ -106,45 +115,53 @@ describe("unarchiving a page", () => {
     archived(refundsId);
 
     const { user } = await openPages();
-    const menu = await openMenu(user, refunds);
 
+    await findOthers();
     replace(refundsId, { archivedAt: null });
-    await user.click(within(menu).getByRole("menuitem", { name: "Unarchive" }));
+    await unarchive(user, refunds);
     await expectToast(`“${refunds}” unarchived. It is back under “${guide}”.`);
     expect(screen.queryByRole("list", { name: "Other documents" })).toBeNull();
   });
 
-  it("is all that the row's menu offers", async () => {
+  it("is offered for a search match, which stays in the list", async () => {
     archived(refundsId);
 
-    const { user } = await openPages();
+    const { user } = await openPages({ search: "&q=refunds" });
 
-    await findOthers();
-
-    const menu = await openMenu(user, refunds);
-
+    await unarchive(user, refunds);
+    await expectToast(`“${refunds}” unarchived. It is back under “${guide}”.`);
+    expect(screen.getByRole("list", { name: "Documents" })).toHaveTextContent(
+      refunds,
+    );
     expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent),
-    ).toStrictEqual(["Unarchive"]);
-    await expect(axe(section())).resolves.toHaveNoViolations();
+      screen.queryByRole("button", { name: `Unarchive ${refunds}` }),
+    ).toBeNull();
   });
 
-  it("is not offered for a document of another home", async () => {
-    await changeAnswer<{ items: readonly ProjectDocumentSummary[] }>(
-      "/document-references/project/PLAT",
-      ({ items }) => ({
-        items: items.map((item) => ({
-          ...item,
-          home: { kind: "initiative", id: "launch", name: "Platform launch" },
-        })),
-      }),
-    );
-    await openPages({ project: "PLAT" });
+  it("follows the document's own home, whichever project shows it", async () => {
+    replace(webId("document", 101), {
+      archivedAt: "2026-12-01T09:00:00Z",
+      linkedProjectKeys: ["MOB", "PLAT"],
+    });
+
+    const { user } = await openPages({ project: "PLAT" });
+
     await expect(findOthers()).resolves.toHaveTextContent(
-      /Old onboarding notes.*Platform launch initiative · Archived/u,
+      /Customer portal brief.*WEB · Customer portal · Archived/u,
     );
+    await expect(axe(section())).resolves.toHaveNoViolations();
+    await unarchive(user, brief);
+    await expectToast(`“${brief}” unarchived. It is back at the top level.`);
+    expect(section()).not.toHaveTextContent("Customer portal · Archived");
+  });
+
+  it("is not offered to the lead of another project that shows it", async () => {
+    replace(webId("document", 101), {
+      archivedAt: "2026-12-01T09:00:00Z",
+      linkedProjectKeys: ["MOB"],
+    });
+    await openPages({ project: "MOB", persona: "contributor" });
+    await expect(findOthers()).resolves.toHaveTextContent(brief);
     expect(within(section()).queryByRole("button")).toBeNull();
   });
 

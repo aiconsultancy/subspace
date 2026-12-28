@@ -52,7 +52,10 @@ export function documentQuery(api: ApiClient, reference: string) {
 export function useProjectDocuments(projectKey: string) {
   const { api } = useServices();
 
-  return useQuery(projectDocumentsQuery(api, projectKey));
+  return useQuery({
+    ...projectDocumentsQuery(api, projectKey),
+    refetchInterval: treeRefreshMs,
+  });
 }
 
 /** One project document; pass `enabled: false` to wait (the viewer opens it on demand). */

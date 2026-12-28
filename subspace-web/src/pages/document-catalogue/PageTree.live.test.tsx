@@ -9,9 +9,14 @@ import { renderLive } from "@/test/live-transport.ts";
 import { showChildPages } from "@/test/page-tree.ts";
 import { renderApp } from "@/test/render.tsx";
 
+import type { FixtureProjectDocument } from "@/mocks/fixtures/document-seeds.ts";
+
 describe("a tree that someone else changes", () => {
   /** Adds a page as someone else does, without a live event. */
-  function addElsewhere(title: string) {
+  function addElsewhere(
+    title: string,
+    home: Partial<FixtureProjectDocument> = {},
+  ) {
     const [example] = projectDocuments.filter(
       (item) => item.id === webDocumentIds.supportGuide,
     );
@@ -23,6 +28,13 @@ describe("a tree that someone else changes", () => {
       id: "00000000-0000-4000-8000-0000000009ff",
       title,
       parentId: webDocumentIds.supportGuide,
+      ...home,
+    });
+  }
+
+  async function passMinute() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(treeRefreshMs);
     });
   }
 
@@ -40,12 +52,30 @@ describe("a tree that someone else changes", () => {
       await showChildPages(user, "Billing questions: a guide for support");
       addElsewhere("Late fees");
       expect(screen.queryByRole("link", { name: "Late fees" })).toBeNull();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(treeRefreshMs);
-      });
+      await passMinute();
       await expect(
         screen.findByRole("link", { name: "Late fees" }),
       ).resolves.toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a document that another project starts to share", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    try {
+      await renderApp("/documents?project=WEB");
+      await screen.findByRole("list", { name: "Documents" });
+      addElsewhere("Shared checklist", {
+        projectKey: "MOB",
+        parentId: null,
+        linkedProjectKeys: ["WEB"],
+      });
+      await passMinute();
+      await expect(
+        screen.findByRole("list", { name: "Other documents" }),
+      ).resolves.toHaveTextContent("Shared checklist");
     } finally {
       vi.useRealTimers();
     }

@@ -36,6 +36,16 @@ const client: DocumentHome = {
   name: "Mobile client",
 };
 
+const scopedOwner = {
+  role: "owner",
+  source: "owner",
+  fromInitiativeId: null,
+  canEditWork: true,
+  canManageSettings: false,
+  canManageMembers: false,
+  canTransferOwnership: false,
+} as const;
+
 const above = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
     id: String(index),
@@ -100,6 +110,41 @@ describe("who may unarchive a document", () => {
     expect(canUnarchive(owner, { ...archived, home: client }, undefined)).toBe(
       true,
     );
+  });
+
+  it("is the owner of an initiative whose settings only an administrator changes", async () => {
+    const owner = await identityOf("owner");
+
+    const scoped = {
+      ...owner,
+      initiatives: owner.initiatives.map((initiative) => ({
+        ...initiative,
+        access: scopedOwner,
+      })),
+    };
+
+    expect(canUnarchive(scoped, { ...archived, home: client }, undefined)).toBe(
+      true,
+    );
+  });
+
+  it("is nobody for an archived initiative, which a scoped administrator's list leaves out", async () => {
+    const admin = await identityOf("admin");
+
+    const scoped = {
+      ...admin,
+      me: { ...admin.me, initiativeAccessMode: "scoped" as const },
+    };
+
+    const inArchived = {
+      ...archived,
+      home: { ...client, id: "00000000-0000-4000-8000-00000000dead" },
+    };
+
+    expect(canUnarchive(scoped, { ...archived, home: client }, undefined)).toBe(
+      true,
+    );
+    expect(canUnarchive(scoped, inArchived, undefined)).toBe(false);
   });
 
   it("is an administrator alone for a document without a home", async () => {

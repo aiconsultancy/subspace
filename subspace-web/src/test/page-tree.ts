@@ -11,8 +11,16 @@ import type { Persona } from "@/mocks/state.ts";
 export async function openPages({
   persona = "admin",
   project = "WEB",
-}: { readonly persona?: Persona; readonly project?: string } = {}) {
-  const app = await renderApp(`/documents?project=${project}`, { persona });
+  search = "",
+}: {
+  readonly persona?: Persona;
+  readonly project?: string;
+  /** The rest of the address, such as `&q=refunds`. */
+  readonly search?: string;
+} = {}) {
+  const app = await renderApp(`/documents?project=${project}${search}`, {
+    persona,
+  });
 
   await screen.findByRole("list", { name: "Documents" });
 

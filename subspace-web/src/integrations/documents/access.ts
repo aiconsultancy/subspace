@@ -1,5 +1,4 @@
 /** Who may create and archive the pages of a home, as the API decides it. */
-import { accessFor } from "@/integrations/identity/identity.ts";
 import { canEditWorkIn } from "@/integrations/issues/access.ts";
 
 import { maxDocumentLevels } from "./types.ts";
@@ -20,9 +19,26 @@ export function canManageProjectPages(
 }
 
 /**
- * Whether the person manages a document's home. An initiative's pages belong
- * to its owner or an administrator, and one without a home to administrators.
- * `homeProject` is the home, when that is a project the person can open.
+ * The initiative's owner or an administrator. In scoped mode the person's
+ * list holds every active initiative they can open, so one that is not in it
+ * is archived. In organisation mode it holds only their memberships.
+ */
+function managesInitiative({ me, initiatives }: Identity, id: string) {
+  const listed = initiatives.find((initiative) => initiative.id === id);
+
+  if (me.isAdmin)
+    return listed !== undefined || me.initiativeAccessMode === "organisation";
+
+  return (
+    listed?.access?.role === "owner" ||
+    listed?.access?.canManageSettings === true
+  );
+}
+
+/**
+ * Whether the person manages a document's home. One without a home belongs
+ * to administrators. `homeProject` is the home, when that is a project the
+ * person can open.
  */
 function managesHome(
   identity: Identity,
@@ -35,7 +51,7 @@ function managesHome(
     }
 
     case "initiative": {
-      return accessFor(identity, home.id)?.canManageSettings === true;
+      return managesInitiative(identity, home.id);
     }
 
     case undefined: {

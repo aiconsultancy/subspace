@@ -53,7 +53,7 @@ export function CatalogueResults({ page, project }: CatalogueResultsProps) {
       )}
       <CataloguePager page={page} />
       {data?.kind === "tree" ? (
-        <OtherDocuments project={project} search={search} />
+        <OtherDocuments project={project} pages={data.items} search={search} />
       ) : null}
       {page.tab === "project" && !page.denied ? (
         <CatalogueFiles project={project} />

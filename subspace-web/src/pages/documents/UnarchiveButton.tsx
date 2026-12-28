@@ -7,12 +7,20 @@ import { useUnarchivePage } from "./use-unarchive-page.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 
+interface UnarchiveButtonProps {
+  readonly document: Pick<
+    ProjectDocument,
+    "id" | "title" | "parentId" | "home" | "archivedAt"
+  >;
+  /** In a list of documents: quiet, and named after its row. */
+  readonly inRow?: boolean;
+}
+
 /** Brings an archived document back, for someone who may. */
 export function UnarchiveButton({
   document,
-}: {
-  readonly document: ProjectDocument;
-}) {
+  inRow = false,
+}: UnarchiveButtonProps) {
   const identity = useIdentity();
   const { project } = useDocumentHome(document.home);
   const { busy, handleUnarchive } = useUnarchivePage();
@@ -22,9 +30,13 @@ export function UnarchiveButton({
   return (
     <Button
       size="sm"
-      disabled={busy}
+      variant={inRow ? "ghost" : "default"}
+      className="aria-disabled:opacity-50"
+      // A button that is off would lose the focus.
+      aria-disabled={busy}
+      aria-label={inRow ? `Unarchive ${document.title}` : undefined}
       onClick={() => {
-        handleUnarchive(document);
+        if (!busy) handleUnarchive(document);
       }}
     >
       Unarchive

@@ -105,7 +105,9 @@ test("creates a page, nests, moves, archives and unarchives it from the keyboard
   const others = page.getByRole("region", { name: "Other documents" });
 
   await expect(others.getByRole("listitem")).toHaveCount(3);
-  await pick(page, "Who can waive one", "Unarchive");
+  await others
+    .getByRole("button", { name: "Unarchive Who can waive one" })
+    .press("Enter");
 
   // The page above it is still archived, so it goes to the end of the tree.
   await expect(
@@ -114,8 +116,10 @@ test("creates a page, nests, moves, archives and unarchives it from the keyboard
   await expect(documents(page).getByRole("link").last()).toHaveText(
     "Who can waive one",
   );
-  await expect(others).toBeFocused();
-  await pick(page, "How billing fits together", "Unarchive");
+  await expect(others.locator("a:focus")).toHaveCount(1);
+  await others
+    .getByRole("button", { name: "Unarchive How billing fits together" })
+    .press("Enter");
   await expect(page.getByText("It is back at the top level.")).toBeVisible();
   await expect(documents(page)).toContainText("How billing fits together");
   await expect(others.getByRole("listitem")).toHaveCount(1);

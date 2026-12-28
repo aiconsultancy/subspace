@@ -26,10 +26,9 @@ function whereNow(before: ArchivedPage, { path }: ProjectDocument) {
 
 /**
  * Unarchives a page, and says in a toast where it is now or why it was
- * refused. A button that is gone afterwards leaves the focus to `near`, or
- * to the page's main part once that is gone too.
+ * refused. When that leaves the focus nowhere, the page's main part has it.
  */
-export function useUnarchivePage(near: HTMLElement | null = null) {
+export function useUnarchivePage() {
   const { catalogueTrail, sessionResets } = useServices();
   const unarchive = useUnarchiveDocument();
 
@@ -54,13 +53,8 @@ export function useUnarchivePage(near: HTMLElement | null = null) {
 
     // This runs once the lists that were read again are on screen.
     notifyManager.schedule(() => {
-      if (document.activeElement !== document.body) return;
-
-      const target = near?.isConnected
-        ? near
-        : document.querySelector<HTMLElement>("main");
-
-      target?.focus();
+      if (document.activeElement === document.body)
+        document.querySelector<HTMLElement>("main")?.focus();
     });
   };
 
