@@ -14,7 +14,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use super::OpenDocument;
+use super::{OpenDocument, write::Target};
 use crate::{Projects, confirm::Confirm, editor::Editor};
 
 const CHOICES: [(&str, ArchiveChildren); 2] = [
@@ -24,6 +24,7 @@ const CHOICES: [(&str, ArchiveChildren); 2] = [
 
 /// The confirmation, with the choice a document that has pages below it needs.
 pub(crate) struct Archive {
+    target: Target,
     focus: FocusHandle,
     title: String,
     pages: Option<Pages>,
@@ -35,6 +36,21 @@ struct Pages {
     choice: Option<ArchiveChildren>,
 }
 
+impl Archive {
+    fn new(document: &CoreDocument, focus: FocusHandle) -> Self {
+        let below = document.child_count;
+        Self {
+            target: document.into(),
+            focus,
+            title: document.title.clone(),
+            pages: (below > 0).then_some(Pages {
+                count: Some(below),
+                choice: None,
+            }),
+        }
+    }
+}
+
 // qual:allow(coupling, oi) reason: "The Space's one dialog asks before it writes to the document of the open tab."
 impl Projects {
     fn confirm_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -43,15 +59,7 @@ impl Projects {
             return;
         };
         let focus = cx.focus_handle();
-        let below = record.child_count;
-        self.editor = Some(Editor::Archive(Archive {
-            focus: focus.clone(),
-            title: record.title.clone(),
-            pages: (below > 0).then_some(Pages {
-                count: Some(below),
-                choice: None,
-            }),
-        }));
+        self.editor = Some(Editor::Archive(Archive::new(record, focus.clone())));
         self.error = None;
         focus.focus(window, cx);
         cx.notify();
@@ -67,12 +75,21 @@ impl Projects {
         }
     }
 
+    /// The dialog asks about the document as it now is, once the person has
+    /// read that it changed.
+    pub(super) fn archive_changed(&mut self, current: &CoreDocument) {
+        if let Some(Editor::Archive(archive)) = &mut self.editor {
+            *archive = Archive::new(current, archive.focus.clone());
+        }
+    }
+
     fn archive_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Editor::Archive(archive)) = &self.editor else {
             return;
         };
         let children = archive.pages.as_ref().and_then(|pages| pages.choice);
-        self.write_open_document(
+        self.write_document(
+            archive.target.clone(),
             move |client, target| client.archive_document(&target.id, target.version, children),
             |_| "Document archived.".to_owned(),
             window,
@@ -81,10 +98,12 @@ impl Projects {
     }
 
     fn unarchive_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_held() {
+        let record = self.documents.open.active().and_then(OpenDocument::record);
+        let Some(record) = record.filter(|_| !self.editing_held()) else {
             return;
-        }
-        self.write_open_document(
+        };
+        self.write_document(
+            record.into(),
             |client, target| client.unarchive_document(&target.id, target.version),
             |_| "Document unarchived.".to_owned(),
             window,

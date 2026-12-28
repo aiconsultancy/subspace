@@ -223,13 +223,23 @@ impl Projects {
 
     /// Reads the document the pane shows, unless it is being read.
     pub(crate) fn read_open_document(&mut self, cx: &mut Context<Self>) {
-        let Some(scope) = ProjectScope::selected(self) else {
+        let open = self.documents.open.active();
+        if open.is_some_and(|tab| tab.task.is_none()) {
+            self.reread_open_document(None, cx);
+        }
+    }
+
+    /// Reads the document the pane shows, in place of a read that is running,
+    /// which may bring what it was before. The `refusal` that led to it stays
+    /// on show with what it brings.
+    pub(super) fn reread_open_document(&mut self, refusal: Option<String>, cx: &mut Context<Self>) {
+        let (Some(scope), Some(tab)) = (
+            ProjectScope::selected(self),
+            self.documents.open.active_mut(),
+        ) else {
             return;
         };
-        let open = &mut self.documents.open;
-        let Some(tab) = open.active_mut().filter(|tab| tab.task.is_none()) else {
-            return;
-        };
+        tab.error.clone_from(&refusal);
         let id = tab.row.id.clone();
         let document = id.clone();
         tab.task = Some(scope.spawn(
@@ -237,6 +247,7 @@ impl Projects {
             move |this, result, cx| {
                 if let Some(tab) = this.documents.open.get_mut(&id) {
                     tab.finish(result);
+                    tab.error = tab.error.take().or(refusal);
                     this.follow_text(&id, cx);
                 }
             },

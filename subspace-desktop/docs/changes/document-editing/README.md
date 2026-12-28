@@ -28,6 +28,9 @@ and the [editing client](../document-editing-client/README.md).
   window.
 - **Access.** Restore and archive show only to a person whose access the app
   knows allows them. Any other refusal shows in the service's words.
+- **Changes by others.** Restore and archive go only to the version the person
+  saw when they chose them. If it has changed since, they are refused, and the
+  person sees what is new before they try again.
 - **Older services.** A Subspace API without the `documents` feature shows the
   text and the revision number as before, and none of the above.
 

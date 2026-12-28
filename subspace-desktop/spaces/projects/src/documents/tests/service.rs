@@ -42,6 +42,8 @@ pub(crate) struct Stored {
     pub(crate) archived: bool,
     pub(crate) below: u32,
     pub(crate) uses: Vec<Value>,
+    /// Whether the person may no longer see it.
+    pub(crate) gone: bool,
     /// The refusal of the next write.
     pub(crate) refusal: Option<(u16, Value)>,
 }
@@ -65,14 +67,18 @@ impl Service {
             archived: false,
             below: 0,
             uses: Vec::new(),
+            gone: false,
             refusal: None,
         }));
         let replies = record.clone();
-        let mock = Mock::new(move |request| {
+        let mock = Mock::with_headers(move |request| {
             let mut record = replies.lock().unwrap();
             let body = serde_json::from_str(&request.body).unwrap_or_default();
             let (status, reply) = record.answer(&request.method, &request.path, &body);
-            (status, reply.to_string())
+            // By this the client knows the service's own refusals.
+            let kind = if status < 400 { "json" } else { "problem+json" };
+            let kind = ("content-type".to_owned(), format!("application/{kind}"));
+            (status, vec![kind], reply.to_string())
         });
         let api = format!("{}/api", mock.base_url());
         let client = match kind {
@@ -140,7 +146,8 @@ impl Stored {
         if route.starts_with("/document-references/project/") {
             return (200, self.list());
         }
-        let Some(action) = route.strip_prefix(&document) else {
+        let action = route.strip_prefix(&document);
+        let Some(action) = action.filter(|_| !self.gone) else {
             return (404, json!({"detail": "Not found."}));
         };
         if method == "GET" {

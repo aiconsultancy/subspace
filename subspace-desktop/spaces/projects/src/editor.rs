@@ -173,6 +173,14 @@ impl Projects {
         cx.notify();
     }
 
+    /// Closes the dialog once its write is done. The person may be in another
+    /// Space by then, which keeps the focus.
+    pub(super) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.take().is_some() && self.active {
+            self.focus.focus(window, cx);
+        }
+    }
+
     pub(super) fn submit_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let write = match self.editor.as_ref() {
             Some(Editor::Form(form)) => form.write(cx),
