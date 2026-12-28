@@ -29,6 +29,13 @@ function startOf(
   ];
 }
 
+/** Where a page opens: in a project, or by its ID without one. */
+export function pageAddress(id: string, projectKey: string | undefined) {
+  return projectKey === undefined
+    ? `/documents/${id}`
+    : `/projects/${projectKey}/documents/${id}`;
+}
+
 export function documentPath(
   { title, home, path }: ProjectDocument,
   named: NamedHome,
@@ -36,13 +43,12 @@ export function documentPath(
   openedIn?: string,
 ): readonly Crumb[] {
   const key = named.project?.key ?? openedIn;
-  const pages = key === undefined ? "/documents" : `/projects/${key}/documents`;
 
   return [
     ...startOf(home, named, openedIn),
     ...path.map((page) => ({
       label: page.title,
-      to: `${pages}/${page.id}`,
+      to: pageAddress(page.id, key),
       search: revisionSearch(search),
     })),
     { label: title },

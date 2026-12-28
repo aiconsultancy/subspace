@@ -13,8 +13,8 @@ import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
 
 interface ChildPagesProps {
-  /** The project that the document was opened in. */
-  readonly projectKey: string;
+  /** The project that the document was opened in, unless it is read by its ID. */
+  readonly projectKey?: string;
   readonly document: ProjectDocument;
   readonly search: DocumentSearch;
 }
@@ -24,7 +24,7 @@ export function ChildPages({ projectKey, document, search }: ChildPagesProps) {
   const { id, title, childCount } = document;
   const identity = useIdentity();
   const { project } = useDocumentHome(document.home);
-  const list = useChildDocuments(projectKey, id, childCount > 0);
+  const list = useChildDocuments(id, projectKey, childCount > 0);
   const pages = childCount > 0 ? list.data?.items : undefined;
   const pageSearch = revisionSearch(search);
 

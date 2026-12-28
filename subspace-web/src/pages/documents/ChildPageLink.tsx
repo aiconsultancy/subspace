@@ -3,11 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { documentCaption } from "@/components/content/index.ts";
 import { Icon } from "@/components/patterns/Icon.tsx";
 
+import { pageAddress } from "./use-document-path.ts";
+
 import type { DocumentListItem } from "@/integrations/documents/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
 
 interface ChildPageLinkProps {
-  readonly projectKey: string;
+  readonly projectKey: string | undefined;
   readonly page: DocumentListItem;
   readonly search: DocumentSearch;
 }
@@ -26,8 +28,7 @@ export function ChildPageLink({
 }: ChildPageLinkProps) {
   return (
     <Link
-      to="/projects/$projectKey/documents/$documentId"
-      params={{ projectKey, documentId: page.id }}
+      to={pageAddress(page.id, projectKey)}
       search={search}
       className="flex gap-2.5 py-2.5 no-underline hover:bg-pane hover:no-underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
     >

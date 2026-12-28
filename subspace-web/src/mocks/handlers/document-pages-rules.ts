@@ -3,7 +3,12 @@ import { HttpResponse } from "msw";
 
 import { maxDocumentLevels } from "@/integrations/documents/types.ts";
 import { problem } from "@/mocks/http.ts";
-import { canManageProject } from "@/mocks/scope.ts";
+import {
+  canManageProject,
+  initiativeAccess,
+  readableProject,
+  signedInPerson,
+} from "@/mocks/scope.ts";
 
 import {
   ancestorsOf,
@@ -12,7 +17,10 @@ import {
 } from "./documents-store.ts";
 import { savedDocumentDetail } from "./documents.ts";
 
-import type { FixtureProjectDocument } from "@/mocks/fixtures/document-seeds.ts";
+import type {
+  FixtureHeldDocument,
+  FixtureProjectDocument,
+} from "@/mocks/fixtures/document-seeds.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 /** A 400 on one field, as the API words it. */
@@ -38,6 +46,26 @@ export function refuseManaging(project: Project) {
     );
 
   return project.archived ? archivedProject() : null;
+}
+
+/** The refusal to unarchive a document, by the rule of its home. */
+export function refuseManagingHome({
+  projectKey,
+  initiativeId,
+}: FixtureHeldDocument) {
+  if (projectKey !== undefined) {
+    const project = readableProject(projectKey);
+
+    return project ? refuseManaging(project) : missing("reference");
+  }
+
+  return signedInPerson().isAdmin ||
+    initiativeAccess(initiativeId)?.role === "owner"
+    ? null
+    : problem(
+        403,
+        "Initiative documents require the initiative owner or an organisation admin.",
+      );
 }
 
 /** The refusal of a parent for a new page or, with `moving`, for a page and those below it. */

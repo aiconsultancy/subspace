@@ -20,9 +20,18 @@ export const documentKeys = {
     [...projectKeys.project(projectKey), "documents"] as const,
   catalogue: (projectKey: string) =>
     [...projectKeys.project(projectKey), "document-catalogue"] as const,
-  /** The pages directly below another, under the catalogue so that they refresh together. */
-  children: (projectKey: string, parentId: string) =>
-    [...documentKeys.catalogue(projectKey), "children", parentId] as const,
+  /**
+   * The pages directly below another: under the catalogue of the project
+   * that it is read in, or with the page when it is read by its ID.
+   */
+  children: (parentId: string, projectKey: string | undefined) =>
+    projectKey === undefined
+      ? ([...documentKeys.place(parentId), "children"] as const)
+      : ([
+          ...documentKeys.catalogue(projectKey),
+          "children",
+          parentId,
+        ] as const),
   projectDocument: projectDocumentKey,
   allSearches: [...documentReads, "search"] as const,
   /** The documents the person can read, by the text searched for. */

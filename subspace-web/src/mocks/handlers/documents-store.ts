@@ -1,5 +1,5 @@
 import {
-  initiativeDocuments,
+  initiativeDocuments as initiativeHeld,
   issueDocuments as issues,
   projectDocuments as projects,
 } from "@/mocks/fixtures/documents.ts";
@@ -24,18 +24,21 @@ import type {
 import type {
   FixtureHeldDocument,
   FixtureProjectDocument,
+  FixtureSavedDocument,
 } from "@/mocks/fixtures/document-seeds.ts";
 
 export type Draft = NonNullable<DraftState["draft"]>;
 
 export const issueDocuments = [...issues];
 export const projectDocuments = [...projects];
+export const initiativeDocuments = [...initiativeHeld];
 
 export const drafts = new Map<string, Draft>();
 
 onMockReset(() => {
   issueDocuments.splice(0, issueDocuments.length, ...issues);
   projectDocuments.splice(0, projectDocuments.length, ...projects);
+  initiativeDocuments.splice(0, initiativeDocuments.length, ...initiativeHeld);
   drafts.clear();
 });
 
@@ -44,9 +47,14 @@ export function revisionId(documentId: string, number: number) {
   return String(number).padStart(8, "0") + documentId.slice(8);
 }
 
+/** Every project's and initiative's document. */
+export function savedDocuments(): readonly FixtureHeldDocument[] {
+  return [...projectDocuments, ...initiativeDocuments];
+}
+
 /** The active pages directly below a document, in their set order. */
 export function activeChildren(parentId: string) {
-  return projectDocuments.filter(
+  return savedDocuments().filter(
     (item) => item.parentId === parentId && item.archivedAt === null,
   );
 }
@@ -54,8 +62,8 @@ export function activeChildren(parentId: string) {
 /** The pages above a document, from the top. */
 export function ancestorsOf({
   parentId,
-}: Pick<FixtureProjectDocument, "parentId">): FixtureProjectDocument[] {
-  const parent = projectDocuments.find((item) => item.id === parentId);
+}: Pick<FixtureHeldDocument, "parentId">): FixtureHeldDocument[] {
+  const parent = savedDocuments().find((item) => item.id === parentId);
 
   return parent ? [...ancestorsOf(parent), parent] : [];
 }
@@ -74,27 +82,35 @@ export function levelsFrom(id: string): number {
   return 1 + Math.max(0, ...children.map((child) => levelsFrom(child.id)));
 }
 
+/** The list that holds a document, and its place there. */
+function placeOf(id: string) {
+  const list: FixtureHeldDocument[] = initiativeDocuments.some(
+    (item) => item.id === id,
+  )
+    ? initiativeDocuments
+    : projectDocuments;
+
+  return { list, index: list.findIndex((item) => item.id === id) };
+}
+
 /** Changes a document, as a write of someone else does too. */
-export function replace(id: string, change: Partial<FixtureProjectDocument>) {
-  const index = projectDocuments.findIndex((item) => item.id === id);
-  const current = projectDocuments[index];
+export function replace(id: string, change: Partial<FixtureSavedDocument>) {
+  const { list, index } = placeOf(id);
+  const current = list[index];
 
   if (!current) throw new Error(`No document ${id}.`);
 
-  const next = { ...current, ...change, version: current.version + 1 };
-
-  projectDocuments[index] = next;
-
-  return next;
+  list[index] = { ...current, ...change, version: current.version + 1 };
 }
 
-/** Moves a page under a parent, to the place in the store that `index` has now. */
-export function putAt(id: string, parentId: string | null, index: number) {
-  const moved = replace(id, { parentId });
-  const from = projectDocuments.indexOf(moved);
+/** Moves a page under a parent, to the place in its list that `index` has now, or to the end. */
+export function putAt(id: string, parentId: string | null, index?: number) {
+  replace(id, { parentId });
 
-  projectDocuments.splice(from, 1);
-  projectDocuments.splice(index > from ? index - 1 : index, 0, moved);
+  const { list, index: from } = placeOf(id);
+  const to = index ?? list.length;
+
+  list.splice(to > from ? to - 1 : to, 0, ...list.splice(from, 1));
 }
 
 /** Where a position puts a page among its new siblings, as an index in the store. */
@@ -136,11 +152,6 @@ export function readableProjectDocument(id: string) {
 export type ReadableProjectDocument = NonNullable<
   ReturnType<typeof readableProjectDocument>
 >;
-
-/** Every project's and initiative's document. */
-export function savedDocuments(): readonly FixtureHeldDocument[] {
-  return [...projectDocuments, ...initiativeDocuments];
-}
 
 /** A document's home, if the persona can open it: its home decides who reads it. */
 export function readableHome({

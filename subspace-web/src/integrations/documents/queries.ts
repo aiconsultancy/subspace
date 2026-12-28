@@ -98,6 +98,7 @@ export function useDocumentPlace(id: string, byId: boolean) {
 
       return place;
     },
+    refetchInterval: treeRefreshMs,
     enabled: ({ state }) => byId && state.data?.kind !== "issue",
   });
 }

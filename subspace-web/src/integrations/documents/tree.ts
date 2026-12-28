@@ -17,6 +17,7 @@ import {
   unarchiveDocument,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
+import { documentReads } from "./read-keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
@@ -32,16 +33,19 @@ import type {
  */
 export const treeRefreshMs = 60_000;
 
-/** The pages directly below another, in their set order; pass `enabled: false` without any. */
+/**
+ * The pages directly below another, in their set order. Name the project
+ * that it is read in, if any; pass `enabled: false` without child pages.
+ */
 export function useChildDocuments(
-  projectKey: string,
   parentId: string,
+  projectKey: string | undefined,
   enabled: boolean,
 ) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: documentKeys.children(projectKey, parentId),
+    queryKey: documentKeys.children(parentId, projectKey),
     queryFn: async ({ signal }) => fetchDocuments(api, { parentId }, signal),
     refetchInterval: treeRefreshMs,
     enabled,
@@ -59,11 +63,18 @@ function useTreeWrite<Data, Variables>(
   const { api, queryClient, sessionResets } = useServices();
 
   const refresh = async () => {
-    await Promise.all(
-      [projectKeys.perProject, documentKeys.allSearches, issueKeys.details].map(
-        async (queryKey) => queryClient.invalidateQueries({ queryKey }),
-      ),
-    );
+    await Promise.all([
+      ...[
+        projectKeys.perProject,
+        documentKeys.allSearches,
+        issueKeys.details,
+      ].map(async (queryKey) => queryClient.invalidateQueries({ queryKey })),
+      // Every document read by its ID, with its child pages.
+      queryClient.invalidateQueries({
+        queryKey: documentReads,
+        predicate: ({ queryKey }) => queryKey.includes("place"),
+      }),
+    ]);
   };
 
   return useSessionMutation(sessionResets, {

@@ -2,10 +2,10 @@ import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
-import { DocumentColumns } from "@/pages/projects/DocumentColumns.tsx";
-import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
 
+import { UnarchiveButton } from "./UnarchiveButton.tsx";
+import { UnplacedText } from "./UnplacedText.tsx";
 import { useDocumentPath } from "./use-document-path.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
@@ -40,6 +40,7 @@ export function UnplacedDocument({
           document.home?.name ?? "No project",
           document,
         )}
+        actions={<UnarchiveButton document={document} />}
       />
       <Breadcrumbs items={path} />
       {document.archivedAt === null ? null : (
@@ -54,14 +55,7 @@ export function UnplacedDocument({
         </Callout>
       )}
       <RefreshNotice failed={refreshFailed} />
-      <DocumentColumns document={document} shown={document}>
-        <ProjectRevisionLine
-          shown={revision}
-          latest={revision}
-          savedAt={document.lastSavedAt}
-          savedBy={document.lastSavedBy}
-        />
-      </DocumentColumns>
+      <UnplacedText document={document} search={search} />
     </>
   );
 }

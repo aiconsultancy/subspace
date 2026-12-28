@@ -1,7 +1,7 @@
 /**
  * Changes to a project's tree of pages: creating a page, changing its parent
- * or place, and archiving or unarchiving it. As in the API, none of these
- * sends a live event.
+ * or place, and archiving it; and unarchiving a document of any home. As in
+ * the API, none of these sends a live event.
  */
 import { HttpResponse, http } from "msw";
 
@@ -16,20 +16,24 @@ import {
   fieldProblem,
   missing,
   refuseManaging,
+  refuseManagingHome,
   refuseParent,
   saved,
 } from "./document-pages-rules.ts";
 import {
   activeChildren,
+  ancestorsOf,
   pagesBelow,
   placeAmong,
   projectDocuments,
   putAt,
   readableProjectDocument,
+  readableSavedDocument,
   replace,
 } from "./documents-store.ts";
 import { savedDocumentDetail } from "./documents.ts";
 
+import type { FixtureHeldDocument } from "@/mocks/fixtures/document-seeds.ts";
 import type { ReadableProjectDocument } from "./documents-store.ts";
 
 function setParent(
@@ -130,18 +134,17 @@ function archive(
 }
 
 /** Unarchives one page: below its parent while that is active, else last at the top. */
-function unarchive({ document, project }: ReadableProjectDocument) {
-  const refusal = refuseManaging(project);
+function unarchive(document: FixtureHeldDocument) {
+  const refusal = refuseManagingHome(document);
 
   if (refusal) return refusal;
 
   if (document.archivedAt !== null) {
-    const parent = projectDocuments.find(({ id }) => id === document.parentId);
+    const parent = ancestorsOf(document).at(-1);
 
     replace(document.id, { archivedAt: null, archivedBy: null });
 
-    if (parent && parent.archivedAt !== null)
-      putAt(document.id, null, projectDocuments.length);
+    if (parent && parent.archivedAt !== null) putAt(document.id, null);
   }
 
   return changed(document.id);
@@ -187,9 +190,11 @@ export const handlers = [
   http.post<{ reference: string }>(
     "*/api/v1/documents/:reference/unarchive",
     mockRoute(({ params }) => {
-      const found = readableProjectDocument(params.reference);
+      const found = readableSavedDocument(params.reference);
 
-      return found ? unarchive(found) : problem(404, "Document not found.");
+      return found
+        ? unarchive(found.document)
+        : problem(404, "Document not found.");
     }),
   ),
 ];
