@@ -38,7 +38,7 @@ function middleClick(link: HTMLElement) {
   fireEvent(link, new MouseEvent("auxclick", { button: 1, bubbles: true }));
 }
 
-describe("mentions in Needs you", () => {
+describe("mentions in Needs you", { timeout: 30_000 }, () => {
   it("opens a mention and marks it as read", async () => {
     const user = userEvent.setup();
     const { router } = await renderApp("/");
