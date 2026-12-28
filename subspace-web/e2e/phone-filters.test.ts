@@ -17,7 +17,7 @@ const pages = [
     filter: ["combobox", "Project"],
     first: ["list", "Decisions"],
     // The status tabs, and the button with the search.
-    below: 100,
+    below: 190,
   },
   {
     title: "Inbox",
@@ -27,7 +27,7 @@ const pages = [
     filter: ["button", /^Everyone/u],
     first: ["list", "Notifications"],
     // The read status with the button, and Select loaded.
-    below: 100,
+    below: 130,
   },
   {
     title: "Project evidence",
@@ -37,7 +37,7 @@ const pages = [
     filter: ["combobox", "Added by"],
     first: ["status", "Evidence totals"],
     // The project with its states, and the button with the search.
-    below: 100,
+    below: 125,
   },
   {
     title: "Fleet activity",
@@ -47,7 +47,7 @@ const pages = [
     filter: ["combobox", "Event type"],
     first: ["list", "Fleet events"],
     // The fleet with the outcome, each under its label, and the button.
-    below: 125,
+    below: 150,
   },
 ] as const;
 

@@ -13,7 +13,7 @@ export function RankPill({ rank }: { readonly rank: Rank }) {
   return (
     <span
       className={cn(
-        "shrink-0 rounded-full border border-line px-2 text-[11px] leading-[18px] font-semibold",
+        "shrink-0 rounded-full border border-line px-2 text-[11px] pointer-coarse:text-xs leading-[18px] font-semibold",
         tones[rank],
       )}
     >

@@ -209,6 +209,39 @@ main :focus {
     padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   }
 
+  /*
+   * Under a finger, small text is at least 12 px and a control at least 44 px
+   * high, except in a low window, such as a phone turned sideways, where the
+   * page needs the room. As base rules, a utility on the control still wins.
+   */
+  @media (pointer: coarse) {
+    :root {
+      --text-xs: 0.858rem;
+    }
+  }
+
+  @media (pointer: coarse) and (min-height: 481px) {
+    :where(
+      button,
+      select,
+      summary,
+      nav li > a,
+      [data-slot="button"],
+      input:not([type="checkbox"], [type="radio"], [type="file"])
+    ) {
+      min-height: 44px;
+    }
+
+    :where([data-slot="button"][data-size^="icon"]) {
+      min-width: 44px;
+    }
+
+    :where(input:is([type="checkbox"], [type="radio"])) {
+      min-width: 24px;
+      min-height: 24px;
+    }
+  }
+
   code,
   kbd,
   pre,

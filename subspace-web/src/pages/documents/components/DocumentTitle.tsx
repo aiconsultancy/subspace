@@ -33,7 +33,7 @@ export function DocumentTitle({ document, shown, issue }: DocumentTitleProps) {
     <div>
       <h2 className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[26px] leading-tight font-semibold text-strong">
         <span>{shown.title}</span>{" "}
-        <span className="rounded-md border border-line bg-accent px-1.5 py-0.5 text-[11px] font-medium text-accent-foreground">
+        <span className="rounded-md border border-line bg-accent px-1.5 py-0.5 text-[11px] pointer-coarse:text-xs font-medium text-accent-foreground">
           {documentKindLabel(document.type, document.subtype)}
         </span>
       </h2>

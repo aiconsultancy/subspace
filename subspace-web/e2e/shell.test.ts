@@ -222,6 +222,7 @@ test("the top bar does not cover an issue's labels reached by keyboard", async (
 }) => {
   await page.setViewportSize({ width: 800, height: 400 });
   await page.goto(`/issues/PLAT-12${asAdmin}`);
+  await page.getByRole("button", { name: /^Properties/u }).press("Enter");
   await page.getByRole("button", { name: "Edit labels" }).press("Enter");
 
   const label = page
