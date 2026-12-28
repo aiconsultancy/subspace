@@ -26,11 +26,6 @@ pub(crate) const POLL: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30)
 };
-/// A stream must confirm it is ready within this time. Tests hold a
-/// connected stream before sending `ready` while they check what the hub
-/// does meanwhile, so they get the same limit: a shorter one dropped the
-/// stream under them on a busy machine.
-pub(crate) const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One refresh target: waits `COALESCE` after its first hint and at least
 /// `spacing` after its last read.

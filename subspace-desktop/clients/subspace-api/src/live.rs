@@ -1,10 +1,15 @@
-//! A cancellable HTTP stream for project-scoped issue and decision hints.
+//! A cancellable HTTP stream for issue, decision and document hints.
 mod backoff;
+mod follow;
 mod protocol;
 
 pub(crate) use backoff::{Backoff, STABLE};
+pub use follow::Updates;
+pub(crate) use follow::follow_updates;
 pub(crate) use protocol::Record;
-pub use protocol::{DecisionAction, DecisionChanged, IssueChanged};
+pub use protocol::{
+    DecisionAction, DecisionChanged, DocumentAction, DocumentChanged, IssueChanged,
+};
 
 use crate::{Client, Error, NativeLease, fixture, native, pacing, transport};
 use protocol::Records;
@@ -22,6 +27,11 @@ const MEDIA_TYPE: &str = "text/event-stream";
 pub(crate) const MAX_PROJECTS: usize = 64;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(40);
+/// A stream must confirm it is ready within this time. Tests hold a
+/// connected stream before sending `ready` while they check what the hub
+/// does meanwhile, so they get the same limit: a shorter one dropped the
+/// stream under them on a busy machine.
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Failures carry no URLs, credentials or response text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -60,6 +70,15 @@ pub(crate) enum LiveError {
     /// NETT: 403, the person no longer has access to what was followed.
     #[error("The issue update stream was refused access.")]
     Forbidden,
+}
+
+impl LiveError {
+    pub(crate) fn server_wait(self) -> Duration {
+        match self {
+            Self::Busy(Some(seconds)) => crate::nett::flow::pause(0, Some(seconds), 0.0),
+            _ => Duration::ZERO,
+        }
+    }
 }
 
 /// The update stream's HTTP client, on the route its API client was built with.
@@ -277,6 +296,24 @@ pub(crate) struct EventStream {
 }
 
 impl EventStream {
+    pub(crate) async fn ready(&mut self) -> Result<(), LiveError> {
+        tokio::time::timeout(READY_TIMEOUT, async {
+            loop {
+                match self.next().await? {
+                    Record::Ready => return Ok(()),
+                    Record::Changed(_)
+                    | Record::DecisionChanged(_)
+                    | Record::DocumentChanged(_) => {
+                        return Err(LiveError::Protocol);
+                    }
+                    Record::AccessChanged | Record::Other => {}
+                }
+            }
+        })
+        .await
+        .map_err(|_| LiveError::Protocol)?
+    }
+
     pub(crate) async fn next(&mut self) -> Result<Record, LiveError> {
         while self.records.ready.is_empty() {
             let chunk = chunk(&mut self.response).await?.ok_or(LiveError::Closed)?;
@@ -287,8 +324,22 @@ impl EventStream {
 }
 
 #[cfg(test)]
-mod wording_tests {
-    use super::LiveError;
+mod tests {
+    use super::{Duration, LiveError};
+
+    #[test]
+    fn server_wait_is_zero_without_a_hint_and_capped_at_five_minutes() {
+        assert_eq!(LiveError::Network.server_wait(), Duration::ZERO);
+        assert_eq!(LiveError::Busy(None).server_wait(), Duration::ZERO);
+        assert_eq!(
+            LiveError::Busy(Some(17)).server_wait(),
+            Duration::from_secs(17)
+        );
+        assert_eq!(
+            LiveError::Busy(Some(600)).server_wait(),
+            Duration::from_secs(300)
+        );
+    }
 
     #[test]
     fn the_default_build_names_subspace_api_as_before() {
