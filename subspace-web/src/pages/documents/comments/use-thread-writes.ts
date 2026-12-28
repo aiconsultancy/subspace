@@ -43,7 +43,8 @@ export function useThreadWrites(
         // A deleted comment is about to lose its buttons.
         if (
           focusIsLost() ||
-          document.activeElement?.closest(`#comment-${change.id}`)
+          (change.action === "delete" &&
+            document.activeElement?.closest(`#comment-${change.id}`))
         )
           focusCard();
       } catch (error) {

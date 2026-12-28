@@ -177,6 +177,23 @@ describe("a comment on its way", () => {
     await expect(threadOf("Early")).resolves.toBeVisible();
   });
 
+  it("leaves the focus where the person took it while a thread was resolved", async () => {
+    await openComments();
+
+    const request = holdNextRequest(`${sent}/:id/resolution`, "put");
+
+    await press(said.welcome, "Resolve thread");
+
+    const edit = within(await threadOf(said.welcome)).getByRole("button", {
+      name: "Edit",
+    });
+
+    edit.focus();
+    request.release();
+    await screen.findByRole("button", { name: "Reopen thread" });
+    expect(edit).toHaveFocus();
+  });
+
   it("says how it went when the person looks again after the details", async () => {
     await openComments();
     await userEvent.type(box(), "Sent");
