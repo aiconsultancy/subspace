@@ -60,25 +60,27 @@ test("the document types come into view from further down the page", async ({
   const types = page.getByRole("heading", { name: "Document types" });
   const html = page.locator("html");
 
-  const scrollDown = async () => {
-    await page.mouse.move(200, 200);
-    await page.mouse.wheel(0, 2000);
-    await expect
-      .poll(async () => html.evaluate((root) => root.scrollTop))
-      .toBeGreaterThan(200);
+  const scrollToEnd = async () => {
+    await expect(
+      html.evaluate((root) => {
+        root.scrollTop = root.scrollHeight;
+
+        return root.scrollTop;
+      }),
+    ).resolves.toBeGreaterThan(200);
   };
 
   await expect(
     page.getByRole("link", { name: "Customer portal" }),
   ).toBeVisible();
-  await scrollDown();
+  await scrollToEnd();
   await button.press("Enter");
   await expectBelowTopBar(types);
   await button.press("Enter");
   await expect(types).toBeHidden();
 
   // A link that a person follows while the page is open.
-  await scrollDown();
+  await scrollToEnd();
   await html.evaluate((root) => {
     root.ownerDocument.location.hash = "document-types";
   });
