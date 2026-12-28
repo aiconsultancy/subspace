@@ -5,7 +5,7 @@ export const documentReads = ["document"] as const;
 
 /** Where to read the document with this ID; route title loaders use it too. */
 export function documentPlaceKey(id: string) {
-  return [...documentReads, id.toUpperCase(), "place"] as const;
+  return [...documentReads, id, "place"] as const;
 }
 
 /** Used by the route title loader before the document page code loads. */

@@ -3,11 +3,14 @@ import { getRouteApi } from "@tanstack/react-router";
 import { useDocumentPlace } from "@/integrations/documents/queries.ts";
 import { unlessGone } from "@/lib/api/errors.ts";
 import { isDocumentId } from "@/lib/document-search.ts";
+import { placeTitle } from "@/pages/projects/tab-titles.ts";
+import { useTabTitle } from "@/pages/projects/use-tab-title.ts";
 
 import { DocumentPage } from "./DocumentPage.tsx";
 import { SharedDocument } from "./SharedDocument.tsx";
 
-const route = getRouteApi("/_shell/documents/$reference");
+const routeId = "/_shell/documents/$reference";
+const route = getRouteApi(routeId);
 
 /**
  * `/documents/<reference>`: an issue document by its key, or a document of
@@ -16,9 +19,12 @@ const route = getRouteApi("/_shell/documents/$reference");
 export function AnyDocumentPage() {
   const reference = route.useParams().reference.trim();
   const search = route.useSearch();
+  const { title } = route.useLoaderData();
   const byId = isDocumentId(reference);
   const query = useDocumentPlace(reference, byId);
   const place = unlessGone(query.data, query.error);
+
+  useTabTitle(routeId, title, byId ? placeTitle(place) : title);
 
   if (!byId || place?.kind === "issue") return <DocumentPage />;
 

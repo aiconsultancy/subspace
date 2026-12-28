@@ -7,11 +7,15 @@ import { documentTitle } from "@/pages/projects/tab-titles.ts";
 
 export const Route = createFileRoute("/_shell/documents/$reference")({
   validateSearch: readDocumentSearch,
-  loader: ({ context, params: { reference } }) => ({
-    title: isDocumentId(reference)
-      ? documentTitle(context.queryClient, reference)
-      : reference.trim().toUpperCase(),
-  }),
+  loader: ({ context, params }) => {
+    const reference = params.reference.trim();
+
+    return {
+      title: isDocumentId(reference)
+        ? documentTitle(context.queryClient, reference)
+        : reference.toUpperCase(),
+    };
+  },
   head: ({ loaderData }) => titleHead(loaderData?.title ?? "Document"),
   component: AnyDocumentPage,
 });

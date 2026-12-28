@@ -181,6 +181,24 @@ describe("a document opened by its ID", () => {
     ).resolves.toBeVisible();
   });
 
+  it("closes a document read where it is once it is gone, tab included", async () => {
+    await holdInInitiative([]);
+
+    const { services } = await renderApp(`/documents/${id}`);
+
+    await waitFor(() => {
+      expect(document.title).toBe("Release checklist · Subspace");
+    });
+    answerDocument(id, {}, { status: 404 });
+    await refresh(services);
+    await expect(
+      screen.findByRole("heading", { name: "Document not found" }),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(document.title).toBe("Document · Subspace");
+    });
+  });
+
   it("keeps a document read where it is when a refresh fails, and says so", async () => {
     await holdInInitiative([]);
 
@@ -206,10 +224,11 @@ describe("a document opened by its ID", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("still shows an issue's document", async () => {
+  it("shows an issue's document, with its key in the tab", async () => {
     const { id: issueDocumentId } = await issueDocument();
 
-    await renderApp(`/documents/${issueDocumentId}`);
+    // As it may be pasted: in capitals, between spaces.
+    await renderApp(`/documents/%20${issueDocumentId.toUpperCase()}%20`);
 
     await expect(
       screen.findByRole("heading", {
@@ -217,6 +236,9 @@ describe("a document opened by its ID", () => {
         name: "Session storage design Design",
       }),
     ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(document.title).toBe("PLAT-DOC-4 · Subspace");
+    });
   });
 
   it("does not say whether a document it cannot open exists", async () => {

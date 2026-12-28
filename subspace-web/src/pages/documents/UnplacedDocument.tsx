@@ -1,5 +1,3 @@
-import { getRouteApi } from "@tanstack/react-router";
-
 import { Markdown } from "@/components/content/index.ts";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
@@ -7,12 +5,8 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { panelClass } from "@/components/patterns/classes.ts";
 import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
-import { useTabTitle } from "@/pages/projects/use-tab-title.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
-
-const routeId = "/_shell/documents/$reference";
-const route = getRouteApi(routeId);
 
 interface UnplacedDocumentProps {
   readonly document: ProjectDocument;
@@ -31,8 +25,6 @@ export function UnplacedDocument({
   refreshFailed,
 }: UnplacedDocumentProps) {
   const { title, content, revisionNumber: revision } = document;
-
-  useTabTitle(routeId, route.useLoaderData().title, title);
 
   return (
     <>
