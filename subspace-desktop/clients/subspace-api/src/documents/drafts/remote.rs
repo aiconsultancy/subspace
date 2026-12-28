@@ -78,26 +78,22 @@ impl DocumentDraftSession {
             let retained = storage::read(&self.file)?;
             let Some(state) = remote else {
                 return retained
-                    .map(|mut draft| {
-                        draft.delivery = Delivery::Device;
-                        storage::write(&self.file, &draft)?;
-                        Ok(draft)
-                    })
+                    .map(|draft| self.store_delivery(draft, Delivery::Device))
                     .transpose();
             };
             // The server has all the text kept here, unless typing went on during the request.
-            match state.draft {
-                _ if retained != before => Ok(retained),
-                Some(remote) => {
-                    let set_aside = retained
-                        .as_ref()
-                        .map(|draft| draft.set_aside.clone())
-                        .unwrap_or_default();
-                    let unchanged = retained.filter(|draft| same_text(&remote, draft));
-                    let generation = unchanged.and_then(|draft| draft.generation);
-                    self.store_remote(remote, generation, set_aside).map(Some)
+            match (state.draft, retained) {
+                (_, retained) if retained != before => Ok(retained),
+                (Some(remote), Some(draft)) if same_text(&remote, &draft) => {
+                    let token = remote.token;
+                    self.store_delivery(draft, Delivery::Server { token })
+                        .map(Some)
                 }
-                None => {
+                (Some(remote), retained) => {
+                    let set_aside = retained.map(|draft| draft.set_aside).unwrap_or_default();
+                    self.store_remote(remote, set_aside).map(Some)
+                }
+                (None, _) => {
                     storage::remove(&self.file)?;
                     Ok(None)
                 }
@@ -105,10 +101,22 @@ impl DocumentDraftSession {
         })
     }
 
+    /// The text stays, and with it all that is noted about it.
+    fn store_delivery(
+        &self,
+        mut draft: DocumentDraft,
+        delivery: Delivery,
+    ) -> DraftResult<DocumentDraft> {
+        if draft.delivery != delivery {
+            draft.delivery = delivery;
+            storage::write(&self.file, &draft)?;
+        }
+        Ok(draft)
+    }
+
     pub(super) fn store_remote(
         &self,
         remote: ServerDocumentDraft,
-        generation: Option<Uuid>,
         set_aside: Vec<DraftText>,
     ) -> DraftResult<DocumentDraft> {
         let draft = DocumentDraft {
@@ -120,7 +128,7 @@ impl DocumentDraftSession {
             delivery: Delivery::Server {
                 token: remote.token,
             },
-            generation: generation.or_else(|| Some(Uuid::new_v4())),
+            generation: Some(Uuid::new_v4()),
         };
         storage::write(&self.file, &draft)?;
         Ok(draft)
@@ -275,7 +283,7 @@ impl DocumentDraftSession {
         delivery: Delivery,
     ) -> DraftResult<DocumentDraft> {
         self.with_storage_lock(|| {
-            let mut current = storage::read(&self.file)?.ok_or(DocumentWriteError::DraftChanged)?;
+            let current = storage::read(&self.file)?.ok_or(DocumentWriteError::DraftChanged)?;
             if current.delivery == Delivery::Device {
                 return Ok(current);
             }
@@ -285,11 +293,7 @@ impl DocumentDraftSession {
                 }
                 _ => delivery,
             };
-            if current.delivery != delivery {
-                current.delivery = delivery;
-                storage::write(&self.file, &current)?;
-            }
-            Ok(current)
+            self.store_delivery(current, delivery)
         })
     }
 }

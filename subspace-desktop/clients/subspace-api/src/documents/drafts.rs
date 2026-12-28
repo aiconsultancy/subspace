@@ -247,7 +247,7 @@ impl DocumentDraftSession {
         self.with_delivery_lock(|| {
             self.with_storage_lock(|| {
                 check_generation(edit, storage::read(&self.file)?.as_ref())?;
-                self.store_remote(shown.clone(), None, edit.set_aside.clone())
+                self.store_remote(shown.clone(), edit.set_aside.clone())
             })
         })
     }
