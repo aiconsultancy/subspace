@@ -12,6 +12,8 @@ export interface IssueAddRowProps {
   readonly canEdit: boolean;
   /** Takes files dropped on the row, whether or not it offers "Add files". */
   readonly drop: ReturnType<typeof useFileDrop>;
+  /** Keeps the row without actions, for more files dropped on the same place. */
+  readonly dropped: boolean;
   readonly evidenceLoading: boolean;
   readonly filesLoading: boolean;
   /** The form for the first evidence entry is open. */
@@ -30,6 +32,7 @@ export function IssueAddRow({
   id: rowId,
   canEdit,
   drop,
+  dropped,
   evidenceLoading,
   filesLoading,
   evidenceOpen,
@@ -61,7 +64,11 @@ export function IssueAddRow({
     },
   ].filter(({ act, loading }) => (act ?? loading) !== undefined);
 
-  if (actions.length === 0) return null;
+  const placeOnly = actions.length === 0;
+
+  if (placeOnly && !dropped) return null;
+
+  const hint = placeOnly ? "Files you drop here go to Attachments." : null;
 
   return (
     // Dropping files is a shortcut for "Add files", which the keyboard reaches.
@@ -99,11 +106,9 @@ export function IssueAddRow({
             </output>
           ),
         )}
-        {drop.dragging ? (
-          <p className="text-[13px] text-muted-foreground">
-            Drop to add the files.
-          </p>
-        ) : null}
+        <p className="text-[13px] text-muted-foreground empty:hidden">
+          {drop.dragging ? "Drop to add the files." : hint}
+        </p>
       </fieldset>
     </div>
   );

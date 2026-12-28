@@ -32,8 +32,13 @@ export function useIssueAttachments(
     view = "loading";
   else if (!inUse && attachments.data?.length === 0) view = "empty";
 
+  const [dropped, setDropped] = useState(false);
+
   // Of its own, so that only the place under the files says it takes them.
-  const rowDrop = useFileDrop(canEdit, uploads.handleFiles);
+  const rowDrop = useFileDrop(canEdit, (files) => {
+    setDropped(true);
+    uploads.handleFiles(files);
+  });
 
   return {
     attachments,
@@ -46,6 +51,8 @@ export function useIssueAttachments(
     },
     view,
     rowDrop,
+    /** Files were dropped on the row, so more may follow there. */
+    dropped: canEdit && dropped,
     removedOpen,
     handleRemovedOpen: (open: boolean) => {
       onPress();

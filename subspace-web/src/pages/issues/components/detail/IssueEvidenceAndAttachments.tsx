@@ -87,6 +87,7 @@ export function IssueEvidenceAndAttachments({
         id={evidenceLoading || evidenceClosed ? evidenceId : undefined}
         canEdit={canEdit}
         drop={files.rowDrop}
+        dropped={files.dropped}
         evidenceLoading={evidenceLoading}
         filesLoading={filesLoading}
         evidenceOpen={editor !== null}

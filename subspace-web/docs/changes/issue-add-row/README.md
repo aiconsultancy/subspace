@@ -14,7 +14,9 @@ an editor's Activity section starts this far down the page:
   row says what is loading. **Add description** waits for nothing.
 - A failed refresh keeps the row and adds one notice under it, for viewers
   too. A failed first read keeps its section, with the button to try again.
-- The row takes dropped files at any time, also while Attachments shows.
+- The row takes dropped files at any time, also while Attachments shows. After
+  a drop it stays until the reader leaves the issue, as one line of text if
+  nothing else is missing, so that the next file can go to the same place.
 - Pressing a button that moves to its section scrolls to it if needed. A
   change by someone else moves the focus with the button, not the page.
 - A removal of evidence that fails says why in a toast, as for files, because

@@ -61,16 +61,17 @@ function dragOf(...files: File[]) {
 }
 
 const notes = new File(["notes"], "notes.md", { type: "text/markdown" });
+const more = new File(["more"], "more.md", { type: "text/markdown" });
 
 /** Leaves every upload to the issue waiting for its reply. */
-function holdUploads() {
+function holdUploads(route = attachmentsRoute) {
   const held = Promise.withResolvers<void>();
 
   onTestFinished(() => {
     held.resolve();
   });
   server.use(
-    http.post(attachmentsRoute, async () => {
+    http.post(route, async () => {
       await held.promise;
 
       return HttpResponse.json({}, { status: 500 });
@@ -400,7 +401,6 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     holdUploads();
     await openEmptyIssue();
 
-    const more = new File(["more"], "more.md", { type: "text/markdown" });
     const place = row().getByRole("button", { name: "Add evidence" });
 
     fireEvent.drop(place, dragOf(notes));
@@ -414,6 +414,31 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     expect(
       screen.getByRole("progressbar", { name: "Adding notes.md" }),
     ).toBeInTheDocument();
+  });
+
+  it("still takes them on the row when nothing else is missing", async () => {
+    const route = "*/api/v1/issues/PLAT-31/attachments";
+
+    holdUploads(route);
+    server.use(
+      http.get(route, () => HttpResponse.json({ items: [], nextCursor: null })),
+    );
+    await openIssue("admin", "/issues/PLAT-31");
+    await waitFor(() => {
+      expect(actions()).toStrictEqual(["Add files", "Show removed files"]);
+    });
+
+    const place = screen.getByRole("group", { name: "Add to this issue" });
+
+    for (const file of [notes, more]) {
+      fireEvent.drop(place, dragOf(file));
+      await expect(
+        screen.findByRole("progressbar", { name: `Adding ${file.name}` }),
+      ).resolves.toBeInTheDocument();
+      expect(place).toHaveTextContent(
+        /^Files you drop here go to Attachments/u,
+      );
+    }
   });
 });
 
