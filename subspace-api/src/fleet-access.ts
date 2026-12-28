@@ -1,10 +1,9 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { FleetRole, FleetSubject } from "./fleet-access-schema";
+import { commandRoles, FleetRole, FleetSubject } from "./fleet-access-schema";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
-import { ServiceAccess } from "./service-access";
 import { getFleetAccess, listMyFleets, updateFleetAccess } from "./stores/fleet-access";
 import { ircGrants } from "./stores/irc-grants";
 import { Host, Port, Uuid } from "./validation";
@@ -52,12 +51,10 @@ export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
         ),
       }),
       error: endpointErrors,
-    })
-      .annotate(ServiceAccess, true)
-      .annotate(
-        OpenApi.Description,
-        "Returns the caller's fleets and effective roles. Messaging requires a personal admiral or fleet administrator grant.",
-      ),
+    }).annotate(
+      OpenApi.Description,
+      "Returns the caller's fleets and effective roles. Messaging requires a personal admiral or fleet administrator grant.",
+    ),
     HttpApiEndpoint.get("getFleetIrcGrants", "/fleets/:fleetId/irc-grants", {
       params: { fleetId: Uuid },
       query: Schema.Struct({ nonce: Uuid }),
@@ -72,7 +69,7 @@ export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
             Schema.Struct({
               ...identity,
               authority: Schema.Literal("human"),
-              role: Schema.Literals(["admiral", "fleetAdmin"]),
+              role: Schema.Literals(commandRoles),
             }),
             Schema.Struct({
               ...identity,

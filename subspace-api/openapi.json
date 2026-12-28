@@ -74091,6 +74091,12 @@
           "baseBranch": {
             "type": "string"
           },
+          "githubUpdatedAt": {
+            "type": "string"
+          },
+          "lastObservedAt": {
+            "type": "string"
+          },
           "referenceKind": {
             "type": "string",
             "enum": [
@@ -74129,12 +74135,6 @@
                 "type": "null"
               }
             ]
-          },
-          "githubUpdatedAt": {
-            "type": "string"
-          },
-          "lastObservedAt": {
-            "type": "string"
           }
         },
         "required": [
@@ -74148,14 +74148,14 @@
           "isDraft",
           "headBranch",
           "baseBranch",
+          "githubUpdatedAt",
+          "lastObservedAt",
           "referenceKind",
           "referenceSources",
           "referenceActive",
           "completion",
           "mergedAt",
-          "closedAt",
-          "githubUpdatedAt",
-          "lastObservedAt"
+          "closedAt"
         ],
         "additionalProperties": false
       },
@@ -78655,6 +78655,12 @@
           "baseBranch": {
             "type": "string"
           },
+          "githubUpdatedAt": {
+            "type": "string"
+          },
+          "lastObservedAt": {
+            "type": "string"
+          },
           "review": {
             "anyOf": [
               {
@@ -78668,12 +78674,6 @@
                 "type": "null"
               }
             ]
-          },
-          "githubUpdatedAt": {
-            "type": "string"
-          },
-          "lastObservedAt": {
-            "type": "string"
           }
         },
         "required": [
@@ -78686,9 +78686,9 @@
           "isDraft",
           "headBranch",
           "baseBranch",
-          "review",
           "githubUpdatedAt",
-          "lastObservedAt"
+          "lastObservedAt",
+          "review"
         ],
         "additionalProperties": false
       },
