@@ -3,7 +3,7 @@
 use chrono::Local;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, Context, Div, IntoElement as _, ParentElement as _, Styled as _, div};
-use subspace_api_client::documents::ProjectDocument;
+use subspace_api_client::documents::{DocumentType, ProjectDocument};
 use subspace_framework::dashboard::{Tokens, action::row_button, icon_button::IconButton};
 use subspace_framework::lucide::IconName;
 
@@ -11,8 +11,8 @@ use super::view::button;
 use crate::Projects;
 
 /// Its document type, and whether new documents can still take that type.
-pub(super) fn type_label(item: &ProjectDocument) -> Option<String> {
-    let kind = item.document_type.as_ref()?;
+pub(super) fn type_label(kind: Option<&DocumentType>) -> Option<String> {
+    let kind = kind?;
     Some(if kind.is_active {
         kind.name.clone()
     } else {
@@ -95,7 +95,7 @@ pub(super) fn attach_row(
 /// Its type and revision, and whether it is archived.
 fn about(item: &ProjectDocument) -> String {
     let about = [
-        type_label(item),
+        type_label(item.document_type.as_ref()),
         Some(format!("Revision {}", item.revision_number)),
         item.archived_at.is_some().then(|| "Archived".to_owned()),
     ];

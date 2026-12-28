@@ -28,7 +28,13 @@ pub(super) fn render(
         }),
     );
     if let Shown::Document(document) = shown {
-        return inspector.child(facts(page::properties(&this.documents, document), cx));
+        let inspector = inspector
+            .child(workspace::section("Properties", cx).children(page::facts(this, document, cx)))
+            .children(page::sections(this, document, tokens, cx));
+        return match page::footer(this, document, cx) {
+            Some(action) => inspector.footer(action),
+            None => inspector,
+        };
     }
     let Some(record) = this.visible_record() else {
         return inspector.child(feedback::empty_line(

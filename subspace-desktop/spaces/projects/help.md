@@ -61,12 +61,25 @@ you came from.
 A document opens in its own tab beside the section you opened it from. Open
 as many as you need. Opening a document again goes to its tab. Going to a tab
 reads the document's latest revision, as **Refresh** does. The toolbar shows
-the project it belongs to, and the inspector shows its type, revision and last
+the project it belongs to, and the inspector shows its type, home and last
 edit when Subspace knows them.
 
 Use **Back** to return to the list where you left it and keep the tab. Close
 the tab when you have finished with the document. When the tabs do not fit,
 use the menu at the end of the tab strip to find the other open documents.
+
+### Uses and revisions
+
+The inspector lists the projects and issues that use the document under
+**Used in**. Select one to open it. **Revisions** lists the saved versions,
+newest first, with who saved each and when. In a narrow window, or with the
+inspector hidden, both are under the text.
+
+Select an older revision to see what has changed since. Text that is only in
+the older revision is struck through, and text that is only in the latest is
+underlined. Use the switch above the text to read either revision whole.
+**Restore** makes a new revision with the older text and loses nothing.
+**Back to the latest** leaves everything as it is.
 
 ### Project evidence
 
@@ -102,6 +115,14 @@ Use **Clear** to remove a search, or **Show project documents** to return.
 Use
 **New document** to draft a document and choose a type from the API catalogue.
 **Attach existing** links a document already available in your organisation.
+
+Select **Archive…** in a document's inspector to archive it, and
+**Unarchive** to bring it back. An archived document can still be read. If it
+has pages under it, choose whether to move them up a level or archive them
+too.
+
+Uses, revisions and archiving appear when the connected service supports them
+and you may use them.
 
 Use **New milestone** to add a milestone. Each milestone offers editing, moving and deleting. **Mark as done** completes it manually. **Reopen** is available for a manually completed milestone whose issues do not still complete it.
 

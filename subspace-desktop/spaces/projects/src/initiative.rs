@@ -1,9 +1,10 @@
 //! The same initiative choice that scopes Issues and Channels.
 
 use gpui_kit::component::Disableable as _;
-use gpui_kit::{AnyElement, Context, Window};
+use gpui_kit::{AnyElement, Context, Div, Window};
 use subspace_api_client::initiatives::{Catalog, not_a_member};
 use subspace_api_client::may_serve_initiative_channels;
+use subspace_framework::dashboard::{Tokens, fields};
 
 use crate::{Projects, menus};
 
@@ -41,4 +42,15 @@ pub(crate) fn open(this: &mut Projects, window: &mut Window, cx: &mut Context<Pr
             }
         });
     });
+}
+
+pub(super) fn warning(this: &Projects, tokens: &Tokens) -> Option<Div> {
+    let record = this.record.as_ref()?.as_ref().ok()?;
+    (!this.in_scope(&record.project)).then(|| {
+        fields::field_error(
+            tokens,
+            "milestone-initiative-changed",
+            "The selected initiative changed. Copy any edits before closing this form.",
+        )
+    })
 }

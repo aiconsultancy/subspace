@@ -18,7 +18,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Write, project_editor};
+use crate::{Projects, Write, documents::archive, initiative, project_editor};
 
 const DESCRIPTION_MIN_ROWS: usize = 5;
 const DESCRIPTION_MAX_ROWS: usize = 10;
@@ -32,6 +32,7 @@ pub(super) enum Editor {
         milestone: Milestone,
         focus: FocusHandle,
     },
+    Archive(archive::Archive),
 }
 
 pub(super) struct Form {
@@ -197,7 +198,7 @@ impl Projects {
             Some(Editor::Delete { milestone, .. }) => {
                 Ok(Write::Change(milestone.clone(), MilestoneChange::Delete))
             }
-            None => return,
+            Some(Editor::Archive(_)) | None => return,
         };
         match write {
             Ok(write) => self.send(write, window, cx),
@@ -241,6 +242,7 @@ pub(super) fn render(
                 ))
                 .into_any_element(),
         ),
+        Editor::Archive(archive) => return Some(archive::render(this, archive, tokens, cx)),
     };
     let mut frame = dialog::frame(tokens, DialogWidth::D600, title)
         .id("projects-editor")
@@ -259,7 +261,7 @@ pub(super) fn render(
                     .as_ref()
                     .map(|error| fields::field_error(tokens, "milestone-error", error)),
             )
-            .children(initiative_warning(this, tokens))
+            .children(initiative::warning(this, tokens))
             .children(
                 busy.then(|| {
                     feedback::loading_line(tokens, "milestone-saving", "Saving milestone…")
@@ -267,17 +269,6 @@ pub(super) fn render(
             )
             .child(footer(this, (action, icon, intent), cx)),
     ))
-}
-
-pub(super) fn initiative_warning(this: &Projects, tokens: &Tokens) -> Option<Div> {
-    let record = this.record.as_ref()?.as_ref().ok()?;
-    (!this.in_scope(&record.project)).then(|| {
-        fields::field_error(
-            tokens,
-            "milestone-initiative-changed",
-            "The selected initiative changed. Copy any edits before closing this form.",
-        )
-    })
 }
 
 fn footer(

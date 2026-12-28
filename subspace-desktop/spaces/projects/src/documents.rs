@@ -1,11 +1,19 @@
+pub(crate) mod archive;
 mod catalogue;
+mod compare;
+mod confirm;
+mod details;
 mod form;
+mod history;
 mod open;
 pub(crate) mod page;
+mod prepared;
+mod published;
 mod recent;
 mod row;
 pub(crate) mod settings;
 mod view;
+mod write;
 
 pub(crate) use open::{OpenDocument, OpenDocuments};
 pub(crate) use recent::Recent;

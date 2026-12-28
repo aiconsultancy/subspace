@@ -1,15 +1,17 @@
-//! The documents open in the pane's tab strip, each with its own read and
+//! The documents open in the pane's tab strip, each with its own reads and
 //! scroll position.
 
 use chrono::{DateTime, Utc};
-use gpui_kit::{Context, ScrollHandle, Task};
+use gpui_kit::{Context, ScrollHandle, Task, point, px};
 use subspace_api_client::{
     Error,
-    documents::{DocumentContent, DocumentTarget, ProjectDocument},
+    documents::{CoreDocument, ProjectDocument},
 };
 use subspace_framework::dashboard::ReturnLocation;
 
-use super::Documents;
+use super::{
+    Documents, details::Details, history::Older, prepared::Prepared, published::Published,
+};
 use crate::{
     Projects,
     requests::{ProjectScope, transient_read},
@@ -26,7 +28,12 @@ pub(crate) struct OpenDocuments {
 pub(crate) struct OpenDocument {
     /// The row it was last opened from.
     pub(crate) row: ProjectDocument,
-    pub(crate) content: Option<DocumentContent>,
+    pub(crate) content: Option<Published>,
+    /// The content's text, made ready for drawing.
+    pub(super) text: Prepared,
+    pub(super) details: Details,
+    /// The revision on show in place of the latest.
+    pub(super) older: Option<Older>,
     pub(crate) error: Option<String>,
     pub(crate) scroll: ScrollHandle,
     task: Option<Task<()>>,
@@ -37,6 +44,9 @@ impl OpenDocument {
         Self {
             row,
             content: None,
+            text: Prepared::default(),
+            details: Details::default(),
+            older: None,
             error: None,
             scroll: ScrollHandle::new(),
             task: None,
@@ -46,13 +56,18 @@ impl OpenDocument {
     pub(crate) fn title(&self) -> &str {
         self.content
             .as_ref()
-            .map_or(&self.row.title, |content| &content.title)
+            .map_or(&self.row.title, Published::title)
     }
 
     pub(crate) fn revision(&self) -> u32 {
         self.content
             .as_ref()
-            .map_or(self.row.revision_number, |content| content.revision)
+            .map_or(self.row.revision_number, Published::revision)
+    }
+
+    /// What the service keeps of it, where it serves the shared documents.
+    pub(super) fn record(&self) -> Option<&CoreDocument> {
+        self.content.as_ref()?.record()
     }
 
     /// Takes the row it is opened from again. A read that began before `row`
@@ -65,20 +80,31 @@ impl OpenDocument {
     }
 
     /// A failed read keeps the content, unless the service refused it.
-    fn finish(&mut self, result: Result<DocumentContent, Error>) {
-        self.task = None;
+    fn finish(&mut self, result: Result<Published, Error>) {
         match result {
-            Ok(content) => {
-                self.content = Some(content);
-                self.error = None;
-            }
+            Ok(content) => self.publish(content),
             Err(error) => {
+                self.task = None;
                 if !transient_read(error) {
                     self.content = None;
+                    self.details = Details::default();
+                    self.older = None;
                 }
                 self.error = Some(error.to_string());
             }
         }
+    }
+
+    /// Shows what the service has now. A read still running is older.
+    pub(super) fn publish(&mut self, content: Published) {
+        self.task = None;
+        self.content = Some(content);
+        self.text = Prepared::default();
+        self.error = None;
+    }
+
+    pub(super) fn show_from_top(&self) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
     }
 }
 
@@ -92,7 +118,12 @@ impl OpenDocuments {
         self.tabs.iter().find(|tab| tab.row.id == *active)
     }
 
-    fn get_mut(&mut self, id: &str) -> Option<&mut OpenDocument> {
+    pub(super) fn active_mut(&mut self) -> Option<&mut OpenDocument> {
+        let active = self.active.clone()?;
+        self.get_mut(&active)
+    }
+
+    pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut OpenDocument> {
         self.tabs.iter_mut().find(|tab| tab.row.id == id)
     }
 
@@ -127,19 +158,27 @@ impl OpenDocuments {
         self.leave();
         for tab in &mut self.tabs {
             tab.task = None;
+            tab.details.stop();
+            tab.older.take_if(|older| older.reading());
         }
         self
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.tabs.iter().any(|tab| tab.task.is_some())
+        self.tabs
+            .iter()
+            .any(|tab| tab.task.is_some() || tab.details.reading())
     }
 
     #[cfg(test)]
-    pub(crate) fn open_for_test(&mut self, row: ProjectDocument, content: DocumentContent) {
+    pub(crate) fn open_for_test(
+        &mut self,
+        row: ProjectDocument,
+        content: subspace_api_client::documents::DocumentContent,
+    ) {
         self.open(row.clone());
         if let Some(tab) = self.get_mut(&row.id) {
-            tab.finish(Ok(content));
+            tab.finish(Ok(Published::Text(content)));
         }
     }
 }
@@ -194,28 +233,28 @@ impl Projects {
             return;
         };
         let open = &mut self.documents.open;
-        let Some(tab) = open
-            .active
-            .clone()
-            .and_then(|id| open.get_mut(&id))
-            .filter(|tab| tab.task.is_none())
-        else {
+        let Some(tab) = open.active_mut().filter(|tab| tab.task.is_none()) else {
             return;
         };
         let id = tab.row.id.clone();
         let document = id.clone();
         tab.task = Some(scope.spawn(
-            move |client, project| {
-                client.read_document(&DocumentTarget::Project { project, document })
-            },
+            move |client, project| Published::read(&client, project, document),
             move |this, result, cx| {
                 if let Some(tab) = this.documents.open.get_mut(&id) {
                     tab.finish(result);
-                    cx.notify();
+                    this.follow_text(&id, cx);
                 }
             },
             cx,
         ));
+        cx.notify();
+    }
+
+    /// Brings what shows beside a document's text up to date with it.
+    pub(super) fn follow_text(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.compare_older(id, cx);
+        self.read_details(id, cx);
         cx.notify();
     }
 
@@ -258,13 +297,13 @@ impl Projects {
 mod tests {
     use gpui_kit::Task;
 
-    use super::{Error, OpenDocument, OpenDocuments, ProjectDocument};
+    use super::{Error, OpenDocument, OpenDocuments, ProjectDocument, Published};
     use crate::documents::tests::{content, row};
 
     #[test]
     fn a_passing_fault_keeps_the_text_and_a_refusal_removes_it() {
         let mut document = OpenDocument::new(row("notes", "Fixture notes"));
-        document.finish(Ok(content("Fixture notes")));
+        document.finish(Ok(Published::Text(content("Fixture notes"))));
         document.finish(Err(Error::Network));
         assert!(document.content.is_some() && document.error.is_some());
         document.finish(Err(Error::Forbidden));

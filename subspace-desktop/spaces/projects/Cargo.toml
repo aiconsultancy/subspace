@@ -10,6 +10,7 @@ publish.workspace = true
 chrono.workspace = true
 gpui-kit.workspace = true
 serde_json.workspace = true
+similar.workspace = true
 subspace-api-client = { workspace = true, features = ["gpui"] }
 subspace-framework = { workspace = true, features = ["space"] }
 

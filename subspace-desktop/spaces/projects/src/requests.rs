@@ -6,6 +6,8 @@ pub(crate) use read::transient_read;
 pub(crate) use scoped::ProjectScope;
 
 #[cfg(test)]
+pub(crate) use scoped::STAND_IN;
+#[cfg(test)]
 mod tests;
 
 use gpui_kit::{AppContext as _, Context, Window};

@@ -146,7 +146,6 @@ impl Client {
     }
 
     /// Whether this account can use the shared project and initiative document routes.
-    // qual:api — the Projects Space uses this to offer the document editor.
     pub fn supports_core_documents(&self) -> Result<bool, Error> {
         self.shared_document_routes("documents")
     }
