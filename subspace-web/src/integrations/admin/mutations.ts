@@ -4,13 +4,13 @@ import { useCallback } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { reloadIdentity } from "@/integrations/identity/queries.ts";
 import { peopleKeys } from "@/integrations/people/keys.ts";
+import { writeInTurn } from "@/lib/api/write-in-turn.ts";
 
 import { changeMember, changeProjectMember } from "./api.ts";
 import { adminKeys } from "./keys.ts";
 
 import type { MemberChange, ProjectMemberChange } from "./api.ts";
 import type { MemberWrite, Roster } from "./types.ts";
-import type { QueryClient } from "@tanstack/react-query";
 
 /** The roster after a write: the new version, and the member set or gone. */
 export function rosterAfter(
@@ -27,44 +27,22 @@ export function rosterAfter(
   };
 }
 
-/** The version that our own writes, and nobody else's, have made of `version`. */
-function ownVersion(
-  queryClient: QueryClient,
-  initiativeId: string,
-  version: number,
-): number {
-  const next = queryClient.getQueryData<number>(
-    adminKeys.rosterVersionAfter(initiativeId, version),
-  );
-
-  return next === undefined || next <= version
-    ? version
-    : ownVersion(queryClient, initiativeId, next);
-}
-
 /**
  * Sets or removes a membership, then puts the answer into the cached
- * roster so the next write uses its new version. Writes are sent one after
- * the other: one confirmed before the last was answered builds on it. Never
- * retried: a 409 is for the person to look at.
+ * roster so the next write uses its new version. Never retried: a 409 is
+ * for the person to look at.
  */
 export function useMemberChange() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
   return useMutation({
-    scope: { id: "roster" },
-    mutationFn: async (change: MemberChange) => {
-      const { initiativeId } = change;
-      const version = ownVersion(queryClient, initiativeId, change.version);
-      const result = await changeMember(api, { ...change, version });
-
-      queryClient.setQueryData(
-        adminKeys.rosterVersionAfter(initiativeId, version),
-        result.version,
-      );
-
-      return result;
-    },
+    mutationFn: async (change: MemberChange) =>
+      writeInTurn(
+        sessionResets,
+        `initiatives/${change.initiativeId}`,
+        change.version,
+        async (version) => changeMember(api, { ...change, version }),
+      ),
     onSuccess: (result, change) => {
       queryClient.setQueryData<Roster>(
         adminKeys.roster(change.initiativeId),
@@ -130,11 +108,16 @@ export function useRosterRefresh() {
 }
 
 export function useProjectMemberChange() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
   return useMutation({
     mutationFn: async (change: ProjectMemberChange) =>
-      changeProjectMember(api, change),
+      writeInTurn(
+        sessionResets,
+        `projects/${change.projectId}`,
+        change.version,
+        async (version) => changeProjectMember(api, { ...change, version }),
+      ),
     onSettled: async (_result, _error, change) => {
       await queryClient.invalidateQueries({
         queryKey: adminKeys.projectRoster(change.projectId),

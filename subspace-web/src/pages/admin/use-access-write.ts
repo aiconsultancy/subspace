@@ -61,7 +61,7 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   const change = useMemberChange();
   const afterChange = useAfterRosterChange(selfId);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const noticeRef = useRef<HTMLOutputElement>(null);
   const { sessionResets } = useServices();
   const session = useMemo(() => sessionResets.scope(), [sessionResets]);
@@ -99,7 +99,7 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
 
     if (role === null) removing.current.add(userId);
 
-    setBusy(userId);
+    setBusy((ids) => new Set([...ids, userId]));
     setNotice(null);
 
     try {
@@ -117,7 +117,7 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
       removing.current.delete(userId);
     }
 
-    setBusy(null);
+    setBusy((ids) => new Set([...ids].filter((id) => id !== userId)));
 
     return refused;
   }
@@ -130,13 +130,13 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
     const text = rosterWriteProblem(error);
     const subject = `${name}’s role in ${target.initiative.name}`;
 
-    setNotice({
-      tone: error.kind === "versionConflict" ? "warning" : "error",
-      text,
-    });
-
-    // The page that would say so was left.
-    if (session.current && openId.current === null)
+    if (openId.current === initiativeId)
+      setNotice({
+        tone: error.kind === "versionConflict" ? "warning" : "error",
+        text,
+      });
+    // What was left does not say so, and another initiative must not.
+    else if (session.current)
       toast.error(describeRefusal(subject, error, text));
   }
 

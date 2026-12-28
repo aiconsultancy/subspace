@@ -1,9 +1,9 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
-import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { holdRefusal } from "@/test/held-refusal.ts";
 import { server } from "@/test/msw-server.ts";
 import { laterMessage } from "@/test/person-access.ts";
@@ -95,6 +95,28 @@ describe("changes to an initiative's members", () => {
     expect(screen.queryByText(/was not changed\./u)).toBeNull();
   });
 
+  it("leave focus where it was moved to before a removal is answered", async () => {
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      release();
+    });
+    server.use(
+      http.delete(membership, async () => {
+        await held;
+      }),
+    );
+
+    const { user, table, remove } = await openMembers();
+    await remove("Rui Barros");
+    await user.click(table.getByRole("combobox", { name: /Noor Haddad/u }));
+    release();
+    await screen.findByText(
+      "Rui Barros no longer has access to Platform launch.",
+    );
+    expect(table.getByRole("combobox", { name: /Noor Haddad/u })).toHaveFocus();
+  });
+
   it("move focus from a removed row to what came of it", async () => {
     const { remove } = await openMembers();
 
@@ -104,6 +126,56 @@ describe("changes to an initiative's members", () => {
         /^Rui Barros no longer has access to Platform launch\.$/u,
       );
     });
+  });
+
+  it("keep a person's row off until their own removal is answered", async () => {
+    const rui = Promise.withResolvers<void>();
+    const noor = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      rui.resolve();
+      noor.resolve();
+    });
+    server.use(
+      http.delete(membership.replace(":userId", people.rui.id), async () => {
+        await rui.promise;
+      }),
+      http.delete(membership.replace(":userId", people.noor.id), async () => {
+        await noor.promise;
+      }),
+    );
+
+    const { table, remove } = await openMembers();
+    await remove("Rui Barros");
+    await remove("Noor Haddad");
+    rui.resolve();
+    await waitFor(() => {
+      expect(table.queryByText("Rui Barros")).toBeNull();
+    });
+    const role = table.getByRole("combobox", { name: "Role for Noor Haddad" });
+    expect(role).toBeDisabled();
+    expect(
+      table.getByRole("button", { name: "Remove Noor Haddad" }),
+    ).toBeDisabled();
+    noor.resolve();
+    await waitFor(() => {
+      expect(role).not.toBeInTheDocument();
+    });
+  });
+
+  it("tell why a removal was refused, not on the initiative opened since", async () => {
+    const { started, release } = holdRefusal(membership, 403, "delete");
+    const { user, remove } = await openMembers();
+
+    await remove("Rui Barros");
+    await started;
+    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
+    await screen.findByRole("region", { name: "Members of Mobile client" });
+    release();
+    await screen.findByText(
+      "Rui Barros’s role in Platform launch was not changed. Refused.",
+    );
+    expect(screen.queryByText("Refused.")).toBeNull();
   });
 
   it("tell why a removal was refused once the page is left", async () => {
@@ -119,5 +191,18 @@ describe("changes to an initiative's members", () => {
         "Rui Barros’s role in Platform launch was not changed. Refused.",
       ),
     ).resolves.toBeInTheDocument();
+  });
+
+  it("tell nobody else why a removal was refused", async () => {
+    const { started, release } = holdRefusal(membership, 403, "delete");
+    const { router, services, remove } = await openMembers();
+
+    await remove("Rui Barros");
+    await started;
+    await act(async () => router.navigate({ to: "/admin/people" }));
+    services.sessionResets.run();
+    release();
+    await laterMessage();
+    expect(screen.queryByText(/was not changed\./u)).toBeNull();
   });
 });

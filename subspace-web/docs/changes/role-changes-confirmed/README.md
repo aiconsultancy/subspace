@@ -12,6 +12,9 @@ the page, or the row goes because someone else removed the person, a message
 says what was not changed, or that it could not be confirmed when the answer was
 lost.
 
+You can confirm more changes before the first is saved. Those to one initiative
+or project are sent in turn, and a refused one does not stop the next.
+
 A person's panel asks before it closes on a choice that waits. **Initiatives**
 does not: opening another initiative or leaving the page drops the choice, and
 nothing is saved.
