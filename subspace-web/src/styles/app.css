@@ -1,7 +1,6 @@
 @import "tailwindcss" source("../");
 @import "tw-animate-css";
 @import "./theme.css";
-@import "./content.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -138,6 +137,13 @@
 
   ::selection {
     background-color: var(--select);
+  }
+}
+
+@layer components {
+  /* A reference tile with the punctuation touching it: never split. */
+  .ref-group {
+    white-space: nowrap;
   }
 }
 
