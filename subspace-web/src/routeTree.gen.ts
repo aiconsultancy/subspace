@@ -24,6 +24,7 @@ import { Route as AuthCallbackRouteImport } from "./routes/auth/callback.tsx"
 import { Route as ShellAdminIndexRouteImport } from "./routes/_shell/admin/index.tsx"
 import { Route as ShellAdminSplatRouteImport } from "./routes/_shell/admin/$.tsx"
 import { Route as ShellAdminAccessRouteImport } from "./routes/_shell/admin/access.tsx"
+import { Route as ShellAdminDocumentTypesRouteImport } from "./routes/_shell/admin/document-types.tsx"
 import { Route as ShellAdminFleetActivityRouteImport } from "./routes/_shell/admin/fleet-activity.tsx"
 import { Route as ShellAdminPeopleRouteImport } from "./routes/_shell/admin/people.tsx"
 import { Route as ShellAdminFleetAccessRouteImport } from "./routes/_shell/admin_.fleet-access.tsx"
@@ -116,6 +117,11 @@ const ShellAdminSplatRoute = ShellAdminSplatRouteImport.update({
 const ShellAdminAccessRoute = ShellAdminAccessRouteImport.update({
   id: "/access",
   path: "/access",
+  getParentRoute: () => ShellAdminRoute,
+} as any)
+const ShellAdminDocumentTypesRoute = ShellAdminDocumentTypesRouteImport.update({
+  id: "/document-types",
+  path: "/document-types",
   getParentRoute: () => ShellAdminRoute,
 } as any)
 const ShellAdminFleetActivityRoute = ShellAdminFleetActivityRouteImport.update({
@@ -235,6 +241,7 @@ export interface FileRoutesByFullPath {
   "/auth/callback": typeof AuthCallbackRoute
   "/admin/$": typeof ShellAdminSplatRoute
   "/admin/access": typeof ShellAdminAccessRoute
+  "/admin/document-types": typeof ShellAdminDocumentTypesRoute
   "/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/admin/people": typeof ShellAdminPeopleRoute
   "/admin/fleet-access": typeof ShellAdminFleetAccessRoute
@@ -268,6 +275,7 @@ export interface FileRoutesByTo {
   "/": typeof ShellIndexRoute
   "/admin/$": typeof ShellAdminSplatRoute
   "/admin/access": typeof ShellAdminAccessRoute
+  "/admin/document-types": typeof ShellAdminDocumentTypesRoute
   "/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/admin/people": typeof ShellAdminPeopleRoute
   "/admin/fleet-access": typeof ShellAdminFleetAccessRoute
@@ -305,6 +313,7 @@ export interface FileRoutesById {
   "/_shell/": typeof ShellIndexRoute
   "/_shell/admin/$": typeof ShellAdminSplatRoute
   "/_shell/admin/access": typeof ShellAdminAccessRoute
+  "/_shell/admin/document-types": typeof ShellAdminDocumentTypesRoute
   "/_shell/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/_shell/admin/people": typeof ShellAdminPeopleRoute
   "/_shell/admin_/fleet-access": typeof ShellAdminFleetAccessRoute
@@ -342,6 +351,7 @@ export interface FileRouteTypes {
     | "/auth/callback"
     | "/admin/$"
     | "/admin/access"
+    | "/admin/document-types"
     | "/admin/fleet-activity"
     | "/admin/people"
     | "/admin/fleet-access"
@@ -375,6 +385,7 @@ export interface FileRouteTypes {
     | "/"
     | "/admin/$"
     | "/admin/access"
+    | "/admin/document-types"
     | "/admin/fleet-activity"
     | "/admin/people"
     | "/admin/fleet-access"
@@ -411,6 +422,7 @@ export interface FileRouteTypes {
     | "/_shell/"
     | "/_shell/admin/$"
     | "/_shell/admin/access"
+    | "/_shell/admin/document-types"
     | "/_shell/admin/fleet-activity"
     | "/_shell/admin/people"
     | "/_shell/admin_/fleet-access"
@@ -547,6 +559,13 @@ declare module "@tanstack/react-router" {
       path: "/access"
       fullPath: "/admin/access"
       preLoaderRoute: typeof ShellAdminAccessRouteImport
+      parentRoute: typeof ShellAdminRoute
+    }
+    "/_shell/admin/document-types": {
+      id: "/_shell/admin/document-types"
+      path: "/document-types"
+      fullPath: "/admin/document-types"
+      preLoaderRoute: typeof ShellAdminDocumentTypesRouteImport
       parentRoute: typeof ShellAdminRoute
     }
     "/_shell/admin/fleet-activity": {
@@ -688,6 +707,7 @@ declare module "@tanstack/react-router" {
 interface ShellAdminRouteChildren {
   ShellAdminSplatRoute: typeof ShellAdminSplatRoute
   ShellAdminAccessRoute: typeof ShellAdminAccessRoute
+  ShellAdminDocumentTypesRoute: typeof ShellAdminDocumentTypesRoute
   ShellAdminFleetActivityRoute: typeof ShellAdminFleetActivityRoute
   ShellAdminPeopleRoute: typeof ShellAdminPeopleRoute
   ShellAdminIndexRoute: typeof ShellAdminIndexRoute
@@ -696,6 +716,7 @@ interface ShellAdminRouteChildren {
 const ShellAdminRouteChildren: ShellAdminRouteChildren = {
   ShellAdminSplatRoute: ShellAdminSplatRoute,
   ShellAdminAccessRoute: ShellAdminAccessRoute,
+  ShellAdminDocumentTypesRoute: ShellAdminDocumentTypesRoute,
   ShellAdminFleetActivityRoute: ShellAdminFleetActivityRoute,
   ShellAdminPeopleRoute: ShellAdminPeopleRoute,
   ShellAdminIndexRoute: ShellAdminIndexRoute,

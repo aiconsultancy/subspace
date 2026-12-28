@@ -1,11 +1,11 @@
 import { usePeopleProject } from "./use-project-access-view.ts";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { Button } from "@/components/ui/button.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { AdminHeader } from "./AdminHeader.tsx";
 import { AdminTop } from "./AdminTop.tsx";
-import { PeopleActions } from "./PeopleActions.tsx";
 import { PeopleDrawers } from "./PeopleDrawers.tsx";
 import { PeoplePanel } from "./PeoplePanel.tsx";
 import { usePeoplePage } from "./use-people-page.ts";
@@ -23,12 +23,19 @@ export function PeoplePage() {
 
   return (
     <>
-      <PageHeader
+      <AdminHeader
         title="People"
         description="Everyone who has signed in, and what they can reach."
-        width="narrow"
         actions={
-          <PeopleActions canExport={page.loaded} onExport={page.handleExport} />
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!page.loaded}
+            onClick={page.handleExport}
+          >
+            Export
+          </Button>
         }
       />
 
