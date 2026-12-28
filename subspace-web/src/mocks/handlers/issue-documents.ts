@@ -48,7 +48,7 @@ const systemTypeIds = new Set(
   Object.values(systemTypes).map(({ systemTypeId }) => systemTypeId),
 );
 
-/** What the API's schema accepts in each filter, and its answer to the rest. */
+/** What the API's schema accepts in each filter, and its message for the rest. */
 const filterRules = [
   {
     field: "systemTypeId",
@@ -68,21 +68,44 @@ const filterRules = [
   },
 ];
 
-/** The API's 400 for the first filter that it does not accept, if any. */
-function refusal(filters: URLSearchParams) {
-  const broken = filterRules.find(
-    ({ field, accepts }) =>
-      !filters.getAll(field).every((value) => accepts(value)),
-  );
+const parameters = new Set([
+  "limit",
+  "cursor",
+  "includeArchived",
+  ...filterRules.map(({ field }) => field),
+]);
 
-  return (
-    broken &&
-    problem(
-      400,
-      "One or more validation errors occurred. Correct the listed fields.",
-      { errors: { [broken.field]: [broken.message] } },
-    )
+function invalid(field: string, message: string) {
+  return problem(
+    400,
+    "One or more validation errors occurred. Correct the listed fields.",
+    { errors: { [field]: [message] } },
   );
+}
+
+/** The API's 400 for a query that its schema does not accept, if any. */
+function refusal(query: URLSearchParams) {
+  const names = [...query.keys()];
+
+  if (
+    names.length > new Set(names).size ||
+    names.some((name) => !parameters.has(name))
+  )
+    return invalid(
+      "query",
+      "Use only the parameters of this route, each of them once.",
+    );
+
+  if (!["true", "false"].includes(query.get("includeArchived") ?? "false"))
+    return problem(400, "The request contains invalid fields.");
+
+  const broken = filterRules.find(({ field, accepts }) => {
+    const value = query.get(field);
+
+    return value !== null && !accepts(value);
+  });
+
+  return broken && invalid(broken.field, broken.message);
 }
 
 function summaryOf(document: FixtureIssueDocument): readonly IssueDocument[] {

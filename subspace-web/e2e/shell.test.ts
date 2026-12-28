@@ -7,8 +7,9 @@ const asAdmin = "?as=admin&latency=0";
 /* The account fails three times: the first load and both retries. */
 const accountFails = "&fail=500:/api/v1/me".repeat(3);
 
-/* The live connection fails for a few seconds, then works. */
-const updatesFail = "&fail=503:/api/v1/updates".repeat(4);
+/* The live connection fails three times, about seven seconds of retries,
+   then works: long enough to see the mark, and well inside the time limit. */
+const updatesFail = "&fail=503:/api/v1/updates".repeat(3);
 
 for (const theme of ["dark", "light"] as const) {
   test.describe(`the shell in the ${theme} theme`, () => {
@@ -21,7 +22,7 @@ for (const theme of ["dark", "light"] as const) {
     test("has no accessibility violations", async ({ page }) => {
       await page.goto(`/issues/mine${asAdmin}`);
       await expect(
-        page.getByRole("link", { name: /People.*awaiting access/u }),
+        page.getByRole("link", { name: /Admin.*awaiting access/u }),
       ).toBeVisible();
 
       await expectNoViolations(page);

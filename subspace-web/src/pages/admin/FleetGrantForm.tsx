@@ -1,5 +1,3 @@
-import { useState } from "react";
-
 import { Button } from "@/components/ui/button.tsx";
 import { useFleetGrantChange } from "@/integrations/fleets/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
@@ -12,6 +10,7 @@ import { StatusNotice } from "./StatusNotice.tsx";
 import {
   allMembers,
   eligibleForOptions,
+  sameGrant,
   withinGrantLimit,
 } from "./fleet-access.ts";
 
@@ -26,6 +25,9 @@ interface FleetGrantFormProps {
   readonly grant: Omit<GrantDraft, "version"> | undefined;
   readonly version: number;
   readonly stale: boolean;
+  /** The unsaved change. Its owner asks before losing it. */
+  readonly draft: GrantDraft | null;
+  readonly onDraft: (draft: GrantDraft | null) => void;
   readonly onBusy: (busy: boolean) => void;
 }
 
@@ -39,10 +41,11 @@ export function FleetGrantForm({
   grant,
   version,
   stale,
+  draft,
+  onDraft: setDraft,
   onBusy,
 }: FleetGrantFormProps) {
   const mutation = useFleetGrantChange(fleetId);
-  const [draft, setDraft] = useState<GrantDraft | null>(null);
 
   const base = {
     version,
@@ -68,13 +71,6 @@ export function FleetGrantForm({
           providers: "providers",
         }).fields;
 
-  const outstanding =
-    draft !== null &&
-    (role !== base.role ||
-      value.officerCode !== base.officerCode ||
-      pairing !== base.pairing ||
-      providers !== base.providers);
-
   const needsReview = draft !== null && (draft.version !== version || conflict);
   const blocked = stale || mutation.isPending || needsReview;
   const optionalGrants = !isAll && eligibleForOptions(role);
@@ -93,7 +89,7 @@ export function FleetGrantForm({
     !blocked &&
     eligible &&
     role !== null &&
-    outstanding &&
+    !sameGrant(value, grant) &&
     withinGrantLimit(value, maximum);
 
   function update(next: Partial<GrantDraft>) {

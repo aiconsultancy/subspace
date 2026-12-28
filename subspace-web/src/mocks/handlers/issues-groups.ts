@@ -1,14 +1,12 @@
 /**
- * `GET /issues/groups`: the issues that a query finds, grouped by the states
- * of one project or by state type. This file sorts before `issues.ts`, whose
- * `/issues/{reference}` would take the request for an issue named "groups".
+ * What `GET /issues/groups` answers: the issues that a query finds, grouped
+ * by the states of one project or by state type.
  */
-import { HttpResponse, http } from "msw";
+import { HttpResponse } from "msw";
 
-import { mockRoute, problem } from "@/mocks/http.ts";
+import { problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
-import { matching } from "./issues.ts";
 import { summaryOf } from "./issues-shapes.ts";
 import { stateOf } from "./issues-store.ts";
 import { workflows } from "./project-store.ts";
@@ -65,7 +63,11 @@ function groupOf(
   };
 }
 
-function groupedIssues(found: readonly IssueRecord[], query: URLSearchParams) {
+/** The answer for the issues that the query's filters found. */
+export function groupedIssues(
+  found: readonly IssueRecord[],
+  query: URLSearchParams,
+) {
   const groupBy = query.get("groupBy");
   const project = query.get("project");
   const limit = Number(query.get("limitPerGroup") ?? "25");
@@ -106,17 +108,3 @@ function groupedIssues(found: readonly IssueRecord[], query: URLSearchParams) {
     ),
   });
 }
-
-export const handlers = [
-  http.get(
-    "*/api/v1/issues/groups",
-    mockRoute(({ request }) => {
-      const url = new URL(request.url);
-      const found = matching(url);
-
-      return found instanceof Response
-        ? found
-        : groupedIssues(found, url.searchParams);
-    }),
-  ),
-];

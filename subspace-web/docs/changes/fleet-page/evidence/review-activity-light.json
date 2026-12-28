@@ -1,0 +1,12 @@
+{
+  "title": "Fleet activity, failures first · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "activity-light-before.png"
+    },
+    {
+      "image": "activity-light-after.png"
+    }
+  ]
+}

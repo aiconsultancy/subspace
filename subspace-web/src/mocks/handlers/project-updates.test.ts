@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { updatesByProject } from "@/mocks/fixtures/project-updates.ts";
+import { setPersona } from "@/mocks/state.ts";
 import { call } from "@/test/mock-requests.ts";
 
 import type { ProjectUpdate } from "@/integrations/project-updates/types.ts";
@@ -28,6 +29,25 @@ describe("the project updates mock", () => {
       ...latest,
       body: null,
       contentIncluded: false,
+    });
+  });
+
+  it("takes a limit from 1 to 200, and 20 by default", async () => {
+    await expect(call("/projects/WEB/updates?limit=0")).resolves.toMatchObject({
+      status: 400,
+      body: { detail: "Use a limit from 1 to 200 (default 20)." },
+    });
+  });
+
+  it("answers 404 for a project the persona can't read", async () => {
+    await expect(call("/projects/MOB/updates")).resolves.toMatchObject({
+      status: 200,
+    });
+
+    setPersona("viewer");
+
+    await expect(call("/projects/MOB/updates")).resolves.toMatchObject({
+      status: 404,
     });
   });
 });
