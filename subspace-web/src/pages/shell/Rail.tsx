@@ -12,33 +12,28 @@ import { workPages } from "./work-pages.ts";
 
 import type { Ref } from "react";
 
-/** The items with a count load together, so that the menu moves only once. */
-const countedItems = async () =>
-  Promise.all([
-    import("./InboxRailItem.tsx"),
-    import("./ChannelsRailItem.tsx"),
-  ]);
+/**
+ * The items with a count, and what follows Work. They load together, so that
+ * the menu moves only once.
+ */
+const parts = async () => import("./rail-parts.ts");
 
 const InboxRailItem = lazy(async () => {
-  const [{ InboxRailItem: Item }] = await countedItems();
+  const { InboxRailItem: Item } = await parts();
 
   return { default: Item };
 });
 
 const ChannelsRailItem = lazy(async () => {
-  const [, { ChannelsRailItem: Item }] = await countedItems();
+  const { ChannelsRailItem: Item } = await parts();
 
   return { default: Item };
 });
 
-/** What follows Work. It comes as one and after the items above it, for the same reason. */
 const RailSections = lazy(async () => {
-  const [module] = await Promise.all([
-    import("./RailSections.tsx"),
-    countedItems(),
-  ]);
+  const { RailSections: Sections } = await parts();
 
-  return { default: module.RailSections };
+  return { default: Sections };
 });
 
 export interface RailProps {
