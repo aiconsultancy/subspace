@@ -268,9 +268,12 @@ export const handlers = [
 
       const found = readableSavedDocument(params.reference);
 
+      // As in the API, a saved document's revision goes by its number or its ID.
       const saved =
         found &&
-        savedRevisions(found.document).find(({ number }) => number === asked);
+        savedRevisions(found.document).find(
+          ({ number, id }) => number === asked || id === params.number,
+        );
 
       return saved
         ? HttpResponse.json(saved)

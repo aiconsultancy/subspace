@@ -1,5 +1,6 @@
 //! Projects and their milestones, served by the active API account.
 
+mod confirm;
 mod docks;
 mod documents;
 mod editor;

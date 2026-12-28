@@ -1,0 +1,273 @@
+//! A service with one document that keeps what is written to it, as each kind
+//! of server answers.
+
+mod replies;
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde_json::{Value, json};
+use subspace_api_client::Client;
+use subspace_framework::client_test_support::Mock;
+
+use self::replies::{issue, page, person};
+pub(crate) use self::replies::{used_by_issue, used_by_project};
+use crate::requests::STAND_IN;
+
+const ORG: &str = "00000000-0000-4000-8000-000000000001";
+pub(crate) const DOCUMENT: &str = "00000000-0000-4000-8000-000000000003";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Subspace,
+    Nett,
+    /// A Subspace API from before documents had revisions, uses and edits.
+    Older,
+}
+
+/// The kinds that have everything.
+pub(crate) const SHARED: [Kind; 2] = [Kind::Subspace, Kind::Nett];
+
+/// Every request of the Space goes to it until it is dropped.
+pub(crate) struct Service {
+    record: Arc<Mutex<Stored>>,
+    mock: Mock,
+}
+
+/// The document as the service keeps it.
+pub(crate) struct Stored {
+    kind: Kind,
+    /// Title, text and who saved it, revision 1 first.
+    pub(crate) revisions: Vec<(String, String, &'static str)>,
+    pub(crate) version: u32,
+    pub(crate) archived: bool,
+    pub(crate) below: u32,
+    pub(crate) uses: Vec<Value>,
+    /// Whether the person may no longer see it.
+    pub(crate) gone: bool,
+    /// The refusal of the next write.
+    pub(crate) refusal: Option<(u16, Value)>,
+}
+
+type Reply = (u16, Value);
+
+impl Service {
+    /// Two revisions, the second of them current.
+    pub(crate) fn start(kind: Kind) -> Self {
+        let record = Arc::new(Mutex::new(Stored {
+            kind,
+            revisions: vec![
+                revision("Runbook", "Check the build.\n\nThen ship it.", "Ada Kim"),
+                revision(
+                    "Runbook",
+                    "Check the build twice.\n\nThen ship it.",
+                    "Mira Fenwick",
+                ),
+            ],
+            version: 2,
+            archived: false,
+            below: 0,
+            uses: Vec::new(),
+            gone: false,
+            refusal: None,
+        }));
+        let replies = record.clone();
+        let mock = Mock::with_headers(move |request| {
+            let mut record = replies.lock().unwrap();
+            let body = serde_json::from_str(&request.body).unwrap_or_default();
+            let (status, reply) = record.answer(&request.method, &request.path, &body);
+            // By this the client knows the service's own refusals.
+            let kind = if status < 400 { "json" } else { "problem+json" };
+            let kind = ("content-type".to_owned(), format!("application/{kind}"));
+            (status, vec![kind], reply.to_string())
+        });
+        let api = format!("{}/api", mock.base_url());
+        let client = match kind {
+            Kind::Nett => Client::nett_loopback(&api, Some(ORG), None),
+            Kind::Subspace | Kind::Older => Client::loopback(&api, None),
+        };
+        STAND_IN.set(Some(client.unwrap()));
+        Self { record, mock }
+    }
+
+    pub(crate) fn record(&self) -> MutexGuard<'_, Stored> {
+        self.record.lock().unwrap()
+    }
+
+    /// The writes it was sent, such as `POST /documents/…/archive`.
+    pub(crate) fn writes(&self) -> Vec<String> {
+        let writes = self.mock.requests().into_iter();
+        writes
+            .filter(|request| request.method != "GET")
+            .map(|request| format!("{} {}", request.method, route(&request.path)))
+            .collect()
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        STAND_IN.set(None);
+    }
+}
+
+/// The path without what the kinds of server put before it.
+fn route(path: &str) -> &str {
+    let organisation = format!("/api/v1/orgs/{ORG}");
+    path.strip_prefix(&organisation)
+        .or_else(|| path.strip_prefix("/api/v1"))
+        .unwrap_or(path)
+}
+
+fn revision(title: &str, content: &str, by: &'static str) -> (String, String, &'static str) {
+    (title.into(), content.into(), by)
+}
+
+impl Stored {
+    /// Someone publishes a revision.
+    pub(crate) fn publish(&mut self, title: &str, content: &str, by: &'static str) {
+        self.revisions.push(revision(title, content, by));
+        self.version += 1;
+    }
+
+    fn answer(&mut self, method: &str, path: &str, body: &Value) -> Reply {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let route = route(path);
+        let document = format!("/documents/{DOCUMENT}");
+        match (method, route) {
+            ("GET", "/me" | "/auth/context") => return (200, self.identity()),
+            ("GET", "/desktop/capabilities") => {
+                return (200, json!({"features": ["documentNesting"]}));
+            }
+            ("GET", _) if route.starts_with("/issues/") => return issue(route),
+            _ => {}
+        }
+        if self.kind == Kind::Older {
+            return self.older(route);
+        }
+        if route.starts_with("/document-references/project/") {
+            return (200, self.list());
+        }
+        let action = route.strip_prefix(&document);
+        let Some(action) = action.filter(|_| !self.gone) else {
+            return (404, json!({"detail": "Not found."}));
+        };
+        if method == "GET" {
+            return self.read(action, query);
+        }
+        if let Some(refusal) = self.refusal.take() {
+            return refusal;
+        }
+        self.write(action, body)
+    }
+
+    fn identity(&self) -> Value {
+        let mut me = json!({"userId": "ada", "kind": "human", "displayName": "Ada Kim"});
+        if self.kind == Kind::Subspace {
+            me["features"] = json!(["documents", "documentNesting"]);
+        }
+        me
+    }
+
+    /// What an older service has: the project's documents, and their text.
+    fn older(&self, route: &str) -> Reply {
+        if route.ends_with("/documents") {
+            return (200, self.list());
+        }
+        if !route.ends_with(DOCUMENT) {
+            return (404, json!({"detail": "Not found."}));
+        }
+        let (title, content, _) = self.revisions.last().unwrap();
+        let document = json!({
+            "title": title, "content": content, "revisionNumber": self.revisions.len()
+        });
+        (200, document)
+    }
+
+    /// The project's documents: this one.
+    fn list(&self) -> Value {
+        let (title, ..) = self.revisions.last().unwrap();
+        let row = json!({
+            "id": DOCUMENT, "title": title, "revisionNumber": self.revisions.len(),
+            "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
+            "documentType": null
+        });
+        json!({"version": 1, "canChangeReferences": true, "items": [row], "nextCursor": null})
+    }
+
+    fn read(&self, action: &str, query: &str) -> Reply {
+        match action {
+            "" => (200, self.document()),
+            "/revisions" => {
+                let numbers = (1..=self.revisions.len()).rev();
+                let items: Vec<_> = numbers.map(|number| self.summary(number)).collect();
+                page(&items, query)
+            }
+            "/references" => page(&self.uses, query),
+            _ => {
+                let number = action.strip_prefix("/revisions/revision-").unwrap();
+                (200, self.revision(number.parse().unwrap()))
+            }
+        }
+    }
+
+    fn write(&mut self, action: &str, body: &Value) -> Reply {
+        if body["version"]
+            .as_u64()
+            .is_some_and(|version| version != u64::from(self.version))
+        {
+            return (409, json!({"detail": "Someone else saved this document."}));
+        }
+        self.version += 1;
+        match action {
+            "/archive" => self.archived = true,
+            "/unarchive" => self.archived = false,
+            _ => {
+                let restored = action.strip_prefix("/revisions/revision-").unwrap();
+                let number: usize = restored.trim_end_matches("/restore").parse().unwrap();
+                let (title, content, _) = self.revisions[number - 1].clone();
+                self.revisions.push((title, content, "Ada Kim"));
+                return self.saved();
+            }
+        }
+        (200, self.document())
+    }
+
+    fn saved(&self) -> Reply {
+        let saved = json!({"document": self.document(), "outcome": "updated"});
+        (200, saved)
+    }
+
+    fn document(&self) -> Value {
+        let (title, content, by) = self.revisions.last().unwrap();
+        json!({
+            "id": DOCUMENT, "orgId": ORG, "title": title, "content": content,
+            "version": self.version, "revisionNumber": self.revisions.len(),
+            "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": person(by),
+            "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
+            "documentType": null, "childCount": self.below,
+            "home": {"kind": "project", "id": "project-sub", "name": "Subspace fixture"}
+        })
+    }
+
+    fn summary(&self, number: usize) -> Value {
+        let (_, _, by) = &self.revisions[number - 1];
+        json!({
+            "id": format!("revision-{number}"), "number": number,
+            "savedAt": "2025-12-09T10:00:00Z", "savedBy": person(by),
+            "isCurrent": number == self.revisions.len(),
+            "restoredFromRevisionId": null, "restoredFromRevisionNumber": null
+        })
+    }
+
+    fn revision(&self, number: usize) -> Value {
+        let (title, content, _) = &self.revisions[number - 1];
+        let mut revision = self.summary(number);
+        let text = json!({
+            "title": title, "content": content, "documentId": DOCUMENT,
+            "documentVersion": self.version, "currentRevisionNumber": self.revisions.len(),
+            "isArchived": self.archived, "olderRevisionId": null, "newerRevisionId": null
+        });
+        let text = text.as_object().unwrap().clone();
+        revision.as_object_mut().unwrap().extend(text);
+        revision
+    }
+}

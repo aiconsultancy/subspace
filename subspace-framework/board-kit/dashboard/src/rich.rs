@@ -35,6 +35,7 @@ mod payload_tests;
 pub(crate) mod plain;
 mod view;
 
+pub use markdown_guard::parse_options;
 pub use plain::PlainText;
 pub use view::{RichText, RichTextContext};
 
@@ -261,74 +262,57 @@ pub fn data_image(uri: &str) -> Option<(ImageFormat, Vec<u8>)> {
 /// tags follow the image rule, and dropped HTML elements go.
 pub fn prepare_markdown(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
-    let mut rest = markdown;
-    enum Next {
-        Image(usize),
-        Tag(usize),
-    }
-    loop {
-        let next = match (rest.find("!["), rest.find('<')) {
-            (Some(at), None) => Next::Image(at),
-            (Some(at), Some(tag)) if at < tag => Next::Image(at),
-            (_, Some(at)) => Next::Tag(at),
-            (None, None) => break,
+    let mut read = 0;
+    // One pass over the text: a comparison of two long documents holds tens
+    // of thousands of tags.
+    for (at, mark) in markdown.match_indices(['<', '!']) {
+        if at < read {
+            continue;
+        }
+        let text = &markdown[at..];
+        let shown = if mark == "<" {
+            shown_tag(text)
+        } else {
+            markdown_image(text)
         };
-        match next {
-            Next::Image(at) => {
-                out.push_str(&rest[..at]);
-                match markdown_image(&rest[at..]) {
-                    Some((replacement, len)) => {
-                        out.push_str(&replacement);
-                        rest = &rest[at + len..];
-                    }
-                    None => {
-                        out.push_str("![");
-                        rest = &rest[at + 2..];
-                    }
-                }
-            }
-            Next::Tag(at) => {
-                out.push_str(&rest[..at]);
-                let text = &rest[at..];
-                match markup(text) {
-                    Some(Markup::Tag(tag)) if !tag.closing && DROP.contains(&tag.name.as_str()) => {
-                        rest = skip_element(&text[tag.len..], &tag.name);
-                    }
-                    Some(Markup::Tag(tag)) if tag.name == "img" => {
-                        out.push_str(&image_markdown(
-                            &attribute(tag.attributes, "src").unwrap_or_default(),
-                            &attribute(tag.attributes, "alt").unwrap_or_default(),
-                            false,
-                        ));
-                        rest = &text[tag.len..];
-                    }
-                    _ => {
-                        out.push('<');
-                        rest = &text[1..];
-                    }
-                }
-            }
+        if let Some((replacement, len)) = shown {
+            out.push_str(&markdown[read..at]);
+            out.push_str(&replacement);
+            read = at + len;
         }
     }
-    out.push_str(rest);
+    out.push_str(&markdown[read..]);
     out
+}
+
+/// What shows for the tag at the start of `text`, and the length read, if
+/// that is not the tag itself.
+fn shown_tag(text: &str) -> Option<(String, usize)> {
+    let Some(Markup::Tag(tag)) = markup(text) else {
+        return None;
+    };
+    if !tag.closing && DROP.contains(&tag.name.as_str()) {
+        let rest = skip_element(&text[tag.len..], &tag.name);
+        return Some((String::new(), text.len() - rest.len()));
+    }
+    (tag.name == "img").then(|| {
+        let value = |name| attribute(tag.attributes, name).unwrap_or_default();
+        (image_markdown(&value("src"), &value("alt"), false), tag.len)
+    })
 }
 
 /// Reads `![alt](url "title")` at the start of `text`: the replacement and
 /// the length read.
 fn markdown_image(text: &str) -> Option<(String, usize)> {
-    let alt_end = text[2..].find(']')? + 2;
-    let alt = &text[2..alt_end];
-    let after = text[alt_end + 1..].strip_prefix('(')?;
-    let close = after.find(')')?;
-    let inside = after[..close].trim();
+    let (alt, after) = text.strip_prefix("![")?.split_once(']')?;
+    let (inside, rest) = after.strip_prefix('(')?.split_once(')')?;
     let url = inside
         .split_whitespace()
         .next()
         .unwrap_or("")
         .trim_start_matches('<')
         .trim_end_matches('>');
-    Some((image_markdown(url, alt, false), alt_end + 2 + close + 1))
+    Some((image_markdown(url, alt, false), text.len() - rest.len()))
 }
 
 pub(crate) fn image_markdown(src: &str, alt: &str, linked: bool) -> String {
@@ -431,6 +415,12 @@ mod tests {
         assert_eq!(
             prepare_markdown("a <script>x</script>b <em>c</em>"),
             "a b <em>c</em>"
+        );
+        assert_eq!(
+            prepare_markdown(
+                "![a] <b>![b](https://x.example/b.png)</b> <![c](https://x.example/c.png) <"
+            ),
+            "![a] <b>[\\[b ↗\\]](https://x.example/b.png)</b> <[\\[c ↗\\]](https://x.example/c.png) <"
         );
     }
 

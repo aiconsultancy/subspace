@@ -1,7 +1,7 @@
 //! The New document form, which waits for the document types.
 
-use gpui_kit::{Context, TestAppContext, VisualTestContext, test::TestWindowExt as _};
-use subspace_framework::dashboard::icon_button::IconButtonSize;
+use gpui_kit::{Context, TestAppContext, VisualTestContext, Window, test::TestWindowExt as _};
+use subspace_framework::dashboard::{Dashboard as _, icon_button::IconButtonSize};
 
 use super::super::{Page, settle, wide};
 use super::{click, list, open};
@@ -9,18 +9,21 @@ use crate::{ProjectSection, Projects, milestone_page::Detail, navigation::Destin
 
 #[gpui_kit::test]
 fn a_new_documents_form_opens_only_over_the_list(cx: &mut TestAppContext) {
-    type Way = fn(&mut Projects, &mut Context<Projects>);
-    let ways: [(&str, Way); 3] = [
-        ("an open document", |board, cx| {
+    type Way = fn(&mut Projects, &mut Window, &mut Context<Projects>);
+    let ways: [(&str, Way); 4] = [
+        ("an open document", |board, _, cx| {
             board.show_document("notes", cx);
         }),
-        ("a milestone", |board, _| {
+        ("a milestone", |board, _, _| {
             board.milestone_pages.detail = Some(Detail {
                 milestone: "milestone-first".into(),
             });
         }),
-        ("another section", |board, cx| {
+        ("another section", |board, _, cx| {
             board.show_page(Destination::Page(ProjectSection::Overview), cx);
+        }),
+        ("another Space", |board, window, cx| {
+            board.deactivate(window, cx);
         }),
     ];
     let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
@@ -28,6 +31,7 @@ fn a_new_documents_form_opens_only_over_the_list(cx: &mut TestAppContext) {
     open("notes", &board, view);
     let back_to_the_list = |view: &mut VisualTestContext| {
         board.update(view, |board, cx| {
+            board.active = true;
             board.show_page(Destination::Page(ProjectSection::Documents), cx);
         });
         // No account is signed in, so a read of the list is refused.
@@ -40,7 +44,7 @@ fn a_new_documents_form_opens_only_over_the_list(cx: &mut TestAppContext) {
             window.click("project-document-add", cx);
             board.update(cx, |board, cx| {
                 assert!(board.documents.busy(), "the types are being read");
-                leave(board, cx);
+                leave(board, window, cx);
             });
         });
         settle(view);

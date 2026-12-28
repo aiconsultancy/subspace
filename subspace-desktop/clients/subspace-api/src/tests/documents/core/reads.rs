@@ -1,10 +1,20 @@
+use std::{
+    sync::{Condvar, Mutex},
+    time::Duration,
+};
+
 use serde_json::json;
+use subspace_framework::client_test_support::Mock;
 
 use super::super::ISSUE;
 use super::{
-    DOCUMENT, Exchange, PROJECT, REVISION, SAVED_AT, SHARED, Service, TITLE, get_document, run,
+    DOCUMENT, Exchange, PROJECT, REVISION, SAVED_AT, SHARED, Service, TITLE, document, edit,
+    get_document, run,
 };
-use crate::{PageRequest, documents::DocumentHomeKind};
+use crate::{
+    PageRequest,
+    documents::{DocumentHomeKind, DocumentWriteError},
+};
 
 const PAGE_LIMIT: (&str, &str) = ("limit", "20");
 const CURSOR: (&str, &str) = ("cursor", "next+/");
@@ -112,6 +122,47 @@ fn home_kinds_keep_both_organisation_spellings_and_unknown_names() {
             let home = client.read_core_document(DOCUMENT).unwrap().home.unwrap();
             assert_eq!(home.kind, expected);
             assert_eq!(home.name, "Release");
+        });
+    }
+}
+
+#[test]
+fn a_refused_save_never_takes_the_answer_of_a_read_already_on_its_way() {
+    const LONG: Duration = Duration::from_secs(5);
+    for service in SHARED {
+        // How many reads of the document have reached the server.
+        let reads = std::sync::Arc::new((Mutex::new(0), Condvar::new()));
+        let counted = reads.clone();
+        let mock = Mock::with_headers(move |request| {
+            if request.path == service.identity_path() {
+                return (200, vec![], service.me());
+            }
+            if request.method == "PUT" {
+                return (409, vec![], json!({"detail":"Stale."}).to_string());
+            }
+            let (count, changed) = &*counted;
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            changed.notify_all();
+            let version = if *count == 1 {
+                // The first read answers with the old text, after the second.
+                drop(changed.wait_timeout_while(count, LONG, |count| *count < 2));
+                7
+            } else {
+                8
+            };
+            (200, vec![], document(version, version, "Text").to_string())
+        });
+        let client = service.client(&mock);
+        std::thread::scope(|scope| {
+            let early = scope.spawn(|| client.read_core_document(DOCUMENT).unwrap().version);
+            let (count, changed) = &*reads;
+            drop(changed.wait_timeout_while(count.lock().unwrap(), LONG, |count| *count < 1));
+            let error = client.save_document(DOCUMENT, &edit()).unwrap_err();
+            let DocumentWriteError::Conflict { current } = error else {
+                panic!("{service:?}: expected the newer document, not {error}");
+            };
+            assert_eq!((current.version, early.join().unwrap()), (8, 7));
         });
     }
 }

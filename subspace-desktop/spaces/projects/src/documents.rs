@@ -1,11 +1,19 @@
+mod access;
+pub(crate) mod archive;
 mod catalogue;
+mod compare;
+mod details;
 mod form;
+mod history;
 mod open;
 pub(crate) mod page;
+mod prepared;
+mod published;
 mod recent;
 mod row;
 pub(crate) mod settings;
 mod view;
+mod write;
 
 pub(crate) use open::{OpenDocument, OpenDocuments};
 pub(crate) use recent::Recent;
@@ -287,8 +295,9 @@ impl Projects {
                 }
                 this.documents.task = None;
                 cx.notify();
-                // An open form holds every move, so it must not open out of sight.
-                if !this.shows_documents_list() {
+                // An open form holds every move and takes the keyboard, so it
+                // must not open out of sight or over another Space.
+                if !this.active || !this.shows_documents_list() {
                     return;
                 }
                 let choices = match &types {

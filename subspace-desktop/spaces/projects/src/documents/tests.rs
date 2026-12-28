@@ -1,6 +1,12 @@
+mod archive;
+mod history;
+pub(crate) mod service;
+
+use gpui_kit::{Entity, VisualTestContext, test::TestWindowExt as _};
 use subspace_api_client::documents::{DocumentContent, ProjectDocument};
 
 use super::*;
+use crate::view::tests::{settle, writable_record};
 
 /// A project document as a list or the overview shows it.
 pub(crate) fn row(id: &str, title: &str) -> ProjectDocument {
@@ -48,6 +54,30 @@ impl Documents {
         });
         self.matches = Some(serde_json::from_value(page).unwrap());
     }
+}
+
+/// Opens the document of the stand-in service in the fixture project.
+pub(crate) fn open_served(board: &Entity<Projects>, view: &mut VisualTestContext) {
+    settle(view);
+    board.update(view, |board, cx| {
+        let record = writable_record();
+        board.projects = Some(Ok(vec![record.project.clone()]));
+        board.selected = Some(record.project.id.clone());
+        board.record = Some(Ok(record));
+        board.section = ProjectSection::Documents;
+        board.active = true;
+        board.open_project_document(row(service::DOCUMENT, "Runbook"), cx);
+    });
+    settle(view);
+}
+
+pub(crate) fn click(id: &'static str, view: &mut VisualTestContext) {
+    view.update(|window, cx| window.click(id, cx));
+    settle(view);
+}
+
+pub(crate) fn shows(id: &'static str, view: &mut VisualTestContext) -> bool {
+    view.update(|window, _| window.try_find(id).is_some())
 }
 
 fn open_notes() -> Documents {

@@ -238,8 +238,10 @@ pub(crate) fn heading(name: String, tokens: &Tokens) -> Div {
 pub(crate) fn page_facts(
     properties: impl IntoIterator<Item = (&'static str, String)>,
     tokens: &Tokens,
-) -> Div {
+) -> impl IntoElement {
     h_flex()
+        .id("page-facts")
+        .test_support()
         .flex_wrap()
         .gap_x_7()
         .gap_y_3()

@@ -3,6 +3,21 @@ use subspace_api_client::{Client, Error, search_cache::access_revision, signed_i
 
 use crate::Projects;
 
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the signed-in client on the thread of a test.
+    pub(crate) static STAND_IN: std::cell::RefCell<Option<Client>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn client() -> Result<Client, Error> {
+    #[cfg(test)]
+    if let Some(client) = STAND_IN.with_borrow(Clone::clone) {
+        return Ok(client);
+    }
+    Client::new()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ProjectScope {
     project: String,
@@ -34,7 +49,7 @@ impl ProjectScope {
     where
         E: From<Error>,
     {
-        let client = Client::new()?;
+        let client = client()?;
         if !self.account_is_current() {
             return Err(Error::SignInNeeded.into());
         }

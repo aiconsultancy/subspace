@@ -51,7 +51,6 @@ impl Client {
         })
     }
 
-    // qual:api — the history panel pages the list.
     pub fn document_revisions(
         &self,
         document: &str,
@@ -64,7 +63,6 @@ impl Client {
         })
     }
 
-    // qual:api — the history panel opens a revision.
     pub fn read_document_revision(
         &self,
         document: &str,
@@ -76,7 +74,6 @@ impl Client {
         })
     }
 
-    // qual:api — the document inspector lists backlinks.
     pub fn document_uses(&self, document: &str, page: &PageRequest) -> Result<DocumentUses, Error> {
         self.read_documents(Request {
             path: vec!["documents", document, "references"],
@@ -120,7 +117,6 @@ impl Client {
         self.resolve_document_conflict(document, edit.version, result, ArchivedPolicy::Refuse)
     }
 
-    // qual:api — the history panel restores the open revision.
     pub fn restore_document_revision(
         &self,
         document: &str,
@@ -141,7 +137,6 @@ impl Client {
 
     /// The archive endpoints take no version. Check the version before
     /// sending the action, but the server cannot reject a concurrent save.
-    // qual:api — the document inspector archives the open document.
     pub fn archive_document(
         &self,
         document: &str,
@@ -151,7 +146,6 @@ impl Client {
         self.set_document_archived(document, version, ArchiveAction::Archive, children)
     }
 
-    // qual:api — the document inspector restores access to editing.
     pub fn unarchive_document(
         &self,
         document: &str,
@@ -216,7 +210,7 @@ impl Client {
         archived: ArchivedPolicy,
     ) -> Result<T, DocumentWriteError> {
         if result.as_ref().is_err_and(DocumentWriteError::is_conflict) {
-            let current = self.read_core_document(document);
+            let current = self.read_after_conflict(document);
             self.current()?;
             if let Ok(current) = current {
                 let current = Box::new(current);
@@ -229,5 +223,14 @@ impl Client {
             }
         }
         result
+    }
+
+    /// The document as it is after a refused save. A read already on its way
+    /// may have left before the change that refused it.
+    fn read_after_conflict(&self, document: &str) -> Result<CoreDocument, Error> {
+        match self.service() {
+            Backend::Subspace => self.read_core_document(document),
+            Backend::Nett => self.nett_get_afresh(&["documents", document]),
+        }
     }
 }

@@ -10,8 +10,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems,
 };
 use subspace_api_client::model::{IssueListItem, Label};
+use subspace_framework::contracts::issues::StateType;
 use subspace_framework::dashboard::action::{Intent, action_button};
-use subspace_framework::dashboard::{Glyph, Group, Row, Tokens, Tone, feedback, truncated};
+use subspace_framework::dashboard::{
+    Glyph, Group, Row, Tokens, Tone, feedback, issue_state, truncated,
+};
 use subspace_framework::lucide::{IconName, SvgIcon};
 
 mod branches;
@@ -60,16 +63,16 @@ impl Lanes {
 }
 
 pub(crate) fn state_icon(kind: StateKind) -> (SvgIcon, Tone) {
-    match kind {
-        StateKind::Triage => (IconName::CircleDotDashed, Tone::Orange),
-        StateKind::Backlog => (IconName::CircleDashed, Tone::Muted),
-        StateKind::Unstarted => (IconName::Circle, Tone::Fg),
-        StateKind::Started => (IconName::Contrast, Tone::Yellow),
-        StateKind::Completed => (IconName::CircleCheck, Tone::Accent),
-        StateKind::Canceled => (IconName::CircleX, Tone::Muted),
-        StateKind::Duplicate => (IconName::CircleSlash, Tone::Muted),
-        StateKind::Other => (IconName::Circle, Tone::Muted),
-    }
+    issue_state::glyph(match kind {
+        StateKind::Triage => Some(StateType::Triage),
+        StateKind::Backlog => Some(StateType::Backlog),
+        StateKind::Unstarted => Some(StateType::Unstarted),
+        StateKind::Started => Some(StateType::Started),
+        StateKind::Completed => Some(StateType::Completed),
+        StateKind::Canceled => Some(StateType::Canceled),
+        StateKind::Duplicate => Some(StateType::Duplicate),
+        StateKind::Other => None,
+    })
 }
 
 fn mark((icon, tone): (SvgIcon, Tone), tokens: &Tokens) -> Icon {

@@ -10,9 +10,8 @@ use gpui_kit::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, WeakEntity, Window, div, rems,
 };
-use subspace_framework::contracts::issues::{ResolutionState, StateType};
-use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::{Tokens, Tone};
+use subspace_framework::contracts::issues::ResolutionState;
+use subspace_framework::dashboard::Tokens;
 
 use crate::hub::Hub;
 
@@ -109,19 +108,5 @@ pub(crate) fn note(identifier: &str, state: Option<&ResolutionState>, profile: &
         Some(ResolutionState::SignedOut) => format!("Sign in to {profile} to see this issue."),
         Some(ResolutionState::Failed) => format!("Couldn't reach {profile}."),
         _ => format!("Loading {identifier}…"),
-    }
-}
-
-/// The glyph and tone of a workflow state, as the Issues board draws them.
-pub(crate) fn state_glyph(kind: StateType) -> (IconName, Tone) {
-    match kind {
-        StateType::Triage => (IconName::CircleDotDashed, Tone::Orange),
-        StateType::Backlog => (IconName::CircleDashed, Tone::Muted),
-        StateType::Unstarted => (IconName::Circle, Tone::Fg),
-        StateType::Started => (IconName::Contrast, Tone::Yellow),
-        StateType::Completed => (IconName::CircleCheck, Tone::Accent),
-        StateType::Canceled => (IconName::CircleX, Tone::Muted),
-        StateType::Duplicate => (IconName::CircleSlash, Tone::Muted),
-        _ => (IconName::Circle, Tone::Muted),
     }
 }

@@ -45,6 +45,7 @@ pub mod help;
 pub mod html;
 pub mod icon_button;
 pub mod images;
+pub mod issue_state;
 pub mod links;
 pub mod list;
 pub mod markdown_editor;

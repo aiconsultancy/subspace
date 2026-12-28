@@ -115,6 +115,13 @@ pub(crate) const ITEMS: &[Item] = &[
         kit: None,
     },
     Item {
+        name: "feedback::notice",
+        source: "board-kit/dashboard/src/feedback/notice.rs",
+        used_in: "Above an older revision of a document, and a draft whose document changed meanwhile.",
+        samples: notice,
+        kit: None,
+    },
+    Item {
         name: "Toast",
         source: "board-kit/dashboard/src/lib.rs",
         used_in: "Short results in every board through DashboardEvent::Toast; the shell draws the stack. Toast::action adds one command, such as the Issues Inbox's Undo after Mark read.",
@@ -266,4 +273,44 @@ pub(super) fn error_banner_with_actions(
         "Error with actions",
         bounded(LINE_BOX, tokens, banner),
     )]
+}
+
+pub(super) fn notice(
+    _: &ComponentGallery,
+    tokens: &Tokens,
+    _: &mut Window,
+    _: &mut Context<ComponentGallery>,
+) -> Vec<Sample> {
+    let draw = |instance: &'static str, kind, title: &str, message: &str| {
+        let action = action::action_button(
+            format!("{instance}-action"),
+            Intent::Primary,
+            None,
+            "Restore",
+        )
+        .on_click(ignore_click);
+        let words = feedback::Words::new(title.to_owned(), message.to_owned());
+        let notice = feedback::notice(tokens, instance, kind, words, [action]);
+        bounded(LINE_BOX, tokens, notice)
+    };
+    vec![
+        sample(
+            "Information with an action",
+            draw(
+                "gallery-sample-notice-info",
+                feedback::NoticeKind::Info,
+                "This is an older revision.",
+                "Restoring it makes a new one; nothing is lost.",
+            ),
+        ),
+        sample(
+            "Warning with an action",
+            draw(
+                "gallery-sample-notice-warning",
+                feedback::NoticeKind::Warning,
+                "Someone else changed this meanwhile.",
+                "Your text is safe.",
+            ),
+        ),
+    ]
 }
