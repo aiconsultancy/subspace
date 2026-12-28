@@ -114,6 +114,58 @@ describe("an open editor when the person's access changes", () => {
     await screen.findByText("Saved privately");
   });
 
+  it("does not take an issue that can't be read for a lost right to edit", async () => {
+    const { changeAccess, services } = await startWriting(
+      "/documents/PLAT-DOC-4",
+    );
+
+    server.use(
+      http.get("*/api/v1/issues/:reference", () => HttpResponse.error()),
+    );
+    changeAccess();
+    await waitFor(() => {
+      expect(editor()).toBeNull();
+    });
+    await waitFor(() => {
+      expect(editor()).toHaveValue(text);
+    });
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    expect(screen.queryByText(/no longer/u)).toBeNull();
+    server.resetHandlers();
+    await act(async () => {
+      await services.queryClient.invalidateQueries();
+    });
+    await screen.findByText("Saved privately");
+    expect(field()).toHaveValue(text);
+  });
+
+  it("offers to read a draft again that did not load, and then saves", async () => {
+    const { changeAccess } = await startWriting();
+
+    server.use(http.get(draft, () => HttpResponse.error()));
+    changeAccess();
+    await screen.findByText(/^Check the latest revision/u);
+    expect(field()).toHaveValue(text);
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    server.resetHandlers();
+    await click("Refresh");
+    await screen.findByText("Saved privately");
+    expect(field()).toHaveValue(text);
+  });
+
+  it("takes a question about the draft away with the text", async () => {
+    const { changeAccess } = await startWriting();
+
+    await click("Discard draft");
+    await screen.findByRole("alertdialog");
+    server.use(http.get(document, () => HttpResponse.error()));
+    changeAccess();
+    await screen.findByRole("heading", { name: "Cannot reach Subspace" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
   it("takes a save that was on its way for this tab's own", async () => {
     const { changeAccess } = await startWriting();
 

@@ -4,8 +4,10 @@ import type { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts
 
 interface DraftQuestionsProps {
   readonly guard: ReturnType<typeof useDiscardGuard>;
-  /** What the person asked to do with the saved draft; null asks nothing. */
-  readonly action: "discard" | "rebase" | null;
+  /** What the person asked to do with the saved draft, if anything. */
+  readonly action: "discard" | "rebase" | undefined;
+  /** Keeps that question back: the draft is hidden or no longer takes changes. */
+  readonly withheld: boolean;
   readonly busy: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
@@ -15,6 +17,7 @@ interface DraftQuestionsProps {
 export function DraftQuestions({
   guard,
   action,
+  withheld,
   busy,
   onCancel,
   onConfirm,
@@ -36,7 +39,7 @@ export function DraftQuestions({
         }}
       />
       <ConfirmDialog
-        open={action !== null}
+        open={action !== undefined && !withheld}
         question={rebase ? "Keep this tab’s edits?" : "Discard this draft?"}
         description={
           rebase

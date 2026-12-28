@@ -101,7 +101,11 @@ export function EditableDocument({
           latest={latest}
           revision={revision}
           restore={older}
-          refreshing={hidden || query.isFetching || state === undefined}
+          refreshing={
+            hidden ||
+            query.isFetching ||
+            (state === undefined && !query.isError)
+          }
           failed={query.isError}
           onRetry={() => {
             onRefresh();

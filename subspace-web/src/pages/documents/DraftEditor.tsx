@@ -281,7 +281,8 @@ export function DraftEditor({
       </div>
       <DraftQuestions
         guard={guard}
-        action={over || confirm === null ? null : confirm.action}
+        action={confirm?.action}
+        withheld={over || hidden}
         // Require fresh confirmation if another tab changed the saved draft.
         busy={busy || refreshing || confirm?.state !== state}
         onCancel={() => {

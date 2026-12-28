@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { draftDenied } from "@/integrations/documents/queries.ts";
 import { revisionSearch } from "@/lib/document-search.ts";
 
 import { CatalogueReturn } from "./components/CatalogueReturn.tsx";
@@ -28,9 +29,10 @@ export function DocumentPage() {
   const hidden = page.record === undefined;
 
   // Whether its issue takes changes is not known before that has been read.
-  const available = page.issue.isPending
-    ? undefined
-    : page.visibleIssue?.archivedAt === null && requested.kind !== "invalid";
+  const available =
+    page.issue.data === undefined && !draftDenied(page.issue.error)
+      ? undefined
+      : page.visibleIssue?.archivedAt === null && requested.kind !== "invalid";
 
   return (
     <>
