@@ -26,8 +26,9 @@ A project's pages now share one row of tabs under the top bar: **Overview**,
 - **One project's decisions.** An empty **Decisions** tab names the project,
   and clearing the filters keeps it. An address with a project the person
   cannot open says that the project was not found and offers **Show all
-  projects**. While the list of projects does not load, the page shows the
-  project's key and the same button.
+  projects**. While the list of projects does not load, the project select
+  shows the project by its key, beside **All projects**. A page with no
+  decisions has the button too.
 - **Repositories** are only in **Settings**. The overview had a second copy of
   the same controls. People who cannot change them see a read-only list
   there. In **Admin**, the projects listed beside a linked repository open
