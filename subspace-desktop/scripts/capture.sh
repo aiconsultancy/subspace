@@ -35,7 +35,7 @@
 #   CAPTURE_SAMPLE_DATA=1      show the shared sample data (subspace-web/src/mocks, as in the web app's
 #                              mock mode and the public demo) in place of the Subspace API fixture,
 #                              and the same story from the GitHub and Fleet API fixtures, seen by ada;
-#                              it refuses the options below that change the API fixture
+#                              it refuses the options below that belong to those fixtures' own data
 #   CAPTURE_NO_GH=1            no gh accounts, as for a user without the GitHub CLI
 #   CAPTURE_NO_API=1           no Subspace API variables for the app, for a build with no API
 #                              backend (SUBSPACE_BUILD_CONFIG naming {"api_backend": "none"}),
@@ -180,10 +180,13 @@ api_option CAPTURE_MANAGED_IRC --managed-irc "${CAPTURE_MANAGED_IRC:-}" --fleet 
 # The fixture reads this one itself.
 api_option CAPTURE_RELATIONS_UNAVAILABLE
 if [ -n "${CAPTURE_SAMPLE_DATA:-}" ]; then
+    # The aurora fleet's simulation, Engineer, scripted crew and former address.
+    if [ "${CAPTURE_FLEET_TICK:-0}" != 0 ]; then api_options+=(CAPTURE_FLEET_TICK); fi
+    if [ "${CAPTURE_FLEET_ENGINEER:-omitted}" != omitted ]; then api_options+=(CAPTURE_FLEET_ENGINEER); fi
     case "${CAPTURE_CREW_DETAIL_MODE:-}" in
-        # Scripted for the aurora fleet.
         over-cap | checkout-update) api_options+=("CAPTURE_CREW_DETAIL_MODE=$CAPTURE_CREW_DETAIL_MODE") ;;
     esac
+    if [ "${CAPTURE_FLEET_TOKEN:-}" = moved ]; then api_options+=(CAPTURE_FLEET_TOKEN=moved); fi
     if [ "${#api_options[@]}" -gt 0 ]; then
         echo "CAPTURE_SAMPLE_DATA shows other data than the fixtures' own, so it cannot take: ${api_options[*]}" >&2
         exit 2

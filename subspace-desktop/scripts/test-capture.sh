@@ -9,8 +9,8 @@ cd "$root"
 source "$root/scripts/product-fixture.sh"
 setup_product_fixture ""
 host_platform="$(/usr/bin/uname -s)"
-cp "$root/scripts/"{capture.sh,github_test_server.py,subspace_api_test_server.py,fleet_api_test_server.py,github_sample_data.py,fleet_sample_data.py} "$fixture/scripts/"
-cp "$root/scripts/"subspace_api_fixture_*.py "$fixture/scripts/"
+cp "$root/scripts/"{capture.sh,subspace_api_test_server.py} "$fixture/scripts/"
+cp "$root/scripts/"{subspace_api_fixture,github,fleet}_*.py "$fixture/scripts/"
 
 # The capture launcher is macOS-only, but its shell contract is portable:
 # validate the generated plist without depending on macOS's plutil binary.
@@ -211,9 +211,16 @@ mkdir -p "$fixture/native"
 env >"$fixture/native/env.txt"
 ls "$GH_CONFIG_DIR" >"$fixture/native/gh.txt"
 gh auth token >"$fixture/native/gh-token.txt"
-for file in "$XDG_STATE_HOME/subspace/"{state,fleet-api-tokens}.json "$XDG_CONFIG_HOME/subspace/config.json"; do
+for file in "$XDG_STATE_HOME/subspace/state.json" "$XDG_CONFIG_HOME/subspace/config.json"; do
     if [ -e "$file" ]; then cp "$file" "$fixture/native/"; fi
 done
+# The saved Fleet API token opens the fleet it is saved for.
+tokens="$XDG_STATE_HOME/subspace/fleet-api-tokens.json"
+if [ -e "$tokens" ]; then
+    jq -r 'to_entries[0] | .key, (.value | fromjson | .endpoint, .token)' "$tokens" >"$fixture/native/fleet.txt"
+    { read -r _; read -r endpoint; read -r fleet_token; } <"$fixture/native/fleet.txt"
+    curl -s -H "Authorization: Bearer $fleet_token" "$endpoint/api/v1/fleet" | jq -r .name >>"$fixture/native/fleet.txt"
+fi
 curl -s -o "$fixture/native/github-user.json" -w 'github %{http_code}\n' "$SUBSPACE_GITHUB_API_URL/user" >"$fixture/native/servers.txt"
 curl -s -o /dev/null -w 'oauth %{http_code}\n' -d client_id=fixture "$SUBSPACE_GITHUB_OAUTH_URL/login/device/code" >>"$fixture/native/servers.txt"
 token=fixture-access
@@ -314,8 +321,10 @@ refuse_sample_data() {
 }
 refuse_sample_data 'cannot take: CAPTURE_NO_EVIDENCE' CAPTURE_NO_EVIDENCE=1
 refuse_sample_data 'cannot take: CAPTURE_MANAGED_IRC CAPTURE_RELATIONS_UNAVAILABLE' CAPTURE_MANAGED_IRC=1 CAPTURE_RELATIONS_UNAVAILABLE=1
-refuse_sample_data 'cannot take: CAPTURE_CREW_DETAIL_MODE=over-cap' CAPTURE_FLEET_API=1 CAPTURE_CREW_DETAIL_MODE=over-cap
-refuse_sample_data 'run mise install and mise run deps in subspace-web' CAPTURE_FLEET_API=1
+refuse_sample_data 'cannot take: CAPTURE_FLEET_TICK CAPTURE_FLEET_ENGINEER CAPTURE_CREW_DETAIL_MODE=over-cap CAPTURE_FLEET_TOKEN=moved' \
+    CAPTURE_FLEET_API=1 CAPTURE_FLEET_TICK=0.5 CAPTURE_FLEET_ENGINEER=halted CAPTURE_CREW_DETAIL_MODE=over-cap CAPTURE_FLEET_TOKEN=moved
+refuse_sample_data 'run mise install and mise run deps in subspace-web' \
+    CAPTURE_FLEET_API=1 CAPTURE_FLEET_TICK=0 CAPTURE_FLEET_ENGINEER=omitted CAPTURE_CREW_DETAIL_MODE=full CAPTURE_FLEET_TOKEN=saved
 
 # With the packages there, capture starts the web app's server in that project,
 # points the app at it and stops it. The GitHub and Fleet API fixtures show the
@@ -337,7 +346,9 @@ rm -rf "$fixture/native"
 CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_IRC_PORT=16701 CAPTURE_FLEET_API=1 run_linux >/dev/null
 rm "$fixture/bin/mise"
 sample_fleet="$(cd "$fixture/scripts" && python3 -B -c 'from fleet_sample_data import FLEET_ID; print(FLEET_ID)')"
-fleet_address="$(jq -r --arg fleet "fleet-api:$sample_fleet" '.[$fleet] | fromjson | .endpoint' "$fixture/native/fleet-api-tokens.json")"
+fleet_address="$(sed -n 2p "$fixture/native/fleet.txt")"
+test "$(tr '\n' ' ' <"$fixture/native/fleet.txt")" = "fleet-api:$sample_fleet $fleet_address fixture-fleet Example fleet " ||
+    fail "the app did not get the Example fleet: $(cat "$fixture/native/fleet.txt")"
 test "$(tr '\n' ' ' <"$fixture/web-server.txt")" = \
     "subspace-web scripts/serve-mock-api.ts --port 0 --fleet-irc-port 16701 --fleet-api-url $fleet_address " ||
     fail "the sample data's server did not start as expected: $(cat "$fixture/web-server.txt")"
