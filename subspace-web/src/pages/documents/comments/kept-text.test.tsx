@@ -215,6 +215,8 @@ describe("a comment that is not finished", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Copy your text/u)).toBeNull();
     });
+    // Not even the refusal that said so first.
+    expect(screen.queryByRole("alert")).toBeNull();
     await press(said.role, "Reply");
     await expect(threadOf("One role.")).resolves.toBeVisible();
   });

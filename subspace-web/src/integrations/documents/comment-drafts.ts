@@ -98,10 +98,7 @@ export function createCommentDrafts() {
     get: (key: string) => drafts.get().get(key),
     subscribe: drafts.subscribe,
     /** Begins or changes a draft. The page does not change one that is being sent. */
-    change: (
-      key: string,
-      changes: Partial<Omit<CommentDraft, "problem" | "sending">>,
-    ) => {
+    change: (key: string, changes: Partial<Omit<CommentDraft, "sending">>) => {
       set(key, { ...(drafts.get().get(key) ?? empty), ...changes });
     },
     close,

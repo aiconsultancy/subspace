@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+
 import { CommentForm } from "@/components/patterns/comments/CommentForm.tsx";
 import { useDraft } from "@/integrations/documents/comment-drafts.ts";
 
@@ -40,6 +42,14 @@ export function DraftForm({
   const blocked = sending || readOnly !== null;
   // It is always there, so it has no Cancel while it can be sent.
   const stays = target.on === "document";
+
+  const outdated = readOnly !== null && (draft?.problem ?? null) !== null;
+
+  // Why nobody can comment now stands instead of an earlier refusal, which
+  // would be wrong once they can again.
+  useEffect(() => {
+    if (outdated) change({ problem: null });
+  }, [outdated, change]);
 
   const submit = async () => {
     const saved = await send();
