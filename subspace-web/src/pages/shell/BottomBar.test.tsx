@@ -150,6 +150,47 @@ describe("the bottom bar", () => {
     });
   });
 
+  it("says on the Decisions page what its count is of, and shows just those", async () => {
+    const user = userEvent.setup();
+
+    serveCounts(() => 3);
+
+    const { router } = await renderLive("/decisions");
+
+    const waiting = await screen.findByRole("button", {
+      name: "3 waiting for you",
+      pressed: false,
+    });
+
+    await user.click(waiting);
+    await waitFor(() => {
+      expect(waiting).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(router.state.location.searchStr).toBe("?assignedToMe=true");
+    expect(waiting).toHaveFocus();
+
+    await user.click(waiting);
+    await waitFor(() => {
+      expect(waiting).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(router.state.location.searchStr).toBe("");
+  });
+
+  it("keeps the count of every project off one project's Decisions page", async () => {
+    serveCounts(() => 3);
+    await renderLive("/decisions?project=PLAT");
+
+    const bar = await findBar();
+
+    await bar.findByText("waiting for you");
+    await expect(
+      screen.findByRole("navigation", { name: / pages$/u }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /waiting for you$/u }),
+    ).not.toBeInTheDocument();
+  });
+
   it("asks again for its own count only", async () => {
     const asked = serveCounts(() => 3);
     const { live, services } = await renderLive("/decisions");

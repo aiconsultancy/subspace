@@ -34,6 +34,13 @@ export function useDecisionFilters() {
     handleStatusChange: (status: DecisionFilters["status"]) => {
       change({ status }, { replace: false });
     },
+    /** Shows only the proposed decisions assigned to the person, or every one again. */
+    handleToggleWaiting: () => {
+      search.clear();
+      void navigate({
+        search: filters.assignedToMe ? {} : { assignedToMe: true },
+      });
+    },
     /** Keeps the project: with one chosen, this is that project's page. */
     handleClearFilters: () => {
       search.clear();

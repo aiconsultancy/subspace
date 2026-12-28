@@ -66,7 +66,7 @@ See the [document catalogue change record](docs/changes/document-catalogue/READM
 The bar at the bottom of the screen has **My issues**, **Inbox**,
 **Decisions**, **Search** and **Menu**, which opens the main menu. Inbox shows
 how many notifications are unread, and Decisions how many proposed decisions
-are assigned to you.
+are assigned to you, with a button on the page that shows just those.
 
 ## Inbox
 

@@ -11,13 +11,16 @@ const assignedToMe = readFilters({ assignedToMe: true });
 const { status: _status, ...counted } = assignedToMe;
 const countsKey = decisionKeys.counts(counted);
 
-/** How many proposed decisions are assigned to the person, kept current. */
-export function useWaitingDecisions() {
+/** How many proposed decisions are assigned to the person, kept current while shown. */
+export function useWaitingDecisions(shown = true) {
   const { api } = useServices();
 
-  const { data } = useQuery(decisionCountsQuery(api, assignedToMe));
+  const { data } = useQuery({
+    ...decisionCountsQuery(api, assignedToMe),
+    enabled: shown,
+  });
 
   useActivityRefresh(countsKey);
 
-  return data?.proposed ?? 0;
+  return shown ? (data?.proposed ?? 0) : 0;
 }
