@@ -117,7 +117,8 @@ The agent keeps its own tools, sandbox and permission rules. When it asks
 permission (`session/request_permission`), the request appears on the chat's
 approval card: one line, and below it the rest when the line leaves some out:
 every argument, the change and locations the agent describes, and the whole
-title. A request longer than 16,384 characters is cut, and the card says so.
+title. A long request scrolls inside the card, and **Deny** and **Allow** stay
+in view. A request longer than 16,384 characters is cut, and the card says so.
 **Allow** answers with the agent's one-time allow option (or its lasting one
 when it has no one-time option, which the card says first); **Deny** answers
 with its reject option. Stop answers a waiting request as cancelled.

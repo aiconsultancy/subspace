@@ -218,7 +218,7 @@ impl ChatPanel {
         // Everything that needs an answer sits directly above the input.
         body.extend(
             self.render_pending(tokens, cx)
-                .map(IntoElement::into_any_element),
+                .map(|card| card.test_support().into_any_element()),
         );
         body.extend(
             self.render_yolo_warning(tokens, cx)

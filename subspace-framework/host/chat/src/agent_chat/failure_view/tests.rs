@@ -233,7 +233,9 @@ fn the_fixture_shows_a_ready_failure_without_a_runtime(cx: &mut TestAppContext) 
     });
 }
 
-pub(super) fn setup(cx: &mut TestAppContext) -> (Entity<ChatPanel>, &mut VisualTestContext) {
+pub(in crate::agent_chat) fn setup(
+    cx: &mut TestAppContext,
+) -> (Entity<ChatPanel>, &mut VisualTestContext) {
     cx.update(|cx| {
         cx.set_reduce_motion(true);
         gpui_kit::init(cx);
@@ -249,7 +251,7 @@ pub(super) fn setup(cx: &mut TestAppContext) -> (Entity<ChatPanel>, &mut VisualT
     (chat, cx)
 }
 
-pub(super) fn settle(cx: &mut VisualTestContext) {
+pub(in crate::agent_chat) fn settle(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
