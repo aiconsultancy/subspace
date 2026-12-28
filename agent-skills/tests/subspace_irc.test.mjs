@@ -30,6 +30,14 @@ const FLEET = {
     { userId:"captain", shipChannel:"#example-fleet-ouzel", rank: "captain", ircNick: "example-fleet-ouzel", shipId: "00000000-0000-4000-8000-000000000002", available: true },
   ],
 };
+const SECOND_FLEET = {
+  id: "00000000-0000-4000-8000-000000000011", slug: "second-fleet", name: "Second Fleet",
+  ships: [{ id: "00000000-0000-4000-8000-000000000012", name: "Wren", channel: "#second-fleet-wren" }],
+  agents: [{ userId: "second-captain", shipChannel: "#second-fleet-wren", rank: "captain", ircNick: "second-fleet-wren",
+    shipId: "00000000-0000-4000-8000-000000000012", available: true }],
+};
+const WREN = SECOND_FLEET.ships[0].channel;
+const TWO_FLEETS = { channels: "#two-fleets", fleet: FLEET, effectiveFleetIds: [FLEET.id, SECOND_FLEET.id] };
 const STARBASE = FLEET.starbaseChannel;
 const OUZEL = FLEET.ships[0].channel;
 const OFFICER = FLEET.agents[1].ircNick;
@@ -97,7 +105,7 @@ async function fixture(t) {
 async function hosted(t, { home }, {
   irc = { host: "irc.example.com", port: 6697, tls: false },
   credentialStatus = 200, settings = join(home, "agent.json"), signIn = "entra", signedIn = true, extraFleets = [],
-  malformedMe = false, issue,
+  extraInitiatives = [], fleets = {}, malformedMe = false, issue,
 } = {}) {
   const requests = [];
   const fleet = structuredClone({ ...FLEET, irc });
@@ -128,7 +136,12 @@ async function hosted(t, { home }, {
         { name: "Two", channels: `#example-notes, ${STARBASE}`, fleet },
         { name: "No fleet", channels: "#elsewhere", fleet: null },
         ...extraFleets.map(fleet => ({ fleet })),
+        ...extraInitiatives,
       ] };
+    } else if (Object.hasOwn(fleets, path.replace("/api/v1/fleets/", ""))) {
+      const record = fleets[path.replace("/api/v1/fleets/", "")];
+      status = typeof record === "number" ? record : 200;
+      payload = status === 200 ? record : { detail: "fixture refusal" };
     } else if (path === "/api/v1/fleets/" + fleet.id + "/channel-statuses") {
       payload = { items: [channelStatus] };
     } else if (path === "/api/v1/issues/NAV-12") {
@@ -874,5 +887,75 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     said(await workspace.run(["--fleet", "EXAMPLE-FLEET", "history", OUZEL]));
     await connected(server);
     assert.equal(hasCredential(api), true);
+  });
+
+  test("lists and reads an initiative's second fleet, reading only the fleets it names", async t => {
+    const workspace = await fixture(t);
+    const first = await irc(t);
+    const second = await irc(t, { history: [{ ...question(), target: WREN }] });
+    const api = await hosted(t, workspace, {
+      irc: first.address, extraInitiatives: [TWO_FLEETS],
+      fleets: { [SECOND_FLEET.id]: { ...SECOND_FLEET, irc: second.address } },
+    });
+    assert.match(said(await workspace.run(["channels"])), /\(fleet example-fleet\)[^]*\(fleet second-fleet\)[^]*#second-fleet-wren/);
+    assert.deepEqual(api.requests.map(({ path }) => path).filter(path => path.startsWith("/api/v1/fleets")),
+      [`/api/v1/fleets/${SECOND_FLEET.id}`]);
+    assert.match(said(await workspace.run(["history", WREN])), /question/);
+    said(await workspace.run(["history", "#unlisted", "--fleet", "second-fleet"]));
+    assert.equal(second.connections, 2);
+    assert.equal(first.connections, 0);
+  });
+
+  test("stops before IRC when a fleet cannot be read, as its channel could go to another fleet", async t => {
+    const workspace = await fixture(t);
+    const server = await irc(t);
+    const api = await hosted(t, workspace, {
+      irc: server.address, extraInitiatives: [TWO_FLEETS], fleets: { [SECOND_FLEET.id]: 503 },
+    });
+    for (const command of [["history", WREN], ["say", WREN, ...AS_AGENT, QUESTION]]) {
+      refused(await workspace.run(command),
+        new RegExp(`the Subspace API answered HTTP 503 for the fleet ${SECOND_FLEET.id}\\.`));
+    }
+    assert.equal(server.connections, 0);
+    assert.equal(hasCredential(api), false);
+  });
+
+  test("asks for --fleet when an initiative's channel has no fleet of its own and the servers differ", async t => {
+    const workspace = await fixture(t);
+    const server = await irc(t);
+    const planning = { channels: "#planning", fleet: null, effectiveFleetIds: [SECOND_FLEET.id, FLEET.id] };
+    for (const irc of [server.address, { host: "irc.example.com", port: 6697, tls: true }]) {
+      await hosted(t, workspace, {
+        irc: server.address, extraInitiatives: [planning], fleets: { [SECOND_FLEET.id]: { ...SECOND_FLEET, irc } },
+      });
+      const result = await workspace.run(["say", "#planning", ...AS_AGENT, QUESTION]);
+      if (irc === server.address) said(result);
+      else refused(result, /pass --fleet with the fleet's slug/);
+    }
+    assert.equal(server.connections, 1);
+  });
+
+  test("guarded handovers read a second fleet again after JOIN", async t => {
+    const workspace = await fixture(t);
+    const record = structuredClone(SECOND_FLEET);
+    const [ship] = record.ships;
+    const [captain] = record.agents;
+    let change = () => {};
+    const server = await irc(t, { onJoin() { change(); } });
+    record.irc = server.address;
+    const api = await hosted(t, workspace, { extraInitiatives: [TWO_FLEETS], fleets: { [record.id]: record } });
+    const handover = {
+      userId: "operator", actor: DISPLAY_NAME, issueId: "issue", issue: "NAV-12", handoverVersion: 5,
+      assigneeId: captain.userId, nick: captain.ircNick, shipId: ship.id, server: server.address, origin: api.url,
+      message: QUESTION,
+    };
+    const args = ["history", WREN, "--fleet", record.id, "--handover", JSON.stringify(handover)];
+    assert.deepEqual(JSON.parse(said(await workspace.run(args))), { observed: false });
+    change = () => { captain.available = false; };
+    refused(await workspace.run(args), /recipient, ship or server changed/);
+    // The guard compares the recorded channel, never the standard name that stands in for one.
+    captain.available = true;
+    change = () => { ship.channel = null; };
+    refused(await workspace.run(args), /recipient, ship or server changed/);
   });
 });
