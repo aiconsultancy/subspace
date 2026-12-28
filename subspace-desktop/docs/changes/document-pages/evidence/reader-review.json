@@ -1,0 +1,13 @@
+{
+  "title": "Child pages in the reader",
+  "description": "The pages under the document follow its text. A star in the toolbar adds it to favourites.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "reader-before.png"
+    },
+    {
+      "image": "reader.png"
+    }
+  ]
+}
