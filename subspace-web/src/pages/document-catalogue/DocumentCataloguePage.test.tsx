@@ -233,7 +233,7 @@ describe("Documents", () => {
       ),
     );
     act(() => {
-      live.change("PLAT", "fixture", "PLAT-31");
+      live.documentChanged();
     });
 
     await screen.findByRole("heading", { name: "Not allowed" });

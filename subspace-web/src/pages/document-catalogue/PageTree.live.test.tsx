@@ -5,9 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import { treeRefreshMs } from "@/integrations/documents/tree.ts";
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { projectDocuments } from "@/mocks/handlers/documents-store.ts";
-import { renderLive } from "@/test/live-transport.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { server } from "@/test/msw-server.ts";
 import { showChildPages } from "@/test/page-tree.ts";
-import { renderApp } from "@/test/render.tsx";
 
 import type { FixtureProjectDocument } from "@/mocks/fixtures/document-seeds.ts";
 
@@ -42,7 +42,7 @@ describe("a tree that someone else changes", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
 
     try {
-      await renderApp("/documents?project=WEB");
+      await renderLive("/documents?project=WEB");
 
       const user = userEvent.setup({
         advanceTimers: vi.advanceTimersByTime.bind(vi),
@@ -65,7 +65,7 @@ describe("a tree that someone else changes", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
 
     try {
-      await renderApp("/documents?project=WEB");
+      await renderLive("/documents?project=WEB");
       await screen.findByRole("list", { name: "Documents" });
       addElsewhere("Shared checklist", {
         projectKey: "MOB",
@@ -81,7 +81,7 @@ describe("a tree that someone else changes", () => {
     }
   });
 
-  it("reads the open pages again when the project changes live", async () => {
+  it("reads the open pages again when a document changes live, and not for an issue", async () => {
     const { live } = await renderLive("/documents?project=WEB");
 
     const user = userEvent.setup();
@@ -92,10 +92,24 @@ describe("a tree that someone else changes", () => {
       expect(live.watched()).toContain("WEB");
     });
     addElsewhere("Late fees");
-    act(() => {
-      live.change("WEB", "issueUpdated", "WEB-1");
-    });
 
+    const trees = countRequests(server.events, "/api/v1/documents");
+
+    const files = countRequests(
+      server.events,
+      "/api/v1/projects/WEB/attachments",
+    );
+
+    act(() => {
+      live.change("WEB", "fixture", "WEB-1");
+    });
+    await waitFor(() => {
+      expect(files()).toBe(1);
+    });
+    expect(trees()).toBe(0);
+    act(() => {
+      live.documentChanged(webDocumentIds.brief);
+    });
     await expect(
       screen.findByRole("link", { name: "Late fees" }),
     ).resolves.toBeVisible();
