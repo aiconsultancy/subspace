@@ -15,24 +15,24 @@ sideways.
   date, which the project page has. The cell stays for screen readers, because
   they match a cell to its column by position.
 - **Initiative members.** The role goes under the person's name.
-- **Settings links.** Each section stops clear of the taller top bar.
+- **Settings links.** Each section stops clear of the top bar.
 
 The top bar and the tables go by the room they have, not the width of the
 screen, so they also fit a phone turned sideways or a tablet with the menu
 open beside the page. The room each table needs is named once, in
 `src/styles/app.css`.
 
-It also spaces the project overview's repositories panel from the one below
-it, gives the header buttons of the inbox and fleet activity the size the
+It also gives the header buttons of the inbox and fleet activity the size the
 other pages use, and says "No lead" or "No initiative" in the projects table
 where a dash would stand alone.
 
 `e2e/phone-layout.test.ts` opens every signed-in page at 320 px. It checks
 the page width, the tables and that field text is 16 px, because iOS zooms
 the page in to anything smaller (see
-[Installable web app](../installable-app/README.md)). Pages with several
-actions are also checked for a whole title, upright and sideways, and the
-projects and people tables on both sides of the width where they stack.
+[Installable web app](../installable-app/README.md)). Projects, Inbox and
+People are also checked for a whole title beside their actions, upright and
+sideways, and the projects and people tables on both sides of the width where
+they stack.
 
 The captures are from mock mode in Chromium at 393 × 660. The cards compare
 Projects ([dark](evidence/card-projects-dark.png),

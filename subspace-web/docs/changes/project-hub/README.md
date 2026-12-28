@@ -21,9 +21,13 @@ A project's pages now share one row of tabs under the top bar: **Overview**,
   decisions, with a link to all of them. The list follows live changes and
   keeps the last one read if a refresh fails. With none open, the panel is
   left out. If the first read fails, the panel stays to offer a retry and says
-  when that finds none.
+  when that finds none. A decision's row goes by the width of its list, so the
+  title has most of the row here too, beside the project's properties.
+- **One project's decisions.** An empty **Decisions** tab names the project,
+  and clearing the filters keeps it.
 - **Repositories** are only in **Settings**. The overview had a second copy of
   the same controls. People who cannot change them see a read-only list
+  there. In **Admin**, the projects listed beside a linked repository open
   there.
 - **Header buttons.** The tabs replace the buttons in the top bar on the
   overview and in settings. **Initiative access** and **Project access** are
