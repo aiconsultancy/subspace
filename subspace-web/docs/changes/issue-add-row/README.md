@@ -10,6 +10,10 @@ an editor's Activity section starts this far down the page:
 | 393 px       | 980 px | 602 px |
 | 1440 px      | 869 px | 472 px |
 
+The figures are from before issues had a Documents section. That section keeps
+its box while it is empty, which adds 100 px at 393 px and 114 px at 1440 px
+to both columns.
+
 - A button appears once its own part was read and is empty. Until then, the
   row says what is loading. **Add description** waits for nothing.
 - A failed refresh keeps the row and adds one notice under it, for viewers
