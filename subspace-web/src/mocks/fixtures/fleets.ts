@@ -170,6 +170,8 @@ export const trainingFleet = {
 export const fleets = [exampleFleet, trainingFleet];
 
 /** The fleets as the API lists them, without what only the mock keeps. */
-export const listedFleets: readonly Fleet[] = fleets.map(
-  ({ services: _services, grants: _grants, ...fleet }) => fleet,
-);
+export function listedFleets(): readonly Fleet[] {
+  return fleets.map(
+    ({ services: _services, grants: _grants, ...fleet }) => fleet,
+  );
+}

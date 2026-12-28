@@ -13,8 +13,7 @@ const button = (name: string) => screen.findByRole("button", { name });
 
 async function openTypes() {
   const user = userEvent.setup();
-  await renderApp("/projects");
-  await user.click(await button("Document types"));
+  await renderApp("/admin/document-types");
 
   return user;
 }
@@ -115,5 +114,22 @@ describe("the organisation document type catalogue", () => {
     expect(screen.getByText("Current")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add type" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Restore Former" })).toBeNull();
+  });
+
+  it("stays readable on Projects for someone who cannot open Admin", async () => {
+    const user = userEvent.setup();
+    await renderApp("/projects", { persona: "viewer" });
+    await user.click(await button("Document types"));
+    await expect(screen.findByText("Architecture")).resolves.toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add type" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Rename Architecture" }),
+    ).toBeNull();
+  });
+
+  it("is not offered to administrators on Projects as well", async () => {
+    await renderApp("/projects");
+    await expect(button("Archived projects")).resolves.toBeVisible();
+    expect(screen.queryByRole("button", { name: "Document types" })).toBeNull();
   });
 });

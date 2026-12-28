@@ -13,6 +13,7 @@ import {
   issueDocuments,
   projectDocuments,
   readableProjectDocument,
+  revisionId,
 } from "./documents-store.ts";
 import { findIssue, keyOf } from "./issues-store.ts";
 
@@ -123,13 +124,10 @@ function projectRevisions(
   const documentId = document.id;
   const saves = [document, ...document.earlier];
 
-  const revisionId = (number: number) =>
-    String(number).padStart(8, "0") + documentId.slice(8);
-
-  const ids = saves.map((save) => revisionId(save.revisionNumber));
+  const ids = saves.map((save) => revisionId(documentId, save.revisionNumber));
 
   return saves.map((save, index) => ({
-    id: revisionId(save.revisionNumber),
+    id: revisionId(documentId, save.revisionNumber),
     number: save.revisionNumber,
     savedAt: save.lastSavedAt,
     savedBy: save.lastSavedBy,
