@@ -7,6 +7,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
@@ -117,20 +118,21 @@ class SampleDataTests(unittest.TestCase):
     """The pull requests of --sample-data; test-sample-data.py compares them with the web app's data."""
 
     def setUp(self):
-        self.addCleanup(vars(github_test_server).update, {name: getattr(github_test_server, name)
-                                                          for name in github_test_server.STORY})
-        github_test_server.tell(MARSH)
+        story = patch.object(github_test_server, "story", MARSH)
+        story.start()
+        self.addCleanup(story.stop)
 
     def test_ada_sees_marsh_and_nothing_of_the_default_data(self):
-        self.assertEqual(github_test_server.rest("/user", {}, github_test_server.VIEWER)[1]["name"], "Ada Kim")
+        self.assertEqual(github_test_server.rest("/user", {}, MARSH.viewer)[1]["name"], "Ada Kim")
         rows = github_test_server.search("isDraft", {"query": "is:pr is:open review-requested:@me"})["search"]["nodes"]
         self.assertEqual({row["repository"]["nameWithOwner"] for row in rows}, {"marsh/portal", "marsh/tracker"})
-        said = [github_test_server.detail(pr, "PR") for pr in github_test_server.PRS]
-        for repo in github_test_server.REPOS:
+        said = [github_test_server.detail(pr, "PR") for pr in MARSH.prs]
+        for repo in MARSH.repos:
             for path in ("pulls", "releases", "tags", "environments", "deployments", "actions/runs", "actions/jobs/1/logs"):
                 said.append(github_test_server.rest(f"/repos/{repo}/{path}", {}, "ada"))
-        for run in github_test_server.RUNS:
+        for run in MARSH.runs:
             said.append(github_test_server.jobs_json(run))
+        said.append(github_test_server.granted())
         self.assertNotRegex(json.dumps(said), "(?i)acme|octo|mona|hubot")
 
     def test_a_pull_request_shows_the_files_its_crew_pushed(self):
@@ -140,10 +142,6 @@ class SampleDataTests(unittest.TestCase):
         pr = github_test_server.find_item("marsh", "portal", 26)[0]
         self.assertEqual([pr["additions"], pr["deletions"]],
                          [sum(file[key] for file in files) for key in ("additions", "deletions")])
-
-    def test_a_story_has_to_replace_everything(self):
-        with self.assertRaises(ValueError):
-            github_test_server.tell({"VIEWER": "ada"})
 
 
 if __name__ == "__main__":
