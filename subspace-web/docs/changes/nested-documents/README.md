@@ -24,10 +24,13 @@ move, archive and unarchive them.
   archived, it goes to the end of the top level instead, and the message says
   so.
 - **Reading a page.** The path above the title starts at the document's home and
-  goes through each page above it. **Child pages** is below the text. Both also
-  show for a document that no project of yours has, which opens by its ID.
+  goes through each page above it. **Child pages** is below the text. The pages
+  in both open in the project that they belong to, or where you are when you
+  can't open that one. Both also show for a document that no project of yours
+  has, which opens by its ID.
 - **Other documents**, under the tree, lists the archived documents, and those
-  that the project uses but that belong to another project or initiative.
+  that the project uses but that belong to another project or initiative. It
+  says so when the ones from elsewhere did not load.
 
 People see only what they may do. Creating, archiving and unarchiving need the
 lead of the project that the page belongs to, the owner of its initiative, or
@@ -41,13 +44,24 @@ moment you confirm: if the page had none when it asked and somebody has added
 one since, nothing is archived and it asks again, but **Archive them too**
 includes a page that was added while you were choosing.
 
+Without a network, a change to the tree fails at once and says so. It is not
+sent later.
+
 If somebody archives a document while you edit it, or you lose the right to
 edit it, the editor stays open with your text so that you can copy it. It says
-why the text can no longer be saved.
+why the text can no longer be saved. If the document comes back and you may
+edit it, you can go on and your text is saved.
+
+When your access changes, for example because somebody adds you to another
+project, an open document is read again. The editor is hidden until then and
+comes back with your text. If you can no longer read the document, the editor
+closes and the text is gone.
 
 The API sends no live event when a page is added, moved or archived, so the
 tree, **Other documents** and an open document are read again every minute
-while the page is visible.
+while the page is visible. The tree and **Other documents** are also read again
+when any document gets a new revision or a comment, but not when an issue
+changes.
 
 ## Evidence
 
