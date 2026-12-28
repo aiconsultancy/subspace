@@ -80,6 +80,7 @@
   --container-projects-table: 1024px;
   --container-people-table: 720px;
   --container-members-table: 400px;
+  --container-grants-table: 560px;
 
   /* The room a decision's row needs to put its ID and status beside the title.
      With less, they go above it (`@min-decision-row:`). */
