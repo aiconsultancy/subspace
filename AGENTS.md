@@ -185,6 +185,16 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
   its checks in that entry instead. Capture fixture or mock data only:
   nothing checks image content for private terms. Each project's capture
   guide gives its prerequisites.
+- Show the shared sample data in every screenshot, review card and film, for
+  a pull request, the docs or the website, of every client. It is the mock
+  data in `subspace-web/src/mocks/`, which the public web demo also shows, so
+  a reader meets the same people, projects and decisions everywhere.
+  [Sample data](subspace-web/docs/sample-data.md) lists the records to use and
+  how each client is given them. When a screen needs something the data lacks,
+  add it to the shared data in the same pull request. Use an app's own test
+  fixture only for a state the shared data cannot hold, such as a failure or
+  an empty account, or for a client the page says cannot show it yet, and say
+  which in the pull request.
 - Give cards, tiles, panels, callouts, notices and popovers even borders:
   the same width and colour on every side. Never mark one with a thicker or
   coloured left edge (a side stripe or accent bar), whether it is a border, an
