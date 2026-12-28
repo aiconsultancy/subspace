@@ -1,0 +1,11 @@
+{
+  "title": "Project overview · dark theme",
+  "panels": [
+    {
+      "image": "overview-dark-before.png"
+    },
+    {
+      "image": "overview-dark-after.png"
+    }
+  ]
+}
