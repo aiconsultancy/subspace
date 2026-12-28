@@ -3,14 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { projectDocumentCaption } from "@/pages/projects/project-documents.ts";
 
-import { pageAddress } from "./use-document-path.ts";
-
 import type { DocumentListItem } from "@/integrations/documents/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
 
 interface ChildPageLinkProps {
-  readonly projectKey: string | undefined;
   readonly page: DocumentListItem;
+  /** Where the page opens. */
+  readonly address: string;
   readonly search: DocumentSearch;
 }
 
@@ -21,14 +20,10 @@ function childPages(count: number) {
 }
 
 /** A page below the document on screen, with its own number of child pages, type and revision. */
-export function ChildPageLink({
-  projectKey,
-  page,
-  search,
-}: ChildPageLinkProps) {
+export function ChildPageLink({ page, address, search }: ChildPageLinkProps) {
   return (
     <Link
-      to={pageAddress(page.id, projectKey)}
+      to={address}
       search={search}
       className="flex gap-2.5 py-2.5 no-underline hover:bg-pane hover:no-underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
     >

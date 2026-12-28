@@ -1,6 +1,6 @@
 import { revisionSearch } from "@/lib/document-search.ts";
 
-import { useDocumentHome } from "./use-document-home.ts";
+import { pageAddress, useDocumentHome } from "./use-document-home.ts";
 
 import type { Crumb } from "@/components/patterns/Breadcrumbs.tsx";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
@@ -29,37 +29,24 @@ function startOf(
   ];
 }
 
-/** Where a page opens: in a project, or by its ID without one. */
-export function pageAddress(id: string, projectKey: string | undefined) {
-  return projectKey === undefined
-    ? `/documents/${id}`
-    : `/projects/${projectKey}/documents/${id}`;
-}
-
 function documentPath(
   { title, home, path }: ProjectDocument,
   named: NamedHome,
   search: DocumentSearch,
   openedIn?: string,
 ): readonly Crumb[] {
-  const key = named.project?.key ?? openedIn;
-
   return [
     ...startOf(home, named, openedIn),
     ...path.map((page) => ({
       label: page.title,
-      to: pageAddress(page.id, key),
+      to: pageAddress(page.id, named.project, openedIn),
       search: revisionSearch(search),
     })),
     { label: title },
   ];
 }
 
-/**
- * The path above a document's title: its home, each page above it, then the
- * document. The pages open in the document's project, else in the one it was
- * opened in, or by their ID when it is read without a project.
- */
+/** The path above a document's title: its home, each page above it, then the document. */
 export function useDocumentPath(
   document: ProjectDocument,
   search: DocumentSearch,

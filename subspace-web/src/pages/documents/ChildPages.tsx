@@ -7,7 +7,7 @@ import { revisionSearch } from "@/lib/document-search.ts";
 
 import { ChildPageLink } from "./ChildPageLink.tsx";
 import { NewDocumentButton } from "./NewDocumentButton.tsx";
-import { useDocumentHome } from "./use-document-home.ts";
+import { pageAddress, useDocumentHome } from "./use-document-home.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
@@ -71,8 +71,8 @@ export function ChildPages({ projectKey, document, search }: ChildPagesProps) {
           {pages.map((page) => (
             <li key={page.id}>
               <ChildPageLink
-                projectKey={projectKey}
                 page={page}
+                address={pageAddress(page.id, project, projectKey)}
                 search={pageSearch}
               />
             </li>

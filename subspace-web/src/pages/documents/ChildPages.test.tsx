@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { supportPageIds, webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { projectDocuments } from "@/mocks/handlers/documents-store.ts";
-import { server } from "@/test/msw-server.ts";
+import { changeAnswer, server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const pageOf = (id: string) => `/projects/WEB/documents/${id}`;
@@ -43,6 +43,39 @@ describe("a document's child pages", () => {
       }),
     ).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("opens them in their own project, with the way back to where the person came from", async () => {
+    await renderApp(
+      `/projects/MOB/documents/${webDocumentIds.supportGuide}?catalogueProject=MOB`,
+    );
+
+    const link = await within(await findPanel()).findByRole("link", {
+      name: /^Part-month charges/u,
+    });
+
+    await waitFor(() => {
+      expect(link).toHaveAttribute(
+        "href",
+        `${pageOf(supportPageIds.partMonth)}?catalogueProject=MOB`,
+      );
+    });
+  });
+
+  it("opens them where the document is when the person can't open their project", async () => {
+    await changeAnswer(`/documents/${webDocumentIds.supportGuide}`, () => ({
+      home: { kind: "project", id: "payroll", name: "Payroll" },
+    }));
+    await renderApp(`/projects/MOB/documents/${webDocumentIds.supportGuide}`);
+
+    const link = await within(await findPanel()).findByRole("link", {
+      name: /^Part-month charges/u,
+    });
+
+    expect(link).toHaveAttribute(
+      "href",
+      `/projects/MOB/documents/${supportPageIds.partMonth}`,
+    );
   });
 
   it("adds one, and opens it ready to write", async () => {

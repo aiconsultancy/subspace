@@ -30,3 +30,19 @@ export function useDocumentHome(home: DocumentHome) {
 
   return { project, label: homeLabel(home, project) };
 }
+
+/**
+ * Where a page above or below a document opens: in their home project, else in
+ * the one that the document was opened in, or by its ID without either.
+ */
+export function pageAddress(
+  id: string,
+  home: Project | undefined,
+  openedIn: string | undefined,
+) {
+  const key = home?.key ?? openedIn;
+
+  return key === undefined
+    ? `/documents/${id}`
+    : `/projects/${key}/documents/${id}`;
+}
