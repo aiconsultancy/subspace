@@ -691,24 +691,42 @@ describe("reads that failed", { timeout: 30_000 }, () => {
   });
 });
 
-/** Jsdom lays nothing out: whatever changes in an element counts as its growth. */
-class GrowthObserver {
-  private readonly changes: MutationObserver;
-  private readonly report: () => void;
+/**
+ * Jsdom lays nothing out: whatever changes in an element counts as its growth.
+ * As in a browser, the first report waits for a frame, and frames for a tab
+ * that is shown.
+ */
+function growthObserver(shown: Promise<void>) {
+  return class {
+    private readonly changes: MutationObserver;
+    private readonly report: () => void;
+    private isWatching = false;
 
-  public constructor(report: () => void) {
-    this.report = report;
-    this.changes = new MutationObserver(report);
-  }
+    public constructor(report: () => void) {
+      this.report = report;
+      this.changes = new MutationObserver(report);
+    }
 
-  public observe(target: Element) {
-    this.changes.observe(target, { childList: true, subtree: true });
-    queueMicrotask(this.report);
-  }
+    public observe(target: Element) {
+      this.isWatching = true;
+      void this.start(target);
+    }
 
-  public disconnect() {
-    this.changes.disconnect();
-  }
+    public disconnect() {
+      this.isWatching = false;
+      this.changes.disconnect();
+    }
+
+    private async start(target: Element) {
+      await shown;
+      requestAnimationFrame(() => {
+        if (!this.isWatching) return;
+
+        this.report();
+        this.changes.observe(target, { childList: true, subtree: true });
+      });
+    }
+  };
 }
 
 describe("the link to evidence", { timeout: 30_000 }, () => {
@@ -716,7 +734,7 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
   const documentsRoute = "*/api/v1/document-references/issue/:issue";
 
   /** Lists the IDs of what the page scrolls to, which jsdom does not do. */
-  function watchScrolls() {
+  function watchScrolls(shown = Promise.resolve()) {
     const scrolled: string[] = [];
 
     Object.defineProperty(Element.prototype, "scrollIntoView", {
@@ -725,7 +743,7 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
         scrolled.push(this.id);
       },
     });
-    vi.stubGlobal("ResizeObserver", GrowthObserver);
+    vi.stubGlobal("ResizeObserver", growthObserver(shown));
     onTestFinished(() => {
       Reflect.deleteProperty(Element.prototype, "scrollIntoView");
       vi.unstubAllGlobals();
@@ -766,6 +784,21 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
       });
     },
   );
+
+  it("scrolls in a tab that is first shown when everything has loaded", async () => {
+    const tab = Promise.withResolvers<void>();
+    const scrolled = watchScrolls(tab.promise);
+    const { services } = await openIssue("admin", link);
+
+    await readsLeft(services, 0);
+
+    const early = scrolled.length;
+
+    tab.resolve();
+    await waitFor(() => {
+      expect(scrolled.slice(early)).toContain("issue-evidence");
+    });
+  });
 
   it.each([
     { read: "was read", status: 200 },
