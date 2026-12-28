@@ -1,0 +1,12 @@
+{
+  "title": "Services on one line · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "services-dark-before.png"
+    },
+    {
+      "image": "services-dark-after.png"
+    }
+  ]
+}

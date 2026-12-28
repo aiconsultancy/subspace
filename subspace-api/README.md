@@ -702,8 +702,9 @@ the templates you can read. Send `homeKind` and `homeId` to see the templates
 for a new document in that project or initiative. Organisation templates
 apply to both homes. Project templates apply only to their own project.
 The list is paged by title, and `includeArchived=true` includes archived
-templates you can manage. A row leaves out the text and says whether you can
-manage the template.
+templates you can manage. Rows and individual responses include `updatedAt`,
+the UTC time of the last change to the template. A row leaves out the text
+and says whether you can manage the template.
 
 Read one with `GET /document-templates/{id}`. To create one, send `title`,
 `content`, an optional `documentTypeId` and `home` to `POST /document-templates`.
