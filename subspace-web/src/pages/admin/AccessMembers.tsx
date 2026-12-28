@@ -1,7 +1,7 @@
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { membershipRoles, roleLabels } from "./roster.ts";
+import { roleLabels, roleOptions, rosterWriteProblem } from "./roster.ts";
 
 import { RemoveControl } from "./RemoveControl.tsx";
 import { RoleSelect } from "./RoleSelect.tsx";
@@ -17,6 +17,7 @@ import type {
   MembershipRole,
   RosterMember,
 } from "@/integrations/admin/types.ts";
+import type { ApiError } from "@/lib/api/errors.ts";
 
 export interface AccessMembersProps {
   readonly rows: AccessRows;
@@ -24,15 +25,16 @@ export interface AccessMembersProps {
   readonly readKey: string | number;
   /** The person whose change is saving. */
   readonly busy: string | null;
+  /** The latest members could not be read. */
+  readonly stale: boolean;
   /** A name for owners, whom rosters list by ID only. */
   readonly nameOf: (userId: string) => string;
-  /** The heading that names the scrolling region. */
-  /** The scroll region's name. */
-  readonly label: string;
+  /** The initiative's name. */
+  readonly initiative: string;
   readonly onRole: (
     member: RosterMember,
     role: MembershipRole,
-  ) => Promise<string | null>;
+  ) => Promise<ApiError | null>;
   readonly onRemove: (member: RosterMember) => void;
   readonly onSetHere: (member: InheritedMember) => void;
 }
@@ -54,8 +56,9 @@ export function AccessMembers({
   rows,
   readKey,
   busy,
+  stale,
   nameOf,
-  label,
+  initiative,
   onRole,
   onRemove,
   onSetHere,
@@ -72,7 +75,10 @@ export function AccessMembers({
   );
 
   return (
-    <ScrollRegion label={label} className={scrollRegionClass}>
+    <ScrollRegion
+      label={`Members of ${initiative}`}
+      className={scrollRegionClass}
+    >
       <table className="w-full border-collapse text-left @max-members-table:block">
         <thead className="@max-members-table:sr-only">
           <tr>
@@ -131,24 +137,15 @@ export function AccessMembers({
                   <RoleSelect
                     id={selectId}
                     className="min-[521px]:min-w-[150px]"
-                    subject={`${member.displayName}’s role`}
+                    subject={`${member.displayName}’s role in ${initiative}`}
                     value={member.role}
                     disabled={busy === member.userId}
                     aria-describedby={replaces === null ? undefined : noteId}
-                    onSave={async (value) => {
-                      const role = membershipRoles.find(
-                        (item) => item === value,
-                      );
-
-                      return role === undefined ? null : onRole(member, role);
-                    }}
-                  >
-                    {membershipRoles.map((role) => (
-                      <option key={role} value={role}>
-                        {roleLabels[role]}
-                      </option>
-                    ))}
-                  </RoleSelect>
+                    stale={stale}
+                    options={roleOptions}
+                    onSave={async (role) => onRole(member, role)}
+                    explain={rosterWriteProblem}
+                  />
                   {replaces === null ? null : (
                     <div id={noteId} className={`${noteClass} mt-1`}>
                       Set here. Replaces {roleLabels[replaces.role]} from{" "}

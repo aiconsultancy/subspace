@@ -47,13 +47,10 @@ export function ProjectAccessEditor({
 
   const project = selectedProject?.name ?? "the project";
 
-  async function setRole(value: string) {
-    const role = value === "viewer" || value === "contributor" ? value : null;
-
-    if (!roster.data || (role && !canAssign)) return null;
-
-    const { version } = roster.data;
-
+  async function setRole(
+    version: number,
+    role: "viewer" | "contributor" | null,
+  ) {
     try {
       await change.mutateAsync({ projectId, userId: personId, version, role });
       panel.onSaved(
@@ -64,7 +61,7 @@ export function ProjectAccessEditor({
 
       return null;
     } catch (error) {
-      return writeProblem(toApiError(error), "change project access");
+      return toApiError(error);
     }
   }
 
@@ -104,18 +101,26 @@ export function ProjectAccessEditor({
             id={roleInput}
             subject={`${personName}’s direct role in ${project}`}
             value={current}
-            disabled={roster.isFetching || (!canAssign && current === "")}
-            onSave={setRole}
+            options={[
+              { value: "", label: "Use initiative access" },
+              { value: "viewer", label: "Viewer", withheld: !canAssign },
+              {
+                value: "contributor",
+                label: "Contributor",
+                withheld: !canAssign,
+              },
+            ]}
+            stale={roster.isRefetchError}
+            onSave={async (role) =>
+              setRole(roster.data.version, role === "" ? null : role)
+            }
+            explain={(error) =>
+              error.kind === "versionConflict"
+                ? "Someone else changed this project’s access while you were working. Check it and try again."
+                : writeProblem(error, "change project access")
+            }
             panel={panel}
-          >
-            <option value="">Use initiative access</option>
-            {canAssign || current === "viewer" ? (
-              <option value="viewer">Viewer</option>
-            ) : null}
-            {canAssign || current === "contributor" ? (
-              <option value="contributor">Contributor</option>
-            ) : null}
-          </RoleSelect>
+          />
         </div>
       ) : null}
       {projectId !== "" && !roster.data && roster.isError ? (

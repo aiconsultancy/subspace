@@ -383,7 +383,7 @@ describe("the Initiatives and access page", () => {
     });
     expect(
       table.getByText(
-        "Change Noor Haddad’s role from “Contributor” to “Viewer”?",
+        "Change Noor Haddad’s role in Payments from “Contributor” to “Viewer”?",
       ),
     ).toBeVisible();
   });

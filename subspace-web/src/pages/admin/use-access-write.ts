@@ -3,7 +3,6 @@ import { useRef, useState } from "react";
 import {
   useAfterRosterChange,
   useMemberChange,
-  useRosterRefresh,
 } from "@/integrations/admin/mutations.ts";
 import {
   describeRosterChange,
@@ -21,6 +20,7 @@ import type {
   Roster,
 } from "@/integrations/admin/types.ts";
 import type { AncestorRoster } from "./roster.ts";
+import type { ApiError } from "@/lib/api/errors.ts";
 
 export interface AccessTarget {
   readonly initiative: AdminInitiative;
@@ -51,11 +51,10 @@ function sentenceFor(
 
 /**
  * Role changes and removals on the Access page, against the roster version
- * shown. A failure says why and reads the roster afresh.
+ * shown. The row of a refused role says why; the page does for a removal.
  */
 export function useAccessWrite(selfId: string) {
   const change = useMemberChange();
-  const refreshRoster = useRosterRefresh();
   const afterChange = useAfterRosterChange(selfId);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -67,13 +66,9 @@ export function useAccessWrite(selfId: string) {
     name: string,
     role: MembershipRole | null,
   ) {
-    const plan = planRoleChange(target.roster, userId, role);
-
-    if (plan.kind === "none" || plan.kind === "owner") return null;
-
     const text = sentenceFor(target, userId, name, role);
 
-    let refused: string | null = null;
+    let refused: ApiError | null = null;
 
     setBusy(userId);
     setNotice(null);
@@ -88,15 +83,7 @@ export function useAccessWrite(selfId: string) {
       setNotice({ tone: "success", text });
       afterChange(userId);
     } catch (error) {
-      const apiError = toApiError(error);
-
-      refused = rosterWriteProblem(apiError);
-      setNotice({
-        tone: apiError.kind === "versionConflict" ? "warning" : "error",
-        text: refused,
-      });
-      // Read it afresh so every select shows what is saved.
-      refreshRoster(target.initiative.id);
+      refused = toApiError(error);
     }
 
     setBusy(null);
@@ -104,5 +91,15 @@ export function useAccessWrite(selfId: string) {
     return refused;
   }
 
-  return { notice, noticeRef, setNotice, busy, write, afterChange };
+  async function remove(target: AccessTarget, userId: string, name: string) {
+    const error = await write(target, userId, name, null);
+
+    if (error !== null)
+      setNotice({
+        tone: error.kind === "versionConflict" ? "warning" : "error",
+        text: rosterWriteProblem(error),
+      });
+  }
+
+  return { notice, noticeRef, setNotice, busy, write, remove, afterChange };
 }

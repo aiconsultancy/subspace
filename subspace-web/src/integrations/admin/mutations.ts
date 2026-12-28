@@ -45,6 +45,13 @@ export function useMemberChange() {
             : rosterAfter(roster, change.userId, result),
       );
     },
+    // Someone else was first, or it was saved and only the answer was lost.
+    onError: (_error, { initiativeId }) => {
+      void queryClient.invalidateQueries({
+        queryKey: adminKeys.roster(initiativeId),
+      });
+      void queryClient.invalidateQueries({ queryKey: peopleKeys.all });
+    },
   });
 }
 

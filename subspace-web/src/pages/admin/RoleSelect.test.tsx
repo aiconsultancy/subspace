@@ -2,8 +2,14 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { apiErrorFor } from "@/lib/api/errors.ts";
+import { renderWithProviders } from "@/test/render.tsx";
+
 import { RemoveControl } from "./RemoveControl.tsx";
 import { RoleSelect } from "./RoleSelect.tsx";
+import { roleOptions } from "./roster.ts";
+
+import type { ApiError } from "@/lib/api/errors.ts";
 
 /** A browser drops focus from a button that is turned off; jsdom keeps it. */
 function dropFocus(button: HTMLElement) {
@@ -12,25 +18,29 @@ function dropFocus(button: HTMLElement) {
   });
 }
 
-/** A role confirmed as contributor, saving until `finish`, beside a button. */
-async function savingRole() {
-  const { promise, resolve } = Promise.withResolvers<string | null>();
-
-  render(
+function roleSelect(onSave: () => Promise<ApiError | null>) {
+  return (
     <>
       <label htmlFor="role">Role</label>
       <RoleSelect
         id="role"
         subject="the role"
         value="viewer"
-        onSave={async () => promise}
-      >
-        <option value="viewer">Viewer</option>
-        <option value="contributor">Contributor</option>
-      </RoleSelect>
+        stale={false}
+        options={roleOptions}
+        onSave={onSave}
+        explain={(error) => error.message}
+      />
       <button type="button">Next</button>
-    </>,
+    </>
   );
+}
+
+/** A role confirmed as contributor, saving until `finish`, beside a button. */
+async function savingRole() {
+  const { promise, resolve } = Promise.withResolvers<ApiError | null>();
+
+  renderWithProviders(roleSelect(async () => promise));
 
   const role = screen.getByRole("combobox", { name: "Role" });
 
@@ -40,7 +50,7 @@ async function savingRole() {
 
   return {
     role,
-    finish: async (refused: string | null = null) => {
+    finish: async (refused: ApiError | null = null) => {
       await act(async () => {
         resolve(refused);
         await promise;
@@ -50,6 +60,17 @@ async function savingRole() {
 }
 
 describe("a role that is saving", () => {
+  it("has a question that was in the page before it was asked", async () => {
+    renderWithProviders(roleSelect(async () => null));
+    const said = screen.getByRole("status");
+    expect(said).toBeEmptyDOMElement();
+    await userEvent.selectOptions(screen.getByRole("combobox"), "Contributor");
+    expect(said).toHaveTextContent(
+      "Change the role from “Viewer” to “Contributor”?",
+    );
+    expect(screen.getByRole("group")).toHaveAccessibleName(said.textContent);
+  });
+
   it("cannot be changed, sent again or dropped until its save is over", async () => {
     const { role, finish } = await savingRole();
     expect(role).toBeDisabled();
@@ -62,7 +83,7 @@ describe("a role that is saving", () => {
 
   it("goes back to its list, with the choice, when it is refused", async () => {
     const { role, finish } = await savingRole();
-    await finish("Not allowed.");
+    await finish(apiErrorFor(403, { detail: "Not allowed." }));
     expect(screen.getByRole("alert")).toHaveTextContent("Not allowed.");
     expect(role).toHaveValue("contributor");
     expect(role).toHaveFocus();

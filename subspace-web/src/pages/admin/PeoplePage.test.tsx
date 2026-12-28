@@ -471,9 +471,11 @@ describe("the People page", () => {
     );
     // What was chosen stays, beside the saved role, until it is saved.
     expect(payments).toHaveDisplayValue("Viewer");
-    expect(within(drawer).getByRole("status")).toHaveTextContent(
-      "from “Contributor from Platform launch” to “Viewer”?",
-    );
+    expect(
+      within(drawer).getByText(
+        /from “Contributor from Platform launch” to “Viewer”\?$/u,
+      ),
+    ).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 

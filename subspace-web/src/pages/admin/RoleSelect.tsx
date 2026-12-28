@@ -1,30 +1,52 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "sonner";
 
+import { useServices } from "@/app/services-context.ts";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
+import { mayHaveSaved } from "@/lib/api/errors.ts";
 
-import type { ReactNode } from "react";
+import type { ApiError } from "@/lib/api/errors.ts";
 
 /** The panel a role is in, which may close before the role is saved. */
 export interface RolePanel {
   /** Counts the choices that wait, to ask about them before it closes. */
   readonly onWaiting: (count: (waiting: number) => number) => void;
   readonly onSaved: (message: string) => void;
-  readonly onRefused: (message: string) => void;
+  /** False while it slides away, too briefly to read. */
+  readonly isOpen: () => boolean;
 }
 
-export interface RoleSelectProps {
+export interface RoleOption<Role extends string> {
+  readonly value: Role;
+  readonly label: string;
+  /** Not to be chosen: it only names a role that was set or chosen before. */
+  readonly withheld?: boolean;
+}
+
+export interface RoleSelectProps<Role extends string> {
   readonly id: string;
   readonly className?: string;
   readonly "aria-describedby"?: string | undefined;
   /** What it changes, such as "Rui Barros’s role in Payments". */
   readonly subject: string;
-  readonly value: string;
+  readonly value: Role;
+  readonly options: readonly RoleOption<Role>[];
   readonly disabled?: boolean;
-  /** The options. */
-  readonly children: ReactNode;
-  /** Saves the choice: null once saved, else why not, for the row to say. */
-  readonly onSave: (value: string) => Promise<string | null>;
+  /** The latest could not be read, so the saved role may be another. */
+  readonly stale: boolean;
+  /** Saves the choice: null once saved, else the error. */
+  readonly onSave: (value: Role) => Promise<ApiError | null>;
+  /** The error in words, for the row to say. */
+  readonly explain: (error: ApiError) => string;
   readonly panel?: RolePanel;
 }
 
@@ -38,25 +60,37 @@ function showInView(element: HTMLElement | null) {
  * A role that is sent only once it is confirmed below its list, however it
  * was chosen. A refused choice stays, to confirm again or cancel.
  */
-export function RoleSelect({
+export function RoleSelect<Role extends string>({
   id,
   className,
   "aria-describedby": describedBy,
   subject,
   value,
+  options,
   disabled = false,
-  children,
+  stale,
   onSave,
+  explain,
   panel,
-}: RoleSelectProps) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+}: RoleSelectProps<Role>) {
+  const { sessionResets } = useServices();
+  const session = useMemo(() => sessionResets.scope(), [sessionResets]);
+  const [draft, setDraft] = useState<Role | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const list = useRef<HTMLSelectElement>(null);
+  const question = useId();
   const waiting = draft !== null && !saving;
   const off = disabled || saving;
   const onWaiting = panel?.onWaiting;
+
+  const listed = options.filter(
+    (item) => !item.withheld || item.value === value || item.value === draft,
+  );
+
+  // Looked up as it shows: a role from above can change while this one waits.
+  const nameOf = (role: Role) =>
+    options.find((item) => item.value === role)?.label;
 
   // It is the saved role by now, so nothing is left to confirm.
   if (draft === value) setDraft(null);
@@ -76,50 +110,76 @@ export function RoleSelect({
       list.current?.focus();
   }, [saving]);
 
-  function choose(next: string | null) {
+  function choose(next: Role | null) {
     setProblem(null);
     setDraft(next);
   }
 
-  async function save(role: string) {
+  async function save(role: Role) {
     setProblem(null);
     setSaving(true);
 
-    const refused = await onSave(role);
+    const error = await onSave(role);
 
-    setProblem(refused);
     setSaving(false);
 
-    if (refused === null) setDraft(null);
-    else panel?.onRefused(`${subject} was not changed. ${refused}`);
+    if (error === null) {
+      setDraft(null);
+
+      return;
+    }
+
+    const reason = explain(error);
+
+    setProblem(reason);
+
+    // Its row is gone, or going: say it on the page, to the same person.
+    if (session.current && (list.current === null || panel?.isOpen() === false))
+      toast.error(
+        mayHaveSaved(error)
+          ? `The change to ${subject} could not be confirmed. ${reason}`
+          : `${subject} was not changed. ${reason}`,
+      );
   }
 
   return (
     <>
       <NativeSelect
+        ref={list}
         id={id}
         className={className}
         value={draft ?? value}
-        disabled={off}
+        disabled={off || listed.length < 2}
         aria-describedby={describedBy}
         onChange={({ currentTarget }) => {
-          const options = Array.from(currentTarget.options);
+          const chosen = options.find(
+            (item) => item.value === currentTarget.value,
+          );
 
-          list.current = currentTarget;
-          setNames(new Map(options.map((item) => [item.value, item.text])));
-          choose(currentTarget.value);
+          choose(chosen?.value ?? null);
         }}
       >
-        {children}
+        {listed.map((item) => (
+          <option key={item.value} value={item.value}>
+            {item.label}
+          </option>
+        ))}
       </NativeSelect>
+      {/* It stays in the page, so the question is announced as it appears. */}
+      <output
+        id={question}
+        className="col-span-full block pt-1 wrap-anywhere empty:hidden"
+      >
+        {draft === null
+          ? ""
+          : `Change ${subject} from “${nameOf(value)}” to “${nameOf(draft)}”?`}
+      </output>
       {draft === null ? null : (
-        <div
+        <fieldset
           ref={showInView}
-          className="col-span-full flex flex-wrap items-center gap-2 pt-1"
+          aria-labelledby={question}
+          className="col-span-full flex min-w-0 flex-wrap gap-2"
         >
-          <output className="basis-full wrap-anywhere">
-            Change {subject} from “{names.get(value)}” to “{names.get(draft)}”?
-          </output>
           <Button
             size="sm"
             disabled={off}
@@ -140,9 +200,11 @@ export function RoleSelect({
           >
             Cancel
           </Button>
-        </div>
+          <RefreshNotice failed={stale} />
+        </fieldset>
       )}
-      {problem === null ? null : (
+      {/* Without a choice left, there is nothing to try again. */}
+      {draft === null || problem === null ? null : (
         <p
           ref={showInView}
           role="alert"

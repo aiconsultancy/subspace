@@ -10,7 +10,8 @@ import { holdRefusal } from "@/test/held-refusal.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   changeInitiativeRole,
-  openPersonAccess,
+  openProjectRole,
+  openRole,
   stepRole,
 } from "@/test/person-access.ts";
 
@@ -32,36 +33,6 @@ function recordRoles() {
     );
 
   return write;
-}
-
-/** The panel, with the person's role in an initiative read. */
-async function openRole(name: string, initiative: string) {
-  const opened = await openPersonAccess(name);
-  const role = await opened.drawer.findByRole("combobox", { name: initiative });
-
-  return { ...opened, role };
-}
-
-/** The panel, with Noor's direct role on Platform API read. */
-async function openProjectRole() {
-  const opened = await openPersonAccess("Noor Haddad", {
-    persona: "project-admin",
-  });
-
-  const { user, drawer } = opened;
-
-  const project = await drawer.findByRole<HTMLSelectElement>("combobox", {
-    name: "Project",
-  });
-
-  const option = { name: "Platform API (PLAT)" };
-  await user.selectOptions(project, await drawer.findByRole("option", option));
-
-  const role = await drawer.findByRole("combobox", {
-    name: "Direct project role",
-  });
-
-  return { ...opened, project, role };
 }
 
 describe("an initiative role chosen in a person's panel", () => {

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
@@ -32,7 +32,7 @@ describe("an initiative's members", () => {
     await screen.findByText("Rui Barros is now a viewer in Platform launch.");
     expect(
       table.getByText(
-        "Change Noor Haddad’s role from “Viewer” to “Contributor”?",
+        "Change Noor Haddad’s role in Platform launch from “Viewer” to “Contributor”?",
       ),
     ).toBeVisible();
     await user.click(table.getByRole("button", change));
@@ -67,23 +67,48 @@ describe("an initiative's members", () => {
     expect(other.queryByRole("button", change)).toBeNull();
   });
 
-  it("says on the page why a role was refused once its row is gone", async () => {
+  it.each([
+    [
+      "another initiative",
+      { to: "/admin/access", search: { initiative: initiativeIds.payments } },
+    ],
+    ["another page", { to: "/admin/people" }],
+  ] as const)(
+    "tells why a role was refused once %s is open",
+    async (_place, target) => {
+      const user = userEvent.setup();
+      const path = "*/api/v1/initiatives/:id/members/:userId";
+      const { started, release } = holdRefusal(path, 403, "put");
+      const { router } = await renderApp(platform);
+      const table = await members("Platform launch");
+      const rui = within(table.getByRole("row", { name: /Rui Barros/u }));
+      stepRole(rui.getByRole("combobox"), "viewer");
+      await user.click(rui.getByRole("button", change));
+      await started;
+      await act(async () => router.navigate(target));
+      release();
+      await expect(
+        screen.findByText(
+          "Rui Barros’s role in Platform launch was not changed. Refused.",
+        ),
+      ).resolves.toBeInTheDocument();
+    },
+  );
+
+  it("leaves nothing to try when someone else chose the same role", async () => {
     const user = userEvent.setup();
-    const path = "*/api/v1/initiatives/:id/members/:userId";
-    const { started, release } = holdRefusal(path, 403, "put");
-
+    const { rui } = people;
     await renderApp(platform);
-
     const table = await members("Platform launch");
-    const rui = within(table.getByRole("row", { name: /Rui Barros/u }));
-
-    stepRole(rui.getByRole("combobox"), "viewer");
-    await user.click(rui.getByRole("button", change));
-    await started;
-    await user.click(screen.getByRole("button", { name: /^Payments/u }));
-    await members("Payments");
-    release();
-    await expect(screen.findByText("Refused.")).resolves.toBeVisible();
+    const role = table.getByRole("combobox", { name: "Role for Rui Barros" });
+    await changeInitiativeRole(initiativeIds.platform, rui.id, "viewer");
+    await user.selectOptions(role, "Viewer");
+    await user.click(table.getByRole("button", change));
+    await waitFor(() => {
+      expect(table.queryByRole("button", change)).toBeNull();
+    });
+    expect(role).toHaveValue("viewer");
+    expect(screen.queryByText(/try again/u)).toBeNull();
   });
 
   it("keeps the choice after a conflict, and saves it once confirmed again", async () => {

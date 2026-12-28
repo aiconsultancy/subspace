@@ -7,7 +7,12 @@ arrow key on the list was a choice.
 
 If the change is refused, the row says why and keeps your choice. When someone
 else changed the access meanwhile, the question starts from their role: check
-it, then confirm again. If you closed the panel first, a message says what was
-not changed.
+it, then confirm again. If you closed the panel or left the page first, a
+message says what was not changed, or that it could not be confirmed when the
+answer was lost.
+
+A person's panel asks before it closes on a choice that waits. **Initiatives**
+does not: opening another initiative or leaving the page drops the choice, and
+nothing is saved.
 
 The captures are from mock mode in Chromium.

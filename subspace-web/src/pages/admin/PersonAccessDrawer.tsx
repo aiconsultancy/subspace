@@ -21,8 +21,6 @@ export interface PersonAccessDrawerProps {
   readonly initiatives: readonly AdminInitiative[];
   /** A role was saved; the sentence is for the page's notice. */
   readonly onChanged: (userId: string, message: string) => void;
-  /** A role was refused once the panel no longer shows its row to say so. */
-  readonly onRefused: (message: string) => void;
   /** Where focus goes as the drawer closes (see `Drawer`). */
   readonly onCloseAutoFocus: (event: Event) => void;
 }
@@ -41,21 +39,16 @@ export function PersonAccessDrawer({
   person,
   initiatives,
   onChanged,
-  onRefused,
   onCloseAutoFocus,
 }: PersonAccessDrawerProps) {
   const [status, setStatus] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(0);
   const [round, setRound] = useState(0);
-  const shown = useRef(false);
+  const shown = useRef(open);
 
-  // The rows stay while the panel slides away, too briefly to be read.
+  // The rows stay while the panel slides away.
   useEffect(() => {
     shown.current = open;
-
-    return () => {
-      shown.current = false;
-    };
   }, [open]);
 
   const guard = useDiscardGuard({
@@ -69,6 +62,13 @@ export function PersonAccessDrawer({
     },
   });
 
+  const { asking, handleKeep } = guard;
+
+  // Its rows were confirmed meanwhile, so there is nothing left to discard.
+  useEffect(() => {
+    if (asking && waiting === 0) handleKeep();
+  }, [asking, waiting, handleKeep]);
+
   const panel = {
     // The next choice, and saving it, ends what was said of the last one.
     onWaiting: useCallback((count: (waiting: number) => number) => {
@@ -79,9 +79,7 @@ export function PersonAccessDrawer({
       setStatus(message);
       onChanged(person.id, message);
     },
-    onRefused: (message: string) => {
-      if (!shown.current) onRefused(message);
-    },
+    isOpen: () => shown.current,
   };
 
   return (
@@ -92,10 +90,10 @@ export function PersonAccessDrawer({
       caption="Access"
       title={person.displayName}
       footer={
-        guard.asking ? (
+        asking ? (
           <DiscardFooter
             question="Discard changes that are not confirmed?"
-            onKeep={guard.handleKeep}
+            onKeep={handleKeep}
             onDiscard={guard.handleDiscard}
           />
         ) : (
