@@ -1,0 +1,12 @@
+{
+  "title": "A person’s fleet roles in their access panel · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "panel-light-before.png"
+    },
+    {
+      "image": "panel-light-after.png"
+    }
+  ]
+}
