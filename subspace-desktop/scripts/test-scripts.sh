@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run portable release and installer fixtures and the macOS-only bundle fixtures.
 set -euo pipefail
+# Each parallel group runs in its own process group, so interruption can stop
+# nested fixtures without signalling the caller.
+set -m
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 platform="$(uname -s)"
@@ -24,9 +27,61 @@ if [[ "$platform" != Darwin ]]; then
 fi
 
 logs="$(mktemp -d "${TMPDIR:-/tmp}/subspace-script-tests.XXXXXX")"
-trap 'rm -rf "$logs"' EXIT
 pids=()
 names=()
+cleaned=0
+
+terminate_groups() {
+	local index pid
+	for index in "${!pids[@]}"; do
+		pid="${pids[$index]}"
+		[[ -n "$pid" ]] || continue
+		kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+	done
+	for index in "${!pids[@]}"; do
+		pid="${pids[$index]}"
+		[[ -n "$pid" ]] || continue
+		wait "$pid" 2>/dev/null || true
+	done
+	for index in "${!pids[@]}"; do
+		pid="${pids[$index]}"
+		[[ -n "$pid" ]] || continue
+		if kill -0 -- "-$pid" 2>/dev/null; then
+			kill -KILL -- "-$pid" 2>/dev/null || true
+		fi
+	done
+	for index in "${!pids[@]}"; do
+		pid="${pids[$index]}"
+		[[ -n "$pid" ]] || continue
+		local waited=0
+		while kill -0 -- "-$pid" 2>/dev/null && (( waited < 5 )); do
+			sleep 1
+			waited=$((waited + 1))
+		done
+	done
+	pids=()
+}
+
+cleanup() {
+	if [[ "$cleaned" = 1 ]]; then
+		return 0
+	fi
+	cleaned=1
+	# Do not let another signal skip descendant termination or log removal.
+	trap '' HUP INT TERM
+	terminate_groups
+	rm -rf "$logs" 2>/dev/null || true
+}
+
+interrupted() {
+	cleanup
+	exit "$1"
+}
+
+trap cleanup EXIT
+trap 'interrupted 129' HUP
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
 
 run() {
 	local name="$1"
@@ -45,6 +100,7 @@ finish() {
 			cat "$logs/${names[$index]}.log"
 			status=1
 		fi
+		pids[index]=""
 	done
 	return "$status"
 }
@@ -65,6 +121,7 @@ group_network() {
 	python3 -I "$root/scripts/test-sample-data.py"
 	python3 "$root/scripts/test-package-web-space.py"
 	python3 -I "$root/scripts/test-subspace-api-fixture-notifications.py"
+	python3 -I "$root/scripts/test-script-runner.py"
 	bash "$root/scripts/test-gallery-browser-session.sh"
 	bash "$root/scripts/test-generate-icons.sh"
 	bash "$root/scripts/test-product-icon-resources.sh"
