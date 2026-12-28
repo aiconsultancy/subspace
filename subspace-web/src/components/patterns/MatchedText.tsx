@@ -1,3 +1,5 @@
+import { escapeRegExp } from "@/lib/escape-reg-exp.ts";
+
 export interface MatchedTextProps {
   readonly text: string;
   /** What was searched for; the first place it appears is marked, whatever its case. */
@@ -8,9 +10,7 @@ export interface MatchedTextProps {
 function firstMatch(text: string, term: string) {
   if (term === "") return null;
 
-  const literal = term.replaceAll(/[$()*+.?[\\\]^{|}]/gu, String.raw`\$&`);
-
-  return new RegExp(literal, "iu").exec(text);
+  return new RegExp(escapeRegExp(term), "iu").exec(text);
 }
 
 /** Text from a search result, with the words that matched marked. */
