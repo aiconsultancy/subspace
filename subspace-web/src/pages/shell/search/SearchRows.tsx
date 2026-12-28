@@ -72,7 +72,7 @@ export function SearchRows({
                     <MatchedText text={rowTitle(row)} term={text} />
                   </span>
                   {row.type !== "open" && row.context ? (
-                    <span className="block text-xs text-foreground">
+                    <span className="block text-xs wrap-anywhere text-foreground">
                       {row.context}
                     </span>
                   ) : null}
