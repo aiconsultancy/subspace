@@ -80,14 +80,15 @@ export function useWaitingChange<Value>(
   }, [waiting, onWaiting]);
 
   useEffect(() => {
-    if (saving || !moveFocus.current) return;
+    // The row may be off a moment longer, until it hears of the answer.
+    if (saving || !moveFocus.current || list.current?.disabled === true) return;
 
     moveFocus.current = false;
 
     // Saving turned the row's controls off, unless the person has moved on.
     if (document.activeElement?.contains(list.current) === true)
       list.current?.focus();
-  }, [saving]);
+  });
 
   const tellRefusal = useEffectEvent(() => {
     // Without a change left, there is nothing to try again.

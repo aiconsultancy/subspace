@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { draftDenied } from "@/integrations/documents/queries.ts";
 import { revisionSearch } from "@/lib/document-search.ts";
 
 import { CatalogueReturn } from "./components/CatalogueReturn.tsx";
@@ -23,49 +24,57 @@ export function DocumentPage() {
   const search = route.useSearch();
   const requested = parseRevision(search.revision?.toString());
   const page = useDocumentPage(reference, requested);
-  const document = page.record;
+  const document = page.kept;
 
-  if (document === undefined)
-    return (
-      <DocumentPending
-        kind="issue"
-        reference={page.document.data?.reference ?? reference}
-        search={search}
-        error={page.document.error}
-        onRetry={page.handleRetry}
-      />
-    );
+  const hidden = page.record === undefined;
+
+  // Whether its issue takes changes is not known before that has been read.
+  const available =
+    page.issue.data === undefined && !draftDenied(page.issue.error)
+      ? undefined
+      : page.visibleIssue?.archivedAt === null && requested.kind !== "invalid";
 
   return (
-    <EditableDocument
-      key={JSON.stringify([reference, search.revision])}
-      kind="issue"
-      documentId={document.id}
-      project={page.project}
-      latest={document}
-      revision={document.revision}
-      older={page.selected}
-      available={
-        !document.archived &&
-        page.visibleIssue?.archivedAt === null &&
-        requested.kind !== "invalid"
-      }
-      ready={page.older === null || page.selected?.number === page.older}
-      onRefresh={page.handleRetry}
-      onPublished={() => {
-        void navigate({ search: revisionSearch(search), replace: true });
-      }}
-      title={document.reference}
-      description={`${documentKindLabel(document.type, document.subtype)} document`}
-    >
-      <CatalogueReturn search={search} issue />
-      <RefreshNotice failed={page.document.isRefetchError} />
-      <DocumentContent
-        reference={reference}
-        requested={requested}
-        document={document}
-        page={page}
-      />
-    </EditableDocument>
+    <>
+      {hidden ? (
+        <DocumentPending
+          kind="issue"
+          reference={page.document.data?.reference ?? reference}
+          search={search}
+          error={page.document.error}
+          onRetry={page.handleRetry}
+        />
+      ) : null}
+      {document === undefined ? null : (
+        <EditableDocument
+          key={JSON.stringify([reference, search.revision])}
+          kind="issue"
+          hidden={hidden}
+          documentId={document.id}
+          project={page.project}
+          latest={document}
+          revision={document.revision}
+          older={page.selected}
+          archived={document.archived}
+          available={available}
+          ready={page.older === null || page.selected?.number === page.older}
+          onRefresh={page.handleRetry}
+          onPublished={() => {
+            void navigate({ search: revisionSearch(search), replace: true });
+          }}
+          title={document.reference}
+          description={`${documentKindLabel(document.type, document.subtype)} document`}
+        >
+          <CatalogueReturn search={search} issue />
+          <RefreshNotice failed={page.document.isRefetchError} />
+          <DocumentContent
+            reference={reference}
+            requested={requested}
+            document={document}
+            page={page}
+          />
+        </EditableDocument>
+      )}
+    </>
   );
 }

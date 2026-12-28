@@ -64,9 +64,9 @@ describe("the documents a person can link", () => {
     const { body } = await call<List>("/documents?limit=1");
 
     expect(body).toMatchObject({
-      items: [{ title: "Platform API architecture", snippet: null }],
+      items: [{ title: "Receipts that do not arrive", snippet: null }],
       nextCursor: "1",
-      totalCount: 8,
+      totalCount: 16,
     });
     expect((await call("/documents?limit=201")).status).toBe(400);
   });
@@ -78,10 +78,18 @@ describe("the documents a person can link", () => {
       "Billing questions: a guide for support",
       "Customer portal brief",
       "How billing fits together",
+      "How the sum is worked out",
       "Launch guide for teams that move to the new platform",
       "Launch principles",
+      "Part-month charges",
       "Platform API architecture",
+      "Receipts that do not arrive",
+      "Refunds and credit notes",
       "Release checklist",
+      "The same words in Portuguese",
+      "What the invoice says when a customer changes plan twice in the same month",
+      "When to give a credit note",
+      "Who can approve a refund",
     ]);
   });
 });

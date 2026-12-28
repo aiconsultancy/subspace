@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import {
+  expectBelowTopBar,
+  expectNoViolations,
+  pastePicture,
+} from "./helpers.ts";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -66,6 +70,32 @@ for (const theme of ["dark", "light"] as const) {
       await openIssue(page, "PLAT-31", "?as=viewer&latency=0");
       await expect(page.getByText("You can view Platform API.")).toBeVisible();
       await expectNoViolations(page);
+    });
+
+    test("fits the Add row on a small phone, without violations", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await openIssue(page, "PLAT-5");
+
+      const row = page.getByRole("group", { name: "Add to this issue" });
+
+      await expect(row.getByRole("button")).toHaveText([
+        "Add description",
+        "Add evidence",
+        "Add files",
+        "Show removed files",
+      ]);
+      await expect(
+        page.getByRole("region", { name: /^(?:Evidence|Attachments)/u }),
+      ).toHaveCount(0);
+      await expectNoViolations(page);
+
+      const overflow = await page
+        .locator("html")
+        .evaluate((root) => root.scrollWidth - root.clientWidth);
+
+      expect(overflow).toBe(0);
     });
 
     test("has no violations while a property and the drawer are open", async ({
@@ -431,6 +461,132 @@ test.describe("the issue page by keyboard", () => {
     await expect(edit).toBeFocused();
   });
 
+  test("adds a description and evidence from the Add row by keyboard", async ({
+    page,
+  }) => {
+    await openIssue(page, "PLAT-5");
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+    const describe = row.getByRole("button", { name: "Add description" });
+    const prove = row.getByRole("button", { name: "Add evidence" });
+    const drawer = page.getByRole("dialog", { name: "Edit issue" });
+
+    await describe.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      drawer.getByRole("textbox", { name: "Description" }),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(describe).toBeFocused();
+
+    await page.keyboard.press("Tab");
+    await expect(prove).toBeFocused();
+    await page.keyboard.press("Enter");
+
+    const form = page.getByRole("form", { name: "Add evidence" });
+
+    await expect(
+      form.getByRole("textbox", { name: "What does it show?" }),
+    ).toBeFocused();
+    await form.getByRole("button", { name: "Cancel" }).press("Enter");
+    await expect(form).toHaveCount(0);
+    await expect(prove).toBeFocused();
+  });
+
+  test("keeps the buttons that leave the Add row on a small screen", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 400 });
+    await openIssue(page, "PLAT-5");
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+    const files = page.getByRole("region", { name: "Attachments" });
+    const hide = files.getByRole("button", { name: "Hide removed files" });
+
+    await row
+      .getByRole("button", { name: "Show removed files" })
+      .press("Enter");
+    await expect(hide).toBeFocused();
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await hide.press("Enter");
+
+    const chooser = page.waitForEvent("filechooser");
+
+    await row.getByRole("button", { name: "Add files" }).press("Enter");
+    await (
+      await chooser
+    ).setFiles({
+      name: "archive.zip",
+      mimeType: "application/zip",
+      buffer: Buffer.from("PK"),
+    });
+
+    const add = files.getByRole("button", { name: "Add files" });
+
+    await expect(add).toBeFocused();
+    await expect(add).toBeInViewport({ ratio: 1 });
+  });
+
+  for (const { how, size, name, add } of [
+    {
+      how: "chosen",
+      size: { width: 320, height: 568 },
+      name: "notes.md",
+      add: async (page: Page, fileName: string) =>
+        page.getByLabel("Add files").setInputFiles({
+          name: fileName,
+          mimeType: "text/markdown",
+          buffer: Buffer.from("# Notes\n"),
+        }),
+    },
+    {
+      how: "pasted",
+      size: { width: 1440, height: 600 },
+      name: "design.png",
+      add: pastePicture,
+    },
+  ])
+    test(`keeps Add files in view under the tile of a ${how} file`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size);
+      await openIssue(page, "PLAT-5");
+
+      const row = page.getByRole("group", { name: "Add to this issue" });
+      const files = page.getByRole("region", { name: /^Attachments/u });
+
+      await row.getByRole("button", { name: "Add files" }).focus();
+      await add(page, name);
+      await expect(
+        files.getByRole("list", { name: "Attachments" }),
+      ).toContainText(name);
+      await expect(files.getByRole("progressbar")).toHaveCount(0);
+
+      const button = files.getByRole("button", { name: "Add files" });
+
+      await expect(button).toBeFocused();
+      await expect(button).toBeInViewport({ ratio: 1 });
+    });
+
+  test("follows a link to evidence down the page", async ({ page }) => {
+    await openIssue(page, "PLAT-31", `${asAdmin}#issue-evidence`);
+    await expectBelowTopBar(page.getByRole("heading", { name: /^Evidence/u }));
+  });
+
+  test("follows a link to evidence to the Add row when there is none", async ({
+    page,
+  }) => {
+    // The row is below the fold here, so only the link brings it into view.
+    await page.setViewportSize({ width: 320, height: 568 });
+    await openIssue(page, "PLAT-5", `${asAdmin}#issue-evidence`);
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+
+    await expect(row).toHaveAttribute("id", "issue-evidence");
+    await expectBelowTopBar(row.getByRole("button", { name: "Add evidence" }));
+  });
+
   test("ticks a to-do and posts a comment", async ({ page }) => {
     await openIssue(page);
 
@@ -639,7 +795,9 @@ test.describe("adding and removing files on the issue page", () => {
 
     const panel = page.getByRole("region", { name: /^Attachments/u });
 
-    await panel.getByLabel("Add files").setInputFiles([
+    await expect(page.getByRole("button", { name: "Add files" })).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await page.getByLabel("Add files").setInputFiles([
       {
         name: "notes.md",
         mimeType: "text/markdown",

@@ -1,7 +1,10 @@
 import { useMemo } from "react";
 
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { useMemberChange } from "@/integrations/admin/mutations.ts";
+import {
+  useMemberChange,
+  useMemberSaving,
+} from "@/integrations/admin/mutations.ts";
 import { useRosters } from "@/integrations/admin/queries.ts";
 import {
   buildInitiativeIndex,
@@ -145,6 +148,7 @@ export function PersonAccessLines({
   const { tree, order: ordered } = initiativeIndex;
   const queries = useRosters(ordered.map((item) => item.id));
   const change = useMemberChange();
+  const isSaving = useMemberSaving();
 
   const reads = new Map(
     ordered.map((item, index) => {
@@ -197,6 +201,7 @@ export function PersonAccessLines({
               id={selectId}
               subject={`${person.displayName}’s role in ${initiative.name}`}
               value={state.direct ?? ""}
+              disabled={isSaving(initiative.id, person.id)}
               aria-describedby={
                 state.direct !== null && state.inherited !== null
                   ? describedBy

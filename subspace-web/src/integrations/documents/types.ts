@@ -4,6 +4,9 @@ import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 /** The API counts UTF-16 code units in the Markdown source, as String.length does. */
 export const documentContentLimit = 200_000;
 
+/** The most levels a tree of pages can have. */
+export const maxDocumentLevels = 5;
+
 /** The API links or unlinks at most this many documents at once. */
 export const documentLinkLimit = 50;
 
@@ -36,6 +39,21 @@ export type DocumentListQuery = NonNullable<
   operations["coreDocuments.list"]["parameters"]["query"]
 >;
 
+/** What `POST /documents` takes. */
+export type NewDocument =
+  operations["coreDocuments.create"]["requestBody"]["content"]["application/json"];
+
+/** What `PUT /documents/{reference}/parent` takes. */
+export type DocumentMove =
+  operations["coreDocuments.setParent"]["requestBody"]["content"]["application/json"];
+
+/** What becomes of a page's child pages when it is archived. */
+export type ArchivedChildren = NonNullable<
+  NonNullable<
+    operations["documents.archive"]["parameters"]["query"]
+  >["children"]
+>;
+
 /** The project or issue whose linked documents are read or changed. */
 export type LinkTarget =
   operations["coreDocuments.references"]["parameters"]["path"];
@@ -50,7 +68,13 @@ export type DocumentUse =
 /** The parts of a project's list rows the app shows. */
 export type ProjectDocumentSummary = Pick<
   DocumentListItem,
-  "id" | "title" | "documentType" | "revisionNumber" | "archivedAt"
+  | "id"
+  | "title"
+  | "documentType"
+  | "revisionNumber"
+  | "archivedAt"
+  | "home"
+  | "parentId"
 >;
 
 /** `GET /documents/{id}` for a project document, with its Markdown. */

@@ -1,4 +1,4 @@
-/** The Customer portal's documents: four on its issues, three on the project. */
+/** The Customer portal's documents: four on its issues, and the project's own, with the pages below them. */
 import { customTypeIds } from "@/mocks/fixtures/document-types.ts";
 import { numbered, savedOnce } from "@/mocks/fixtures/document-seeds.ts";
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
@@ -11,6 +11,7 @@ import {
   invoicesReleasePlan,
   selfServiceReleasePlan,
 } from "./release-plans.ts";
+import { supportPages } from "./support-guide.ts";
 
 import type {
   FixtureIssueDocument,
@@ -217,4 +218,5 @@ export const webProjectDocuments: readonly FixtureProjectDocument[] = [
     },
     content: runbook,
   },
+  ...supportPages,
 ];

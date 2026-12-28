@@ -95,6 +95,67 @@ describe("changes to an initiative's members", () => {
     expect(screen.queryByText(/was not changed\./u)).toBeNull();
   });
 
+  it("keep a person's row off when the page is left and opened again", async () => {
+    const { started, release } = holdRefusal(membership, 403, "delete");
+    const { router, remove } = await openMembers();
+    const role = { name: "Role for Rui Barros" };
+
+    await remove("Rui Barros");
+    await started;
+    await act(async () => router.navigate({ to: "/admin/people" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox", role)).toBeNull();
+    });
+    await act(async () =>
+      router.navigate({
+        to: "/admin/access",
+        search: { initiative: initiativeIds.platform },
+      }),
+    );
+    await expect(screen.findByRole("combobox", role)).resolves.toBeDisabled();
+    release();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", role)).toBeEnabled();
+    });
+  });
+
+  it("leave the person's row on in another initiative", async () => {
+    const { started } = holdRefusal(membership, 403, "delete");
+    const { user, remove } = await openMembers();
+
+    await remove("Rui Barros");
+    await started;
+    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
+    await expect(
+      screen.findByRole("combobox", { name: "Role for Rui Barros" }),
+    ).resolves.toBeEnabled();
+  });
+
+  it("still say why a removal was refused once the next one is saved", async () => {
+    const { release } = holdRefusal(
+      membership.replace(":userId", people.rui.id),
+      403,
+      "delete",
+    );
+
+    const { remove } = await openMembers();
+    await remove("Rui Barros");
+    await remove("Noor Haddad");
+    release();
+
+    const said = await screen.findByText(
+      /Noor Haddad no longer has access to Platform launch\.$/u,
+    );
+
+    expect(said).toHaveTextContent(
+      /^Rui Barros’s role in Platform launch was not changed\. Refused\. /u,
+    );
+    expect(said.parentElement).toHaveClass("border-danger/45");
+    await waitFor(() => {
+      expect(said.parentElement).toHaveFocus();
+    });
+  });
+
   it("leave focus where it was moved to before a removal is answered", async () => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
 
@@ -148,6 +209,9 @@ describe("changes to an initiative's members", () => {
     const { table, remove } = await openMembers();
     await remove("Rui Barros");
     await remove("Noor Haddad");
+    expect(
+      table.getByRole("combobox", { name: "Role for Rui Barros" }),
+    ).toBeDisabled();
     rui.resolve();
     await waitFor(() => {
       expect(table.queryByText("Rui Barros")).toBeNull();
@@ -175,7 +239,10 @@ describe("changes to an initiative's members", () => {
     await screen.findByText(
       "Rui Barros’s role in Platform launch was not changed. Refused.",
     );
-    expect(screen.queryByText("Refused.")).toBeNull();
+    // It is a message, not this page's notice.
+    expect(
+      within(screen.getByRole("main")).queryByText(/was not changed\./u),
+    ).toBeNull();
   });
 
   it("tell why a removal was refused once the page is left", async () => {

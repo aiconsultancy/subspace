@@ -189,7 +189,7 @@ describe("an initiative's members", () => {
       screen.getByRole("button", { name: "Remove Jane Adeyemi" }),
     );
     await user.click(screen.getByRole("button", { name: "Remove" }));
-    await screen.findByText(/^Something went wrong/u);
+    await screen.findByText(/could not be confirmed\. Something went wrong/u);
     await removeElsewhere(opened, people.jane.id);
     await expect(
       screen.findByText(/^Jane Adeyemi’s role .* You do not/u),

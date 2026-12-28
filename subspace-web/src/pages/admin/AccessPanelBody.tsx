@@ -1,7 +1,10 @@
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { useRosterReset } from "@/integrations/admin/mutations.ts";
+import {
+  useMemberSaving,
+  useRosterReset,
+} from "@/integrations/admin/mutations.ts";
 
 import { AccessMembers } from "./AccessMembers.tsx";
 
@@ -16,6 +19,7 @@ export interface AccessPanelBodyProps {
 /** The selected initiative's members, or why they can't be shown. */
 export function AccessPanelBody({ page, initiative }: AccessPanelBodyProps) {
   const resetRoster = useRosterReset();
+  const isSaving = useMemberSaving();
   const { rosters } = page;
   const { rows, roster, ancestors } = rosters;
 
@@ -49,7 +53,7 @@ export function AccessPanelBody({ page, initiative }: AccessPanelBodyProps) {
       key={initiative.id}
       rows={rows}
       readKey={rosters.readKey}
-      busy={page.busy}
+      isSaving={(userId) => isSaving(initiative.id, userId)}
       stale={rosters.stale}
       nameOf={page.nameOf}
       initiative={initiative.name}

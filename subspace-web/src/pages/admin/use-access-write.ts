@@ -17,7 +17,7 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { describeRefusal } from "./use-waiting-change.ts";
 
-import type { Notice } from "./StatusNotice.tsx";
+import type { Notice, NoticeTone } from "./StatusNotice.tsx";
 import type {
   AdminInitiative,
   MembershipRole,
@@ -61,7 +61,6 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
   const change = useMemberChange();
   const afterChange = useAfterRosterChange(selfId);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const noticeRef = useRef<HTMLOutputElement>(null);
   const { sessionResets } = useServices();
   const session = useMemo(() => sessionResets.scope(), [sessionResets]);
@@ -87,6 +86,14 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
     if (document.activeElement === document.body) noticeRef.current?.focus();
   }, [notice]);
 
+  /** Adds to what was said since the last choice, so that a refusal stays. */
+  function say(tone: NoticeTone, text: string) {
+    setNotice((said) => ({
+      tone: said === null || said.tone === "success" ? tone : said.tone,
+      text: said === null ? text : `${said.text} ${text}`,
+    }));
+  }
+
   async function write(
     target: AccessTarget,
     userId: string,
@@ -99,7 +106,6 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
 
     if (role === null) removing.current.add(userId);
 
-    setBusy((ids) => new Set([...ids, userId]));
     setNotice(null);
 
     try {
@@ -110,14 +116,12 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
         version: target.roster.version,
       });
       removed.current = role === null;
-      setNotice({ tone: "success", text });
+      say("success", text);
       afterChange(userId);
     } catch (error) {
       refused = toApiError(error);
       removing.current.delete(userId);
     }
-
-    setBusy((ids) => new Set([...ids].filter((id) => id !== userId)));
 
     return refused;
   }
@@ -127,24 +131,22 @@ export function useAccessWrite(selfId: string, initiativeId?: string) {
 
     if (error === null) return;
 
-    const text = rosterWriteProblem(error);
-    const subject = `${name}’s role in ${target.initiative.name}`;
+    const text = describeRefusal(
+      `${name}’s role in ${target.initiative.name}`,
+      error,
+      rosterWriteProblem(error),
+    );
 
     if (openId.current === initiativeId)
-      setNotice({
-        tone: error.kind === "versionConflict" ? "warning" : "error",
-        text,
-      });
+      say(error.kind === "versionConflict" ? "warning" : "error", text);
     // What was left does not say so, and another initiative must not.
-    else if (session.current)
-      toast.error(describeRefusal(subject, error, text));
+    else if (session.current) toast.error(text);
   }
 
   return {
     notice,
     noticeRef,
     setNotice,
-    busy,
     write,
     remove,
     /**

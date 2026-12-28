@@ -26,8 +26,8 @@ export interface AccessMembersProps {
   readonly rows: AccessRows;
   /** The roster version shown; a newer roster cancels an open "Remove?". */
   readonly readKey: string | number;
-  /** The people whose change is saving, or waits for another to be saved. */
-  readonly busy: ReadonlySet<string>;
+  /** True while this person's change is saved, whichever page sent it. */
+  readonly isSaving: (userId: string) => boolean;
   /** The latest members could not be read. */
   readonly stale: boolean;
   /** A name for owners, whom rosters list by ID only. */
@@ -54,7 +54,7 @@ const memberRowClass = `${rowClass} stacked:py-2.5`;
 export function AccessMembers({
   rows,
   readKey,
-  busy,
+  isSaving,
   stale,
   nameOf,
   initiative,
@@ -67,7 +67,7 @@ export function AccessMembers({
     <RemoveControl
       key={`${member.userId}-${readKey}`}
       name={member.displayName}
-      busy={busy.has(member.userId)}
+      busy={isSaving(member.userId)}
       onRemove={() => {
         onRemove(member);
       }}
@@ -139,7 +139,7 @@ export function AccessMembers({
                     className="min-w-[150px]"
                     subject={`${member.displayName}’s role in ${initiative}`}
                     value={member.role}
-                    disabled={busy.has(member.userId)}
+                    disabled={isSaving(member.userId)}
                     aria-describedby={replaces === null ? undefined : noteId}
                     stale={stale}
                     options={roleOptions}

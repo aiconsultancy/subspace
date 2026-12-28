@@ -110,11 +110,13 @@ export function Drawer({
         <header className="flex items-start gap-3 border-b border-line px-4 pt-4 pb-4 sm:px-[22px] sm:pt-[18px]">
           <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
             {caption === undefined ? null : (
-              <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              <p className="text-[11px] font-semibold tracking-wider wrap-anywhere text-muted-foreground uppercase">
                 {caption}
               </p>
             )}
-            <SheetTitle className="text-[17px] text-strong">{title}</SheetTitle>
+            <SheetTitle className="text-[17px] wrap-anywhere text-strong">
+              {title}
+            </SheetTitle>
             <SheetDescription className="sr-only">
               {description ?? caption ?? title}
             </SheetDescription>
