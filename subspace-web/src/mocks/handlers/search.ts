@@ -1,8 +1,10 @@
 import { HttpResponse, http } from "msw";
 
+import { initiativeDocuments } from "@/mocks/fixtures/documents.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import {
   accessMode,
+  initiativeAccess,
   readableProject,
   readableProjects,
   waitsForAccess,
@@ -147,12 +149,20 @@ export const handlers = [
         : [];
 
       const documents = wants("documents")
-        ? projectDocuments
+        ? [
+            ...projectDocuments.filter(
+              ({ projectKey }) =>
+                readableProject(projectKey) && scoped(projectKey),
+            ),
+            // The API adds these when no project is asked for.
+            ...initiativeDocuments.filter(
+              ({ initiativeId }) =>
+                !scope && initiativeAccess(initiativeId) !== undefined,
+            ),
+          ]
             .filter(
               (document) =>
                 !document.archivedAt &&
-                readableProject(document.projectKey) &&
-                scoped(document.projectKey) &&
                 (matches(document.title) || matches(document.content)),
             )
             .toSorted(

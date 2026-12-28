@@ -83,3 +83,23 @@ test.describe("an issue document by keyboard", () => {
     ).toBeVisible();
   });
 });
+
+test("opens a project's document from its ID alone", async ({ page }) => {
+  const id = "00000000-0000-4000-8000-000000000902";
+
+  await page.goto("about:blank");
+  await page.goto(`/documents/${id}?${asAdmin}`);
+
+  // The first load can be slow.
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Release checklist" }),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(page).toHaveURL(
+    new RegExp(`/projects/PLAT/documents/${id}`, "u"),
+  );
+  await expect(page).toHaveTitle("Release checklist · Subspace");
+
+  // The address by ID leaves no step of its own to go back through.
+  await page.goBack();
+  await expect(page).toHaveURL("about:blank");
+});
