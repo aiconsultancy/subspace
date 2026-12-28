@@ -69,14 +69,8 @@ export const SetRepos = Schema.Struct({
   version: Version,
   repositories: Schema.Array(Repo).check(Schema.isMaxLength(50)),
 });
-const PullRequest = Schema.Struct({
-  id: Uuid,
-  repository: Schema.Struct({
-    owner: Line(39),
-    name: Line(100),
-    fullName: Repo,
-    url: Schema.String,
-  }),
+/** What every view of an observed pull request shows. */
+export const pullRequestFields = {
   number: Schema.Int,
   url: Schema.String,
   title: Schema.String,
@@ -85,14 +79,24 @@ const PullRequest = Schema.Struct({
   isDraft: Schema.Boolean,
   headBranch: Schema.String,
   baseBranch: Schema.String,
+  githubUpdatedAt: Timestamp,
+  lastObservedAt: Timestamp,
+};
+const PullRequest = Schema.Struct({
+  id: Uuid,
+  repository: Schema.Struct({
+    owner: Line(39),
+    name: Line(100),
+    fullName: Repo,
+    url: Schema.String,
+  }),
+  ...pullRequestFields,
   referenceKind: Schema.Literals(["closes", "mentions"]),
   referenceSources: Schema.Array(Schema.String),
   referenceActive: Schema.Boolean,
   completion: Schema.String,
   mergedAt: Schema.NullOr(Timestamp),
   closedAt: Schema.NullOr(Timestamp),
-  githubUpdatedAt: Timestamp,
-  lastObservedAt: Timestamp,
 }).annotate({ identifier: "IssuePullRequest" });
 
 const PullObservation = Schema.Struct({

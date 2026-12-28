@@ -5125,6 +5125,7 @@ def finish_setup(applied):
             "(installer README, 'Agent dispatch').")
     if answers["irc"] != "local":
         say(remote_irc_next_step(answers, applied.operator))
+        say(channel_history_reminder(answers))
     if not answers.get("localDemo"):
         say(f"forward these loopback ports to reach it: {values['SUBSPACE_PORTS']}")
     # The VM's memory, each engine's limits and why, limits set by hand, and swap, for the operator and their agent
@@ -5197,6 +5198,13 @@ def remote_irc_next_step(answers, operator):
                 "'sudo /opt/subspace-fleet/lib/runtime.py irc-fingerprints' prints the fingerprints again.")
     return (f"add this fleet to the shared IRC server: copy {INPUTS / 'irc-bundle.json'} there and run "
             "'sudo subspace-setup irc-server add <file>' (the host installer does this with --irc-server).")
+
+
+def channel_history_reminder(answers):
+    """The shared IRC server's own version and settings decide what its restart keeps, and setup cannot see them."""
+    return (f"check that {answers['ircHost']} saves every channel's history, or its restarts can lose this fleet's "
+            "messages: a server built from this version's subspace-irc/ does, an older one needs an update, and any "
+            "other Ergo server needs a setting (installer README, 'Channel history').")
 
 
 def local_demo_network_user():

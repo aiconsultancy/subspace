@@ -23,6 +23,30 @@ export type LiveStatus =
   | "reconnecting"
   | "unavailable";
 
+/**
+ * The API's names for what happened to an issue. The OpenAPI document gives
+ * them as text only, so this list follows `eventAction` in the API.
+ */
+export type IssueChangeAction =
+  | "commentCreated"
+  | "commentDeleted"
+  | "commentEdited"
+  | "commentResolutionChanged"
+  | "decisionLogged"
+  | "issueArchived"
+  | "issueCreated"
+  | "issueMoved"
+  | "issueTodoCompleted"
+  | "issueTodoCreated"
+  | "issueTodoDeleted"
+  | "issueTodoReopened"
+  | "issueTodosReordered"
+  | "issueTodoUpdated"
+  | "issueUnarchived"
+  | "issueUpdated"
+  | "pullRequestLinked"
+  | "pullRequestUpdated";
+
 /** The `issueChanged` payload: a hint to refetch, not the new state. */
 export interface IssueChange {
   readonly projectKey: string;
@@ -30,6 +54,7 @@ export interface IssueChange {
   readonly identifier: string;
   readonly parentIdentifier: string | null;
   readonly version: number;
+  /** One of `IssueChangeAction`, or a name that a newer API added. */
   readonly action: string;
   readonly actorType: string;
   readonly occurredAt: string;
@@ -42,7 +67,7 @@ export type LiveEvent =
   | { readonly type: "decisionChanged"; readonly decisionId: string | null }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
   /** A comment on a project or initiative document, or a new revision of one. */
-  | { readonly type: "documentChanged" }
+  | { readonly type: "documentChanged"; readonly documentId: string | null }
   /** Access changed; identity is already reloaded. Refetch everything. */
   | { readonly type: "accessChanged" };
 
@@ -416,7 +441,11 @@ export class LiveUpdates {
       }
 
       case "documentChanged": {
-        this.emit({ type: "documentChanged" });
+        const id = parseChange(event.data)?.["documentId"];
+        this.emit({
+          type: "documentChanged",
+          documentId: typeof id === "string" ? id : null,
+        });
 
         break;
       }

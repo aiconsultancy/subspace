@@ -7050,6 +7050,21 @@ class FirstFleetTests(setup_stubs.OfflineStargateTest):
         self.assertIn("registered and checked", fleet_setup.remote_irc_next_step(answers, ("ircop", "x", None)))
         self.assertIn("irc-bundle.json", fleet_setup.remote_irc_next_step({"ircAuth": "password"}, None))
 
+    def test_setup_ends_with_a_reminder_to_check_a_shared_servers_history(self):
+        values = {"SUBSPACE_CHANNELS": "#starbase #command #ship", "SUBSPACE_FLEET_NAME": "Example Fleet",
+                  "SUBSPACE_FLEET_SLUG": "example-fleet", "SUBSPACE_PORTS": ""}
+        for server, reminded in (({"irc": "remote", "ircHost": "irc.example.com", "ircAuth": "certificate"}, True),
+                                 ({"irc": "local"}, False)):
+            answers = {"api": False, "toolchains": "confirmed", "lockdown": False, "operator": "operator",
+                       "agentDispatch": False, **server}
+            with self.subTest(server["irc"]), patch.object(fleet_setup, "api_down"), \
+                    patch.object(fleet_setup, "ownership_check"), patch.object(fleet_setup, "run"), \
+                    patch.object(fleet_setup, "summary", return_value=values), patch.object(fleet_setup, "say") as say:
+                fleet_setup.finish_setup(fleet_setup.Applied(
+                    fleet_setup.parse_args([]), answers, [], {}, None, None, None, "", False, {}, Mock()))
+            said = "\n".join(call.args[0] for call in say.call_args_list)
+            self.assertEqual("check that irc.example.com saves every channel's history" in said, reminded)
+
     def test_docker_compose_never_reads_setups_standard_input(self):
         with patch.object(fleet_setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "x.y.z")) \
                 as ran:

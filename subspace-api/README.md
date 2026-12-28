@@ -340,8 +340,10 @@ contains `items` and `hasMore`, including groups left out of `types`.
 - Documents match the title or text of the current published revision, with
   title matches first and then most recent saves. The group excludes archived
   documents and documents authored on issues. With `project`, a document must
-  have its home in that project or be linked to it. Each hit has an `id` and
-  `title`.
+  have its home in that project or be linked to it. Each hit has an `id`,
+  `title` and `snippet`, which is null when only the title matches. See
+  [document list search](#documents-of-projects-and-initiatives) for the
+  snippet format.
 
 Issue and decision hits contain an ID, identifier, title and project key.
 Issue hits include `type`, `stateName` and `stateType`. Decision hits include
@@ -668,6 +670,15 @@ when documents have a `home`. `documentIssueLinks` enables issue reference targe
 | `POST /document-references/{kind}/{target}/add`           | Links 1 to 50 `documentIds`. Send the target's `version`. `/remove` unlinks them.                                            |
 | `GET`, `POST /document-types`, `PUT /document-types/{id}` | Lists, creates and edits document types. Writing needs an organisation admin.                                                |
 
+Use `q` on `GET /documents` to search titles and the current published text.
+Each row has a `snippet` with the first match in the text, about 60 characters
+before it and 100 after it. The excerpt keeps the original Markdown marks,
+collapses whitespace to single spaces and marks cut ends with an ellipsis
+(`…`). The field is null without a query or when only the title matches. The
+MCP tool `subspace_list_documents` returns it too.
+`q` searches the same way on the lists of linked documents and of documents to
+link, without a `snippet`. There it wins over `query`.
+
 `home` is `{"kind": "project", "projectId": "…"}` or
 `{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
 `{"target": {"kind": "project", "id": "…"}, "version": 7}` with the project's
@@ -713,8 +724,8 @@ home. `PUT /document-templates/{id}` replaces the title and content and needs
 the current `version`. Leave out the type to keep it or send null to clear
 it. `POST /document-templates/{id}/archive` and `/unarchive` take no body
 and can be repeated. Organisation admins manage organisation templates.
-Project leads and organisation admins manage project templates while the
-project is active.
+Human project leads and organisation admins can manage templates for an
+active project they can edit.
 
 Send `templateId` to `POST /documents` to copy a template's content and type
 when those fields are omitted. Send the new document's title as usual.
@@ -2362,11 +2373,11 @@ belongs to a project, or to an initiative.
 
 | Tool                                                          | What to pass                                                                                                                                       |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subspace_list_project_documents`                             | `project` (key or UUID), with optional `query` for titles, `sort`, `direction`, `cursor` and `limit`. Also returns the project's `version`.        |
+| `subspace_list_project_documents`                             | `project` (key or UUID). Optional: `q` (titles and text), `query` (titles), `sort`, `direction`, `cursor`, `limit`. Also returns its `version`.    |
 | `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
 | `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
-| `subspace_list_documents`                                     | `issue` to list issue documents, or omit it to list project and initiative documents. Use `parentId` and `sort=position` for sibling pages.        |
+| `subspace_list_documents`                                     | `issue`, or nothing for project and initiative documents. With `q`, each has a `snippet`. Use `parentId` and `sort=position` for sibling pages.    |
 | `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
 | `subspace_set_document_parent`                                | `document` (UUID), its current `version`, a `parentId` UUID or null, and an optional `position`.                                                   |
 | `subspace_update_document`                                    | An issue document's reference or UUID as `document`, `baseRevision`, and the fields to change.                                                     |
@@ -2801,9 +2812,7 @@ are deferred to PR B.
     can answer in the project.
   - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
-    comment or its replies);
-  - list its fleet roles (`GET /api/v1/me/fleets`), which always returns an
-    empty list for a service identity.
+    comment or its replies).
 
   Every other endpoint, including the decision counts, issues, fleets and
   ships, enrolment, `/me`, the administrator routes and MCP, answers 403
@@ -4255,7 +4264,7 @@ earlier database in this order.
 Suppress live notifications during the import and use an isolated target for
 verification. File storage supports local disk and private S3-compatible storage.
 
-## Images and files in IRC
+## Looking up references
 
 Call `POST /api/v1/resolve` or `subspace_resolve` with `references` to look up
 1–50 references at once, each up to 160 characters. The result echoes each
@@ -4275,6 +4284,8 @@ input in order, including duplicates.
   null `pullRequest`.
 
 Inaccessible references have the same status as unknown references.
+
+## Images and files in IRC
 
 Use `subspace_read_chat_upload` with a visible `UPL-…` reference to read a
 shared file as the signed-in member or officer. It returns text for a small

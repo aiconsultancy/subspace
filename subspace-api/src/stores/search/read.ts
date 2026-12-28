@@ -9,6 +9,7 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import type { decisionStatuses, issueTypes, stateTypes } from "../../schema";
+import { readDocumentSnippets } from "../documents/snippets";
 import { searchQueries } from "./queries";
 
 export const searchKinds: ReadonlySet<string> = new Set([
@@ -87,11 +88,22 @@ function searchSnapshot<E>(
       items: rows.slice(0, limit),
       hasMore: rows.length > limit,
     });
+    const documents = group(documentRows);
+    const snippets = yield* readDocumentSnippets(
+      backend,
+      read,
+      member.organisationId,
+      documents.items.map(({ id }) => id),
+      query.q,
+    );
     return {
       issues: group(issueRows),
       decisions: group(decisionRows),
       projects: group(projectRows.map((row) => ({ ...row, archived: false }))),
-      documents: group(documentRows),
+      documents: {
+        ...documents,
+        items: documents.items.map((row) => ({ ...row, snippet: snippets.get(row.id) ?? null })),
+      },
     };
   });
 }

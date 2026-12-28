@@ -373,12 +373,13 @@ the SQLite history database (`history.db`) and the local TLS bundle. With
 instead; back it up with the database. The fleet installer does this on a
 single-host fleet, giving Ergo its own `ergo_history` database and role in
 the same PostgreSQL as the Subspace API.
-Registered channels and direct messages for signed-in users persist by
-default, with a 90-day retention period. Unregistered channels use memory
-and lose their scrollback on restart. SQLite gives a single Ergo instance
-durable history with no database service to operate. An existing PostgreSQL
-history database would need a separate migration to move its messages to
-SQLite.
+Every channel, registered or not, and direct messages for signed-in users
+persist by default, with a 90-day retention period. Before this was the
+default, unregistered channels were kept in memory only; the restart that
+brings it in clears what they hold one last time. SQLite gives a single Ergo
+instance durable history with no database service to operate. An existing
+PostgreSQL history database would need a separate migration to move its
+messages to SQLite.
 
 Stop the service with `docker compose stop irc` and snapshot the entire
 `irc-data` volume, including any SQLite sidecar files. Secure that snapshot
@@ -407,7 +408,8 @@ The smoke test builds the image in an isolated Compose project with synthetic
 credentials and ephemeral loopback ports. It checks login, operator-only
 creation, seeded founders and channel settings, messaging, history, read
 markers, metadata, TLS and WebSocket origins. It also checks input validation,
-the mounted channel seed and registered channel history across recreation.
+the mounted channel seed, and the history of registered and unregistered
+channels across recreation.
 
 The auth hook test runs the image beside a stub API over HTTPS with a private
 CA. It checks that an accepted credential signs in under the returned name

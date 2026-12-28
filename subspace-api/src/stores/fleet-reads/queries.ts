@@ -18,7 +18,7 @@ import { fleets as postgresFleets } from "../../schema";
 import { fleetReferenceQuery } from "../fleet-lookup/query";
 import type { AgentRow, FleetReadPage, FleetSummary, ShipRow } from "./reads";
 
-type ReadRows = <Row extends Record<string, unknown>>(
+export type ReadRows = <Row extends Record<string, unknown>>(
   statement: SQL,
 ) => Effect.Effect<readonly Row[], EffectDrizzleQueryError>;
 
