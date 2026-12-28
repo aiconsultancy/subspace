@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { titleHead } from "@/lib/page-title.ts";
 import { readBoolean, readString } from "@/lib/search-params.ts";
 import { DecisionsPage } from "@/pages/decisions/DecisionsPage.tsx";
-import { allStatuses, isAssigneeId } from "@/pages/decisions/filters.ts";
+import { allStatuses, isAssigneeId } from "@/pages/decisions/address-values.ts";
 
 import type { DecisionsSearch } from "@/pages/decisions/filters.ts";
 

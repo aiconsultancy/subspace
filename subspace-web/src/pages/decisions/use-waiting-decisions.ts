@@ -8,15 +8,10 @@ import { useActivityRefresh } from "@/integrations/live/activity.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { usePhone } from "@/lib/hooks/use-phone.ts";
 
-/** `/decisions?assignedToMe=true`, written out: every page's first file has it. */
-const counted = {
-  project: null,
-  maker: null,
-  assignedToMe: true,
-  assigneeId: null,
-  q: "",
-};
+import { readFilters } from "./filters.ts";
 
+const assignedToMe = readFilters({ assignedToMe: true });
+const { status: _status, ...counted } = assignedToMe;
 const countsKey = decisionKeys.counts(counted);
 
 /** How many proposed decisions are assigned to the person; 0 when not `shown`. */
@@ -24,7 +19,7 @@ function useWaitingDecisions(shown: boolean) {
   const { api } = useServices();
 
   const { data } = useQuery({
-    ...decisionCountsQuery(api, { ...counted, status: null }),
+    ...decisionCountsQuery(api, assignedToMe),
     enabled: shown,
   });
 
