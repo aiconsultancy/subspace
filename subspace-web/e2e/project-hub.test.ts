@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { expectNoViolations } from "./helpers.ts";
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 const asAdmin = "as=admin&latency=0";
 
@@ -50,6 +50,15 @@ for (const [name, viewport] of [
   });
 }
 
+/** Where an element is drawn, by its edges. */
+async function edges(locator: Locator) {
+  return locator.evaluate((element) => {
+    const { left, right, top, bottom, width } = element.getBoundingClientRect();
+
+    return { left, right, top, bottom, width };
+  });
+}
+
 /** Logs a proposal in the page that is open, so that it stays until a reload. */
 async function propose(page: Page, title: string) {
   await page.getByRole("button", { name: "Log a decision" }).click();
@@ -72,6 +81,7 @@ test("a decision's title has the room it needs in the log and on the overview", 
   const word = "connectionpool".repeat(6);
   const row = page.getByRole("listitem").filter({ hasText: word });
   const title = row.getByText(word);
+  const status = row.getByText("Proposed", { exact: true });
 
   await page.goto(`/decisions?project=PLAT&${asAdmin}`);
   await propose(page, `Rename ${word}`);
@@ -83,16 +93,21 @@ test("a decision's title has the room it needs in the log and on the overview", 
     for (const width of [320, 667, 981, 1024]) {
       await page.setViewportSize({ width, height: 700 });
 
-      // The long word is not cut short, nor does it run under the status.
-      await expect
-        .poll(async () =>
-          title.evaluate((text) => text.scrollWidth - text.clientWidth),
-        )
-        .toBe(0);
+      const [list, text, pill] = await Promise.all([
+        edges(row),
+        edges(title),
+        edges(status),
+      ]);
 
-      const room = (await row.boundingBox())?.width ?? Number.NaN;
+      const where = `${name} at ${width} px`;
 
-      expect((await title.boundingBox())?.width).toBeGreaterThan(room * 0.6);
+      // The long word breaks inside the row, clear of the status.
+      expect(text.right, where).toBeLessThan(list.right);
+      expect(
+        text.right <= pill.left || text.top >= pill.bottom,
+        where,
+      ).toBeTruthy();
+      expect(text.width, where).toBeGreaterThan(list.width * 0.6);
     }
   }
 });
