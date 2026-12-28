@@ -156,7 +156,8 @@ export function useWaitingChange<Value>(
     draft,
     saving,
     problem,
-    done,
+    // Someone else may have changed it again since.
+    done: done !== null && isOver(done) ? done : null,
     choose,
     cancel,
     save,

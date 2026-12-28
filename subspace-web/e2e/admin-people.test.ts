@@ -215,3 +215,36 @@ for (const [name, theme, width, height] of [
       .toBe(0);
   });
 }
+
+for (const [width, height] of [
+  [320, 660],
+  [393, 852],
+  [852, 393],
+  [1280, 800],
+] as const) {
+  test(`keeps Change in view as permissions are ticked at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(people);
+    await page
+      .getByRole("button", { name: "Change access for Rui Barros" })
+      .click();
+
+    const drawer = page.getByRole("dialog", { name: /Rui Barros/u });
+
+    const fleet = drawer.getByRole("group", {
+      name: "Training fleet",
+      exact: true,
+    });
+
+    await fleet.getByRole("combobox").selectOption("admiral");
+
+    for (const name of ["OfficerCode", "pairing", "provider management"]) {
+      await fleet.getByRole("checkbox", { name: `Allow ${name}` }).check();
+      await expect(
+        fleet.getByRole("button", { name: "Change" }),
+      ).toBeInViewport({ ratio: 1 });
+    }
+  });
+}

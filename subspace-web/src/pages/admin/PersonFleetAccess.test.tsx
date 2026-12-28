@@ -7,6 +7,7 @@ import { people } from "@/mocks/fixtures/people.ts";
 import { holdRefusal } from "@/test/held-refusal.ts";
 import { stepRole } from "@/test/person-access.ts";
 import {
+  changeGrant,
   failReads,
   openFleetRole,
   recordGrants,
@@ -82,6 +83,19 @@ describe("a fleet role chosen in a person's panel", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it("keeps its permissions as keys pass a role without them", async () => {
+    const { role, row } = await openFleetRole("Rui Barros");
+    stepRole(role, "admiral");
+    stepRole(role, "observer");
+    stepRole(role, "admiral");
+    expect(
+      row.getByText(/ to “Admiral · OfficerCode · Pairing”\?$/u),
+    ).toBeVisible();
+    stepRole(role, "fleetAdmin");
+    expect(row.getByRole("checkbox", pairing)).toBeChecked();
+    expect(row.queryByRole("button")).toBeNull();
+  });
+
   it("goes back to the saved role on Cancel", async () => {
     const { user, role, row } = await openFleetRole("Noor Haddad");
     await user.selectOptions(role, "Admiral");
@@ -105,6 +119,22 @@ describe("a fleet role chosen in a person's panel", () => {
     });
     // What was said of this change goes with the next one.
     stepRole(role, "observer");
+    expect(row.queryByText(/^Saved/u)).toBeNull();
+  });
+
+  it("is not said to be saved once someone else changed it", async () => {
+    const opened = await openFleetRole("Rui Barros");
+    const { user, services, role, row, confirm } = opened;
+    await user.selectOptions(role, "Admiral");
+    await confirm();
+    await row.findByText(/^Saved as “Admiral/u);
+    await changeGrant(people.rui.id, "observer", 2);
+    await act(async () =>
+      services.queryClient.invalidateQueries({ queryKey: ["fleets"] }),
+    );
+    await waitFor(() => {
+      expect(role).toHaveValue("observer");
+    });
     expect(row.queryByText(/^Saved/u)).toBeNull();
   });
 

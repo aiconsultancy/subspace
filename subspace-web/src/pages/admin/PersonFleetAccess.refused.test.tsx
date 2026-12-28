@@ -10,6 +10,7 @@ import { stepRole } from "@/test/person-access.ts";
 import {
   changeFleetAccess,
   changeGrant,
+  deactivateEveryone,
   failReads,
   openFleetRole,
   recordGrants,
@@ -81,6 +82,19 @@ describe("a fleet role that is refused", () => {
     await expect(row.findByRole("alert")).resolves.toHaveTextContent(
       /^This fleet isn’t available\./u,
     );
+  });
+
+  it("says when the person is no longer active", async () => {
+    const { user, role, row, confirm } = await openFleetRole("Rui Barros");
+    await deactivateEveryone();
+    await user.selectOptions(role, "Observer");
+    await confirm();
+    await expect(row.findByRole("alert")).resolves.toHaveTextContent(
+      /^Rui Barros is no longer active in the organisation\.$/u,
+    );
+    await waitFor(() => {
+      expect(row.getByRole("button", change)).toBeDisabled();
+    });
   });
 
   it("ends when it was saved after all", async () => {

@@ -1,6 +1,5 @@
 import { useFleetGrantChange } from "@/integrations/fleets/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeProblem } from "@/lib/api/messages.ts";
 
 import { FleetGrantFields } from "./FleetGrantFields.tsx";
 import { WaitingChange } from "./WaitingChange.tsx";
@@ -8,9 +7,11 @@ import {
   allMembers,
   grantLimit,
   grantLoss,
+  grantProblem,
   grantSummary,
   sameGrant,
   savedGrant,
+  withRole,
 } from "./fleet-access.ts";
 import { useWaitingChange } from "./use-waiting-change.ts";
 
@@ -31,7 +32,6 @@ interface PersonFleetGrantProps extends PersonFleetProps {
   readonly access: FleetAccess;
   /** The latest could not be read. The row says so. */
   readonly stale: boolean;
-  readonly onReread: () => void;
 }
 
 /** One person's grant on one fleet, and the change to it that waits. */
@@ -42,7 +42,6 @@ export function PersonFleetGrant({
   panel,
   access,
   stale,
-  onReread,
 }: PersonFleetGrantProps) {
   const write = useFleetGrantChange(fleet.id);
   const subject = `${person.displayName}’s access to ${fleet.name}`;
@@ -73,21 +72,16 @@ export function PersonFleetGrant({
 
           return null;
         } catch (error) {
-          // So that the question starts from what is saved.
-          onReread();
-
           return toApiError(error);
         }
       },
-      explain: (error) =>
-        error.kind === "versionConflict"
-          ? "Someone else changed this fleet’s access while you were working. Check it and try again."
-          : writeProblem(error, "fleet"),
+      explain: (error) => grantProblem(error, person.displayName),
     },
     (draft) => sameGrant(draft, saved),
   );
 
   const { list, draft, saving, choose } = change;
+  const value = draft ?? saved;
 
   // Someone the fleet does not list cannot be given a role on it.
   const disabled = stale || access.people.every(({ id }) => id !== person.id);
@@ -98,12 +92,16 @@ export function PersonFleetGrant({
         ref={list}
         roleLabel={fleet.name}
         none={none}
-        value={draft ?? saved}
+        value={value}
         maximum={grantLimit(person.id, self, saved)}
         disabled={disabled || saving}
         errors={{}}
         onChange={(update) => {
-          choose({ ...(draft ?? saved), ...update });
+          choose(
+            update.role === undefined
+              ? { ...value, ...update }
+              : withRole(value, saved, update.role),
+          );
         }}
       />
       <WaitingChange

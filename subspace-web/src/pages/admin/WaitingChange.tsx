@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -34,6 +36,13 @@ export function WaitingChange<Value>({
   const { subject, question, draft, saving, problem, done, cancel, save } =
     change;
 
+  const buttons = useRef<HTMLFieldSetElement>(null);
+
+  // Whatever else was chosen may have pushed them down again.
+  useEffect(() => {
+    if (draft !== null) showInView(buttons.current);
+  }, [draft]);
+
   return (
     <>
       {/* It stays in the page, so the question is announced as it appears. */}
@@ -53,7 +62,7 @@ export function WaitingChange<Value>({
       </output>
       {draft === null ? null : (
         <fieldset
-          ref={showInView}
+          ref={buttons}
           aria-labelledby={question}
           className="col-span-full flex min-w-0 flex-wrap items-center gap-2 pt-1"
         >

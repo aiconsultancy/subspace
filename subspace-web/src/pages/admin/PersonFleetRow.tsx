@@ -38,9 +38,6 @@ export function PersonFleetRow({
             panel={panel}
             access={access}
             stale={isError}
-            onReread={() => {
-              void read.refetch();
-            }}
           />
         )}
         <PersonFleetRead read={read} what="fleet" />

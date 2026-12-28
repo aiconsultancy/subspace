@@ -40,10 +40,21 @@ export async function changeFleetAccess(
   );
 }
 
+/** The Example fleet no longer lists anyone, nor takes a grant for them. */
+export async function deactivateEveryone() {
+  const detail = "An active person in this organisation was not found.";
+  await changeFleetAccess(exampleFleet.id, { people: [] });
+  server.use(
+    http.put("*/api/v1/fleets/:fleetId/access/:subject", () =>
+      HttpResponse.json({ detail }, { status: 404 }),
+    ),
+  );
+}
+
 /** Someone else sets a role on the Example fleet, which makes a new version. */
-export async function changeGrant(userId: string, role: string) {
+export async function changeGrant(userId: string, role: string, version = 1) {
   await send("PUT", `/fleets/${exampleFleet.id}/access/${userId}`, {
-    version: 1,
+    version,
     role,
     officerCode: false,
     pairing: false,

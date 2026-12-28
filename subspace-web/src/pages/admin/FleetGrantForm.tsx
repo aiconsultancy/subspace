@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button.tsx";
 import { useFleetGrantChange } from "@/integrations/fleets/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
+import { splitFieldErrors } from "@/lib/api/messages.ts";
 
 import { FleetGrantFields } from "./FleetGrantFields.tsx";
 import { FleetGrantReview } from "./FleetGrantReview.tsx";
@@ -11,6 +11,7 @@ import {
   allMembers,
   eligibleForOptions,
   grantLimit,
+  grantProblem,
   sameGrant,
   savedGrant,
   withinGrantLimit,
@@ -137,7 +138,7 @@ export function FleetGrantForm({
       ) : null}
       {error !== null && !conflict ? (
         <StatusNotice
-          notice={{ tone: "error", text: writeProblem(error, "fleet grant") }}
+          notice={{ tone: "error", text: grantProblem(error, name) }}
         />
       ) : null}
       {mutation.isSuccess ? (

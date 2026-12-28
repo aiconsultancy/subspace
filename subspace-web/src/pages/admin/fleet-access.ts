@@ -1,13 +1,17 @@
 import { isApiError } from "@/lib/api/errors.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import type {
   FleetAccessUpdate,
   FleetGrant,
 } from "@/integrations/fleets/types.ts";
+import type { ApiError } from "@/lib/api/errors.ts";
 
 export type GrantDraft = Required<FleetAccessUpdate>;
 
 export const allMembers = "all";
+
+const inactivePerson = "An active person in this organisation was not found.";
 
 export const fleetRoleOrder = {
   observer: 1,
@@ -84,6 +88,26 @@ export function grantLimit(
   };
 }
 
+/** The draft with another role: permissions that one role dropped come back. */
+export function withRole(
+  draft: GrantDraft,
+  saved: GrantDraft,
+  role: GrantDraft["role"],
+): GrantDraft {
+  if (role === saved.role) return saved;
+
+  const keep = eligibleForOptions(role);
+  const from = eligibleForOptions(draft.role) ? draft : saved;
+
+  return {
+    ...draft,
+    role,
+    officerCode: keep && from.officerCode,
+    pairing: keep && from.pairing,
+    providers: keep && from.providers,
+  };
+}
+
 /** What a change takes away besides the role, as a sentence. */
 export function grantLoss(saved: GrantDraft, draft: GrantDraft) {
   const pairing = saved.pairing && !draft.pairing;
@@ -97,6 +121,16 @@ export function grantLoss(saved: GrantDraft, draft: GrantDraft) {
   if (lost.length === 0) return "";
 
   return `This takes away ${new Intl.ListFormat("en-GB").format(lost)}${pairing ? ", and deletes existing pairings" : ""}.`;
+}
+
+/** Why a grant was refused. A 404 is the person's if the API's words say so. */
+export function grantProblem(error: ApiError, name: string) {
+  if (error.kind === "versionConflict")
+    return "Someone else changed this fleet’s access while you were working. Check it and try again.";
+
+  return error.problem?.detail === inactivePerson
+    ? `${name} is no longer active in the organisation.`
+    : writeProblem(error, "fleet");
 }
 
 /** The reader may no longer read the fleet's access. */
