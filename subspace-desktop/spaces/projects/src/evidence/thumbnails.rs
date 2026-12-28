@@ -146,8 +146,10 @@ impl VisibleRequests {
             },
             |_, (), _, _| {},
         )
+        // Without the inset it starts below the tile's content, and an image
+        // fills the tile, so its canvas would never be visible.
         .absolute()
-        .size_full()
+        .inset_0()
     }
 
     pub(super) fn finish(self, cx: &mut App) {

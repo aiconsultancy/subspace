@@ -13,7 +13,7 @@ use serde_json::Value;
 use subspace_api_client::Error;
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
-use super::{CACHE_ITEMS, Key, start_evidence_thumbnail};
+use super::{CACHE_ITEMS, DecodeLimits, Key, decode_thumbnail, start_evidence_thumbnail};
 use crate::{
     ProjectSection, Projects,
     evidence::{
@@ -156,6 +156,42 @@ fn a_fixed_viewport_over_capacity_stops_requesting_thumbnails(cx: &mut TestAppCo
         });
     }
 }
+
+#[gpui_kit::test]
+fn a_loaded_thumbnail_keeps_its_image(cx: &mut TestAppContext) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (report, keys) = thumbnails(2);
+    let limits = DecodeLimits {
+        encoded_bytes: PIXEL.len(),
+        dimension: 1,
+        pixels: 1,
+    };
+    let image = decode_thumbnail(PIXEL, "image/gif", limits, 1).unwrap();
+    board.update(view, |board, cx| {
+        board.section = ProjectSection::Evidence;
+        board.evidence.seed_for_test(report);
+        let thumbnails = &mut board.evidence.thumbnails;
+        thumbnails.cache = keys
+            .into_iter()
+            .map(|key| (key, Some(image.clone())))
+            .collect();
+        cx.notify();
+    });
+    let mut shown = Vec::new();
+    for _ in 0..6 {
+        board.update(view, |_, cx| cx.notify());
+        view.update(|window, cx| window.render_frame(cx));
+        view.run_until_parked();
+        shown.push(board.read_with(view, |board, _| board.evidence.thumbnails.selected.len()));
+    }
+    // This window has room for two of the four tiles. They must still count
+    // as visible once they show their images.
+    assert_eq!(shown, [2; 6]);
+}
+
+/// A white GIF of one pixel.
+const PIXEL: &[u8] =
+    b"GIF89a\x01\0\x01\0\x80\0\0\xff\xff\xff\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
 struct BlockedFetches {
     started: AtomicUsize,
