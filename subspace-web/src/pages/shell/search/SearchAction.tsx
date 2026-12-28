@@ -19,12 +19,6 @@ const NewIssue = lazy(async () => {
   return { default: Drawer };
 });
 
-interface NewIssueState {
-  readonly open: boolean;
-  /** The project search names, or empty. */
-  readonly project: string;
-}
-
 /**
  * Opens workspace search only when the signed-in API advertises the endpoint,
  * and the New issue drawer when search is asked for it.
@@ -33,8 +27,8 @@ export function SearchAction() {
   const identity = useIdentity();
   const supported = identity.me.features.includes("globalSearch");
   const { open, onOpenChange, restoreFocus } = useSearchModal(supported);
-  // Undefined until New issue is first asked for.
-  const [newIssue, setNewIssue] = useState<NewIssueState>();
+  // The project search names, or empty; null once the drawer has gone.
+  const [newIssue, setNewIssue] = useState<string | null>();
 
   if (!supported) return null;
 
@@ -59,26 +53,22 @@ export function SearchAction() {
             onClose={() => {
               onOpenChange(false);
             }}
-            onNewIssue={(project) => {
-              setNewIssue({ open: true, project });
-            }}
+            onNewIssue={setNewIssue}
             restoreFocus={restoreFocus}
           />
         </Suspense>
       ) : null}
-      {newIssue ? (
+      {newIssue === undefined ? null : (
         <Suspense fallback={null}>
           <NewIssue
             identity={identity}
-            open={newIssue.open}
-            project={newIssue.project}
-            onOpenChange={(next) => {
-              setNewIssue({ ...newIssue, open: next });
+            project={newIssue}
+            onClosed={() => {
+              setNewIssue(null);
             }}
-            restoreFocus={restoreFocus}
           />
         </Suspense>
-      ) : null}
+      )}
     </Dialog.Root>
   );
 }

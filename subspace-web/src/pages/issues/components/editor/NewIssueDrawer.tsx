@@ -61,10 +61,11 @@ export function NewIssueDrawer({
         if (!scope.current) return;
 
         uploads.send({ key: issue.identifier, kind: "attachment" }, files);
+        // Before it closes, to tell this from a drawer closed while it saved.
+        onCreated?.(issue.identifier);
         onOpenChange(false);
 
-        if (onCreated) onCreated(issue.identifier);
-        else
+        if (!onCreated)
           await navigate({
             to: "/issues/$issueKey",
             params: { issueKey: issue.identifier },

@@ -15,8 +15,9 @@ does not search them.
   project you can edit. After a typed key such as `PLAT-12`, search offers New
   issue in that project, below the record itself. With a project chosen that
   you can only read, New issue is not offered.
-- **Drafts.** Creating an issue goes to it. When an unsaved draft keeps the
-  person on the page instead, a notice there links to the new issue.
+- **Unopened issues.** Creating an issue goes to it. When an unsaved draft
+  keeps the person on the page, or they closed the drawer while it saved, a
+  notice links to the new issue instead.
 - **Documents.** [Search already finds them](../linked-documents/README.md).
   With a project chosen in search, a document now opens in that project, else
   at [its address by ID](../document-links/README.md). A typed key such as
