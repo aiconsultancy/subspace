@@ -69,6 +69,7 @@ export function SearchAction() {
       {newIssue ? (
         <Suspense fallback={null}>
           <NewIssue
+            identity={identity}
             open={newIssue.open}
             project={newIssue.project}
             onOpenChange={(next) => {

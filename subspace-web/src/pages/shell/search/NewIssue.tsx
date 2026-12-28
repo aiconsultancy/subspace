@@ -3,7 +3,6 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { textLinkClass } from "@/components/patterns/classes.ts";
-import { useIdentity } from "@/integrations/identity/queries.ts";
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
@@ -11,7 +10,10 @@ import { NewIssueDrawer } from "@/pages/issues/components/editor/NewIssueDrawer.
 
 import { useAddressProject } from "./use-address-project.ts";
 
+import type { Identity } from "@/integrations/identity/identity.ts";
+
 interface NewIssueProps {
+  readonly identity: Identity;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /** The project search names, or empty. */
@@ -25,6 +27,7 @@ interface NewIssueProps {
  * page, so leaving the page closes it, and so does a change of access.
  */
 export function NewIssue({
+  identity,
   open,
   onOpenChange,
   project,
@@ -32,7 +35,6 @@ export function NewIssue({
 }: NewIssueProps) {
   const router = useRouter();
   const navigate = useNavigate();
-  const identity = useIdentity();
   const directory = useProjectDirectory();
   const addressProject = useAddressProject();
   const created = useRef<string>(undefined);

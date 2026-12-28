@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { holdRefusal } from "@/test/held-refusal.ts";
+import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 import { openSearch, searchRows } from "@/test/search.ts";
@@ -51,6 +52,24 @@ describe("what search takes from the reads of the menu", () => {
     await settled(services);
 
     expect(new Set(asked)).toStrictEqual(new Set(["/api/v1/projects"]));
+  });
+
+  it("opens New issue without asking again who the person is", async () => {
+    const { services } = await renderApp("/issues/mine");
+
+    await menuRead(services);
+
+    const { user, input } = await openSearch();
+
+    await settled(services);
+    await services.queryClient.invalidateQueries({ refetchType: "none" });
+
+    const asked = countRequests(server.events, "/api/v1/me");
+
+    await user.type(input, "new issue{Enter}");
+    await screen.findByRole("dialog", { name: "New issue" });
+    await settled(services);
+    expect(asked()).toBe(0);
   });
 
   it("keeps a refused Inbox out of the menu and of the results", async () => {
