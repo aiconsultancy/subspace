@@ -270,7 +270,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             theme::preview_tests::init_app_full(cx, root.path(), root.path().join("state.json"));
-            theme::preview_tests::initialize_bundled(cx);
+            theme::initialize(cx);
             let items = theme_items(cx);
             assert!(items.len() > 1);
             for item in &items {

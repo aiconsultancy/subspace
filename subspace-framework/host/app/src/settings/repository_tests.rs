@@ -34,7 +34,7 @@ fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     std::fs::write(&path, r#"{"repos":["acme/web"],"keep":{"me":1}}"#).unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::preview_tests::initialize_bundled(cx);
+        crate::theme::initialize(cx);
         subspace_dashboard::bind_keys(cx);
         let mut board = crate::settings::navigation_tests::registration();
         board.id = "github";

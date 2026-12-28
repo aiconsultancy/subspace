@@ -50,11 +50,6 @@ pub(crate) fn nominal_controls(cx: &mut App) {
     });
 }
 
-/// Fixture startup path backed by the cached embedded theme parser.
-pub(crate) fn initialize_bundled(cx: &mut App) -> Vec<String> {
-    initialize(cx)
-}
-
 pub(crate) const GROUP_HEADING_LIST: &str = "Missing Group Display, Example Sans";
 
 /// A theme whose group heading names a family list, as a theme may where the

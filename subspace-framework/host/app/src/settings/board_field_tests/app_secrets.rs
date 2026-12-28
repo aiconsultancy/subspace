@@ -22,7 +22,7 @@ fn open(
 ) -> WindowHandle<Settings> {
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        theme::preview_tests::initialize_bundled(cx);
+        theme::initialize(cx);
         let mut board = super::super::navigation_tests::registration();
         board.id = "notes";
         let source = move || {

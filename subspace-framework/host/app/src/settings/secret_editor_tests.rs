@@ -51,7 +51,7 @@ fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     }
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::preview_tests::initialize_bundled(cx);
+        crate::theme::initialize(cx);
         let boards = ["example-service", "example-space"].map(|id| {
             let mut board = super::navigation_tests::registration();
             board.id = id;

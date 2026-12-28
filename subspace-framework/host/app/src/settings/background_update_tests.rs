@@ -17,7 +17,7 @@ fn open_settings(
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
         prefs::set(cx, THEME_PREF, "Solarized Light");
-        theme::preview_tests::initialize_bundled(cx);
+        theme::initialize(cx);
         let mut remote = super::navigation_tests::registration();
         remote.settings.background_updates = true;
         let mut other = remote.clone();

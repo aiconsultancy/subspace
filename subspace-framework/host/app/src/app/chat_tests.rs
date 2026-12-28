@@ -57,7 +57,7 @@ fn open(
     let path = root.path().to_path_buf();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, &path, path.join("state.json"));
-        crate::theme::preview_tests::initialize_bundled(cx);
+        crate::theme::initialize(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         prefs::set(cx, subspace_chat::OPEN_KEY, "0");
         cx.set_global(BoardFactories(vec![BoardRegistration::new::<Board>()]));

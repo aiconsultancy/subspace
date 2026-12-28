@@ -47,7 +47,7 @@ fn open(cx: &mut TestAppContext, developer: bool) -> (AnyWindowHandle, tempfile:
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        crate::theme::preview_tests::initialize_bundled(cx);
+        crate::theme::initialize(cx);
         if !developer {
             prefs::set(cx, crate::settings::DEVELOPER_MODE_KEY, "0");
         }

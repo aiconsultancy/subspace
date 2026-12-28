@@ -25,7 +25,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-            crate::theme::preview_tests::initialize_bundled(cx);
+            crate::theme::initialize(cx);
             cx.set_global(crate::registry::BoardFactories(Vec::new()));
         });
         let window = cx.add_window(|window, cx| SubspaceApp::new(Vec::new(), window, cx));

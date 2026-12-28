@@ -9,7 +9,7 @@ fn discovered_account_default_is_clean_without_synthesizing_a_saved_preference(
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        crate::theme::preview_tests::initialize_bundled(cx);
+        crate::theme::initialize(cx);
     });
     let file =
         subspace_core::settings::SettingsFile::open(&root.path().join("config.json")).unwrap();

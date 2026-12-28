@@ -62,7 +62,7 @@ const CONFIG: &str = r#"{"webBoards": {"notes": {
 fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        theme::preview_tests::initialize_bundled(cx);
+        theme::initialize(cx);
         let mut board = super::navigation_tests::registration();
         board.id = "notes";
         cx.set_global(crate::registry::IncludedBoards(vec![

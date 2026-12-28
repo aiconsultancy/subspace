@@ -44,7 +44,7 @@ fn every_application_row_shows_above_the_spaces_in_a_standard_window(cx: &mut Te
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        theme::preview_tests::initialize_bundled(cx);
+        theme::initialize(cx);
         let boards = BOARDS
             .map(|id| crate::registry::BoardRegistration {
                 id,

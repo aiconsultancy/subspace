@@ -243,7 +243,7 @@ fn open_fixture(
 ) -> WindowHandle<SubspaceApp> {
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        theme::preview_tests::initialize_bundled(cx);
+        theme::initialize(cx);
         crate::theme::preview_tests::nominal_controls(cx);
         crate::app::bind_keys(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");

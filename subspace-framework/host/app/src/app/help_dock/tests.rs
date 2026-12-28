@@ -28,7 +28,7 @@ fn open_fixture(
     let root = tempfile::tempdir().unwrap();
     let opening = cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        crate::theme::preview_tests::initialize_bundled(cx);
+        crate::theme::initialize(cx);
         cx.set_global(crate::registry::BoardFactories(Vec::new()));
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         prefs::set(cx, subspace_chat::OPEN_KEY, "0");

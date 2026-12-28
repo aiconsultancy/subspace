@@ -51,7 +51,7 @@ const NESTED_CONTROL: &str = "feature-board.future.nested-preview";
 fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        theme::preview_tests::initialize_bundled(cx);
+        theme::initialize(cx);
         let mut space_lab = crate::settings::navigation_tests::registration();
         space_lab.id = "space-lab";
         space_lab.title = "Space Lab".into();
