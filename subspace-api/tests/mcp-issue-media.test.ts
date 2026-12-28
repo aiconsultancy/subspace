@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { maxImageBytes, maxIssueBytes } from "../src/file-validation";
-import type { Attachment, ChatUpload, Image, ReferenceCards } from "../src/media-contract";
+import type { Attachment, ChatUpload, Image } from "../src/media-contract";
+import type { ReferenceCards } from "../src/references";
 import { testDatabase } from "./entra-stack";
 import { mcpEvidenceFixture } from "./mcp-evidence-fixture";
 

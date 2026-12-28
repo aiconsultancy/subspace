@@ -1,3 +1,7 @@
+import { Link } from "@tanstack/react-router";
+
+import { buttonVariants } from "@/components/ui/button.tsx";
+
 import { StatusHeadline } from "./StatusHeadline.tsx";
 
 import type { Channel } from "./channels.ts";
@@ -8,6 +12,16 @@ export function NoStatus({ channel }: { readonly channel: Channel }) {
     <div className="flex flex-col gap-3">
       <StatusHeadline text="No status yet" />
       <p>{channel.officer ?? channel.name} has not posted a status.</p>
+      <Link
+        to="."
+        search={(previous) => ({ ...previous, tab: "messages" })}
+        className={buttonVariants({
+          variant: "outline",
+          className: "self-start max-md:h-11",
+        })}
+      >
+        Open messages
+      </Link>
     </div>
   );
 }

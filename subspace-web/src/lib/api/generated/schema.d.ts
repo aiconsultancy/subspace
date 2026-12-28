@@ -4580,6 +4580,8 @@ export interface components {
             isDraft: boolean;
             headBranch: string;
             baseBranch: string;
+            githubUpdatedAt: string;
+            lastObservedAt: string;
             /** @enum {string} */
             referenceKind: "closes" | "mentions";
             referenceSources: string[];
@@ -4587,8 +4589,6 @@ export interface components {
             completion: string;
             mergedAt: string | null;
             closedAt: string | null;
-            githubUpdatedAt: string;
-            lastObservedAt: string;
         };
         IssueDocumentReview: {
             /** Format: uuid */
@@ -5377,9 +5377,9 @@ export interface components {
             isDraft: boolean;
             headBranch: string;
             baseBranch: string;
-            review: ("approved" | "changesRequested") | null;
             githubUpdatedAt: string;
             lastObservedAt: string;
+            review: ("approved" | "changesRequested") | null;
         };
         ChatUpload: {
             /** Format: uuid */

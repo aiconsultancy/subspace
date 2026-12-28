@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { loaded } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -17,8 +16,8 @@ async function openTracker(path: string) {
   const user = userEvent.setup();
   const app = await renderApp(path);
 
-  await user.click(await loaded("Live updates for the web app"));
-  await loaded("A tracker’s state follows its sub-issues.");
+  await user.click(await screen.findByText("Live updates for the web app"));
+  await screen.findByText("A tracker’s state follows its sub-issues.");
 
   return { ...app, user };
 }
@@ -31,16 +30,16 @@ describe("the issue return trail", () => {
 
     const child = "Stream issue changes to the web app over server-sent events";
 
-    await user.click(await loaded(child));
+    await user.click(await screen.findByText(child));
     await screen.findByRole("heading", { name: "PLAT-31" });
     await user.click(crumb("PLAT-1"));
-    await loaded("A tracker’s state follows its sub-issues.");
+    await screen.findByText("A tracker’s state follows its sub-issues.");
     act(() => {
       router.history.back();
     });
     await screen.findByRole("heading", { name: "PLAT-31" });
     await user.click(crumb("Trackers"));
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
 
     expect(router.state.location.pathname).toBe("/trackers");
     expect(router.state.location.search).toMatchObject({
@@ -57,7 +56,7 @@ describe("the issue return trail", () => {
     );
 
     await user.click(crumb("Issues"));
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
 
     expect(router.state.location.search).toMatchObject({
       project: "PLAT",
@@ -92,12 +91,16 @@ describe("the issue return trail", () => {
     );
 
     const { router } = await renderApp("/trackers?project=PLAT&q=live");
-    await userEvent.setup().click(await loaded("Live updates for the web app"));
+    await userEvent
+      .setup()
+      .click(await screen.findByText("Live updates for the web app"));
     await screen.findByRole("heading", { name: "PLAT-1" });
     act(() => {
       router.history.push("/issues/PLAT-31");
     });
-    await loaded("Stream issue changes to the web app over server-sent events");
+    await screen.findByText(
+      "Stream issue changes to the web app over server-sent events",
+    );
 
     expect(crumb("Trackers")).toHaveAttribute(
       "href",
@@ -114,7 +117,9 @@ describe("the issue return trail", () => {
     act(() => {
       router.history.push("/issues/PLAT-31");
     });
-    await loaded("Stream issue changes to the web app over server-sent events");
+    await screen.findByText(
+      "Stream issue changes to the web app over server-sent events",
+    );
 
     expect(crumb("Issues")).toHaveAttribute("href", "/issues?project=PLAT");
   });
@@ -124,11 +129,11 @@ describe("the issue return trail", () => {
       "/issues?project=PLAT&layout=board&q=live",
     );
 
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     act(() => {
       router.history.push("/issues?project=MOB&layout=list");
     });
-    await loaded("Offline mode");
+    await screen.findByText("Offline mode");
     act(() => {
       router.history.push("/issues/mine");
     });
@@ -136,7 +141,7 @@ describe("the issue return trail", () => {
     act(() => {
       router.history.push("/issues/PLAT-1");
     });
-    await loaded("A tracker’s state follows its sub-issues.");
+    await screen.findByText("A tracker’s state follows its sub-issues.");
 
     const link = crumb("Issues");
     expect(link).toHaveAttribute(
@@ -160,14 +165,14 @@ describe("the issue return trail", () => {
       "/issues?project=PLAT&layout=list&q=live",
     );
 
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     act(() => {
       router.history.push("/trackers?project=PLAT");
     });
     await screen.findByRole("heading", { name: "Trackers" });
     const user = userEvent.setup();
-    await user.click(await loaded("Live updates for the web app"));
-    await loaded("A tracker’s state follows its sub-issues.");
+    await user.click(await screen.findByText("Live updates for the web app"));
+    await screen.findByText("A tracker’s state follows its sub-issues.");
     expect(crumb("Trackers")).toHaveAttribute(
       "href",
       expect.stringContaining("/trackers?"),
@@ -177,7 +182,7 @@ describe("the issue return trail", () => {
       "/projects/PLAT",
     );
     await user.click(crumb("Issue list"));
-    await loaded("Live updates for the web app");
+    await screen.findByText("Live updates for the web app");
     expect(router.state.location.search).toMatchObject({
       project: "PLAT",
       layout: "list",
@@ -187,7 +192,7 @@ describe("the issue return trail", () => {
 
   it("uses project issues for a direct link", async () => {
     await renderApp("/issues/PLAT-1");
-    await loaded("A tracker’s state follows its sub-issues.");
+    await screen.findByText("A tracker’s state follows its sub-issues.");
 
     expect(crumb("Issues")).toHaveAttribute("href", "/issues?project=PLAT");
   });

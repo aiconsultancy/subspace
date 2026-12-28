@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { buttonVariants } from "@/components/ui/button.tsx";
 import { refOpenLabel } from "@/lib/refs/ref-route.ts";
 
+import { ContentTabIndexContext } from "./content-tab-index.ts";
 import { refCardContent } from "./ref-card-content.ts";
 import { REF_CARD_ID } from "./ref-card-store.ts";
 import { RefCardBody } from "./RefCardBody.tsx";
@@ -106,16 +107,19 @@ export function RefSheet({ target, revision, onClose }: RefSheetProps) {
         />
       </div>
       <div className="flex shrink-0 items-center gap-2 p-4 pt-3">
-        <RefLink
-          kind={target.kind}
-          refKey={target.key}
-          revision={revision}
-          linkRef={open}
-          onClick={dismiss}
-          className={buttonVariants({ size: "sm" })}
-        >
-          {refOpenLabel({ kind: target.kind, key: target.key, revision })}
-        </RefLink>
+        {/* The sheet has its own order of Tab, whatever text its tile is in. */}
+        <ContentTabIndexContext value={undefined}>
+          <RefLink
+            kind={target.kind}
+            refKey={target.key}
+            revision={revision}
+            linkRef={open}
+            onClick={dismiss}
+            className={buttonVariants({ size: "sm" })}
+          >
+            {refOpenLabel({ kind: target.kind, key: target.key, revision })}
+          </RefLink>
+        </ContentTabIndexContext>
         <button
           ref={close}
           type="button"
