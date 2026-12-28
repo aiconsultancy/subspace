@@ -1,7 +1,10 @@
 import { useEffect } from "react";
 
 import { CommentForm } from "@/components/patterns/comments/CommentForm.tsx";
-import { useCommentDraft } from "@/integrations/documents/comment-drafts.ts";
+import {
+  useCommentDraft,
+  useSendCommentDraft,
+} from "@/integrations/documents/comment-drafts.ts";
 
 import type { CommentTarget } from "@/integrations/documents/comment-drafts.ts";
 import type { DocumentComment } from "@/integrations/documents/comments.ts";
@@ -36,7 +39,8 @@ export function DraftForm({
   focusOnOpen = false,
   onClose,
 }: DraftFormProps) {
-  const { draft, change, close, send } = useCommentDraft(documentId, target);
+  const { draft, change, close } = useCommentDraft(documentId, target);
+  const send = useSendCommentDraft(documentId, target);
   const { label, submitLabel } = words[target.on];
   const sending = draft?.sending === true;
   const blocked = sending || readOnly !== null;

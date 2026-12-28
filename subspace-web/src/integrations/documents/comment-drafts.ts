@@ -159,10 +159,9 @@ const commentDraftsFor = oncePer((services: Services) => {
   return drafts;
 });
 
-/** What the person is writing at `target`, which alone decides how it is saved. */
+/** What the person is writing at `target`. */
 export function useCommentDraft(documentId: string, target: CommentTarget) {
   const drafts = commentDraftsFor(useServices());
-  const write = useWriteDocumentComment(documentId);
   const key = draftKey(documentId, target);
 
   return {
@@ -174,9 +173,16 @@ export function useCommentDraft(documentId: string, target: CommentTarget) {
     close: () => {
       drafts.close(key);
     },
-    send: async () =>
-      drafts.send(key, async (sent) =>
-        write.mutateAsync(writeOf(target, sent)),
-      ),
   };
+}
+
+/** Sends what the person wrote at `target`, which alone decides how it is saved. */
+export function useSendCommentDraft(documentId: string, target: CommentTarget) {
+  const drafts = commentDraftsFor(useServices());
+  const write = useWriteDocumentComment(documentId);
+
+  return async () =>
+    drafts.send(draftKey(documentId, target), async (draft) =>
+      write.mutateAsync(writeOf(target, draft)),
+    );
 }
