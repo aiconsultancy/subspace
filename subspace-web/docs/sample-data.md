@@ -78,7 +78,9 @@ exist.
 
 The desktop's captures add what this data does not hold: a channel
 conversation, the diffs and checks of pull requests, and the crew's work on
-the Example fleet. They name people, issues, decisions and pull requests from
-here, and the web app's own checks do not compare them. After you change one of
-those, run `python3 -I scripts/test-sample-data.py` in `subspace-desktop/`, and
-bring the desktop's fixtures into line when it fails.
+the Example fleet. They name people, captains, channels, issues, decisions and
+pull requests from here, and the web app's own checks do not compare them.
+After you change one of those, run `python3 -I scripts/test-sample-data.py` in
+`subspace-desktop/`, and bring the desktop's fixtures into line when it fails.
+The test compares keys, names and the fields of pull requests, not what a line
+says about a record, so read the lines about it too.
