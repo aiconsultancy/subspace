@@ -174,6 +174,8 @@ export const ArchiveDocumentQuery = Schema.Struct({
 export const ReferenceQuery = Schema.Struct({
   ...PageQuery,
   ...Sorted,
+  /** Searches titles and the current text, as in CoreDocumentQuery. It wins over `query`. */
+  q: CoreDocumentQuery.fields.q,
   query: Schema.optional(Schema.Trim.pipe(Schema.decodeTo(Paragraph(200)))),
 });
 export const CandidateQuery = Schema.Struct({

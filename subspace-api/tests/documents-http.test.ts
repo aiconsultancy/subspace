@@ -772,6 +772,25 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect((await get<Page<Row>>(target)).totalCount).toBe(0);
     });
 
+    test("searches a project's linked documents by title or text, wherever their home is", async () => {
+      const project = await newProject();
+      const [title, text] = [
+        await stack.create(project, "Two lanes"),
+        await stack.create(atlas, "Three", "What it says about TWO others."),
+      ];
+      await stack.create(atlas, "Two, not linked");
+      const target = `/document-references/project/${project.id}`;
+      const { version } = await get<Change>(target);
+      await stack.post(`${target}/add`, { version, documentIds: [title.id, text.id] }, stack.lead);
+      const found = async (path: string, by?: Caller) => ids(await get<Page<Row>>(path, by));
+      expect(await found(`${target}?sort=title&q=%20two%20`)).toEqual([text.id, title.id]);
+      expect(await found(`${target}?sort=title&q=two&query=lanes`)).toEqual([text.id, title.id]);
+      expect(await found(`${target}?query=two`)).toEqual([title.id]);
+      expect(await found(`${target}/candidates?group=attached&q=others`, stack.lead)).toEqual([
+        text.id,
+      ]);
+    });
+
     test("creates in a home and moves between homes, keeping links", async () => {
       const second = await newProject();
       const inAtlas = await stack.create(atlas, "Charter");

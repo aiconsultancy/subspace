@@ -361,7 +361,7 @@ export function documentReferencesWith(
   member: Member,
   kind: ReferenceKind,
   reference: string,
-  { query, group, sort, direction, limit = 20, cursor }: typeof CandidateQuery.Type,
+  { q, query, group, sort, direction, limit = 20, cursor }: typeof CandidateQuery.Type,
   candidates: boolean,
 ) {
   return store.reads(member, (reads) =>
@@ -375,7 +375,11 @@ export function documentReferencesWith(
         {
           activeOnly: candidates,
           host: { ...target, linked },
-          search: query ? { text: query, in: "title" } : undefined,
+          search: q
+            ? { text: q, in: "titleAndContent" }
+            : query
+              ? { text: query, in: "title" }
+              : undefined,
         },
         sortedBy({ sort, direction }),
         limit,

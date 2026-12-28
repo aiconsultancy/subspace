@@ -25002,6 +25002,7 @@ export interface operations {
                 cursor?: string;
                 sort?: "updatedAt" | "title";
                 direction?: "asc" | "desc";
+                q?: string;
                 query?: string;
             };
             header?: never;
@@ -25117,6 +25118,7 @@ export interface operations {
                 cursor?: string;
                 sort?: "updatedAt" | "title";
                 direction?: "asc" | "desc";
+                q?: string;
                 query?: string;
                 group?: "available" | "attached";
             };

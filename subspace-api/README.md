@@ -676,6 +676,8 @@ before it and 100 after it. The excerpt keeps the original Markdown marks,
 collapses whitespace to single spaces and marks cut ends with an ellipsis
 (`…`). The field is null without a query or when only the title matches. The
 MCP tool `subspace_list_documents` returns it too.
+`q` searches the same way on the lists of linked documents and of documents to
+link, without a `snippet`. There it wins over `query`.
 
 `home` is `{"kind": "project", "projectId": "…"}` or
 `{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
@@ -2366,7 +2368,7 @@ belongs to a project, or to an initiative.
 
 | Tool                                                          | What to pass                                                                                                                                       |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subspace_list_project_documents`                             | `project` (key or UUID), with optional `query` for titles, `sort`, `direction`, `cursor` and `limit`. Also returns the project's `version`.        |
+| `subspace_list_project_documents`                             | `project` (key or UUID). Optional: `q` (titles and text), `query` (titles), `sort`, `direction`, `cursor`, `limit`. Also returns its `version`.    |
 | `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
 | `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |

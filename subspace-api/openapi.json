@@ -41263,6 +41263,14 @@
             "required": false
           },
           {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
             "name": "query",
             "in": "query",
             "schema": {
@@ -41505,6 +41513,14 @@
                 "asc",
                 "desc"
               ]
+            },
+            "required": false
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
             },
             "required": false
           },

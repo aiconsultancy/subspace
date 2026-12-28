@@ -110,7 +110,7 @@ export const documentTools = {
     (member, { document, ...query }) => listAnyDocumentRevisions(member, document, query),
   ),
   subspace_list_project_documents: tool(
-    "List the documents linked to a project, by key or UUID, newest save first and archived ones included. Each item has the document's UUID and version. The version beside the items is the project's, for subspace_create_project_document. query searches titles.",
+    "List the documents linked to a project, by key or UUID, newest save first and archived ones included. Each item has the document's UUID and version. The version beside the items is the project's, for subspace_create_project_document. q searches titles and text, and query only titles.",
     true,
     Schema.Struct({ ...project, ...ReferenceQuery.fields }),
     (member, { project, ...query }) =>
