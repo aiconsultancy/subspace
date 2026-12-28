@@ -17,17 +17,14 @@ export const filters = [
   { id: "project", label: "Projects" },
 ] as const;
 
-/** A record that search found, or a typed key that nothing has confirmed. */
-export interface RecordRow {
-  readonly type: "record" | "open";
-  readonly record: SearchPick;
-  readonly context?: string;
-  /** The text around the match in a document. */
-  readonly snippet?: string | null;
-}
-
 export type SearchRow =
-  | RecordRow
+  | {
+      readonly type: "record" | "open";
+      readonly record: SearchPick;
+      readonly context?: string;
+      /** The text around the match in a document. */
+      readonly snippet?: string | null;
+    }
   | ({ readonly type: "page" } & PageOffer)
   | ({
       readonly type: "action";
@@ -230,11 +227,12 @@ export function resultGroups(
     );
   }
 
-  if (filter === "all")
+  if (filter === "all") {
     append(
       "Go to",
       matching(offers.pages, text).map((page) => ({ type: "page", ...page })),
     );
+  }
 
   if (!named) appendActions();
 
