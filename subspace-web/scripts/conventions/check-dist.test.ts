@@ -71,6 +71,29 @@ describe("checkProductionDist", () => {
     ]);
   });
 
+  it("reports a font beyond basic Latin that loads with the entry", () => {
+    const greek =
+      "@font-face{src:url(/assets/inter-greek-wght-normal-d4.woff2)}";
+
+    const findings = checkProductionDist([
+      html,
+      file("assets/index-a1.js", "console.log(1)"),
+      file(
+        "assets/index-b2.css",
+        `@font-face{src:url(/assets/inter-latin-wght-normal-c3.woff2)}${greek}`,
+      ),
+      file("assets/all-fonts-e5.css", greek),
+    ]);
+
+    expect(findings).toStrictEqual([
+      {
+        file: "assets/index-b2.css",
+        message:
+          "the entry declares url(/assets/inter-greek-wght-normal-d4.woff2); only basic Latin loads with it",
+      },
+    ]);
+  });
+
   it("reports an entry bundle over budget", () => {
     const noise = Array.from({ length: entryBudgetBytes }, (_, index) =>
       ((index * 7919) % 65_536).toString(36),
