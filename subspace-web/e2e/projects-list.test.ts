@@ -50,7 +50,7 @@ test.describe("the projects list by keyboard", () => {
   });
 });
 
-test("a link to the document types brings them into view from further down", async ({
+test("the document types come into view from further down the page", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 260 });
@@ -60,17 +60,25 @@ test("a link to the document types brings them into view from further down", asy
   const types = page.getByRole("heading", { name: "Document types" });
   const html = page.locator("html");
 
-  // The button opens them where the person is.
+  const scrollDown = async () => {
+    await page.mouse.move(200, 200);
+    await page.mouse.wheel(0, 2000);
+    await expect
+      .poll(async () => html.evaluate((root) => root.scrollTop))
+      .toBeGreaterThan(200);
+  };
+
+  await expect(
+    page.getByRole("link", { name: "Customer portal" }),
+  ).toBeVisible();
+  await scrollDown();
   await button.press("Enter");
   await expect(types).toBeInViewport();
   await button.press("Enter");
   await expect(types).toBeHidden();
 
-  await page.mouse.move(200, 300);
-  await page.mouse.wheel(0, 2000);
-  await expect
-    .poll(async () => html.evaluate((root) => root.scrollTop))
-    .toBeGreaterThan(200);
+  // A link that a person follows while the page is open.
+  await scrollDown();
   await html.evaluate((root) => {
     root.ownerDocument.location.hash = "document-types";
   });

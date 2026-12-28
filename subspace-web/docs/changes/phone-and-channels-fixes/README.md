@@ -29,8 +29,8 @@ Fixes for faults that later reviews found in
 - **The number of people waiting for access** goes when the person stops being
   an administrator.
 - **The old address of the document types** opens the list while Projects is
-  already open, and again after it is closed. It also brings the list into view
-  when the page is scrolled down.
+  already open, and again after it is closed. When the page is scrolled
+  down, the list comes into view, also from the Document types button.
 - **The installer names Admin > Initiatives** when it asks for an initiative to
   be assigned. It named a menu link that is gone.
 

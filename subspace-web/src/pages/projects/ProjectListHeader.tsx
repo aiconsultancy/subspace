@@ -54,7 +54,6 @@ export function ProjectListHeader({
                     hash: showTypes ? "" : "document-types",
                     replace: true,
                     resetScroll: false,
-                    hashScrollIntoView: false,
                   });
                 }}
               >
