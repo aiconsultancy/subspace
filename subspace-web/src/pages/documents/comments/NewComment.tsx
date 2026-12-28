@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button.tsx";
-import { useDraft } from "@/integrations/documents/comment-drafts.ts";
+import { useCommentDraft } from "@/integrations/documents/comment-drafts.ts";
 import { quoteText } from "@/lib/markdown/quote-text.ts";
 
 import { DraftForm } from "./DraftForm.tsx";
@@ -17,7 +17,7 @@ export function NewComment({
   readonly comments: DocumentComments;
 }) {
   const { documentId, readOnly, rendered, showThread } = comments;
-  const { draft, change } = useDraft(documentId, target);
+  const { draft, change } = useCommentDraft(documentId, target);
   const passage = draft?.passage ?? null;
 
   if (readOnly !== null && (draft?.text ?? "").trim() === "")

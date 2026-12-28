@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { useDraft } from "@/integrations/documents/comment-drafts.ts";
+import { useCommentDraft } from "@/integrations/documents/comment-drafts.ts";
 
 import { DraftForm } from "./DraftForm.tsx";
 
@@ -22,7 +22,7 @@ export function ThreadActions({
   writes,
 }: ThreadActionsProps) {
   const target = { on: "reply", comment: id } as const;
-  const reply = useDraft(comments.documentId, target);
+  const reply = useCommentDraft(comments.documentId, target);
   const replying = reply.draft !== undefined;
   const [opened, setOpened] = useState(false);
   const writable = comments.readOnly === null && deletedAt === null;

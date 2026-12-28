@@ -1,7 +1,7 @@
 import { useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { useDraft } from "@/integrations/documents/comment-drafts.ts";
+import { useCommentDraft } from "@/integrations/documents/comment-drafts.ts";
 import { passageOf } from "@/lib/markdown/passages.ts";
 
 import { useSelectedText } from "./use-selected-text.ts";
@@ -61,7 +61,7 @@ export function SelectionOffer({
   const offer = useRef<HTMLDivElement>(null);
   const [selected, clear] = useSelectedText(text, offer);
 
-  const { draft, change } = useDraft(documentId, { on: "document" });
+  const { draft, change } = useCommentDraft(documentId, { on: "document" });
 
   if (selected === null) return null;
 

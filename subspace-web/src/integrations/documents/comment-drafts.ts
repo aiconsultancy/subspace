@@ -160,7 +160,7 @@ const commentDraftsFor = oncePer((services: Services) => {
 });
 
 /** What the person is writing at `target`, which alone decides how it is saved. */
-export function useDraft(documentId: string, target: CommentTarget) {
+export function useCommentDraft(documentId: string, target: CommentTarget) {
   const drafts = commentDraftsFor(useServices());
   const write = useWriteDocumentComment(documentId);
   const key = draftKey(documentId, target);

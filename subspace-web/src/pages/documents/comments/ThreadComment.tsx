@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { CommentRow } from "@/components/patterns/comments/CommentRow.tsx";
 import { DeleteCommentDialog } from "@/components/patterns/comments/DeleteCommentDialog.tsx";
-import { useDraft } from "@/integrations/documents/comment-drafts.ts";
+import { useCommentDraft } from "@/integrations/documents/comment-drafts.ts";
 import { chipPerson } from "@/pages/issues/components/people.ts";
 
 import { DraftForm } from "./DraftForm.tsx";
@@ -25,7 +25,7 @@ export function ThreadComment({
 }: ThreadCommentProps) {
   const { id, body, version, actualAuthor } = comment;
   const target = { on: "edit", comment: id } as const;
-  const edit = useDraft(comments.documentId, target);
+  const edit = useCommentDraft(comments.documentId, target);
   const editing = edit.draft !== undefined;
   const [opened, setOpened] = useState(false);
   const [deleting, setDeleting] = useState(false);
