@@ -3,7 +3,9 @@
 Subspace has one set of sample data, so a reader meets the same people,
 projects and decisions wherever they look. It lives in
 [`src/mocks/fixtures/`](../src/mocks/fixtures/), and the web app's mock mode,
-its tests and [the public demo](../README.md#the-public-demo) use it.
+its tests and [the public demo](../README.md#the-public-demo) use it. The
+desktop app's captures show it with
+[`CAPTURE_SAMPLE_DATA=1`](../../subspace-desktop/docs/capture.md#sample-data).
 
 The iOS app cannot use it yet. Its captures show fixtures of the app's own, so
 take the names, keys and text of a new one from here, and bring an older one
@@ -74,3 +76,12 @@ table above is lost, when a decision is not dated on the day it was logged,
 when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.
+
+The desktop's captures add what this data does not hold: a channel
+conversation, the diffs and checks of pull requests, and the crew's work on
+the Example fleet. They name people, captains, channels, issues, decisions and
+pull requests from here, and the web app's own checks do not compare them.
+After you change one of those, run `python3 -I scripts/test-sample-data.py` in
+`subspace-desktop/`, and bring the desktop's fixtures into line when it fails.
+The test compares keys, names and the fields of pull requests, not what a line
+says about a record, so read the lines about it too.
