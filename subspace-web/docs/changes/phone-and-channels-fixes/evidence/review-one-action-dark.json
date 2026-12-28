@@ -1,0 +1,12 @@
+{
+  "title": "A title beside one action, 320 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "one-action-dark-before.png"
+    },
+    {
+      "image": "one-action-dark-after.png"
+    }
+  ]
+}

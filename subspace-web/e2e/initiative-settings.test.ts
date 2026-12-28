@@ -79,5 +79,5 @@ test("uses the initiative repository catalogue and protects linked repositories"
   ).toBeDisabled();
   await expect(
     settings.getByRole("link", { name: "Platform API" }),
-  ).toHaveAttribute("href", "/projects/PLAT");
+  ).toHaveAttribute("href", "/projects/PLAT/settings#repositories");
 });

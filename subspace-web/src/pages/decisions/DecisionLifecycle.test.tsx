@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { findReadable, toDetail } from "@/mocks/handlers/decisions-store.ts";
 import { problem } from "@/mocks/http.ts";
@@ -25,6 +25,23 @@ function proposalDetail() {
   if (!record) throw new Error("No fixture D-00042-PLAT");
 
   return toDetail(record);
+}
+
+/**
+ * Holds a request back until the returned function runs; the mock answers it.
+ * One still held when its test ends fails, so it never reaches the next test.
+ */
+function held(path: string, method: "get" | "put" = "get") {
+  const { promise, resolve } = Promise.withResolvers<Response | undefined>();
+
+  server.use(http[method](path, () => promise));
+  onTestFinished(() => {
+    resolve(HttpResponse.error());
+  });
+
+  return () => {
+    resolve(undefined);
+  };
 }
 
 function aside() {
@@ -52,6 +69,21 @@ describe("the decision lifecycle", () => {
       screen.findByRole("button", { name: "Change assignment" }),
     ).resolves.toHaveFocus();
     expect(within(aside()).getByText("Rui Barros")).toBeVisible();
+  });
+
+  it("lets go of the assignment while the people still load", async () => {
+    held("*/api/v1/users");
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Change assignment" }));
+    expect(
+      screen.getByRole("button", { name: "Save assignment" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(
+      screen.getByRole("button", { name: "Change assignment" }),
+    ).toHaveFocus();
   });
 
   it("keeps an editor open with its choice when the decision changed meanwhile", async () => {
@@ -137,6 +169,63 @@ describe("the decision lifecycle", () => {
       screen.findByRole("heading", { name: "Proposal withdrawn" }),
     ).resolves.toHaveFocus();
     expect(screen.getByText("Overtaken by the new plan.")).toBeVisible();
+  });
+
+  it.each([
+    ["Change assignment", "Assign to", "Rui Barros", "Save assignment"],
+    [
+      "Set primary issue",
+      "Primary issue",
+      "PLAT-12 · Issue short-lived API tokens to agents",
+      "Save primary issue",
+    ],
+  ])(
+    "neither cancels nor repeats “%s” while it is saved",
+    async (open, field, choice, name) => {
+      const release = held("*/api/v1/decisions/:id", "put");
+      const { user } = await opened();
+
+      await user.click(screen.getByRole("button", { name: open }));
+
+      const select = screen.getByLabelText(field);
+
+      await within(select).findByRole("option", { name: choice });
+      await user.selectOptions(select, choice);
+
+      const save = screen.getByRole("button", { name });
+
+      await user.click(save);
+      await waitFor(() => {
+        expect(save).toBeDisabled();
+      });
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+      release();
+      await waitFor(() => {
+        expect(save).not.toBeInTheDocument();
+      });
+    },
+  );
+
+  it("neither cancels nor repeats a withdrawal while it is saved", async () => {
+    const release = held("*/api/v1/decisions/:id/status", "put");
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Withdraw proposal" }));
+    await user.type(screen.getByLabelText("Reason for withdrawal"), "Gone.");
+
+    const save = screen.getByRole("button", { name: "Confirm withdrawal" });
+
+    await user.click(save);
+    await waitFor(() => {
+      expect(save).toBeDisabled();
+    });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+    release();
+    await expect(
+      screen.findByRole("heading", { name: "Proposal withdrawn" }),
+    ).resolves.toHaveFocus();
   });
 
   it("shows a field message from the API", async () => {
@@ -229,6 +318,36 @@ describe("the decision lifecycle", () => {
     await expect(
       screen.findByText("Links PLAT-24: Rate-limit the token endpoint"),
     ).resolves.toBeVisible();
+  });
+
+  it("saves nothing once cancelled while it looks an issue up", async () => {
+    const release = held("*/api/v1/issues/PLAT-24");
+    const { user, services } = await opened();
+    const { queryClient } = services;
+
+    await user.click(screen.getByRole("button", { name: "Set primary issue" }));
+    await user.selectOptions(
+      screen.getByLabelText("Primary issue"),
+      "Link another issue…",
+    );
+    await user.type(screen.getByLabelText("Issue key"), "PLAT-24");
+    await user.click(
+      screen.getByRole("button", { name: "Save primary issue" }),
+    );
+    await screen.findByRole("button", { name: "Finding…" });
+    expect(
+      screen.getByRole("button", { name: "Save primary issue" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("button", { name: "Set primary issue" }),
+    ).toHaveFocus();
+
+    release();
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(queryClient.getMutationCache().getAll()).toStrictEqual([]);
   });
 
   it("offers only listed issues when the decision links more than it lists", async () => {

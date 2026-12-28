@@ -8,12 +8,16 @@ use subspace_framework::client_test_support::Mock;
 
 use crate::{Client, documents::NewProjectDocument};
 
+mod comments;
 mod core;
 mod drafts;
+mod favourites;
 mod issues;
 mod older;
+mod pages;
 mod reads;
 mod refusals;
+mod templates;
 mod writes;
 
 const ORG: &str = "00000000-0000-4000-8000-000000000001";
@@ -62,7 +66,15 @@ impl Service {
         let mut me = json!({"userId":"fixture", "kind":"human", "displayName":"Example Person"});
         match self {
             Self::Subspace => {
-                me["features"] = json!(["search", "documents", "issueDocuments", "documentNesting"])
+                me["features"] = json!([
+                    "search",
+                    "documents",
+                    "issueDocuments",
+                    "documentNesting",
+                    "documentComments",
+                    "documentTemplates",
+                    "documentFavourites"
+                ])
             }
             Self::ProjectsOnly => me["features"] = json!(["search", "documents"]),
             Self::Nett | Self::Older => {}
@@ -121,7 +133,12 @@ fn run(service: Service, exchanges: Vec<Exchange>, exercise: impl FnOnce(Client)
         };
         let problem = body.get("detail").is_some();
         let headers = problem.then(|| ("Content-Type".into(), "application/problem+json".into()));
-        (*status, headers.into_iter().collect(), body.to_string())
+        let body = if *status == 204 {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        (*status, headers.into_iter().collect(), body)
     });
     exercise(service.client(&mock));
     let requests = mock.requests();
@@ -158,6 +175,18 @@ fn run(service: Service, exchanges: Vec<Exchange>, exercise: impl FnOnce(Client)
                 exchange.body
             );
         }
+    }
+}
+
+fn capability(service: Service, features: &[&str]) -> Vec<Exchange> {
+    if service == Service::Nett {
+        vec![Exchange::get(
+            "/desktop/capabilities",
+            &[],
+            json!({"features": features}),
+        )]
+    } else {
+        vec![]
     }
 }
 

@@ -1,4 +1,4 @@
-/** Which rail item is current for an address, or null for none. */
+/** Which rail item but Admin is current for an address, or null for none. */
 export function activeRailItem(
   pathname: string,
   search: Readonly<Record<string, unknown>>,
@@ -31,8 +31,6 @@ export function activeRailItem(
   if (under("/documents")) return "documents";
 
   if (under("/project-evidence")) return "projectEvidence";
-
-  if (under("/admin")) return "admin";
 
   return null;
 }
