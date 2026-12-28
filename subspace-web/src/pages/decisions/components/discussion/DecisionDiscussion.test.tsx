@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { holdNextRequest } from "@/test/hold-request.ts";
+import { goOffline } from "@/test/offline.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const box = (name: string) => screen.getByRole("textbox", { name });
@@ -55,5 +56,18 @@ describe("a comment on a decision that is being sent", () => {
     expect(
       screen.queryByRole("textbox", { name: "Reply to comment" }),
     ).toBeNull();
+  });
+
+  it("gives the text back at once when there is no network", async () => {
+    const { panel } = await discussion();
+
+    await userEvent.type(box("Add a comment"), "First");
+    goOffline();
+    await userEvent.click(panel.getByRole("button", { name: "Comment" }));
+    await expect(panel.findByRole("alert")).resolves.toHaveTextContent(
+      /connection/iu,
+    );
+    await userEvent.type(box("Add a comment"), " and second");
+    expect(box("Add a comment")).toHaveValue("First and second");
   });
 });
