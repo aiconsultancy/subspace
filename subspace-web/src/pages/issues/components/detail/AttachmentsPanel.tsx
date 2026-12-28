@@ -72,9 +72,7 @@ export function AttachmentsPanel({
         ) : null}
       </div>
       <FileDropArea
-        target={{ key: issueKey, kind: "attachment" }}
         canEdit={canEdit}
-        pasteEnabled={false}
         uploads={uploads}
         buttonId={ids.files}
         picker={picker}
