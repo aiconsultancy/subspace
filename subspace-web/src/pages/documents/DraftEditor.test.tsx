@@ -361,6 +361,46 @@ describe("private document editing", () => {
     expect(markdown()).toHaveValue("Second");
   });
 
+  it.each([
+    ["Close editor", "Keep editing"],
+    ["Discard draft", "Cancel"],
+  ])(
+    "keeps focus on %s through the save that follows its question",
+    async (name, keep) => {
+      const held = Promise.withResolvers<void>();
+      onTestFinished(() => {
+        held.resolve();
+      });
+      server.use(
+        http.put(
+          `*/api/v1${path}`,
+          async () => {
+            await held.promise;
+          },
+          { once: true },
+        ),
+      );
+      await renderApp(issue);
+      await click("Edit document");
+      edit("Kept text");
+      await click(name);
+      await click(keep);
+      await screen.findByText("Saving…");
+
+      // A button that is off keeps focus here, but not in a browser.
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveFocus();
+      expect(button).toBeEnabled();
+      await userEvent.keyboard("{Enter}");
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+      held.resolve();
+      await screen.findByText("Saved privately");
+      expect(button).toHaveFocus();
+      expect(button).toBeEnabled();
+    },
+  );
+
   it("checks all project sources before offering to edit", async () => {
     failNext({ method: "GET", path: "document-drafts", status: 403 });
     await renderApp(project);
