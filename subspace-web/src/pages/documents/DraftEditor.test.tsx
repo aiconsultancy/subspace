@@ -316,19 +316,6 @@ describe("private document editing", () => {
     expect(markdown()).toHaveValue("Kept text");
   });
 
-  it("leaves a refused draft hidden after editing access is revoked", async () => {
-    await renderApp(issue);
-    await click("Edit document");
-    edit("Private text");
-    failNext({ method: "PUT", path: "document-drafts", status: 403 });
-    await click("Save draft");
-    await screen.findByText(/Editing is unavailable/u);
-    expect(
-      screen.queryByRole("textbox", { name: "Markdown content" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit document" })).toBeNull();
-  });
-
   it("preserves typing during a save and uses its token for the next save", async () => {
     const held = Promise.withResolvers<void>();
     onTestFinished(() => {

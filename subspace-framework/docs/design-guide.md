@@ -31,7 +31,7 @@ app imports it as `subspace_framework::dashboard::workspace`.
 | --- | --- | --- | --- |
 | Navigator, the leading dock | The Space's name in its header (unless Settings › Layout hides it), then where you are looking: views, projects, networks, repositories, groups. The signed-in account may sit in its footer. | Filters, actions on the selection, the detail of an item. | `--nav-w` wide; header exactly the strip height; rows `--row-h` high. At the top (Settings › Layout), one strip exactly the strip height across the panes |
 | Tab strip, the top of the pane | What is open: the list or view on show, and an opened item beside it. | The Space's views; those are navigator rows. | exactly the strip height |
-| Toolbar, under the tab strip | Search and filters on the leading side, actions for what is open on the trailing side. | A Space title, a line of context, selection actions outside the [Decisions exception](#contextual-action-in-decisions), the dock switches. | at least `--toolbar-h` high; exactly the strip height when it heads a pane with no tab strip (`Toolbar::strip`) |
+| Toolbar, under the tab strip | Search and filters on the leading side, actions for what is open on the trailing side. | A Space title, a line of context, selection actions outside the [Decisions exception](#contextual-action-in-decisions), the dock switches. | at least `--toolbar-h` high, each side on one line with `Toolbar::one_line`; exactly the strip height when it heads a pane with no tab strip (`Toolbar::strip`) |
 | Content | The list, the page, the conversation or the graph. | A heading for the Space, its own outer padding. | the rest of the pane |
 | Inspector or detail panel, the trailing dock | The detail of the selection, with the actions that act on it in its footer. Tabs only under [Inspector tabs](#inspector-tabs). | Views, filters, the Space's own state. | `--inspector-w` wide, or the detail panel's own width; header exactly the strip height |
 | Status bar, the shell's | Account, connection, counts and sync time, from `Dashboard::status`; the navigator's switch at its leading end and the inspector's at its trailing end, from `Dashboard::docks`. | Any other control of the Space's. Besides the dock switches, it holds only the shell's own commands, such as About and Help. | the shell's |
@@ -65,7 +65,9 @@ controls, including the gap after **Add a Space**.
    panel. In a narrow window the docks give up width first, so the pane
    keeps at least `workspace::PANE_MIN_WIDTH_PX` (320 px) and nothing runs
    past the workspace's edge. A `Workspace::detail` panel yields the same
-   way.
+   way. With `workspace::Docks`, a dock that would leave the pane under
+   440 px is held back, the inspector before the navigator, and returns when
+   the window has room; the person's choice does not change.
 2. **One text edge.** Text starts at `workspace::text_edge(&tokens)`, the
    content inset plus the row inset, in every panel: dock headers, navigator
    rows, the toolbar, list rows and the content. A Space has no side inset
@@ -91,7 +93,11 @@ controls, including the gap after **Add a Space**.
    its menu; never let a control be cut off. Each side keeps room for its
    menu's button, and the gaps between its items, while it holds anything;
    beyond that the trailing side yields the rest of the line, and a strip
-   too narrow for both menu buttons clips the trailing one. A pane tab
+   too narrow for both menu buttons clips the trailing one. A toolbar under
+   a tab strip follows the same rule with `Toolbar::one_line`. Back and the
+   view menu go in with `Toolbar::fixed`, before both sides, and keep their
+   width. Where they leave no room for both sides' menu buttons, as with the
+   largest icon buttons, the sides move to a line below them. A pane tab
    bar's tabs are exactly the strip's height whatever the bar's size. A
    navigator at the top (Settings › Layout › Navigator position, saved as
    `layout.navigator-position`) is one such strip across the list and
@@ -300,9 +306,10 @@ copies and the chat) and adds its own commands, each in its group, with
 
 The sketch below is for an imaginary Notes Space. Copy the patterns, not the
 names. Working examples in the app's repository: the Actions Space
-(`spaces/actions/src/view.rs`, `navigator.rs`, `docks.rs`, `toolbar.rs`,
-`panel.rs`), the Copilot Agents Space (`spaces/github-copilot-agents/src/shell.rs`)
-and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
+(`spaces/actions/src/view.rs`, `navigator.rs`, `toolbar.rs`, `panel.rs`),
+the Issues Space's docks (`spaces/issues/src/docks.rs`), the Copilot Agents
+Space (`spaces/github-copilot-agents/src/shell.rs`) and the web Space's
+toolbar (`spaces/web/src/toolbar.rs`).
 
 1. **The root.** Give the Space's root its key context and focus, then put a
    `Workspace` in it. Leave a dock out to hide it.
@@ -316,7 +323,10 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
    use subspace_framework::dashboard::{DASHBOARD_CONTEXT, Dashboard as _, Tokens, workspace};
 
    impl Render for Notes {
-       fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+       fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+           // The docks need it to know what fits: see step 5.
+           self.width = f32::from(window.viewport_size().width);
+           let docks = self.shown_docks(cx);
            let tokens = Tokens::current(cx);
            // An element declares context names; `view_keys` is a binding
            // predicate and must not be parsed as one.
@@ -324,13 +334,13 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
            context.add(DASHBOARD_CONTEXT);
            context.add(Self::ID);
            let shell = workspace::Workspace::new("notes-workspace").pane(self.pane(cx));
-           let shell = if self.docks.navigator {
+           let shell = if docks.navigator {
                shell.navigator(self.navigator(cx))
            } else {
                shell
            };
            let shell = match self.inspector(cx) {
-               Some(inspector) if self.docks.inspector => shell.inspector(inspector),
+               Some(inspector) if docks.inspector => shell.inspector(inspector),
                _ => shell,
            };
            v_flex()
@@ -362,8 +372,11 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
    }
    ```
 
-   `NavRow` also takes `count`, `leading`, `trailing`, `quiet`, `strong` and
-   `indent`.
+   `NavRow` also takes `count`, `leading`, `trailing`, `quiet`, `strong`,
+   `indent` and `expanded`. A row with rows of its own, such as a project
+   with its views, says with `expanded` whether they show: it draws the
+   chevron and tells assistive technology. The Space puts the rows after it
+   with `indent(1)`, while it is expanded, and folds or opens it on a click.
 
 3. **The pane.** A tab strip naming what is open, the toolbar, then the
    content.
@@ -381,8 +394,8 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
 
    fn toolbar(&self, cx: &mut Context<Self>) -> workspace::Toolbar {
        let bar = workspace::Toolbar::new("notes-toolbar");
-       // Hidden, the navigator's views stay one menu away.
-       let bar = if self.docks.navigator {
+       // While it does not show, the navigator's views stay one menu away.
+       let bar = if self.shown_docks(cx).navigator {
            bar
        } else {
            bar.leading(self.view_menu(cx))
@@ -440,7 +453,9 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
            workspace::Inspector::new("notes-inspector", note.title.clone())
                .on_close(
                    "Close inspector",
-                   cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_inspector(cx)),
+                   cx.listener(|this, _: &ClickEvent, _, cx| {
+                       this.switch_dock(SpaceDock::Inspector, cx)
+                   }),
                )
                .child(properties)
                .footer(self.archive_button(cx)),
@@ -470,19 +485,34 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
    (`panel::frame`), goes in with `Workspace::detail` instead. Use `detail`
    or `inspector`, not both.
 
-5. **Dock preferences.** Keep two stored choices in `prefs`, both shown until
-   hidden, as `spaces/actions/src/docks.rs` does.
+5. **Dock preferences.** `workspace::Docks` keeps the person's two choices in
+   the Space's preferences, both shown until hidden. Load them in `new` with
+   `docks: Docks::saved(Self::ID, cx)`. `fit` says which docks show: the
+   chosen ones, less a dock the window is too narrow for. Draw and report
+   what it returns, never the choices themselves.
 
    ```rust
-   pub(crate) fn toggle_navigator(&mut self, cx: &mut Context<Self>) {
-       self.docks.navigator = !self.docks.navigator;
-       prefs::set(cx, "notes.navigator", if self.docks.navigator { "shown" } else { "hidden" });
-       cx.notify();
+   use subspace_framework::dashboard::workspace::{DockRoom, Docks, SpaceDock};
+
+   fn shown_docks(&self, cx: &App) -> Docks {
+       // There is no inspector while nothing is selected.
+       let has_inspector = self.selected().is_some();
+       self.docks.fit(has_inspector, DockRoom::new(self.width, cx))
+   }
+
+   /// A dock's switch in the status bar, or the inspector's Close.
+   fn switch_dock(&mut self, dock: SpaceDock, cx: &mut Context<Self>) {
+       let shown = self.shown_docks(cx);
+       match self.docks.switch(Self::ID, dock, shown, cx) {
+           Ok(()) => cx.notify(),
+           // The window holds the dock back. The choice stands.
+           Err(held_back) => cx.emit(DashboardEvent::Toast(held_back)),
+       }
    }
    ```
 
-   Load them with `prefs::get(cx, "notes.navigator")`, treating anything but
-   `hidden` as shown.
+   Where a panel takes its width before the docks and the pane, take it from
+   the room with `DockRoom::beside`.
 
 6. **The dock switches.** Tell the shell which docks the Space has and
    whether each shows, and take a switch's click back. The status bar draws
@@ -493,19 +523,17 @@ and the web Space's toolbar (`spaces/web/src/toolbar.rs`).
    ```rust
    use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 
-   fn docks(&self, _cx: &App) -> SpaceDocks {
+   fn docks(&self, cx: &App) -> SpaceDocks {
+       let shown = self.shown_docks(cx);
        SpaceDocks {
-           navigator: Some(self.docks.navigator),
-           // No switch while nothing is selected, as there is no inspector.
-           inspector: self.selected().map(|_| self.docks.inspector),
+           navigator: Some(shown.navigator),
+           // No switch while there is no inspector.
+           inspector: self.selected().map(|_| shown.inspector),
        }
    }
 
    fn toggle_dock(&mut self, dock: SpaceDock, _window: &mut Window, cx: &mut Context<Self>) {
-       match dock {
-           SpaceDock::Navigator => self.toggle_navigator(cx),
-           SpaceDock::Inspector => self.toggle_inspector(cx),
-       }
+       self.switch_dock(dock, cx);
    }
    ```
 

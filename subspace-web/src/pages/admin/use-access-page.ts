@@ -20,7 +20,7 @@ export function useAccessPage() {
   const refreshRoster = useRosterRefresh();
   const { identity, people, initiatives } = useAdminLists();
   const projects = useProjectDirectory();
-  const writes = useAccessWrite(identity.me.userId);
+  const writes = useAccessWrite(identity.me.userId, search.initiative);
   const grant = useDrawer<GrantPerson | null>();
 
   const list = initiatives.data ?? [];

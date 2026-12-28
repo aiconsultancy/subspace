@@ -9,8 +9,8 @@ interface ConfirmDialogProps {
   readonly open: boolean;
   readonly question: string;
   readonly description: ReactNode;
-  /** Why the last try failed. It is not read out here: a toast does that. */
-  readonly problem?: string | null;
+  /** A choice to make, or what went wrong, under the description. */
+  readonly children?: ReactNode;
   readonly cancel: string;
   readonly confirm: string;
   readonly onCancel: () => void;
@@ -33,7 +33,7 @@ export function ConfirmDialog({
   open,
   question,
   description,
-  problem = null,
+  children,
   cancel,
   confirm,
   onCancel,
@@ -75,15 +75,13 @@ export function ConfirmDialog({
             if (document.activeElement === document.body) focusPage();
           }}
         >
-          <AlertDialog.Title className="text-heading font-semibold text-strong">
+          <AlertDialog.Title className="text-heading font-semibold wrap-anywhere text-strong">
             {question}
           </AlertDialog.Title>
           <AlertDialog.Description className="text-[13px] text-foreground">
             {description}
           </AlertDialog.Description>
-          {problem === null ? null : (
-            <p className="text-[13px] font-medium text-danger">{problem}</p>
-          )}
+          {children}
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <Button size="sm" variant="ghost">

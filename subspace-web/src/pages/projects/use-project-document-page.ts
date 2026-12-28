@@ -7,6 +7,7 @@ import {
   useProjectRevisions,
 } from "@/integrations/documents/queries.ts";
 import { parseRevision } from "@/pages/documents/document-view.ts";
+import { useKeptRecord } from "@/pages/documents/use-kept-record.ts";
 import { accessForProject } from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
@@ -82,6 +83,8 @@ export function useProjectDocumentPage(
     snapshot,
     /** The document to show: undefined while it loads or once it is gone. */
     record,
+    /** The document that an editor is open for, also while it is read again. */
+    kept: useKeptRecord(documentId, record, document.error),
     project,
     readOnly,
     handleRetry: () => {

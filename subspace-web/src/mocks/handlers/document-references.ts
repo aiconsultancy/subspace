@@ -1,7 +1,7 @@
 /**
- * Links from projects and issues to project or initiative documents: the
- * documents a person can link (`GET /documents`), those a project or an issue
- * links to, linking and unlinking an issue's, and where a document is used. A
+ * Lists of project and initiative documents, and the links to them from
+ * projects and issues: the documents of a home, below a parent or that a
+ * search finds (`GET /documents`), those a project or an issue links to, linking and unlinking an issue's, and where a document is used. A
  * person sees only the documents whose home they can open.
  */
 import { HttpResponse, http } from "msw";
@@ -47,12 +47,14 @@ function matches({ title, content }: FixtureHeldDocument, q: string) {
   return contains(title, q) || contains(content, q);
 }
 
-/** As the API sorts: by title, or the newest save first. */
+/** As the API sorts: in their set order, which is the store's, by title, or the newest save first. */
 function inOrder(items: readonly DocumentListItem[], url: URL) {
-  const byTitle = url.searchParams.get("sort") === "title";
+  const sort = url.searchParams.get("sort");
+
+  if (sort === "position") return items;
 
   return items.toSorted((left, right) =>
-    byTitle
+    sort === "title"
       ? left.title.localeCompare(right.title)
       : right.lastSavedAt.localeCompare(left.lastSavedAt),
   );
@@ -189,6 +191,7 @@ export const handlers = [
       const url = new URL(request.url);
       const q = searchText(url, "q");
       const homeId = url.searchParams.get("homeId");
+      const parentId = url.searchParams.get("parentId");
       const archived = url.searchParams.get("includeArchived") === "true";
 
       const items = savedDocuments().flatMap((document) => {
@@ -197,6 +200,7 @@ export const handlers = [
         return item &&
           (archived || item.archivedAt === null) &&
           (homeId === null || item.home?.id === homeId) &&
+          (parentId === null || (item.parentId ?? "none") === parentId) &&
           matches(document, q)
           ? [
               {

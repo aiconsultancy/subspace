@@ -1,9 +1,8 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import {
   useAfterRosterChange,
   useMemberChange,
-  useRosterReset,
 } from "@/integrations/admin/mutations.ts";
 import {
   describeRosterChange,
@@ -21,6 +20,7 @@ import type {
   Roster,
 } from "@/integrations/admin/types.ts";
 import type { AncestorRoster } from "./roster.ts";
+import type { ApiError } from "@/lib/api/errors.ts";
 
 export interface AccessTarget {
   readonly initiative: AdminInitiative;
@@ -51,15 +51,25 @@ function sentenceFor(
 
 /**
  * Role changes and removals on the Access page, against the roster version
- * shown. A failure says why and reads the roster afresh.
+ * shown. The row of a refused role says why; the page does for a removal.
  */
-export function useAccessWrite(selfId: string) {
+export function useAccessWrite(selfId: string, initiativeId?: string) {
   const change = useMemberChange();
-  const resetRoster = useRosterReset();
   const afterChange = useAfterRosterChange(selfId);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const noticeRef = useRef<HTMLOutputElement>(null);
+  const removing = useRef(new Set<string>());
+  const openId = useRef<string | null | undefined>(null);
+
+  // Cleared before the rows go, so that they know the person left them.
+  useLayoutEffect(() => {
+    openId.current = initiativeId;
+
+    return () => {
+      openId.current = null;
+    };
+  }, [initiativeId]);
 
   async function write(
     target: AccessTarget,
@@ -67,11 +77,11 @@ export function useAccessWrite(selfId: string) {
     name: string,
     role: MembershipRole | null,
   ) {
-    const plan = planRoleChange(target.roster, userId, role);
-
-    if (plan.kind === "none" || plan.kind === "owner") return;
-
     const text = sentenceFor(target, userId, name, role);
+
+    let refused: ApiError | null = null;
+
+    if (role === null) removing.current.add(userId);
 
     setBusy(userId);
     setNotice(null);
@@ -86,18 +96,38 @@ export function useAccessWrite(selfId: string) {
       setNotice({ tone: "success", text });
       afterChange(userId);
     } catch (error) {
-      const apiError = toApiError(error);
-
-      setNotice({
-        tone: apiError.kind === "versionConflict" ? "warning" : "error",
-        text: rosterWriteProblem(apiError),
-      });
-      // Read it afresh so every select shows what is saved.
-      resetRoster(target.initiative.id);
+      refused = toApiError(error);
+      removing.current.delete(userId);
     }
 
     setBusy(null);
+
+    return refused;
   }
 
-  return { notice, noticeRef, setNotice, busy, write, afterChange };
+  async function remove(target: AccessTarget, userId: string, name: string) {
+    const error = await write(target, userId, name, null);
+
+    if (error !== null)
+      setNotice({
+        tone: error.kind === "versionConflict" ? "warning" : "error",
+        text: rosterWriteProblem(error),
+      });
+  }
+
+  return {
+    notice,
+    noticeRef,
+    setNotice,
+    busy,
+    write,
+    remove,
+    /**
+     * False once the reader left the initiative or removed the person, but not
+     * while the page is read again.
+     */
+    isOpen: (userId: string) =>
+      openId.current === initiativeId && !removing.current.has(userId),
+    afterChange,
+  };
 }

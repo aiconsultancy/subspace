@@ -1,0 +1,12 @@
+{
+  "title": "A document and its child pages · 390 px · Twilight Two",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "page-390-before-dark.png"
+    },
+    {
+      "image": "page-390-dark.png"
+    }
+  ]
+}
