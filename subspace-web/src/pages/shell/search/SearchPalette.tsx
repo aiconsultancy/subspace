@@ -86,15 +86,9 @@ export function SearchPalette({
   const rows = groups.flatMap((group) => group.rows);
   const active = Math.min(selected, Math.max(0, rows.length - 1));
 
-  const resultCount = results
-    ? results.issues.items.length +
-      results.decisions.items.length +
-      results.projects.items.length
-    : 0;
-
   const busy = input !== "" && (waiting || search.isFetching);
 
-  const status = searchStatus(input, busy, search.isError, resultCount);
+  const status = searchStatus(input, busy, search.isError, rows.length);
 
   useEffect(() => {
     const timer = setTimeout(() => {
