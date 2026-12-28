@@ -86,6 +86,12 @@ describe("the mock's favourites", () => {
     });
   });
 
+  it("refuse a place beside one that the person can no longer read", async () => {
+    setPersona("viewer");
+    expect((await set(brief, { after: mobilePlanId })).status).toBe(400);
+    expect((await favourites()).ids).toStrictEqual([supportGuide]);
+  });
+
   it("let one go, and again without a complaint", async () => {
     const remove = async () =>
       request(`/me/document-favourites/${billing}`, { method: "DELETE" });

@@ -29,15 +29,16 @@ function keep(ids: readonly string[]) {
   favourites.set(signedInPerson().id, ids);
 }
 
-/** Where a position puts a document among the others, or null without the one it names. */
+/** Where a position puts a document among the others, or null when the person has not got the one it names. */
 function placeIn(others: readonly string[], position: Record<string, unknown>) {
   const { before, after, at } = position;
 
   if (at !== undefined) return at === "first" ? 0 : others.length;
 
-  const anchor = others.indexOf(String(before ?? after));
+  const beside = String(before ?? after);
+  const anchor = others.indexOf(beside);
 
-  if (anchor === -1) return null;
+  if (anchor === -1 || !readableSavedDocument(beside)) return null;
 
   return before === undefined ? anchor + 1 : anchor;
 }
