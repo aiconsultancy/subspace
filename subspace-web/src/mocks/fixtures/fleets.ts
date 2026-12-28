@@ -95,8 +95,8 @@ export const exampleFleet = {
     { userId: people.rowan.id, name: people.rowan.displayName },
     [
       {
-        userId: "00000000-0000-4000-8000-000000071002",
-        name: "Moss",
+        userId: people.moss.id,
+        name: people.moss.displayName,
         shipId: ships.anvil,
         ship: "Anvil",
       },

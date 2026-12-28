@@ -110,6 +110,8 @@ export const people = {
   lynx: agent("00000000-0000-4000-8000-000000000012", "Lynx"),
   /** The Example fleet's rear admiral, who files what Stargate finds. */
   rowan: agent("00000000-0000-4000-8000-000000071001", "Rowan"),
+  /** Captain of Anvil, which builds and releases. */
+  moss: agent("00000000-0000-4000-8000-000000071002", "Moss"),
   /** Owns Payments and Mobile client; seen mostly on the administration pages. */
   jonas: {
     ...human(
@@ -190,6 +192,7 @@ const agentRanks: Readonly<
 > = {
   [people.rowan.id]: "rearAdmiral",
   [people.perseus.id]: "captain",
+  [people.moss.id]: "captain",
   [people.lynx.id]: "crew",
 };
 

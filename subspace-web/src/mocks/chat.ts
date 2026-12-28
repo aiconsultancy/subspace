@@ -1,8 +1,8 @@
-/** The fleets' IRC servers in mock mode, behind MSW's WebSocket. */
+/** The fleets' IRC servers in mock mode, behind a WebSocket. */
 import { ws } from "msw";
 
 import { fillSampleChat } from "./chat-history.ts";
-import { exampleFleet, fleets } from "./fixtures/fleets.ts";
+import { fleets } from "./fixtures/fleets.ts";
 import { FakeIrcServer } from "./irc-server.ts";
 import { onMockReset } from "./state.ts";
 
@@ -17,11 +17,13 @@ function startServer({ name, agents, ...fleet }: (typeof fleets)[number]) {
     fleet.starbaseChannel,
     fleet.commandChannel,
     ...fleet.ships.map(({ channel }) => channel),
-  ];
+  ].filter((channel) => channel !== null);
 
   for (const channel of channels)
-    if (channel !== null)
-      server.openChannel(channel, `${name}: work in progress`, officers);
+    server.openChannel(channel, `${name}: work in progress`, officers);
+
+  // Unit tests, which leave this unset, say what they need themselves.
+  if (import.meta.env.MOCK_API) fillSampleChat(server, channels);
 
   return server;
 }
@@ -33,13 +35,7 @@ function reset() {
 
     if (host === null || websocketUrl === null) continue;
 
-    const server = startServer(fleet);
-
-    servers.set(host, server);
-
-    // Unit tests, which leave this unset, say what they need themselves.
-    if (import.meta.env.MOCK_API && fleet === exampleFleet)
-      fillSampleChat(server);
+    servers.set(host, startServer(fleet));
   }
 }
 

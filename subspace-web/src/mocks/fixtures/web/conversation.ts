@@ -179,6 +179,14 @@ const others: readonly CommentSeed[] = [
     body: "An invitation that has expired comes back without a date, and the page does not expect that. Only the Team page reads it, so this does not hold up the release. Perseus, please take it after WEB-3.",
     at: "2026-12-03T09:20:00Z",
   },
+  {
+    id: comment(33),
+    issue: "WEB-28",
+    author: "moss",
+    kind: "status",
+    body: "Everything here is completed: WEB-29, WEB-30 and WEB-31 are done, with evidence on each. The release plan (D-00023-WEB) can go forward in steps, and back in under a minute.",
+    at: "2026-12-03T16:52:00Z",
+  },
 ];
 
 export const webCommentSeeds: readonly CommentSeed[] = [

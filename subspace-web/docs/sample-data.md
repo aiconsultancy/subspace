@@ -25,8 +25,10 @@ Kim, an administrator, who still has to sign off a release.
 
 The Example fleet does much of the work: rear admiral Rowan, and captains
 Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
-`WEB` with Lynx. The fleet's chat, in `fixtures/chat.ts`, is only in mock mode:
-the public demo has no chat server, and unit tests start with empty channels.
+`WEB` with Lynx. Moss has Anvil, which releases it. The Training fleet, with
+Hazel and Finch, works on `MOB`. Every ship has a status from its captain, in
+`fixtures/channels.ts`, and messages, in `fixtures/chat.ts` and
+`fixtures/chat-ships.ts`. Unit tests start with empty channels.
 
 ## Which record to show
 
@@ -51,6 +53,10 @@ the public demo has no chat server, and unit tests start with empty channels.
 | Chat with a request that is done, reactions and issue tiles   | `#example-starbase`                               |
 | Chat with a request in progress, a thread, code and old pages | `#example-beacon`                                 |
 | Chat that is read to the end                                  | `#example-command`                                |
+| A captain who says that everything on a tracker is completed  | `#example-anvil`, and the status of Anvil         |
+| A tracker with everything on it done, and evidence            | `WEB-28`                                          |
+| Chat that links a project update                              | `#example-starbase`, `#training-starbase`         |
+| A status that is overdue                                      | Compass                                           |
 
 ## Adding to it
 
@@ -79,9 +85,10 @@ for one picture.
   It uses Playwright's Chromium; `CHROMIUM_PATH` names another one. It also
   writes `sizes.json`, which the fixtures declare to the app.
 
-`dataset-decisions.test.ts`, `dataset-issues.test.ts` and
-`dataset-projects.test.ts` in `src/mocks/fixtures/` fail when a state in the
-table above is lost, when a decision is not dated on the day it was logged,
+`dataset-chat.test.ts`, `dataset-decisions.test.ts`, `dataset-issues.test.ts`
+and `dataset-projects.test.ts` in `src/mocks/fixtures/` fail when a state in the
+table above is lost, when a ship has no messages or status, when one says that
+a tracker is completed and it is not, when a decision is not dated on the day it was logged,
 when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.

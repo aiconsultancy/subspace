@@ -66,9 +66,14 @@ function markRead(
   close();
 }
 
-/** Puts the sample chat on the Example fleet's server. */
-export function fillSampleChat(server: FakeIrcServer) {
+/** Puts the sample chat of these channels on their fleet's server. */
+export function fillSampleChat(
+  server: FakeIrcServer,
+  channels: readonly string[],
+) {
   for (const sample of sampleChat) {
+    if (!channels.includes(sample.channel)) continue;
+
     const ids = new Map<string, string>();
 
     for (const message of sample.messages) {

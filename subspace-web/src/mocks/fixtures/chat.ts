@@ -1,10 +1,12 @@
 /**
- * The sample chat of the Example fleet, up to 17:45 UTC on 3 December 2026.
+ * The sample chat of both fleets, up to 17:45 UTC on 3 December 2026.
  * Together its channels show what Messages can: two days, messages that
  * follow each other, threads, reactions, code, a link, requests that are done
- * and in progress, and unread messages for Ada Kim. Mock mode puts it on the
- * fleet's server; unit tests start with empty channels and say what they need.
+ * and in progress, and unread messages for Ada Kim. Mock mode and the demo put
+ * it on the fleets' servers; unit tests start with empty channels and say what
+ * they need.
  */
+import { projectAddress, shipChats } from "./chat-ships.ts";
 
 /** Ada Kim, whose chat it is, by the account the mock API signs in. */
 export const chatReader = "ada";
@@ -96,6 +98,17 @@ const starbase: readonly SampleMessage[] = [
   },
   {
     nick: rowan,
+    at: "2026-12-03T14:36:00Z",
+    text: `Joe’s update on the customer portal is out, and it is back on track: ${projectAddress("WEB")}`,
+  },
+  {
+    nick: rowan,
+    at: "2026-12-03T16:56:00Z",
+    text: "Anvil has completed everything on WEB-28.",
+    reactions: [["joe", "🎉"]],
+  },
+  {
+    nick: rowan,
     at: "2026-12-03T17:23:00Z",
     command: "TOPIC",
     text: "The customer portal first, until 18 December",
@@ -151,6 +164,12 @@ const portalChecks = Array.from({ length: 108 }, (_, index): SampleMessage => ({
 }));
 
 const beacon: readonly SampleMessage[] = [
+  {
+    nick: perseus,
+    at: "2026-11-09T07:30:00Z",
+    command: "TOPIC",
+    text: "Changing plan in the customer portal, WEB-3",
+  },
   ...portalChecks,
   {
     nick: perseus,
@@ -250,4 +269,5 @@ export const sampleChat: readonly SampleChannel[] = [
     readUntil: "2026-12-03T17:25:00Z",
     messages: beacon,
   },
+  ...shipChats,
 ];

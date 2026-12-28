@@ -17,7 +17,7 @@ async function openSampleChat() {
 
   for (const channel of channels) server.openChannel(channel, "", []);
 
-  fillSampleChat(server);
+  fillSampleChat(server, channels);
 
   const chat = new ChatClient({
     address: "wss://example.chat.example.test/irc",
@@ -59,13 +59,23 @@ async function openSampleChat() {
 }
 
 describe("the sample chat", () => {
-  it("has unread messages, and one channel that is read", async () => {
+  it("has unread messages, and channels that are read to the end", async () => {
     startClock(sampleTime);
 
     const { chat, read } = await openSampleChat();
 
-    expect(channels.map((channel) => read(channel).unread)).toStrictEqual([
-      2, 0, 1,
+    expect(
+      channels.map((channel) => [channel, read(channel).unread]),
+    ).toStrictEqual([
+      ["#example-starbase", 2],
+      ["#example-command", 0],
+      ["#example-beacon", 1],
+      ["#example-anvil", 3],
+      ["#example-compass", 1],
+      ["#example-harbour", 0],
+      ["#training-starbase", 0],
+      ["#training-command", 0],
+      ["#training-skiff", 1],
     ]);
     chat.close();
   });
@@ -80,7 +90,7 @@ describe("the sample chat", () => {
         ({ officers }) => officers.map(({ stage }) => stage),
       ),
     ).toStrictEqual([["done"], ["done"], ["working"]]);
-    expect(starbase.reactions.size).toBe(2);
+    expect(starbase.reactions.size).toBe(3);
     expect(starbase.lines.filter(({ replyTo }) => replyTo)).toHaveLength(1);
 
     const own = new Map(beacon.lines.map((line) => [line.id, line.own]));
