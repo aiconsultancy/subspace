@@ -16,6 +16,8 @@ import { testDatabase } from "./entra-stack";
 
 type Revision = { id: string; number: number; restoredFromRevisionNumber: number | null };
 type Change = { version: number; outcome: string };
+type DocumentHit = { id: string; title: string; snippet: string | null };
+type SearchResults = { documents: { items: DocumentHit[]; hasMore: boolean } };
 
 const time = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
 const uuid = expect.stringMatching(/^[0-9a-f-]{36}$/);
@@ -74,7 +76,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         content: "Published notes",
       });
       const content = await stack.create(atlas, "Guide", "Sets out the ÜBER VOYAGE %_ ahead.");
-      const secret = await stack.create(hidden, "Über voyage %_ hidden");
+      const secret = await stack.create(hidden, "Hidden guide", "Über voyage %_ hidden");
       await stack.post(`${projectRef}/add`, {
         version: await projectVersion(nav.id),
         documentIds: [content.id, secret.id],
@@ -109,12 +111,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
         201,
       );
 
-      type Results = { documents: { items: { id: string; title: string }[]; hasMore: boolean } };
       const search = async (q: string, filters: Record<string, string> = {}, caller = by) =>
-        (await get<Results>(`/search?${new URLSearchParams({ q, ...filters })}`, caller)).documents;
+        (await get<SearchResults>(`/search?${new URLSearchParams({ q, ...filters })}`, caller))
+          .documents;
       const hits = [
-        { id: title.id, title: saved.document.title },
-        { id: content.id, title: content.title },
+        { id: title.id, title: saved.document.title, snippet: null },
+        { id: content.id, title: content.title, snippet: "Sets out the ÜBER VOYAGE %_ ahead." },
       ];
       expect(await search("  über voyage %_  ")).toEqual({ items: hits, hasMore: false });
       expect(
@@ -137,6 +139,57 @@ for (const engine of ["sqlite", "postgres"] as const) {
         items: [],
         hasMore: false,
       });
+      const list = (q: string, caller = by) =>
+        get<Page<DocumentHit>>(`/documents?${new URLSearchParams({ q })}`, caller);
+      expect(ids(await list("über voyage %_")).toSorted()).toEqual([title.id, content.id].sort());
+      expect((await list("Old landmark")).items).toEqual([]);
+      expect((await list("Private landmark", stack.admin)).items).toEqual([]);
+    });
+
+    test("returns the first literal passage with its original case and bounded context", async () => {
+      const q = "épingle %_\\[?*]";
+      const mark = q.toUpperCase();
+      const atStart = await stack.create(nav, "Start", `${mark}\n\t  **next line**`);
+      const atEnd = await stack.create(nav, "End", `Before 🙂\n\n${mark}`);
+      const both = await stack.create(
+        nav,
+        `Both: ${mark}`,
+        `discard ${"before ".repeat(9)}${mark}${" after".repeat(17)} discard ${mark}`,
+      );
+      await stack.create(nav, "Split across lines", mark.replace(" ", "\n"));
+      await stack.create(nav, "Similar symbols", mark.replace("%_\\[?*]", "anything"));
+
+      const expected = new Map([
+        [atStart.id, `${mark} **next line**`],
+        [atEnd.id, `Before 🙂 ${mark}`],
+        [both.id, `…${"before ".repeat(8)}${mark}${" after".repeat(16)}…`],
+      ]);
+      const listQuery = new URLSearchParams({ q, homeKind: "project", homeId: nav.id });
+      const list = await get<Page<DocumentHit>>(`/documents?${listQuery}`);
+      const listed = await stack.tool<Page<DocumentHit>>("subspace_list_documents", {
+        q,
+        homeKind: "project",
+        homeId: nav.id,
+      });
+      const searchQuery = new URLSearchParams({ q, project: nav.id, types: "documents" });
+      const search = await get<SearchResults>(`/search?${searchQuery}`);
+
+      expect(list.totalCount).toBe(3);
+      for (const { items } of [list, listed, search.documents]) {
+        expect(items).toHaveLength(3);
+        expect(new Map(items.map(({ id, snippet }) => [id, snippet]))).toEqual(expected);
+      }
+
+      const lineBreak = "\u2028";
+      const across = await stack.create(nav, "Line separator", `Across${lineBreak}lines`);
+      listQuery.set("q", `across${lineBreak}lines`);
+      searchQuery.set("q", `across${lineBreak}lines`);
+      const acrossList = await get<Page<DocumentHit>>(`/documents?${listQuery}`);
+      const acrossSearch = await get<SearchResults>(`/search?${searchQuery}`);
+      for (const { items } of [acrossList, acrossSearch.documents]) {
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({ id: across.id, snippet: "Across lines" });
+      }
     });
 
     test("answers each document route with exactly the documented fields", async () => {
@@ -243,7 +296,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         childCount: 0,
       };
       expect(await get<unknown>(`/documents?homeKind=project&homeId=${nav.id}`)).toEqual({
-        items: [row],
+        items: [{ ...row, snippet: null }],
         nextCursor: null,
         totalCount: 1,
       });
@@ -717,6 +770,25 @@ for (const engine of ["sqlite", "postgres"] as const) {
         currentVersion: 3,
       });
       expect((await get<Page<Row>>(target)).totalCount).toBe(0);
+    });
+
+    test("searches a project's linked documents by title or text, wherever their home is", async () => {
+      const project = await newProject();
+      const [title, text] = [
+        await stack.create(project, "Two lanes"),
+        await stack.create(atlas, "Three", "What it says about TWO others."),
+      ];
+      await stack.create(atlas, "Two, not linked");
+      const target = `/document-references/project/${project.id}`;
+      const { version } = await get<Change>(target);
+      await stack.post(`${target}/add`, { version, documentIds: [title.id, text.id] }, stack.lead);
+      const found = async (path: string, by?: Caller) => ids(await get<Page<Row>>(path, by));
+      expect(await found(`${target}?sort=title&q=%20two%20`)).toEqual([text.id, title.id]);
+      expect(await found(`${target}?sort=title&q=two&query=lanes`)).toEqual([text.id, title.id]);
+      expect(await found(`${target}?query=two`)).toEqual([title.id]);
+      expect(await found(`${target}/candidates?group=attached&q=others`, stack.lead)).toEqual([
+        text.id,
+      ]);
     });
 
     test("creates in a home and moves between homes, keeping links", async () => {

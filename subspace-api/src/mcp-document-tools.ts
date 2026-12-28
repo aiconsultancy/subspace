@@ -40,7 +40,7 @@ const ChildDocument = Schema.Struct({ ...text, parentId: Uuid });
 
 export const documentTools = {
   subspace_list_documents: tool(
-    "List documents attached to an issue when issue is provided. Otherwise list project and initiative documents. Use parentId (a UUID or none) and sort=position to browse sibling pages.",
+    "List documents attached to an issue when issue is provided. Otherwise list project and initiative documents. Use parentId (a UUID or none) and sort=position to browse sibling pages. q searches their titles and text, and each item's snippet has the text around the first match, or null.",
     true,
     Schema.Union([Schema.Struct({ ...issue, ...DocumentQuery.fields }), CoreDocumentQuery]),
     (member, args): Effect.Effect<unknown, unknown, SelectedDatabase> => {
@@ -110,7 +110,7 @@ export const documentTools = {
     (member, { document, ...query }) => listAnyDocumentRevisions(member, document, query),
   ),
   subspace_list_project_documents: tool(
-    "List the documents linked to a project, by key or UUID, newest save first and archived ones included. Each item has the document's UUID and version. The version beside the items is the project's, for subspace_create_project_document. query searches titles.",
+    "List the documents linked to a project, by key or UUID, newest save first and archived ones included. Each item has the document's UUID and version. The version beside the items is the project's, for subspace_create_project_document. q searches titles and text, and query only titles.",
     true,
     Schema.Struct({ ...project, ...ReferenceQuery.fields }),
     (member, { project, ...query }) =>

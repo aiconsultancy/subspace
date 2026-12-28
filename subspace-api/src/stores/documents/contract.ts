@@ -167,6 +167,8 @@ export type ProjectDocumentReads = StoredDocumentReads & {
     order?: DocumentOrder,
     limit?: number,
   ) => Query<DocumentSummary[]>;
+  /** Excerpts for documents already selected by the visible result page. */
+  readonly snippets: (ids: readonly string[], query?: string) => Query<ReadonlyMap<string, string>>;
   /** The page and its ancestors, from the top. */
   readonly path: (id: string) => Query<readonly { id: string; title: string }[]>;
   readonly countDocuments: (filter: DocumentFilter) => Query<number>;

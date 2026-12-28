@@ -39,7 +39,11 @@ export interface MockFailure {
 
 /** An event for the mock live stream, in the API's wire format. */
 export interface MockLiveEvent {
-  readonly event: "issueChanged" | "accessChanged" | "projectEvidenceChanged";
+  readonly event:
+    | "accessChanged"
+    | "documentChanged"
+    | "issueChanged"
+    | "projectEvidenceChanged";
   readonly data: Readonly<Record<string, unknown>>;
   readonly trackerProjectKey?: string;
 }
