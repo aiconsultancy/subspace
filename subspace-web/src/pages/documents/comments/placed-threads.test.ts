@@ -106,6 +106,31 @@ describe("placeThreads", () => {
     },
   );
 
+  it("takes a passage as gone when the text on screen does not show it", () => {
+    const linked = "Read [the guide](https://example.com/runbook) first.";
+
+    const threads = [
+      thread(comment("in an address", on("runbook"))),
+      thread(comment("in the text", on("guide"))),
+    ];
+
+    const goneFrom = (shown: typeof positions | null) =>
+      placeThreads(threads, linked, shown).map(({ root, gone }) => [
+        root.id,
+        gone,
+      ]);
+
+    expect(goneFrom(renderPlacedMarkdown(linked).positions)).toStrictEqual([
+      ["in the text", false],
+      ["in an address", true],
+    ]);
+    // Only the text on screen can tell.
+    expect(goneFrom(null)).toStrictEqual([
+      ["in the text", false],
+      ["in an address", false],
+    ]);
+  });
+
   it("marks nothing where another text is on the screen, and still knows what is gone", () => {
     const placed = placeThreads(
       [

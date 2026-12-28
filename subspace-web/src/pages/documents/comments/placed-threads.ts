@@ -15,7 +15,7 @@ import type {
 export interface PlacedThread extends DocumentThread {
   /** The words of its passage; null for a comment on the whole document. */
   readonly words: string | null;
-  /** The passage was in an older revision and is not in the latest. */
+  /** The passage was in an older revision, and the latest does not show it. */
   readonly gone: boolean;
   /** Where the text on screen marks it; null for no mark. */
   readonly mark: TextRange | null;
@@ -44,16 +44,16 @@ export function placeThreads(
   return threads
     .map((thread) => {
       const { passage } = thread.root;
-      const found = passage && findPassage(source, passage);
+      const place = passage && findPassage(source, passage);
+      const shown = place && positions && renderedRange(positions, place);
+      // On screen, words that only a link's address still has are gone too.
+      const found = positions && !shown ? null : place;
 
       const placed: PlacedThread = {
         ...thread,
         words: passage && quoteText(passage),
         gone: passage !== null && found === null,
-        mark:
-          found && positions && isOpen(thread)
-            ? renderedRange(positions, found)
-            : null,
+        mark: isOpen(thread) ? shown : null,
       };
 
       const missing = passage ? source.length + 1 : source.length + 2;
