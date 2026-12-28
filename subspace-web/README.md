@@ -347,7 +347,8 @@ until the server stops, and with `--read-only` they are refused as in the
 demo. `--port 0` takes any free port, and the line it prints gives the
 address. `--fleet-irc-port` puts the Example fleet's channels on an IRC
 server on this machine, and `--fleet-api-url` says where its Stargate Fleet
-API is.
+API is. The desktop's `make capture` starts this server for
+`CAPTURE_SAMPLE_DATA=1`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
@@ -485,7 +486,8 @@ ordered backlog are available for one project at a time.
 If you sign in with direct Contributor access and no initiative membership,
 Subspace opens your last accessible project or your only active project.
 If you can choose between several projects, select one to save it as your
-default. **All projects** opens **My issues** at sign-in. See the
+default. **All projects** opens [Needs you](docs/changes/needs-you/README.md),
+the page other people see at sign-in: what waits for you, newest first. See the
 [contributor landing change record](docs/changes/contributor-landing/README.md).
 
 Open **Filters** to select several assignees or owners. Assignee includes

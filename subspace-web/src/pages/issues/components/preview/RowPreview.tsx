@@ -27,12 +27,15 @@ export function RowPreview({
     <div
       ref={triggerRef}
       className={
-        onToggleTracker && expanded !== undefined ? "relative" : undefined
+        onToggleTracker && expanded !== undefined
+          ? "@container relative"
+          : undefined
       }
     >
       {onToggleTracker && expanded !== undefined ? (
         <Button
-          className="absolute top-2 left-1 z-1"
+          // Beside the state icon, also where the row's details wrap.
+          className="absolute top-[calc(50%-0.875rem)] left-1 z-1 narrow-row:top-2"
           variant="ghost"
           size="icon-xs"
           aria-label={`Sub-issues for ${issue.identifier}`}

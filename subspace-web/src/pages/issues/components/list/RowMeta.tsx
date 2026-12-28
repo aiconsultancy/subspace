@@ -23,7 +23,7 @@ export function RowMeta({ row }: { readonly row: IssueRowModel }) {
   const { issue } = row;
 
   return (
-    <span className="flex flex-wrap items-center justify-end gap-2 [grid-area:meta] max-[760px]:justify-start">
+    <span className="flex flex-wrap items-center justify-end gap-2 [grid-area:meta] narrow-row:justify-start">
       {row.parent ? <ParentMarker parent={row.parent} /> : null}
       {issue.progress ? (
         <ProgressBar
@@ -36,7 +36,7 @@ export function RowMeta({ row }: { readonly row: IssueRowModel }) {
       <Priority priority={issue.priority} />
       <span
         aria-hidden="true"
-        className="hidden text-xs text-muted-foreground pointer-coarse:inline max-[760px]:inline"
+        className="hidden text-xs text-muted-foreground pointer-coarse:inline narrow-row:inline"
       >
         {whoText(issue)}
       </span>
