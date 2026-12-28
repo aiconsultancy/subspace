@@ -385,7 +385,7 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     expect(row().queryByText("Drop to add the files.")).toBeNull();
   });
 
-  // The browser opens a file in place of the app if the page leaves its drop alone.
+  // The browser opens a file if the page leaves its drop alone.
   it("refuses files dropped anywhere else on the page", async () => {
     await openEmptyIssue();
 

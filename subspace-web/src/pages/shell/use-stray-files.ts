@@ -15,7 +15,7 @@ function refuse(event: DragEvent) {
 
 /**
  * Refuses files dropped where nothing takes them. The browser would open such
- * a file in place of the app, and unsaved text would be lost.
+ * a file, perhaps in place of the app and its unsaved text.
  */
 export function useStrayFiles() {
   useEffect(() => {
