@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useReadRecord } from "@/integrations/chat/read-record.ts";
 import { useAllChats } from "@/integrations/chat/use-chats.ts";
 
+import { channelsOf } from "./channels.ts";
 import { commsMessages } from "./messages/comms.ts";
 
 import type { FleetChats } from "@/integrations/chat/fleet-chats.ts";
@@ -18,7 +19,7 @@ export interface FleetMessage extends CommsMessage {
 /** What is held of each channel of these fleets, where their chat is open. */
 export function openViews(chats: FleetChats, fleets: readonly FleetChannels[]) {
   return fleets.flatMap((fleet) =>
-    [fleet.starbase, fleet.command, ...fleet.ships].flatMap((channel) => {
+    channelsOf(fleet).flatMap((channel) => {
       const view = chats.get(fleet.id)?.getChannel(channel.name) ?? null;
 
       return view === null ? [] : [{ fleet, channel, view }];

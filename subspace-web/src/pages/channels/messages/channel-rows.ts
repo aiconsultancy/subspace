@@ -4,11 +4,11 @@ import { readThreadRoots, readThreads } from "./threads.ts";
 import { readTimeline } from "./timeline.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
-import type { TimelineRow } from "./timeline.ts";
+import type { DayOrMessageRow } from "./timeline.ts";
 
 /** One row of a channel, which shows replies as a count and not one by one. */
 export type ChannelRow =
-  | Exclude<TimelineRow, { readonly type: "event" }>
+  | DayOrMessageRow
   /** In the place of the first reply to a message that is not held. */
   | {
       readonly type: "earlier";

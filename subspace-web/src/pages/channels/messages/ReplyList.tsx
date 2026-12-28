@@ -5,7 +5,7 @@ import { DateText } from "@/components/patterns/DateText.tsx";
 import { MessageRow } from "./MessageRow.tsx";
 import { RequestSteps } from "./RequestSteps.tsx";
 import { RowList } from "./RowList.tsx";
-import { readTimeline } from "./timeline.ts";
+import { readReplies } from "./timeline.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 import type { Conversation } from "./conversation.ts";
@@ -22,7 +22,7 @@ export interface ReplyListProps {
 export function ReplyList({ conversation, began, replies }: ReplyListProps) {
   /** The reply that has the focus, or had it last. */
   const [focused, setFocused] = useState<string>();
-  const rows = readTimeline(replies);
+  const rows = readReplies(replies);
 
   /** The one reply at which Tab stops. */
   const stop = rows.find(({ key }) => key === focused)?.key ?? rows.at(-1)?.key;
@@ -30,8 +30,6 @@ export function ReplyList({ conversation, began, replies }: ReplyListProps) {
   return (
     <RowList rows={rows} onFocusRow={setFocused}>
       {rows.map((row) => {
-        if (row.type === "event") return null;
-
         if (row.type === "message")
           return (
             <li key={row.key} data-row={row.key}>

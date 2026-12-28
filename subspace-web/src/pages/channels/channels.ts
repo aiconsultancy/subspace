@@ -172,10 +172,35 @@ export function fleetChannels(
     ships,
     officers: officersOf(fleet),
     canMessage,
-    chat: chatOf(fleet, [starbase, command, ...ships]),
+    chat: chatOf(fleet, channelsOf({ starbase, command, ships })),
     statuses,
   };
 }
+
+/** Every channel of a fleet, in the order of the list. */
+export const channelsOf = ({
+  starbase,
+  command,
+  ships,
+}: Pick<FleetChannels, "command" | "ships" | "starbase">) => [
+  starbase,
+  command,
+  ...ships,
+];
+
+/** The fleets of `directory` that the person operates, as the pages show them. */
+export const operatedChannels = (
+  directory: readonly Fleet[],
+  operated: readonly Pick<FleetChannels, "canMessage" | "id">[],
+  statuses: ReadonlyMap<string, FleetStatuses>,
+) =>
+  directory.flatMap((fleet) => {
+    const own = operated.find(({ id }) => id === fleet.id);
+
+    return own === undefined
+      ? []
+      : [fleetChannels(fleet, own.canMessage, statuses.get(fleet.id))];
+  });
 
 /** The rank of the officer who writes a channel's status. */
 export function officerRank(channel: Channel) {

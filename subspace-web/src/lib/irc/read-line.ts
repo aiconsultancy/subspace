@@ -14,7 +14,7 @@ export interface Identity {
 }
 
 /** The tags by which an agent's gateway marks progress on a request. */
-const progressTag = "+stargate/progress";
+export const progressTag = "+stargate/progress";
 const resultTag = "+stargate/result";
 
 /** A longer value is no marker. */

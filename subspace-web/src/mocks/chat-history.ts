@@ -1,4 +1,4 @@
-import { reactTag, replyTag } from "@/lib/irc/read-line.ts";
+import { progressTag, reactTag, replyTag } from "@/lib/irc/read-line.ts";
 
 import { chatReader, sampleChat } from "./fixtures/chat.ts";
 
@@ -42,7 +42,7 @@ function sayMessage(
       command: "NOTICE",
       nick: progress?.nick ?? "",
       text: stage,
-      tags: { [replyTag]: id, "+stargate/progress": stage },
+      tags: { [replyTag]: id, [progressTag]: stage },
       time: Date.parse(time),
     });
 

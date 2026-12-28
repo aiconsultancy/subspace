@@ -41,6 +41,10 @@ export interface ChatLine {
   readonly addressed: boolean;
 }
 
+/** A line's ID, or what tells it apart in its channel without one. */
+export const lineKey = ({ id, time, from, text }: ChatLine) =>
+  id ?? `${time} ${from ?? ""} ${text}`;
+
 /** Whether a line is something said, and not an event such as a join. */
 export function isMessage({ kind }: Pick<ChatLine, "kind">) {
   return kind === "message" || kind === "notice" || kind === "action";

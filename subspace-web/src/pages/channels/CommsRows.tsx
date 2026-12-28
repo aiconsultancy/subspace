@@ -1,3 +1,6 @@
+import { placeKey } from "@/integrations/chat/chat-place.ts";
+import { lineKey } from "@/lib/irc/model.ts";
+
 import { CommsMessageRow } from "./CommsMessageRow.tsx";
 import { RequestRow } from "./RequestRow.tsx";
 import { compareRequests } from "./requests.ts";
@@ -32,7 +35,7 @@ export function CommsRows({ requests, messages }: CommsRowsProps) {
       <ul aria-label="Mentions and replies">
         {messages.map((message) => (
           <CommsMessageRow
-            key={`${message.fleet.id}:${message.line.id ?? message.line.time}`}
+            key={`${placeKey(message)} ${lineKey(message.line)}`}
             message={message}
           />
         ))}

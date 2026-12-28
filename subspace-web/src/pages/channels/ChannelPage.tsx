@@ -3,6 +3,7 @@ import { Link, getRouteApi } from "@tanstack/react-router";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
+import { channelsOf } from "./channels.ts";
 import { OpenChannel } from "./OpenChannel.tsx";
 import { useChannels } from "./use-channels.ts";
 
@@ -15,10 +16,7 @@ export function ChannelPage() {
   const fleet = fleets?.find(({ id }) => id === params.fleet);
 
   const channel =
-    fleet &&
-    [fleet.starbase, fleet.command, ...fleet.ships].find(
-      ({ id }) => id === params.channel,
-    );
+    fleet && channelsOf(fleet).find(({ id }) => id === params.channel);
 
   if (fleet === undefined || channel === undefined)
     return (

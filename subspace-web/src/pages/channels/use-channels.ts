@@ -9,7 +9,7 @@ import {
 } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fleetChannels, requestChannel } from "./channels.ts";
+import { operatedChannels, requestChannel } from "./channels.ts";
 import { openRequests } from "./requests.ts";
 
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
@@ -43,13 +43,8 @@ export function useChannels() {
   // Undefined until both the roles and the directory are known.
   const fleets =
     operated.data &&
-    directory.data?.flatMap((fleet) => {
-      const own = operated.data.find(({ id }) => id === fleet.id);
-
-      return own === undefined
-        ? []
-        : [fleetChannels(fleet, own.canMessage, statuses.get(fleet.id))];
-    });
+    directory.data &&
+    operatedChannels(directory.data, operated.data, statuses);
 
   // An initiative names fleets, not ships, so it can narrow the list only by fleet.
   const filters =

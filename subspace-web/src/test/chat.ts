@@ -2,6 +2,7 @@
 import { expect, vi } from "vitest";
 
 import { ChatClient } from "@/lib/irc/chat-client.ts";
+import { chatReader } from "@/mocks/fixtures/chat.ts";
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { FakeIrcServer } from "@/mocks/irc-server.ts";
 import { fleetChannels } from "@/pages/channels/channels.ts";
@@ -11,7 +12,7 @@ import type { ChatRecord } from "@/mocks/irc-server.ts";
 import type { Conversation } from "@/pages/channels/messages/conversation.ts";
 
 /** The person whose chat it is, as the mock API has them. */
-export const reader = "ada";
+export { chatReader as reader };
 
 /** A way to a stand-in server that a test can cut and mend. */
 function lineTo(server: FakeIrcServer) {
@@ -110,8 +111,8 @@ export async function openConversation(
     channels: [channel.name],
     open: line.open,
     getCredential: async () => ({
-      account: reader,
-      password: server.issuePassword(reader),
+      account: chatReader,
+      password: server.issuePassword(chatReader),
     }),
   });
 

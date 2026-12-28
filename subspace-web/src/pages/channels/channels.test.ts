@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { exampleFleet, ships } from "@/mocks/fixtures/fleets.ts";
 import { readStatuses, requestOf, statusOf } from "@/test/channels.ts";
 
-import { fleetChannels, requestChannel } from "./channels.ts";
+import { channelsOf, fleetChannels, requestChannel } from "./channels.ts";
 
 /** Rowan has left, and Moss serves as crew. */
 const changedAgents = exampleFleet.agents.map((agent) => ({
@@ -61,9 +61,7 @@ describe("fleetChannels", () => {
       true,
     );
 
-    expect(
-      [fleet.starbase, fleet.command, ...fleet.ships].map(({ name }) => name),
-    ).toStrictEqual([
+    expect(channelsOf(fleet).map(({ name }) => name)).toStrictEqual([
       "#example-starbase",
       "#example-command",
       "#example-sable",

@@ -8,7 +8,7 @@ import {
   operatedFleetsQuery,
 } from "@/integrations/fleets/queries.ts";
 
-import { fleetChannels } from "./channels.ts";
+import { operatedChannels } from "./channels.ts";
 import { countComms } from "./comms-count.ts";
 import { openRequests } from "./requests.ts";
 import { useCommsMessages } from "./use-comms.ts";
@@ -42,11 +42,7 @@ export function useAllComms() {
   );
 
   const messages = useCommsMessages(
-    operated.flatMap(({ id, canMessage }) => {
-      const fleet = directory.find((entry) => entry.id === id);
-
-      return fleet === undefined ? [] : [fleetChannels(fleet, canMessage)];
-    }),
+    operatedChannels(directory, operated, statuses),
   );
 
   const requests = [...statuses.values()].flatMap(({ items }) =>

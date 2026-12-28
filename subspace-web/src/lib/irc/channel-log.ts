@@ -1,4 +1,4 @@
-import { isMessage } from "./model.ts";
+import { isMessage, lineKey } from "./model.ts";
 import { Reactions } from "./reactions.ts";
 import { readRequests } from "./requests.ts";
 
@@ -45,10 +45,6 @@ export interface ChannelView {
   readonly missed: boolean;
   readonly typing: readonly string[];
 }
-
-/** A line's ID, or what tells it apart without one. */
-const lineKey = ({ id, time, from, text }: ChatLine) =>
-  id ?? `${time} ${from ?? ""} ${text}`;
 
 /** What we hold of one channel, across the connections that brought it. */
 export class ChannelLog {
