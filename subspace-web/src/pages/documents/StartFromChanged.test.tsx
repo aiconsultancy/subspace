@@ -21,6 +21,7 @@ import type { UserEvent } from "@testing-library/user-event";
 
 const releasePlan = "Release plan";
 const handover = "Handover to another team";
+const typeRefused = "Choose an active document type in this organisation.";
 
 /** Creates a document from a template that someone archives meanwhile, which the API refuses. */
 async function refuse(user: UserEvent) {
@@ -73,6 +74,32 @@ describe("a template that changed", () => {
     await expect(
       screen.findByText(/^Customer portal · Runbook/u),
     ).resolves.toBeVisible();
+  });
+
+  it("gives the copy no type once it has another one that is retired", async () => {
+    const { user } = await openPages();
+    const drawer = await openDrawer(user);
+
+    await drawer.findByRole("radio", { name: releasePlan });
+    changeTemplate(templateIds.releasePlan, {
+      documentTypeId: customTypeIds.handover,
+    });
+    // The API copies the retired type, and refuses it.
+    await createFrom(user, drawer, releasePlan, "Winter release");
+    await waitFor(() => {
+      expect(copyNote(drawer)).toHaveTextContent(
+        /^Type: None, as Handover is retired\./u,
+      );
+    });
+    // The refusal is about this template only.
+    expect(drawer.getByText(typeRefused)).toBeVisible();
+    await user.click(drawer.getByRole("radio", { name: handover }));
+    expect(drawer.queryByText(typeRefused)).toBeNull();
+    await user.click(drawer.getByRole("radio", { name: releasePlan }));
+    await user.click(drawer.getByRole("button", { name: "Create document" }));
+    await expect(writtenText()).resolves.toHaveDisplayValue(
+      /^# What goes out/u,
+    );
   });
 
   it("is no longer chosen when it was archived, and nor is a blank document", async () => {

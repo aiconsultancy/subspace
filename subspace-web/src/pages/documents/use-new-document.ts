@@ -60,11 +60,9 @@ export function useNewDocument(
     fieldNames,
   );
 
-  // The person may have chosen something else since.
+  // The person may have chosen something else to start from since.
   const refused =
-    create.variables?.templateId === start.template?.id
-      ? fields.template
-      : undefined;
+    create.variables?.templateId === start.template?.id ? fields : {};
 
   const name = title.trim();
 
@@ -73,8 +71,8 @@ export function useNewDocument(
     title,
     start,
     titleError: unnamed ? "Enter a title." : fields.title,
-    templateError: start.body === null ? choiceGone : refused,
-    typeError: fields.type,
+    templateError: start.body === null ? choiceGone : refused.template,
+    typeError: refused.type,
     /** What went wrong, when no field shows it. */
     summary,
     dirty: title !== "" || start.chosen,
