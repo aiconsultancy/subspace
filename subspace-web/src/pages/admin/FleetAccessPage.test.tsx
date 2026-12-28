@@ -580,6 +580,26 @@ describe("Fleet access", () => {
     expect(screen.queryByRole("button", { name: /^Change/u })).toBeNull();
   });
 
+  it.each([403, 404] as const)(
+    "takes the grants away when a refresh is refused with %i",
+    async (status) => {
+      const grants = { name: "Fleet grants" };
+      await renderApp(pagePath);
+      await screen.findByRole("heading", grants);
+      server.use(
+        http.get(`*/api/v1/fleets/${exampleFleet.id}/access`, () =>
+          HttpResponse.json({}, { status }),
+        ),
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await expect(screen.findByRole("alert")).resolves.toBeVisible();
+      expect(screen.queryByRole("heading", grants)).toBeNull();
+      expect(
+        screen.queryByRole("region", { name: "Your effective access" }),
+      ).toBeNull();
+    },
+  );
+
   it("keeps the initial fleet on reorder and hides grants on removal until another is selected", async () => {
     const user = userEvent.setup();
     await renderApp(pagePath);
