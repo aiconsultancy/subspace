@@ -224,7 +224,7 @@ describe("the project evidence queries", () => {
     try {
       await expect(
         content().findByRole("button", { name: "Loading…" }),
-      ).resolves.toBeDisabled();
+      ).resolves.toHaveAttribute("aria-disabled", "true");
     } finally {
       resolve();
     }

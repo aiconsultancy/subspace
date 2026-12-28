@@ -1,5 +1,5 @@
-//! Document requests for a Subspace API that does not list the request's
-//! feature, `Request::feature`, in `/me`. When those servers are no longer
+//! Base document requests for a Subspace API that does not list the feature
+//! returned by `Request::base_feature` in `/me`. When those servers are no longer
 //! supported, delete this file, its tests and its call in
 //! `Client::document_request`.
 

@@ -78,7 +78,7 @@ export function SettingsContent({ project }: { readonly project: Project }) {
         sections={sections}
       />
       {sections.map(({ id, panel }) => (
-        <div key={id} id={id} className="flex flex-col gap-4 scroll-mt-20">
+        <div key={id} id={id} className="flex flex-col gap-4">
           {panel}
         </div>
       ))}

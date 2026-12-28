@@ -1,12 +1,11 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-
-import { useServices } from "@/app/services-context.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
+import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { ShowMore } from "@/components/patterns/ShowMore.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { Button } from "@/components/ui/button.tsx";
 import { RefText } from "@/components/content/RefText.tsx";
-import { channelHistoryQuery } from "@/integrations/channels/queries.ts";
+import { useChannelHistory } from "@/integrations/channels/queries.ts";
+import { toApiError } from "@/lib/api/errors.ts";
 
 import { officerRank } from "./channels.ts";
 import { StatusText } from "./StatusText.tsx";
@@ -26,28 +25,25 @@ export function StatusHistory({
   channel,
   revision,
 }: StatusHistoryProps) {
-  const { api } = useServices();
+  const history = useChannelHistory(fleetId, channel.shipId, revision);
 
-  const history = useInfiniteQuery(
-    channelHistoryQuery(api, fleetId, channel.shipId, revision),
-  );
+  // The API gives no history without a current status, so one read before
+  // the status was withdrawn no longer counts.
+  if (revision === null) return <p>No earlier status available.</p>;
 
   if (history.isPending)
     return <Skeleton count={5} label="Loading status history…" />;
 
   if (history.data === undefined)
     return (
-      <div className="flex flex-col items-start gap-3">
-        <p role="alert">History unavailable.</p>
-        <Button
-          variant="outline"
-          onClick={() => {
-            void history.refetch();
-          }}
-        >
-          Reload history
-        </Button>
-      </div>
+      <ProblemState
+        level={3}
+        error={toApiError(history.error)}
+        what="status history"
+        onRetry={() => {
+          void history.refetch();
+        }}
+      />
     );
 
   const entries = history.data.pages.flatMap((page) => page.history);
@@ -55,9 +51,10 @@ export function StatusHistory({
   return (
     <>
       <RefreshNotice failed={history.isRefetchError} />
-      {entries.length === 0 ? (
+      {entries.length === 0 && !history.hasNextPage ? (
         <p>No earlier status available.</p>
-      ) : (
+      ) : null}
+      {entries.length > 0 ? (
         <ol aria-label="Earlier statuses">
           {entries.map((entry) => (
             <li
@@ -80,24 +77,20 @@ export function StatusHistory({
             </li>
           ))}
         </ol>
-      )}
-      {history.hasNextPage ? (
-        <Button
-          variant="ghost"
-          className="mt-3 -ml-3 text-muted-foreground max-md:h-11"
-          disabled={history.isFetchingNextPage}
-          onClick={() => {
-            void history.fetchNextPage();
-          }}
-        >
-          Older revisions
-        </Button>
       ) : null}
-      {history.isFetchNextPageError ? (
-        <p role="alert" className="mt-2 text-[13px] text-danger">
-          Older revisions did not load. Try again.
-        </p>
-      ) : null}
+      <ShowMore
+        label="Older revisions"
+        hasMore={history.hasNextPage}
+        loading={history.isFetching}
+        problem={
+          history.isFetchNextPageError
+            ? "Older revisions did not load. Try again."
+            : null
+        }
+        onMore={() => {
+          void history.fetchNextPage();
+        }}
+      />
       <p className="pt-3.5 text-[13px] text-muted-foreground">
         Older revisions are kept for 30 days.
       </p>

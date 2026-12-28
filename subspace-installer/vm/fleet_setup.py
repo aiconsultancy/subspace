@@ -4226,7 +4226,7 @@ def manual_adoption(answers, initiative):
     why = ("a hosted API's administrators keep its records" if answers.get("apiUrl") else
            "this VM's API no longer offers development sign-in, through which setup acts as its administrator")
     return (f"WARNING: setup cannot assign the initiative given with --initiative ({initiative}) to this fleet, as "
-            f"{why}. Ask an administrator to add fleet {answers['slug']} in Subspace under Initiatives and access.")
+            f"{why}. Ask an administrator to add fleet {answers['slug']} in Subspace under Admin > Initiatives.")
 
 
 

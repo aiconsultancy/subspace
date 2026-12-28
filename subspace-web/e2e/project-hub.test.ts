@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectBelowTopBar, expectNoViolations } from "./helpers.ts";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -126,14 +126,5 @@ test("a settings link stops its section below the top bar on a narrow phone", as
     .getByRole("link", { name: "Planning" })
     .click({ timeout: 15_000 });
 
-  // How far the section starts below the bar that stays at the top.
-  const gap = async () => {
-    const bar = await page.getByRole("banner").boundingBox();
-    const section = await page.locator("#planning").boundingBox();
-
-    return (section?.y ?? 0) - (bar?.y ?? 0) - (bar?.height ?? 0);
-  };
-
-  await expect.poll(gap).toBeLessThan(60);
-  await expect.poll(gap).toBeGreaterThan(0);
+  await expectBelowTopBar(page.locator("#planning"));
 });

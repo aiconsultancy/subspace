@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectBelowTopBar, expectNoViolations } from "./helpers.ts";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -136,6 +136,14 @@ async function expectNoZoomingFields(page: Page) {
   );
 }
 
+/** The account menu opens on the screen, with Sign out and the theme in reach. */
+async function expectAccountMenuInReach(page: Page) {
+  await page.getByRole("button", { name: /^Account:/u }).click();
+  await expect(page.getByRole("group", { name: "Account" })).toBeInViewport({
+    ratio: 1,
+  });
+}
+
 /** Opens a page and waits for its title; the first load can be slow. */
 async function open(page: Page, path: string, title: string) {
   await page.goto(path);
@@ -170,6 +178,61 @@ test.describe("on the narrowest phone", () => {
       await expectPageWidth(page, width);
       await expectNoSidewaysTables(page);
       await expectNoZoomingFields(page);
+      await expectAccountMenuInReach(page);
+    });
+  }
+
+  test("a long action leaves the account menu and the title in place", async ({
+    page,
+  }) => {
+    // Twice the notifications, for a count of two digits.
+    await page.addInitScript(
+      `import("/src/mocks/fixtures/notifications.ts").then(({ notificationSeeds: seeds }) => {
+        seeds.push(...seeds.map((seed) => ({ ...seed, id: seed.id.replace(/^./u, "f") })));
+      })`,
+    );
+
+    const heading = await open(
+      page,
+      "/inbox?important=true&as=contributor&latency=0",
+      "Inbox",
+    );
+
+    await expect(
+      page.getByRole("button", { name: /^Mark matching as read \(\d\d\)$/u }),
+    ).toBeVisible();
+    await expectAccountMenuInReach(page);
+    await expectPageWidth(page, width);
+    await expectWholeText(heading);
+  });
+
+  for (const [path, title, section] of [
+    [`/issues/PLAT-31?${asAdmin}`, "PLAT-31", "#issue-evidence"],
+    [
+      `/projects?initiative=${initiative}&${asAdmin}`,
+      "Platform launch",
+      "#initiative-settings",
+    ],
+  ] as const) {
+    test(`a link to ${section} stops clear of the top bar`, async ({
+      page,
+    }) => {
+      // A long description puts the settings below the fold, where the
+      // evidence is already, so that only the link can bring them into view.
+      await page.addInitScript(
+        `import("/src/mocks/handlers/admin.ts").then(({ applyMockInitiativeEdit }) => {
+          applyMockInitiativeEdit("${initiative}", {
+            description: "One of many lines.\\n".repeat(60),
+          });
+        })`,
+      );
+      await open(page, `${path}${section}`, title);
+
+      await expectBelowTopBar(page.locator(section));
+      // The link moved the page by more than a screen.
+      await expect(
+        page.evaluate<number>("scrollY - innerHeight"),
+      ).resolves.toBeGreaterThan(0);
     });
   }
 
@@ -182,6 +245,11 @@ test.describe("on the narrowest phone", () => {
     ],
     ["/inbox?as=contributor&latency=0", "Inbox", [/^Mark all as read/u]],
     [`/admin/people?${asAdmin}`, "People", ["Export"]],
+    [
+      `/projects?initiative=${initiative}&${asAdmin}`,
+      "Platform launch",
+      ["Initiative settings"],
+    ],
   ] as const) {
     test(`the actions leave room for the title “${title}”, either way up`, async ({
       page,

@@ -11,7 +11,10 @@ export interface PageHeaderProps {
   readonly title: string;
   /** One line under the title (hidden on narrow screens). */
   readonly description?: string | undefined;
-  /** Buttons at the top right of the page. */
+  /**
+   * Buttons at the top right of the page. Pass several in a fragment, not in
+   * an element: the top bar counts them to decide where they fit.
+   */
   readonly actions?: ReactNode;
   /** Links to the pages beside this one, in a row under the top bar. */
   readonly tabs?: ReactNode;
