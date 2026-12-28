@@ -35,4 +35,15 @@ describe("the pages under Work", () => {
       pages.map(({ id }) => id),
     );
   });
+
+  it("keep the project between Issues and Trackers", async () => {
+    await renderApp("/issues?project=MOB");
+
+    const menu = within(await screen.findByRole("list", { name: "Work" }));
+    const link = (name: string) => menu.getByRole("link", { name });
+
+    expect(link("Issues")).toHaveAttribute("href", "/issues?project=MOB");
+    expect(link("Trackers")).toHaveAttribute("href", "/trackers?project=MOB");
+    expect(link("Decisions")).toHaveAttribute("href", "/decisions");
+  });
 });
