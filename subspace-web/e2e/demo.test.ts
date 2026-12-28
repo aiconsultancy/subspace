@@ -304,3 +304,28 @@ test.describe("the demo", () => {
       await expectNoViolations(page);
     });
 });
+
+// Not `test`: the browser reports each file that does not arrive. And only a
+// built site says so in the way that the app listens for.
+base(
+  "stays open offline when a page's file does not arrive",
+  async ({ context, page }) => {
+    // The error page's own file comes after the start.
+    await page.goto("issues/mine", { waitUntil: "networkidle" });
+    await context.setOffline(true);
+
+    const decisions = page.getByRole("link", { name: /^Decisions/u }).first();
+
+    await decisions.click();
+    await expect(
+      page.getByRole("heading", { name: "This page did not load" }),
+    ).toBeVisible();
+    await expect(decisions).toBeVisible();
+
+    await context.setOffline(false);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Decisions" }),
+    ).toBeVisible();
+  },
+);
