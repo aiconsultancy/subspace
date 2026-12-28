@@ -5,6 +5,7 @@ import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { withComment } from "./comments.ts";
 import { documentKeys } from "./keys.ts";
 
+import type { Query } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   DocumentComment,
@@ -80,15 +81,21 @@ async function writeComment(
 /**
  * Everything read about a document is read again after a write about it: a
  * comment also follows the document, and a refusal means that what the page
- * shows is out of date.
+ * shows is out of date. A first read that is still running is stopped, since
+ * it began before the write and may answer without it.
  */
 function useRefreshDocument(documentId: string) {
   const { queryClient } = useServices();
 
-  return async () =>
-    queryClient.invalidateQueries({
-      predicate: ({ queryKey }) => queryKey.includes(documentId),
-    });
+  return async () => {
+    const about = {
+      predicate: ({ queryKey }: Pick<Query, "queryKey">) =>
+        queryKey.includes(documentId),
+    };
+
+    await queryClient.cancelQueries(about);
+    await queryClient.invalidateQueries(about);
+  };
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   changeElsewhere,
   commentOn,
   openComments,
+  openLoading,
   press,
   said,
   threadOf,
@@ -161,6 +162,19 @@ describe("a comment on its way", () => {
     const deleted = await screen.findByText("Comment deleted");
 
     expect(deleted.closest("[id^=thread-]")).toHaveFocus();
+  });
+
+  it("shows when the comments were still loading", async () => {
+    const release = holdReads(`${sent}/:id/replies`);
+
+    await openLoading();
+    await userEvent.type(box(), "Early");
+    await send();
+    await waitFor(() => {
+      expect(box()).toHaveValue("");
+    });
+    release();
+    await expect(threadOf("Early")).resolves.toBeVisible();
   });
 
   it("says how it went when the person looks again after the details", async () => {

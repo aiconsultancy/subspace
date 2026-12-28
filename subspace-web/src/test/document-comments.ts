@@ -7,6 +7,7 @@ import { comments } from "@/mocks/handlers/document-comments-store.ts";
 
 import { briefPath } from "./linked-documents.ts";
 import { renderLive } from "./live-transport.ts";
+import { renderApp } from "./render.tsx";
 import { selectWords } from "./select-words.ts";
 
 import type { RenderAppOptions } from "./render.tsx";
@@ -44,6 +45,15 @@ export async function openComments(
   });
 
   return app;
+}
+
+/**
+ * Opens the brief as Rui while its comments still load. It has no live
+ * connection, which would read them a second time.
+ */
+export async function openLoading() {
+  await renderApp(briefPath, { persona: "contributor" });
+  await screen.findByRole("textbox", { name: "Add a comment" });
 }
 
 /** The text of the brief, with its marks. */
