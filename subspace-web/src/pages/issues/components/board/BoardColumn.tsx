@@ -64,6 +64,8 @@ export function BoardColumn({
         event.preventDefault();
         onDrop();
       }}
+      // Where a phone's row of columns stops.
+      style={{ scrollSnapAlign: "start" }}
       className={cn(
         "min-w-0 rounded-xl border border-line bg-pane p-2 transition-colors",
         // The whole column marks where a dragged card lands.
@@ -96,7 +98,7 @@ export function BoardColumn({
               size="icon-sm"
               aria-label={`New issue in ${state.name}`}
               onClick={onCreate}
-              className="ml-auto text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:size-10"
+              className="ml-auto text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
             >
               <Icon name="plus" size={16} />
             </Button>
