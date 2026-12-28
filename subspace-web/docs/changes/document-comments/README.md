@@ -47,6 +47,10 @@ discards it, as signing out does.
 A comment can't be changed while it is being sent, so that it is not sent
 twice. This now also goes for comments on issues and decisions.
 
+The list of people that **@** opens comes into view when the window or the
+column would cut it, and so does each name that the arrow keys choose. This
+too goes for issues and decisions.
+
 New comments, edits and resolved threads by other people show without a reload.
 The column shows a document's first 2,000 threads, and says so when there are
 more.
