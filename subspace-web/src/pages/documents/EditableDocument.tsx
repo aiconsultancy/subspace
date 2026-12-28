@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { useDocumentDraft } from "./use-document-draft.ts";
 
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   DraftState,
   DraftTarget,
@@ -25,6 +25,8 @@ const DraftEditor = lazy(async () => {
 type Text = Pick<SaveDraft, "title" | "content">;
 
 interface EditableDocumentProps {
+  /** Stands in for the document while it is read again; an open editor stays, hidden. */
+  readonly pending: ReactElement | null;
   readonly title: string;
   readonly description: string;
   readonly project: Project | undefined;
@@ -34,8 +36,8 @@ interface EditableDocumentProps {
   readonly revision: number;
   readonly older: Text | undefined;
   readonly archived: boolean;
-  /** Its source takes changes and the revision on screen exists. */
-  readonly available: boolean;
+  /** Its source takes changes and the revision on screen exists; undefined while that is read. */
+  readonly available: boolean | undefined;
   readonly ready: boolean;
   /** Opens in the editor: the document was only just created. */
   readonly startEditing?: boolean;
@@ -48,6 +50,7 @@ interface EditableDocumentProps {
 
 /** The draft endpoint also checks access to every source of a shared document. */
 export function EditableDocument({
+  pending,
   title,
   description,
   project,
@@ -69,7 +72,7 @@ export function EditableDocument({
     project,
     kind,
     documentId,
-    available && !archived,
+    available === true && !archived,
   );
 
   const [editing, setEditing] = useState(startEditing);
@@ -82,6 +85,8 @@ export function EditableDocument({
   if (editing && state && state !== opened) setOpened(state);
 
   const shown = state ?? opened;
+  const hidden = pending !== null;
+  const editable = (enabled || available === undefined) && !denied;
 
   const ended = archived
     ? "This document was archived."
@@ -89,31 +94,37 @@ export function EditableDocument({
 
   if (editing && shown)
     return (
-      <Suspense fallback={<p>Loading draft…</p>}>
-        <DraftEditor
-          state={shown}
-          ended={enabled && !denied ? undefined : ended}
-          latest={latest}
-          revision={revision}
-          restore={older}
-          refreshing={query.isFetching || state === undefined}
-          failed={query.isError}
-          onRetry={() => {
-            onRefresh();
-            void query.refetch();
-          }}
-          write={write}
-          onClose={() => {
-            setEditing(false);
-            write.reset();
-          }}
-          onPublished={() => {
-            setEditing(false);
-            onPublished();
-          }}
-        />
-      </Suspense>
+      <>
+        {pending}
+        <Suspense fallback={<p>Loading draft…</p>}>
+          <DraftEditor
+            hidden={hidden}
+            state={shown}
+            ended={editable ? undefined : ended}
+            latest={latest}
+            revision={revision}
+            restore={older}
+            refreshing={hidden || query.isFetching || state === undefined}
+            failed={query.isError}
+            onRetry={() => {
+              onRefresh();
+              void query.refetch();
+            }}
+            write={write}
+            onClose={() => {
+              setEditing(false);
+              write.reset();
+            }}
+            onPublished={() => {
+              setEditing(false);
+              onPublished();
+            }}
+          />
+        </Suspense>
+      </>
     );
+
+  if (hidden) return pending;
 
   const editLabel = state?.draft ? "Resume draft" : "Edit document";
   const label = restoring ? "Restore as draft" : editLabel;

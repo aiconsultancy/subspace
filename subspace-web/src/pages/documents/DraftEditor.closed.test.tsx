@@ -1,6 +1,5 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { axe } from "jest-axe";
-import { delay, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { architectureId } from "@/mocks/fixtures/documents.ts";
@@ -15,7 +14,6 @@ import {
   write,
 } from "@/test/draft-editor.ts";
 import { holdNextRequest } from "@/test/hold-request.ts";
-import { server } from "@/test/msw-server.ts";
 
 const text = "Not saved yet";
 
@@ -148,25 +146,5 @@ describe("an editor that is open when editing ends", () => {
     await click("Leave");
     await screen.findByText(/Editing is unavailable/u);
     expect(screen.queryByRole("button", { name: "Edit document" })).toBeNull();
-  });
-
-  it("closes with the session, as before", async () => {
-    const { services } = await openEditor();
-
-    fireEvent.change(field(), { target: { value: text } });
-    server.use(
-      http.get(`*/api/v1/documents/${architectureId}`, async () => {
-        await delay(50);
-      }),
-    );
-    act(() => {
-      services.accessResets.run();
-    });
-    await waitFor(() => {
-      expect(screen.queryByText(text)).toBeNull();
-    });
-    expect(
-      screen.queryByRole("textbox", { name: "Markdown content" }),
-    ).toBeNull();
   });
 });

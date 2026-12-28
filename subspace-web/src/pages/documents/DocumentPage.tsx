@@ -23,10 +23,10 @@ export function DocumentPage() {
   const search = route.useSearch();
   const requested = parseRevision(search.revision?.toString());
   const page = useDocumentPage(reference, requested);
-  const document = page.record;
+  const document = page.kept;
 
-  if (document === undefined)
-    return (
+  const pending =
+    page.record === undefined ? (
       <DocumentPending
         kind="issue"
         reference={page.document.data?.reference ?? reference}
@@ -34,21 +34,27 @@ export function DocumentPage() {
         error={page.document.error}
         onRetry={page.handleRetry}
       />
-    );
+    ) : null;
+
+  if (document === undefined) return pending;
+
+  // Whether its issue takes changes is not known before that has been read.
+  const available = page.issue.isPending
+    ? undefined
+    : page.visibleIssue?.archivedAt === null && requested.kind !== "invalid";
 
   return (
     <EditableDocument
       key={JSON.stringify([reference, search.revision])}
       kind="issue"
+      pending={pending}
       documentId={document.id}
       project={page.project}
       latest={document}
       revision={document.revision}
       older={page.selected}
       archived={document.archived}
-      available={
-        page.visibleIssue?.archivedAt === null && requested.kind !== "invalid"
-      }
+      available={available}
       ready={page.older === null || page.selected?.number === page.older}
       onRefresh={page.handleRetry}
       onPublished={() => {

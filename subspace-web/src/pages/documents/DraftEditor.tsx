@@ -1,4 +1,10 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
@@ -16,6 +22,8 @@ import type { DraftState, SaveDraft } from "@/integrations/documents/types.ts";
 type Text = Pick<SaveDraft, "title" | "content">;
 
 interface DraftEditorProps {
+  /** Keeps the text without showing any of it. */
+  readonly hidden: boolean;
   readonly state: DraftState;
   /** Why the document can't be edited any more. The text stays, to be copied. */
   readonly ended: string | undefined;
@@ -54,6 +62,7 @@ function writeStatus(
 /** Pin the token to the text we opened or saved. A refetch must never give
  * this tab permission to overwrite another tab's newer draft. */
 export function DraftEditor({
+  hidden,
   state,
   ended,
   write,
@@ -138,6 +147,21 @@ export function DraftEditor({
     };
   }, [title, content, automatic]);
 
+  // A field that is hidden loses the focus. It gets it back when it shows.
+  const panel = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const field = document.activeElement;
+
+    if (!hidden || !(field instanceof HTMLElement)) return;
+
+    if (!panel.current?.contains(field)) return;
+
+    return () => {
+      field.focus();
+    };
+  }, [hidden]);
+
   const rebase = () => {
     write.reset();
     setBase({
@@ -162,94 +186,99 @@ export function DraftEditor({
 
   return (
     <>
-      <PageHeader
-        title="Private draft"
-        description={latest.title}
-        actions={
-          <Button
-            size="sm"
-            disabled={blocked || dirty || !draft}
-            onClick={() => {
-              if (draft)
-                write.mutate(
-                  { action: "publish", body: { token: draft.token } },
-                  { onSuccess: onPublished },
-                );
+      {hidden ? null : (
+        <PageHeader
+          title="Private draft"
+          description={latest.title}
+          actions={
+            <Button
+              size="sm"
+              disabled={blocked || dirty || !draft}
+              onClick={() => {
+                if (draft)
+                  write.mutate(
+                    { action: "publish", body: { token: draft.token } },
+                    { onSuccess: onPublished },
+                  );
+              }}
+            >
+              Publish revision
+            </Button>
+          }
+        />
+      )}
+      <div ref={panel} hidden={hidden}>
+        <Panel label="Document editor">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+            <p>
+              Only you can see this draft · Based on revision{" "}
+              {base.baseRevision}
+            </p>
+            <output>
+              {over && dirty && !busy
+                ? "Not saved"
+                : writeStatus(write, conflict, dirty, base.token !== undefined)}
+            </output>
+          </div>
+          <DraftNotices
+            state={state}
+            ended={ended}
+            latest={latest}
+            revision={revision}
+            failed={failed}
+            refreshing={refreshing}
+            busy={busy}
+            conflict={conflict}
+            changed={changed}
+            error={write.error}
+            onRetry={onRetry}
+            onRebase={() => {
+              setConfirm({ action: "rebase", state });
             }}
-          >
-            Publish revision
-          </Button>
-        }
-      />
-      <Panel label="Document editor">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
-          <p>
-            Only you can see this draft · Based on revision {base.baseRevision}
-          </p>
-          <output>
-            {over && dirty && !busy
-              ? "Not saved"
-              : writeStatus(write, conflict, dirty, base.token !== undefined)}
-          </output>
-        </div>
-        <DraftNotices
-          state={state}
-          ended={ended}
-          latest={latest}
-          revision={revision}
-          failed={failed}
-          refreshing={refreshing}
-          busy={busy}
-          conflict={conflict}
-          changed={changed}
-          error={write.error}
-          onRetry={onRetry}
-          onRebase={() => {
-            setConfirm({ action: "rebase", state });
-          }}
-        />
-        <DraftFields
-          title={title}
-          content={content}
-          locked={locked}
-          readOnly={over}
-          onTitle={setTitle}
-          onContent={setContent}
-        />
-        {/* These two wait for a save but keep focus. A draft closed or
+          />
+          <DraftFields
+            title={title}
+            content={content}
+            locked={locked}
+            readOnly={over}
+            onTitle={setTitle}
+            onContent={setContent}
+          />
+          {/* These two wait for a save but keep focus. A draft closed or
             discarded meanwhile would come back as another tab's change. */}
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="aria-disabled:opacity-50"
-            disabled={
-              over || locked || (!saving && (changed || (!draft && !dirty)))
-            }
-            aria-disabled={saving}
-            onClick={() => {
-              if (!saving) setConfirm({ action: "discard", state });
-            }}
-          >
-            Discard draft
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="aria-disabled:opacity-50"
-            disabled={locked}
-            aria-disabled={saving}
-            onClick={() => {
-              if (!saving) guard.handleClose();
-            }}
-          >
-            Close editor
-          </Button>
-          <Button size="sm" disabled={!canSave} onClick={save}>
-            Save draft
-          </Button>
-        </div>
-      </Panel>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="aria-disabled:opacity-50"
+              disabled={
+                over || locked || (!saving && (changed || (!draft && !dirty)))
+              }
+              aria-disabled={saving}
+              onClick={() => {
+                if (!saving) setConfirm({ action: "discard", state });
+              }}
+            >
+              Discard draft
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="aria-disabled:opacity-50"
+              disabled={locked}
+              aria-disabled={saving}
+              onClick={() => {
+                if (!saving) guard.handleClose();
+              }}
+            >
+              Close editor
+            </Button>
+            <Button size="sm" disabled={!canSave} onClick={save}>
+              Save draft
+            </Button>
+          </div>
+        </Panel>
+      </div>
       <DraftQuestions
         guard={guard}
         action={over || confirm === null ? null : confirm.action}

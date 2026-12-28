@@ -52,6 +52,7 @@ export function useDraftWrite(path: DraftTarget) {
     },
     onSuccess: (state, write, previous) => {
       // A late response must never recreate private data after an access reset.
+      // An editor that is still open asks for the draft again.
       const current = queryClient.getQueryCache().find({ queryKey });
 
       if (
@@ -61,7 +62,7 @@ export function useDraftWrite(path: DraftTarget) {
       ) {
         void queryClient.cancelQueries({ queryKey });
         queryClient.setQueryData(queryKey, state);
-      }
+      } else void queryClient.invalidateQueries({ queryKey });
 
       if (write.action === "publish") refresh();
     },

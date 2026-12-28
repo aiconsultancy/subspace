@@ -1,4 +1,4 @@
-/** Helpers for tests of the draft editor, open on the "PLAT" architecture document. */
+/** Helpers for tests of the draft editor. */
 import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { delay, http } from "msw";
@@ -17,17 +17,19 @@ export async function click(name: string) {
   await userEvent.click(await screen.findByRole("button", { name }));
 }
 
-/** Opens the editor and counts the saves that it sends. */
-export async function openEditor() {
+/** Opens the editor, by default on the architecture document, and counts the saves that it sends. */
+export async function openEditor(
+  path = `/projects/PLAT/documents/${architectureId}`,
+) {
   const saves: string[] = [];
 
   server.use(
-    http.put("*/document-drafts/project/*", ({ request }) => {
+    http.put("*/document-drafts/*/*", ({ request }) => {
       saves.push(request.url);
     }),
   );
 
-  const app = await renderApp(`/projects/PLAT/documents/${architectureId}`);
+  const app = await renderApp(path);
 
   await click("Edit document");
   await screen.findByRole("textbox", { name: "Markdown content" });
@@ -48,7 +50,7 @@ export function draftCalls() {
   const calls: string[] = [];
 
   server.use(
-    http.all("*/document-drafts/project/*", ({ request }) => {
+    http.all("*/document-drafts/*/*", ({ request }) => {
       calls.push(request.method);
     }),
   );

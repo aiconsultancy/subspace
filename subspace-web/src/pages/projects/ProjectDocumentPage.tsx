@@ -24,7 +24,7 @@ export function ProjectDocumentPage() {
   const navigate = route.useNavigate();
   const search = route.useSearch();
   const page = useProjectDocumentPage(key, params.documentId, search.revision);
-  const document = page.record;
+  const document = page.kept;
 
   const created = useLocation({
     select: (location) => location.state.documentCreated === true,
@@ -33,23 +33,26 @@ export function ProjectDocumentPage() {
   useTabTitle(
     routeId,
     title,
-    page.snapshot?.title ?? document?.title ?? "Document",
+    page.snapshot?.title ?? page.record?.title ?? "Document",
   );
 
-  if (document === undefined)
-    return (
+  const pending =
+    page.record === undefined ? (
       <DocumentPending
         kind="project"
         search={search}
         error={page.document.error}
         onRetry={page.handleRetry}
       />
-    );
+    ) : null;
+
+  if (document === undefined) return pending;
 
   return (
     <EditableDocument
       key={JSON.stringify([key, document.id, search.revision])}
       kind="project"
+      pending={pending}
       startEditing={created && document.content === ""}
       documentId={document.id}
       project={page.project}
