@@ -52,6 +52,7 @@ export const prepareFleetCreation = (member: Member, payload: typeof CreateFleet
         yield* store.lockOrganisation(organisationId);
         const row = yield* store.insertFleet({ ...fields, organisationId });
         if (!row) return yield* Effect.fail(problem(409, duplicateFleet));
+        yield* store.accessChanged(organisationId);
         return row;
       });
   });
@@ -92,6 +93,8 @@ export const prepareFleetUpdate = (
           return old;
         const row = yield* store.updateFleet(old.id, old.version, fields);
         if (!row) return yield* Effect.fail(problem(409, duplicateFleet));
+        // A person's fleet list shows each fleet's name, and none of its other settings.
+        if (row.name !== old.name) yield* store.accessChanged(organisationId);
         return row;
       });
   });

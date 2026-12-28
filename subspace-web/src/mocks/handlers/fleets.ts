@@ -17,9 +17,7 @@ import type {
 
 type Fleet = (typeof fleets)[number];
 
-const people = everyone
-  .filter((person) => person.kind === "human")
-  .map(({ id, displayName }) => ({ id, name: displayName }));
+const people = everyone.filter((person) => person.kind === "human");
 
 const stores = new Map<
   string,
@@ -73,7 +71,9 @@ function accessFor(
     canManage,
     services: fleet.services,
     grants: canManage ? [...state.grants] : [],
-    people: canManage ? people : [],
+    people: canManage
+      ? people.map(({ id, displayName }) => ({ id, name: displayName }))
+      : [],
   };
 }
 

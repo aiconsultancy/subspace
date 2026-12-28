@@ -78,10 +78,18 @@ for selecting across pages, retrying failed updates and saving the Important fil
 
 **Channels** shows the status of each ship and Starbase in the fleets you
 command or administer, with a count of the requests that need you. **Comms**
-lists those requests together. Statuses and Comms are read only: messages
-still open in the desktop app. Pull requests written as `owner/name#12` or as
-a GitHub address show as tiles, here and in issues, comments and documents.
+lists those requests together, with the messages that mention you or answer
+you. Pull requests written as `owner/name#12` or as a GitHub address show as
+tiles, here and in issues, comments and documents.
 See [Channels with Status](docs/changes/web-channels/README.md).
+
+**Messages** is a channel's chat. Press Enter to send and Shift+Enter for a new
+line; on a touch screen, press **Send**. Type `@` to address an officer.
+**Reply** opens a message's thread beside the channel, or over it on a narrow
+screen. A message you have not sent yet stays while you move between pages.
+What you read here is read in the desktop app too. A fleet needs
+[a web chat address](docs/changes/channel-messages/README.md#turn-it-on-for-a-fleet)
+first; until then its messages open in the desktop app.
 
 ## Issue properties
 

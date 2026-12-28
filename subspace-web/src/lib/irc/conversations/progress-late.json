@@ -1,0 +1,119 @@
+{
+  "about": "Progress that comes before its request, from a page of history.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 332 mira #ops :Work in progress",
+        ":irc.test 353 mira = #ops :@aurora-lark mira tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test MARKREAD #ops *",
+        ":irc.test BATCH +h1 chathistory #ops",
+        "@batch=h1;account=aurora-lark;msgid=p1;time=2026-11-13T09:11:00.000Z;+draft/reply=r1;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@batch=h1;account=aurora-lark;msgid=p2;time=2026-11-13T09:12:00.000Z;+draft/reply=r1;+stargate/progress=completed :aurora-lark!u@fleet.test NOTICE #ops :completed",
+        "@batch=h1;account=tavi;msgid=m1;time=2026-11-13T09:13:00.000Z :tavi!u@fleet.test PRIVMSG #ops :Thanks",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "expect": {
+        "sent": ["JOIN #ops", "CHATHISTORY LATEST #ops * 100"],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "p1",
+            "time": "2026-11-13T09:11:00.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool",
+            "replyTo": "r1",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "p2",
+            "time": "2026-11-13T09:12:00.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "completed",
+            "replyTo": "r1",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:13:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Thanks",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          }
+        ],
+        "unread": 0,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {},
+        "reactions": {}
+      }
+    },
+    {
+      "receive": [
+        "@account=mira;msgid=r1;time=2026-11-13T09:10:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release"
+      ]
+    },
+    {
+      "expect": {
+        "sent": [],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "m1",
+            "time": "2026-11-13T09:13:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "Thanks",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r1",
+            "time": "2026-11-13T09:10:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          }
+        ],
+        "unread": 0,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {
+          "r1": [
+            {
+              "officer": "aurora-lark",
+              "label": "Done",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "completed",
+              "tookMs": 120000
+            }
+          ]
+        },
+        "reactions": {}
+      }
+    }
+  ]
+}

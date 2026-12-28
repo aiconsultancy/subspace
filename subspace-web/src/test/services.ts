@@ -3,6 +3,7 @@
  * transport and retries that do not wait, signed in through the mock API.
  */
 import { createServices } from "@/app/services.ts";
+import { identityQuery } from "@/integrations/identity/queries.ts";
 import { createPairingAdapter } from "@/lib/auth/pairing-adapter.ts";
 import { createAdapter } from "@/lib/auth/session.ts";
 import { memoryPairingStore } from "@/lib/pairing/store.ts";
@@ -105,6 +106,19 @@ export async function signInAs(
   setPersona(persona);
   await services.auth.initialise();
   await services.auth.signIn("dev", returnUrl);
+}
+
+/**
+ * Services of an administrator who is signed in and known, as they are when
+ * the shell shows a page: for a test of a part of one.
+ */
+export async function createPageServices() {
+  const services = createTestServices();
+
+  await signInAs(services);
+  await services.queryClient.query(identityQuery(services.api));
+
+  return services;
 }
 
 /**

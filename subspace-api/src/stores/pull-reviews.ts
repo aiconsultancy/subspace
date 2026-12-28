@@ -5,7 +5,8 @@ import { postgresRows, sqliteRows } from "./fleet-reads/queries";
 
 export const GitSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
 
-export type PullReview = "approved" | "changesRequested" | null;
+export const PullReview = Schema.NullOr(Schema.Literals(["approved", "changesRequested"]));
+export type PullReview = typeof PullReview.Type;
 
 /**
  * Correlates with an outer query on an unaliased `github_pull_requests`.

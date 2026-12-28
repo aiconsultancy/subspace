@@ -1,0 +1,12 @@
+{
+  "title": "Members with long names on a 320 px phone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "phone-dark-before.png"
+    },
+    {
+      "image": "phone-dark-after.png"
+    }
+  ]
+}
