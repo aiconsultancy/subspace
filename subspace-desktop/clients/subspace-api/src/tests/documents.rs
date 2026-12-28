@@ -11,6 +11,7 @@ use crate::{Client, documents::NewProjectDocument};
 mod comments;
 mod core;
 mod drafts;
+mod favourites;
 mod issues;
 mod older;
 mod pages;
@@ -71,7 +72,8 @@ impl Service {
                     "issueDocuments",
                     "documentNesting",
                     "documentComments",
-                    "documentTemplates"
+                    "documentTemplates",
+                    "documentFavourites"
                 ])
             }
             Self::ProjectsOnly => me["features"] = json!(["search", "documents"]),
@@ -131,7 +133,12 @@ fn run(service: Service, exchanges: Vec<Exchange>, exercise: impl FnOnce(Client)
         };
         let problem = body.get("detail").is_some();
         let headers = problem.then(|| ("Content-Type".into(), "application/problem+json".into()));
-        (*status, headers.into_iter().collect(), body.to_string())
+        let body = if *status == 204 {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        (*status, headers.into_iter().collect(), body)
     });
     exercise(service.client(&mock));
     let requests = mock.requests();

@@ -31,10 +31,11 @@ pub enum Feature {
     DocumentNesting,
     DocumentComments,
     DocumentTemplates,
+    DocumentFavourites,
 }
 
 impl Feature {
-    pub(super) const ALL: [Self; 11] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::InitiativeChannels,
         Self::ChatUploads,
         Self::Attachments,
@@ -46,6 +47,7 @@ impl Feature {
         Self::DocumentNesting,
         Self::DocumentComments,
         Self::DocumentTemplates,
+        Self::DocumentFavourites,
     ];
 
     /// The name NETT uses for the feature in its capability list.
@@ -62,6 +64,7 @@ impl Feature {
             Self::DocumentNesting => "documentNesting",
             Self::DocumentComments => "documentComments",
             Self::DocumentTemplates => "documentTemplates",
+            Self::DocumentFavourites => "documentFavourites",
         }
     }
 

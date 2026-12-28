@@ -3,6 +3,7 @@
 
 mod comments;
 mod drafts;
+mod favourites;
 mod links;
 mod older;
 mod pages;

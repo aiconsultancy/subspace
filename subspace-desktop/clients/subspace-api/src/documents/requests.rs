@@ -13,6 +13,7 @@ use crate::{Backend, Client, Error, backend::Feature, projects::PlanningWriteErr
 pub(super) enum WriteMethod {
     Post,
     Put,
+    Delete,
 }
 
 /// A document request in the shared route format.
@@ -191,12 +192,21 @@ impl Client {
     ) -> Result<T, DocumentWriteError> {
         let request = self.document_request(request)?;
         self.send_document_write(request, success, method)
-            .map_err(|error| match error {
-                DocumentWriteError::Read(Error::UnexpectedStatus(_)) => {
-                    DocumentWriteError::Unconfirmed
-                }
-                error => error,
-            })
+            .map_err(unconfirmed_status)
+    }
+
+    pub(super) fn write_document_empty(
+        &self,
+        request: Request<'_>,
+        method: WriteMethod,
+    ) -> Result<(), DocumentWriteError> {
+        let request = self.document_request(request)?;
+        let result = self
+            .confirmed_write(&request, StatusCode::NO_CONTENT, method)
+            .map(drop)
+            .map_err(unconfirmed_status);
+        self.current()?;
+        result
     }
 
     pub(super) fn send_document_write<T: DeserializeOwned>(
@@ -205,9 +215,25 @@ impl Client {
         success: StatusCode,
         method: WriteMethod,
     ) -> Result<T, DocumentWriteError> {
+        let result = self
+            .confirmed_write(&request, success, method)
+            .and_then(|response| {
+                transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
+            });
+        self.current()?;
+        result
+    }
+
+    fn confirmed_write(
+        &self,
+        request: &Request<'_>,
+        success: StatusCode,
+        method: WriteMethod,
+    ) -> Result<ureq::http::Response<ureq::Body>, DocumentWriteError> {
         self.current()?;
         let url = self.endpoint(&request.path, &request.query)?;
         let response = match method {
+            WriteMethod::Delete => transport::delete(self, &url, transport::READ_TIMEOUT),
             WriteMethod::Put => {
                 transport::put_json(self, &url, &request.body, transport::READ_TIMEOUT)
             }
@@ -220,12 +246,24 @@ impl Client {
         }
         .map_err(|_| DocumentWriteError::Unconfirmed)?;
         self.current()?;
-        let result = if response.status() == success {
-            transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
-        } else {
-            Err(refusal(response))
-        };
-        self.current()?;
-        result
+        confirm_response(response, success)
+    }
+}
+
+fn confirm_response(
+    response: ureq::http::Response<ureq::Body>,
+    success: StatusCode,
+) -> Result<ureq::http::Response<ureq::Body>, DocumentWriteError> {
+    if response.status() == success {
+        Ok(response)
+    } else {
+        Err(refusal(response))
+    }
+}
+
+fn unconfirmed_status(error: DocumentWriteError) -> DocumentWriteError {
+    match error {
+        DocumentWriteError::Read(Error::UnexpectedStatus(_)) => DocumentWriteError::Unconfirmed,
+        error => error,
     }
 }
