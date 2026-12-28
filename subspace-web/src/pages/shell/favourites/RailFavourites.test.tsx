@@ -28,11 +28,11 @@ async function openMenu() {
 
 type Menu = Awaited<ReturnType<typeof openMenu>>;
 
-const actions = (title: string) =>
-  screen.getByRole("button", { name: `Actions for ${title}` });
+const reorder = (title: string) =>
+  screen.getByRole("button", { name: `Reorder ${title}` });
 
 async function pick({ user }: Menu, title: string, item: string) {
-  await user.click(actions(title));
+  await user.click(reorder(title));
   await user.click(await screen.findByRole("menuitem", { name: item }));
 }
 
@@ -86,7 +86,7 @@ describe("the favourites in the main menu", () => {
     ]);
     // The only one has nowhere to go.
     expect(
-      screen.queryByRole("button", { name: /^Actions for Billing/u }),
+      screen.queryByRole("button", { name: /^Reorder Billing/u }),
     ).toBeNull();
   });
 
@@ -130,7 +130,7 @@ describe("the order of the favourites", () => {
   it("changes from the menu of a row, and is kept", async () => {
     const menu = await openMenu();
 
-    await menu.user.click(actions(billing));
+    await menu.user.click(reorder(billing));
     await expect(
       screen.findByRole("menuitem", { name: "Move up" }),
     ).resolves.toHaveAttribute("aria-disabled", "true");
@@ -146,7 +146,7 @@ describe("the order of the favourites", () => {
       launch,
     ]);
     await waitFor(() => {
-      expect(actions(billing)).toHaveFocus();
+      expect(reorder(billing)).toHaveFocus();
     });
   });
 
@@ -160,7 +160,7 @@ describe("the order of the favourites", () => {
     );
     expect(shownFavourites()).toStrictEqual([billing, launch, mobile]);
     await waitFor(() => {
-      expect(actions(billing)).toHaveFocus();
+      expect(reorder(billing)).toHaveFocus();
     });
   });
 

@@ -89,11 +89,12 @@ export function RailFavourite({
             )}
           </span>
         </Link>
+        {/* Not "Actions for": its row on Documents has a menu of that name. */}
         {movable ? (
           <div className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
             <ActionsMenu
               id={id}
-              label={`Actions for ${title}`}
+              label={`Reorder ${title}`}
               container={order.section}
             >
               <ActionsMenuItem

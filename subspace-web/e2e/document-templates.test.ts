@@ -64,13 +64,13 @@ test("reorders the favourites by dragging and from the keyboard", async ({
   );
   await expect(links).toHaveText([mobile, billing, launch]);
 
-  const actions = page.getByRole("button", { name: `Actions for ${mobile}` });
+  const reorder = page.getByRole("button", { name: `Reorder ${mobile}` });
 
-  await actions.focus();
+  await reorder.focus();
   await page.keyboard.press("Enter");
   await page.getByRole("menuitem", { name: "Move down" }).press("Enter");
   await expect(links).toHaveText([billing, mobile, launch]);
-  await expect(actions).toBeFocused();
+  await expect(reorder).toBeFocused();
 });
 
 test("fits a narrow phone, with the favourites behind the menu button", async ({
@@ -88,7 +88,7 @@ test("fits a narrow phone, with the favourites behind the menu button", async ({
   await expectNoSidewaysScroll(page);
 
   // Escape closes an open menu first, and then the drawer.
-  await page.getByRole("button", { name: `Actions for ${launch}` }).click();
+  await page.getByRole("button", { name: `Reorder ${launch}` }).click();
   await expect(page.getByRole("menuitem", { name: "Move up" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(favourites(page)).toBeVisible();
