@@ -229,6 +229,21 @@ describe("the message box", () => {
     expect(brought.at(-1)).toBe(last);
   });
 
+  it("shows the suggestions from the first one again once more is typed", async () => {
+    const { user } = await showComposer();
+    const list = () => screen.getByRole("listbox");
+
+    await user.type(box(), "@exam");
+    list().scrollTop = 60;
+    await user.type(box(), "ple");
+
+    expect(list().scrollTop).toBe(0);
+    expect(screen.getAllByRole("option")[0]).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
   it("says who can read a message, and addresses the officer", async () => {
     const { user } = await showComposer();
 

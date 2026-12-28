@@ -4,6 +4,8 @@ import type { KeyboardEvent } from "react";
 
 export interface SuggestionsOptions<Choice> {
   readonly choices: readonly Choice[];
+  /** What is typed of a name, by which these were found. */
+  readonly typed: string | undefined;
   readonly onPick: (choice: Choice) => void;
   readonly onClose: () => void;
   /** Whether Enter takes the first choice before an arrow key chose one. */
@@ -13,6 +15,7 @@ export interface SuggestionsOptions<Choice> {
 /** A textarea's suggestions, which its keys work while the text keeps the focus. */
 export function useSuggestions<Choice>({
   choices,
+  typed,
   onPick,
   onClose,
   preselect = true,
@@ -47,6 +50,7 @@ export function useSuggestions<Choice>({
   return {
     id,
     choices,
+    typed,
     active,
     onPick,
     /** For the textarea's `aria-controls`; undefined while nothing shows. */
@@ -66,7 +70,7 @@ export function useSuggestions<Choice>({
 /** What `MentionSuggestions` shows. */
 export type Suggestions<Choice> = Pick<
   ReturnType<typeof useSuggestions<Choice>>,
-  "active" | "choices" | "id" | "onPick"
+  "active" | "choices" | "id" | "onPick" | "typed"
 >;
 
 /** The element ID of one choice in the list `id`. */

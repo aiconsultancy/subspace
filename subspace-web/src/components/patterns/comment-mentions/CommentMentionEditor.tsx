@@ -70,6 +70,7 @@ export function CommentMentionEditor({
 
   const suggestions = useSuggestions({
     choices: people,
+    typed: query?.text,
     onPick: choose,
     onClose: () => {
       setCaret(null);
