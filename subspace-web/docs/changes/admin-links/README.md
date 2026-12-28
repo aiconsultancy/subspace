@@ -6,7 +6,7 @@ the IDs of the initiative and project.
 | Address                                      | Destination                                                                                                      |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `/admin/initiatives?initiative=<id>`         | The initiative with **Initiative settings** expanded. Omit the selection to open the first available initiative. |
-| `/admin/document-types`                      | **Projects** with the **Document types** catalogue expanded.                                                     |
+| `/admin/document-types`                      | **Organisation**, with the **Document types** catalogue.                                                         |
 | `/admin/access?initiative=<id>&project=<id>` | **People** filtered to the selected project.                                                                     |
 
 The project must belong directly to the initiative and be available in the

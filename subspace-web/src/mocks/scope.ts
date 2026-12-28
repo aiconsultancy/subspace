@@ -161,7 +161,7 @@ export function memberInitiatives(): MemberInitiative[] {
         stakeholders: [],
         access,
         fleetId,
-        fleet: listedFleets.find(({ id }) => id === fleetId) ?? null,
+        fleet: listedFleets().find(({ id }) => id === fleetId) ?? null,
         fleetIds: [...initiative.fleetIds],
         effectiveFleetIds: [...initiative.fleetIds],
       },

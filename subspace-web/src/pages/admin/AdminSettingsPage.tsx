@@ -21,9 +21,6 @@ export function AdminSettingsPage() {
     enabled: path === "initiatives" && selected === undefined,
   });
 
-  if (path === "document-types")
-    return <Navigate to="/projects" hash="document-types" replace />;
-
   if (path !== "initiatives") return <NotFoundPage />;
 
   if (!selected && list.isPending)

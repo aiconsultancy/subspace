@@ -28,6 +28,11 @@ onMockReset(() => {
   drafts.clear();
 });
 
+/** The ID of one revision of a document. */
+export function revisionId(documentId: string, number: number) {
+  return String(number).padStart(8, "0") + documentId.slice(8);
+}
+
 /** A project's document by its ID, if the persona can open the project. */
 export function readableProjectDocument(id: string) {
   const document = projectDocuments.find((item) => item.id === id);
