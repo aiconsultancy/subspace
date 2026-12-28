@@ -76,10 +76,16 @@ how many notifications are unread, and Decisions how many proposed decisions
 are assigned to you, with a button on the page that shows just those. See
 [the bottom bar on phones](docs/changes/bottom-bar/README.md).
 
+The properties of an issue or a decision are one line near the top there: tap
+**Properties** to see and change them. Swipe the board from column to column.
+See [easier pages on a phone](docs/changes/phone-comfort/README.md).
+
 ## Inbox
 
 **Inbox** in the main menu shows the total unread count. **Unread** is the
-default view. Switch to **All** to see read notifications as well. Filter by
+default view. Switch to **All** to see read notifications as well. Several about
+one issue, decision or document share a row: **2 earlier** shows the others, and
+**Mark 3 read** marks them all. Filter by
 people, agents, important notifications or one or more notification types.
 The address keeps these filters so you can return to the same view.
 Shared links can mix individual types and groups. For example,

@@ -1,0 +1,12 @@
+{
+  "title": "New issue on a phone · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "drawer-light-before.png"
+    },
+    {
+      "image": "drawer-light-after.png"
+    }
+  ]
+}
