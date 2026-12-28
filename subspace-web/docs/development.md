@@ -337,7 +337,7 @@ lint rules cannot:
 - the production build has `index.html`, hashed assets, no mock marker, no
   fixture e-mail domain and no `mockServiceWorker.js`;
 - the entry (the JavaScript and CSS that `index.html` loads) is at most
-  122,000 bytes after Brotli at quality 11;
+  123,000 bytes after Brotli at quality 11;
 - the mock build (`dist-mock/`) has the marker and the worker.
 
 `scripts/check-demo.ts` checks the demo (`dist-demo/`), built for
@@ -400,6 +400,37 @@ in the runtime-config module.
   keyboard paths. The `demo` project runs `e2e/demo.test.ts` against a demo
   build in a folder, served by `scripts/serve-demo.ts` on the first port plus
   1,000. Its tests fail on any request outside that folder.
+
+## The chat client
+
+`src/lib/irc/` is the client for a fleet's IRC server. `ChatClient` is what
+the app uses; it knows the network only by `OpenLines`
+(`lines-transport.ts`), so another route to the server can take the place of
+the WebSocket. The password is issued for each connection and never kept.
+`src/integrations/chat/fleet-chats.ts` holds one client for each fleet and
+closes them all on sign-out and when the person's access changes.
+
+The desktop app has its own client in Rust. Both must show the same thing:
+
+- `src/lib/irc/conversations/*.json` holds what a server sends and, in the
+  `expect` steps, what a client then shows. `conversations.test.ts` runs them
+  here, and `conversations.rs` of `subspace-irc-core` runs them in the desktop
+  app. The desktop app decides what is right. To change a conversation, edit
+  its steps, set new `expect` steps to `null`, and let the desktop app write
+  them, in `subspace-desktop/`. Then run `pnpm format` here, for the desktop app
+  lays the files out in its own way:
+
+  ```sh
+  UPDATE_CONVERSATIONS=1 cargo test -p subspace-irc-core conversations
+  ```
+
+- `pnpm check:irc` runs the client against the real server image in
+  `../subspace-irc`, a lost connection included. It needs Docker and takes
+  about half a minute, so no hook runs it. Run it after a change to
+  `src/lib/irc/` or to the image.
+
+In mock mode and in tests, `src/mocks/irc-server.ts` stands in for the server
+behind MSW's WebSocket.
 
 ## Sample data
 

@@ -30,8 +30,8 @@ interface NewIssueState {
  * and the New issue drawer when search is asked for it.
  */
 export function SearchAction() {
-  const { me } = useIdentity();
-  const supported = me.features.includes("globalSearch");
+  const identity = useIdentity();
+  const supported = identity.me.features.includes("globalSearch");
   const { open, onOpenChange, restoreFocus } = useSearchModal(supported);
   // Undefined until New issue is first asked for.
   const [newIssue, setNewIssue] = useState<NewIssueState>();
@@ -55,9 +55,7 @@ export function SearchAction() {
       {open ? (
         <Suspense fallback={null}>
           <SearchPalette
-            user={me.userId}
-            // The API learned to search documents in the same release.
-            documents={me.features.includes("documentIssueLinks")}
+            identity={identity}
             onClose={() => {
               onOpenChange(false);
             }}

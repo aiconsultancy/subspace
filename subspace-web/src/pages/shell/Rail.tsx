@@ -107,6 +107,9 @@ export function Rail({
       </p>
       <ul aria-labelledby="rail-work" className="flex flex-col gap-0.5">
         {workPages(identity.me).map(({ id, to, title }) => {
+          // The logo links to it.
+          if (id === "needsYou") return null;
+
           if (id === "inbox" || id === "channels") {
             const Item = id === "inbox" ? InboxRailItem : ChannelsRailItem;
 

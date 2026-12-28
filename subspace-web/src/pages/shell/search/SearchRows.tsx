@@ -1,5 +1,7 @@
 import { cn } from "cn";
 
+import { rowKey } from "./groups.ts";
+
 import type { ResultGroup, SearchRow } from "./groups.ts";
 
 /** The key beside a found record. A document is found by an ID nobody types. */
@@ -68,11 +70,7 @@ export function SearchRows({
 
             return (
               <button
-                key={
-                  "record" in row
-                    ? `${row.record.kind}:${row.record.key}`
-                    : row.title
-                }
+                key={rowKey(row)}
                 id={`${id}-${String(position)}`}
                 type="button"
                 // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The button activates a custom listbox option.

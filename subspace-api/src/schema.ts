@@ -2266,6 +2266,7 @@ export const documentTemplates = pgTable(
     title: text().notNull(),
     content: text().notNull(),
     version: integer().notNull().default(1),
+    updatedAt: updatedAt(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
   },
   (t) => [

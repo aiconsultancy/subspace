@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { expectNoViolations } from "./helpers.ts";
+
 import type { Locator, Page } from "@playwright/test";
 
 const width = 320;
@@ -13,6 +15,8 @@ const document = "00000000-0000-4000-8000-000000000901";
 const principles = "00000000-0000-4000-8000-000000000905";
 const fleet = "00000000-0000-4000-8000-000000000040";
 const channel = "00000000-0000-4000-8000-000000070001";
+const platformApi = "00000000-0000-4000-8000-000000000201";
+const payments = "00000000-0000-4000-8000-000000000103";
 
 /**
  * Every signed-in page, with the title its top bar shows once it has loaded
@@ -23,11 +27,13 @@ const pages: readonly (readonly [
   title: string,
   table?: string,
 ])[] = [
+  [`/?${asAdmin}`, "Needs you"],
   ["/inbox?as=contributor&latency=0", "Inbox"],
   [`/issues/mine?${asAdmin}`, "My issues"],
   [`/channels?${asAdmin}`, "Channels"],
   [`/channels/comms?${asAdmin}`, "Channels"],
   [`/channels/${fleet}/${channel}?${asAdmin}`, "Channels"],
+  [`/channels/${fleet}/${channel}?tab=messages&${asAdmin}`, "Channels"],
   [`/issues?project=PLAT&${asAdmin}`, "Issues"],
   [`/issues?project=PLAT&layout=board&${asAdmin}`, "Issues"],
   [`/issues/PLAT-31?${asAdmin}`, "PLAT-31"],
@@ -71,7 +77,7 @@ async function expectPageWidth(page: Page, expected: number) {
     .toBe(expected);
 }
 
-/** A title or a name is not cut short. */
+/** The text is not cut short. */
 async function expectWholeText(text: Locator) {
   await expect
     .poll(async () =>
@@ -242,6 +248,21 @@ test("Tab moves through a wrapped top bar in the order it shows", async ({
   }
 });
 
+/** The text does not wrap. */
+async function expectOneLine(text: Locator) {
+  await expect
+    .poll(async () =>
+      text.evaluate((element) => {
+        const range = element.ownerDocument.createRange();
+
+        range.selectNodeContents(element);
+
+        return range.getClientRects().length;
+      }),
+    )
+    .toBe(1);
+}
+
 /** Gives a table's region this much room inside its border. */
 async function setRoom(region: Locator, room: number) {
   await region.evaluate((element, wanted) => {
@@ -254,15 +275,18 @@ async function setRoom(region: Locator, room: number) {
     .toBe(room);
 }
 
-/** The room in which the projects table still shows its columns. */
-const projectsRoom = 1024;
-
 test.describe("where a table starts to stack", () => {
   test.use({ viewport: { width: 1600, height: 800 } });
 
   for (const [path, title, table, room] of [
-    [`/projects?${asAdmin}`, "Projects", "Projects", projectsRoom],
-    [`/admin/people?${asAdmin}`, "People", "People table", 720],
+    [`/projects?${asAdmin}`, "Projects", "Projects", 1024],
+    [`/admin/people?${asAdmin}`, "People", "People table", 784],
+    [
+      `/admin/access?api=organisation&${asAdmin}`,
+      "Initiatives and access",
+      "Members of Mobile client",
+      504,
+    ],
     [
       `/admin/fleet-access?${asAdmin}`,
       "Fleet access",
@@ -291,35 +315,218 @@ test.describe("where a table starts to stack", () => {
     });
   }
 
-  test("long names wrap in the projects table, however little room it has", async ({
+  test("an ordinary username stays on one line beside the other columns", async ({
     page,
   }) => {
-    const project = "customer_notification_delivery_service";
-    const lead = "Alexandria Papadopoulos-Montgomery";
+    await open(page, `/admin/people?${asAdmin}`, "People");
 
-    await page.addInitScript(
-      `import("/src/mocks/handlers/project-store.ts").then(({ projects, saveProject }) => {
-        for (const project of projects)
-          saveProject(project, {
-            name: "${project}", status: "completed", health: null,
-            leadName: "${lead}", leadAvailable: false,
-            startDate: "2026-09-28", targetDate: "2027-09-30",
-          });
-      })`,
+    const region = page.getByRole("region", { name: "People table" });
+
+    await setRoom(region, 784);
+    await expectOneLine(
+      region.getByText("jane.adeyemi@example.test", { exact: true }),
     );
+  });
+});
+
+/** The initials, WM, are wide for an avatar. */
+const longName = "Winifred Montgomery-Richardson";
+
+/** Gives every project this name, a long-named lead and its widest values. */
+async function lengthenProjects(page: Page, name: string) {
+  await page.addInitScript(
+    `import("/src/mocks/handlers/project-store.ts").then(({ projects, saveProject }) => {
+      for (const project of projects)
+        saveProject(project, {
+          name: "${name}",
+          status: "completed", health: null,
+          leadName: "${longName}", leadAvailable: false,
+          startDate: "2026-09-28", targetDate: "2027-09-30",
+        });
+    })`,
+  );
+}
+
+/**
+ * Gives the administration pages long but ordinary names, usernames and
+ * initiatives, and has them read again. The short sample data hides a table
+ * that is too wide.
+ */
+async function lengthenNames(page: Page) {
+  await expect(page.getByText("Live updates on").first()).toBeAttached();
+  await page.evaluate(`Promise.all([
+    import("/src/mocks/fixtures/people.ts"),
+    import("/src/mocks/handlers/admin.ts"),
+    import("/src/mocks/state.ts"),
+  ]).then(([{ people, initiativeIds }, { applyMockInitiativeEdit }, { emitLive }]) => {
+    Object.assign(people.noor, {
+      displayName: "${longName}",
+      username: "winifred.montgomery-richardson@example.test",
+    });
+    Object.assign(people.jonas, {
+      displayName: "Bartholomew Featherstone",
+      username: "bartholomew.featherstone@example.test",
+    });
+    Object.assign(people.rui, { displayName: "Alexandrina Papadopoulos" });
+    applyMockInitiativeEdit(initiativeIds.platform, { name: "Internationalisation programme" });
+    applyMockInitiativeEdit(initiativeIds.payments, { name: "Telecommunications infrastructure" });
+    applyMockInitiativeEdit(initiativeIds.mobile, { name: "Customer onboarding and identity" });
+    emitLive({ event: "accessChanged", data: {} });
+  })`);
+}
+
+/** Text a quarter larger, as with a browser's text-only zoom. */
+async function enlargeText(page: Page) {
+  await page.addStyleTag({
+    content:
+      "html { font-size: 17.5px !important } * { transition: none !important }",
+  });
+}
+
+/**
+ * From a desktop's room to the narrowest phone's, nothing in the table is too
+ * narrow for what it holds: no name runs under the next cell, and no label is
+ * cut short. Wide initials may touch the border of their avatar. Steps of 2 px
+ * reach the columns at their narrowest, just before each table stacks.
+ */
+async function expectFitsAnyRoom(region: Locator) {
+  const tooNarrow = await region.evaluate((element) => {
+    const found: string[] = [];
+
+    const { width: before } = element.style;
+
+    for (let room = 1300; room >= 260; room -= 2) {
+      element.style.width = `${room}px`;
+
+      for (const box of [
+        element,
+        ...element.querySelectorAll("tbody :not([data-avatar])"),
+      ])
+        // Text only screen readers get is 1 px wide.
+        if (box.clientWidth > 1 && box.scrollWidth > box.clientWidth)
+          found.push(
+            `${room} px: ${box.tagName} ${box.textContent.slice(0, 40)}`,
+          );
+    }
+
+    element.style.width = before;
+
+    return found;
+  });
+
+  expect(tooNarrow).toStrictEqual([]);
+}
+
+test.describe("with long names", () => {
+  test.use({ viewport: { width: 1600, height: 900 } });
+
+  for (const [path, table] of [
+    [`/admin/people?${asAdmin}`, "People table"],
+    [
+      `/admin/people?project=${platformApi}&as=project-admin&latency=0`,
+      "Members of Platform API",
+    ],
+  ] as const) {
+    test(`${table} fits any room`, async ({ page }) => {
+      await open(page, path, "People");
+      await lengthenNames(page);
+
+      const region = page.getByRole("region", { name: table });
+
+      // People and initiatives are read apart, so either can come first.
+      await expect(region.getByText(longName, { exact: true })).toBeVisible();
+      await expect(
+        region.getByText(/Internationalisation programme/u).first(),
+      ).toBeVisible();
+      await expectOneLine(region.getByText("WM", { exact: true }));
+      await expectFitsAnyRoom(region);
+      await setRoom(region, 260);
+      await expectNoViolations(page);
+
+      await enlargeText(page);
+      await expectFitsAnyRoom(region);
+    });
+  }
+
+  test("the fleet grants fit any room, also when one is open", async ({
+    page,
+  }) => {
+    await open(page, `/admin/fleet-access?${asAdmin}`, "Fleet access");
+    await lengthenNames(page);
+
+    const region = page.getByRole("region", { name: "Current fleet grants" });
+    const name = "Alexandrina Papadopoulos";
+
+    await expect(region.getByText(name, { exact: true })).toBeVisible();
+    await expectFitsAnyRoom(region);
+
+    await region
+      .getByRole("button", { name: `Change the grant for ${name}` })
+      .click();
+    await expect(
+      region.getByRole("region", { name: `Grant for ${name}` }),
+    ).toBeVisible();
+    await expectFitsAnyRoom(region);
+
+    await enlargeText(page);
+    await expectFitsAnyRoom(region);
+  });
+
+  test("the projects table fits any room", async ({ page }) => {
+    await lengthenProjects(page, "customer_notification_delivery_service");
     await open(page, `/projects?${asAdmin}`, "Projects");
 
     const region = page.getByRole("region", { name: "Projects" });
-    const name = region.getByText(lead).first();
 
-    await expect(region.getByText(project).first()).toBeVisible();
+    await expect(region.getByText(longName).first()).toBeVisible();
     await expect(region.getByRole("progressbar").first()).toBeVisible();
+    await expectFitsAnyRoom(region);
 
-    // The columns at their narrowest, the widest stack, and a small phone.
-    for (const room of [projectsRoom, projectsRoom - 1, 280]) {
-      await setRoom(region, room);
-      await expectNoSidewaysTables(page);
-      await expectWholeText(name);
-    }
+    await enlargeText(page);
+    await expectFitsAnyRoom(region);
+  });
+
+  test("a project's properties keep the lead's name on a phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await lengthenProjects(page, "Platform API");
+    await open(page, `/projects/PLAT?${asAdmin}`, "Platform API");
+    await expect(page.getByText(longName).first()).toBeVisible();
+    await expectPageWidth(page, width);
+  });
+
+  test("an initiative's members fit any room, also when one is being removed", async ({
+    page,
+  }) => {
+    await open(
+      page,
+      `/admin/access?initiative=${payments}&${asAdmin}`,
+      "Initiatives and access",
+    );
+    await lengthenNames(page);
+
+    const region = page.getByRole("region", {
+      name: "Members of Telecommunications infrastructure",
+    });
+
+    const name = region.getByText(longName, { exact: true });
+
+    await expect(name).toBeVisible();
+    await expectFitsAnyRoom(region);
+
+    await region.getByRole("button", { name: `Remove ${longName}` }).click();
+    await expect(region.getByText(`Remove ${longName}?`)).toBeVisible();
+    await expectFitsAnyRoom(region);
+
+    // The question leaves the name enough room for its words.
+    await setRoom(region, 260);
+    await expect
+      .poll(async () => name.evaluate((element) => element.clientWidth))
+      .toBeGreaterThan(80);
+    await expectNoViolations(page);
+
+    await enlargeText(page);
+    await expectFitsAnyRoom(region);
   });
 });

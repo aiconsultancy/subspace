@@ -2,9 +2,10 @@ import { Schema } from "effect";
 import { openCodeOfficer, validateOpenCodeRoster } from "./opencode-pairing-roster";
 import { Uuid } from "./validation";
 
-export const FleetRole = Schema.Literals(["observer", "admiral", "fleetAdmin"]);
+/** The roles that command a fleet: they may message its officers and hold its opt-ins. */
+export const commandRoles = ["admiral", "fleetAdmin"] as const;
+export const FleetRole = Schema.Literals(["observer", ...commandRoles]);
 export type FleetRole = typeof FleetRole.Type;
-export const officerMessagingRoles: readonly FleetRole[] = ["admiral", "fleetAdmin"];
 export const FleetSubject = Schema.Union([Schema.Literal("all"), Uuid]);
 export const FleetReadService = Schema.Literals(["stargate", "agentsview"]);
 export type FleetReadService = typeof FleetReadService.Type;
@@ -61,12 +62,13 @@ export type Capabilities = {
 
 export const roleOrder = { observer: 1, admiral: 2, fleetAdmin: 3 } as const;
 
+export const hasAdmiralAccess = (authority: Pick<Capabilities, "role">) =>
+  commandRoles.some((role) => role === authority.role);
+
+/** Only a person may command a fleet, and only someone who does may hold an opt-in. */
 export function validGrant(subject: string, grant: Capabilities) {
-  return (
-    (subject !== "all" || grant.role === null || grant.role === "observer") &&
-    ((grant.role !== null && grant.role !== "observer") ||
-      (!grant.pairing && !grant.providers && !grant.officerCode))
-  );
+  if (hasAdmiralAccess(grant)) return subject !== "all";
+  return !grant.pairing && !grant.providers && !grant.officerCode;
 }
 
 export function validateFleetServices(services: FleetServicesSpec) {
@@ -76,6 +78,3 @@ export function validateFleetServices(services: FleetServicesSpec) {
   }
   validateOpenCodeRoster(roster);
 }
-
-export const hasAdmiralAccess = (authority: Capabilities) =>
-  authority.role === "admiral" || authority.role === "fleetAdmin";

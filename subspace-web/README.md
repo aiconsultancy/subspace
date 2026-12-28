@@ -72,10 +72,18 @@ for selecting across pages, retrying failed updates and saving the Important fil
 
 **Channels** shows the status of each ship and Starbase in the fleets you
 command or administer, with a count of the requests that need you. **Comms**
-lists those requests together. Statuses and Comms are read only: messages
-still open in the desktop app. Pull requests written as `owner/name#12` or as
-a GitHub address show as tiles, here and in issues, comments and documents.
+lists those requests together, with the messages that mention you or answer
+you. Pull requests written as `owner/name#12` or as a GitHub address show as
+tiles, here and in issues, comments and documents.
 See [Channels with Status](docs/changes/web-channels/README.md).
+
+**Messages** is a channel's chat. Press Enter to send and Shift+Enter for a new
+line; on a touch screen, press **Send**. Type `@` to address an officer.
+**Reply** opens a message's thread beside the channel, or over it on a narrow
+screen. A message you have not sent yet stays while you move between pages.
+What you read here is read in the desktop app too. A fleet needs
+[a web chat address](docs/changes/channel-messages/README.md#turn-it-on-for-a-fleet)
+first; until then its messages open in the desktop app.
 
 ## Issue properties
 
@@ -235,9 +243,10 @@ and model review requirements. See [Document types and approvals](docs/changes/d
 
 ## Project evidence
 
-In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
-**Projects** and **Project evidence**. You can also open **Project evidence**
-from the project overview beside **View issues**.
+In the main menu, **Work** lists **Inbox**, **Channels** if you command or
+administer a fleet, **My issues**, **Issues**, **Trackers**, **Decisions**,
+**Projects**, **Documents** and **Project evidence**. You can also open
+**Project evidence** from the project overview beside **View issues**.
 
 The Issues and Project evidence pickers remember the same project in this
 browser. Filter evidence by state, author or search, and group by tracker
@@ -347,7 +356,8 @@ until the server stops, and with `--read-only` they are refused as in the
 demo. `--port 0` takes any free port, and the line it prints gives the
 address. `--fleet-irc-port` puts the Example fleet's channels on an IRC
 server on this machine, and `--fleet-api-url` says where its Stargate Fleet
-API is.
+API is. The desktop's `make capture` starts this server for
+`CAPTURE_SAMPLE_DATA=1`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
@@ -444,8 +454,8 @@ Enter to open it, and Escape to return to the page.
 
 Issue results show the issue type and workflow state. Decisions show their
 status and date. Older servers return just the title and key, and no documents.
-**Go to** lists the pages in your menu and under Admin: type **Inbox** in the
-**All** tab to jump to your notifications. **Actions**, below it, has **New
+**Go to** lists **Needs you** and the pages under **Work** and **Admin**: type
+**Inbox** in the **All** tab to jump to your notifications. **Actions**, below it, has **New
 issue**, which opens over the page you are on, and **Give access** for
 administrators. Start typing an action's name and it comes first, so that
 Enter runs it. New issue starts in the project you chose in search, else in
@@ -489,7 +499,8 @@ ordered backlog are available for one project at a time.
 If you sign in with direct Contributor access and no initiative membership,
 Subspace opens your last accessible project or your only active project.
 If you can choose between several projects, select one to save it as your
-default. **All projects** opens **My issues** at sign-in. See the
+default. **All projects** opens [Needs you](docs/changes/needs-you/README.md),
+the page other people see at sign-in: what waits for you, newest first. See the
 [contributor landing change record](docs/changes/contributor-landing/README.md).
 
 Open **Filters** to select several assignees or owners. Assignee includes

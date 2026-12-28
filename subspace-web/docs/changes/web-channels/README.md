@@ -16,7 +16,7 @@ follows without a reload.
   **Status history** shows the earlier ones.
 - When a refresh fails, the last status stays for ten minutes and is marked
   as unverified.
-- **Messages** still open in the desktop app.
+- **Messages** came later: see [Messages in Channels](../channel-messages/README.md).
 
 ## Pull request tiles
 

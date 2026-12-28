@@ -41,7 +41,9 @@ export function InboxRailItem({
           <RailBadge label="unread">{total > 99 ? "99+" : total}</RailBadge>
         ) : undefined
       }
-      collapsedLabel={total > 0 ? `Inbox ${String(total)} unread` : undefined}
+      collapsedLabel={
+        total > 0 ? `${title} ${String(total)} unread` : undefined
+      }
     />
   );
 }

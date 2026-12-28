@@ -41,13 +41,19 @@ function linkPaths(container: HTMLElement) {
     .map((link) => new URL((link as HTMLAnchorElement).href).pathname);
 }
 
-/** Every address the menu and the Admin tabs link to. */
+/** Every address the menu, its logo and the Admin tabs link to, but not the initiatives. */
 export async function linkedPages(user: UserEvent) {
   const rail = document.querySelector<HTMLElement>("#app-rail");
 
   if (rail === null) throw new Error("No main menu");
 
-  const paths = linkPaths(within(rail).getByRole("list", { name: "Work" }));
+  const logo = within(rail).getByRole("link", { name: "Subspace" });
+
+  const paths = [
+    new URL((logo as HTMLAnchorElement).href).pathname,
+    ...linkPaths(within(rail).getByRole("list", { name: "Work" })),
+  ];
+
   const admin = within(rail).queryByRole("link", { name: /^Admin/u });
 
   if (admin === null) return new Set(paths);

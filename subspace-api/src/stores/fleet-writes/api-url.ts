@@ -1,5 +1,5 @@
-/** Hosts a plain-`http` Fleet API address may name: only this machine. */
-const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Hosts a plain `http` or `ws` address may name: only this machine. */
+export const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export const fleetApiUrlShape = /^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/?#@\\]+(?:\/[^\s?#\\]*)?$/u;
 export const fleetApiUrlLimit = 2048;
 /**

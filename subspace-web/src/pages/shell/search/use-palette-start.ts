@@ -1,11 +1,12 @@
-import { useIdentity } from "@/integrations/identity/queries.ts";
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
-import { recentSearches } from "@/lib/search-recents.ts";
+import { recentSearches, rememberSearch } from "@/lib/search-recents.ts";
 
 import { useSearchPages } from "./use-search-pages.ts";
 
+import type { Identity } from "@/integrations/identity/identity.ts";
 import type { Project } from "@/integrations/projects/types.ts";
+import type { SearchPick } from "@/lib/search-recents.ts";
 import type { Offer, PageOffer } from "./use-search-pages.ts";
 
 export interface ActionOffer extends Offer {
@@ -24,9 +25,9 @@ export interface Offers {
  * the records opened lately, the pages this person can go to and what they
  * may do from anywhere.
  */
-export function usePaletteStart(user: string) {
-  const identity = useIdentity();
-  const pages = useSearchPages();
+export function usePaletteStart(identity: Identity) {
+  const user = identity.me.userId;
+  const pages = useSearchPages(identity);
 
   const projects = (useProjectDirectory().data ?? []).filter(
     ({ archived }) => !archived,
@@ -50,5 +51,9 @@ export function usePaletteStart(user: string) {
       ({ projectKey }) =>
         projectKey === null || projects.some(({ key }) => key === projectKey),
     ),
+    /** Keeps a record for the next time. */
+    remember: (record: SearchPick) => {
+      rememberSearch(user, record);
+    },
   };
 }

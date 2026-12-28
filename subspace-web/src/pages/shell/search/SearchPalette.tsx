@@ -1,4 +1,3 @@
-import { useRouter } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useEffect, useId, useRef, useState } from "react";
 
@@ -7,17 +6,16 @@ import { useGlobalSearch } from "@/integrations/search/queries.ts";
 import { SearchField } from "./SearchField.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { SearchRows } from "./SearchRows.tsx";
-import { resultGroups } from "./groups.ts";
-import { openGiveAccess, openRecord } from "./open-row.ts";
+import { resultGroups, rowKey } from "./groups.ts";
+import { useOpenRow } from "./use-open-row.ts";
 import { usePaletteStart } from "./use-palette-start.ts";
 
 import type { KeyboardEvent } from "react";
+import type { Identity } from "@/integrations/identity/identity.ts";
 import type { SearchFilter, SearchRow } from "./groups.ts";
 
 interface SearchPaletteProps {
-  readonly user: string;
-  /** The API can be asked for documents alone. */
-  readonly documents: boolean;
+  readonly identity: Identity;
   readonly onClose: () => void;
   /** Starts an issue in the project search names; empty when it names none. */
   readonly onNewIssue: (project: string) => void;
@@ -48,23 +46,22 @@ function searchStatus(
 }
 
 export function SearchPalette({
-  user,
-  documents,
+  identity,
   onClose,
   onNewIssue,
   restoreFocus,
 }: SearchPaletteProps) {
-  const router = useRouter();
+  const { openPage, openRecord, openGiveAccess } = useOpenRow();
   const id = useId();
   const [text, setText] = useState("");
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SearchFilter>("all");
   const [project, setProject] = useState("");
-  const [selected, setSelected] = useState(0);
+  const [chosen, setChosen] = useState<string>();
   // An action opens a drawer, which returns focus to what has it by then.
   const afterClose = useRef<() => void>(undefined);
 
-  const { projects, recent, offers } = usePaletteStart(user);
+  const { projects, recent, remember, offers } = usePaletteStart(identity);
   const input = text.trim();
   const waiting = input !== term;
 
@@ -77,7 +74,7 @@ export function SearchPalette({
 
   if (kind !== undefined) query.types = kind;
 
-  const search = useGlobalSearch(user, query);
+  const search = useGlobalSearch(identity.me.userId, query);
 
   const results = waiting || search.isError ? undefined : search.data;
 
@@ -93,7 +90,12 @@ export function SearchPalette({
   );
 
   const rows = groups.flatMap((group) => group.rows);
-  const active = Math.min(selected, Math.max(0, rows.length - 1));
+
+  // By its key, as a row that arrives later must not move the choice.
+  const active = Math.max(
+    0,
+    rows.findIndex((row) => rowKey(row) === chosen),
+  );
 
   const busy = input !== "" && (waiting || search.isFetching);
 
@@ -112,14 +114,17 @@ export function SearchPalette({
   function choose(row: SearchRow) {
     onClose();
 
-    if (row.type === "page")
-      void router.navigate({ to: row.to, search: { outcome: row.outcome } });
+    if (row.type === "page") void openPage(row);
     else if (row.type === "action")
       afterClose.current = () => {
         if (row.id === "newIssue") onNewIssue(row.project);
-        else void openGiveAccess(router);
+        else void openGiveAccess();
       };
-    else void openRecord(router, user, row);
+    else {
+      if (row.type === "record") remember(row.record);
+
+      void openRecord(row.record);
+    }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -139,7 +144,10 @@ export function SearchPalette({
         (active + (event.key === "ArrowDown" ? 1 : -1) + rows.length) %
         rows.length;
 
-      setSelected(next);
+      const row = rows[next];
+
+      if (row) setChosen(rowKey(row));
+
       document
         .querySelector(`#${CSS.escape(`${id}-${String(next)}`)}`)
         ?.scrollIntoView({ block: "nearest" });
@@ -165,22 +173,23 @@ export function SearchPalette({
           active={rows.length > 0 ? active : null}
           onText={(next) => {
             setText(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
           onKeyDown={onKeyDown}
         />
         <SearchFilters
-          documents={documents}
+          // The API learned to search documents in the same release.
+          documents={identity.me.features.includes("documentIssueLinks")}
           filter={filter}
           project={project}
           projects={projects}
           onFilter={(next) => {
             setFilter(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
           onProject={(next) => {
             setProject(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
         />
         <SearchRows

@@ -33,6 +33,15 @@ export type SearchRow =
       readonly project: string;
     } & ActionOffer);
 
+/** Tells a row from the others, wherever it is in the list. */
+export function rowKey(row: SearchRow) {
+  if (row.type === "page") return row.to;
+
+  return row.type === "action"
+    ? row.id
+    : `${row.record.kind}:${row.record.key}`;
+}
+
 export interface ResultGroup {
   readonly name: string;
   readonly rows: readonly SearchRow[];
