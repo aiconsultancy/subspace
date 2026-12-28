@@ -19,7 +19,7 @@ Ten changes that came out of a review of every page at 393 and 320 px wide.
   times beside messages stay smaller.
 - **A board to swipe.** On a phone the columns are one row that stops at each
   column, with the edge of the next in view. Before, they were a pile.
-- **Drawers on the whole screen.** Up to 640 px a drawer has the full width, and
+- **Drawers on the whole screen.** Below 640 px a drawer has the full width, and
   its buttons share a line, **Cancel** first.
 - **Offline.** When a page's file does not arrive, the menu stays and the page
   says so, with **Try again**. Before, the app gave way to "Subspace did not

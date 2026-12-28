@@ -14,18 +14,21 @@ export interface RecordPropertiesProps {
   /** What the folded line says beside its name. */
   readonly summary: string;
   readonly headingRef?: Ref<HTMLHeadingElement>;
+  /** Shown whether or not the rest is folded. */
+  readonly notice?: ReactNode;
   readonly children: ReactNode;
 }
 
 /**
  * A record's properties, for `RecordLayout`: beside its text on a wide page,
- * and one line above it on a narrow one. Folding only hides them, so an open editor keeps what
- * was typed.
+ * and one line above it on a narrow one. Folding only hides them, so an open
+ * editor keeps what was typed. Once used, they stay open when a tablet turns.
  */
 export function RecordProperties({
   label,
   summary,
   headingRef,
+  notice,
   children,
 }: RecordPropertiesProps) {
   const body = useId();
@@ -73,7 +76,15 @@ export function RecordProperties({
           "Properties"
         )}
       </h3>
-      <div id={body} hidden={!shown} className={cn("pt-3", folds && "pb-3")}>
+      {notice}
+      <div
+        id={body}
+        hidden={!shown}
+        className={cn("pt-3", folds && "pb-3")}
+        onFocus={() => {
+          setOpen(true);
+        }}
+      >
         {children}
       </div>
     </aside>

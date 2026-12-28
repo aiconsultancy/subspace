@@ -39,7 +39,7 @@ export function PageRow({
     <li aria-level={level}>
       <div
         className={cn(
-          "relative flex min-h-10 items-center gap-2 pr-1.5 hover:bg-pane",
+          "relative flex min-h-10 pointer-coarse:min-h-[44px] items-center gap-2 pr-1.5 hover:bg-pane",
           indentOf(level),
         )}
       >
@@ -48,7 +48,7 @@ export function PageRow({
             type="button"
             aria-expanded={open}
             aria-label={`Child pages of ${page.title}`}
-            className="relative z-10 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground after:absolute after:-inset-x-0.5 after:-inset-y-2.5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+            className="relative z-10 flex size-5 min-h-0 shrink-0 items-center justify-center rounded-sm text-muted-foreground after:absolute after:-inset-x-0.5 after:-inset-y-2.5 pointer-coarse:after:-inset-y-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
             onClick={() => {
               catalogueTrail.setOpen(page.id, !open);
             }}

@@ -26,9 +26,11 @@ async function boxOf(control: Locator) {
 }
 
 async function sideways(page: Page) {
+  const width = page.viewportSize()?.width ?? 0;
+
   return page
     .locator("html")
-    .evaluate((root, width) => root.scrollWidth - width, 393);
+    .evaluate((root, wide) => root.scrollWidth - wide, width);
 }
 
 test.describe("a phone", () => {
@@ -59,9 +61,37 @@ test.describe("a phone", () => {
     await expect(rows).toHaveCount(folded - 1);
   });
 
-  for (const [name, path, action] of [
-    ["an issue's", "/issues/PLAT-31", "Edit priority"],
-    ["a decision's", "/decisions/D-00025-WEB", "Withdraw proposal"],
+  test("keeps the selection and the focus when a group is marked read", async ({
+    page,
+  }) => {
+    await open(page, "/inbox?view=all");
+
+    const other = page.getByRole("checkbox", {
+      name: "Select WEB-4 moved to In review",
+    });
+
+    await other.check();
+    await page
+      .getByRole("button", {
+        name: "Mark 2 read: You were mentioned in D-00023-WEB",
+      })
+      .press("Enter");
+    await expect(
+      page.getByRole("button", {
+        name: "1 earlier: You were mentioned in D-00023-WEB",
+      }),
+    ).toBeFocused();
+    await expect(other).toBeChecked();
+  });
+
+  for (const [name, path, action, text] of [
+    ["an issue's", "/issues/PLAT-31", "Edit priority", "Pages poll today"],
+    [
+      "a decision's",
+      "/decisions/D-00025-WEB",
+      "Withdraw proposal",
+      "Show one optional question",
+    ],
   ] as const)
     test(`folds ${name} properties to one line above the text`, async ({
       page,
@@ -71,7 +101,9 @@ test.describe("a phone", () => {
       const fold = page.getByRole("button", { name: /^Properties/u });
       const control = page.getByRole("button", { name: action });
 
-      expect((await boxOf(fold)).y).toBeLessThan(1000);
+      const words = page.getByRole("main").getByText(text).first();
+
+      expect((await boxOf(fold)).y).toBeLessThan((await boxOf(words)).y);
       await expect(control).toBeHidden();
 
       await fold.tap();
@@ -95,6 +127,11 @@ test.describe("a phone", () => {
 
     await expect(fold).toHaveCount(0);
     await expect(field).toHaveValue("2027-01-15");
+
+    await field.focus();
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(field).toBeFocused();
   });
 
   test("swipes between the board's columns, and the page stays put", async ({
@@ -143,6 +180,7 @@ test.describe("a phone", () => {
     test(`does not scroll ${path} sideways with text twice the size`, async ({
       page,
     }) => {
+      await page.setViewportSize({ width: 360, height: 660 });
       await open(page, path);
       await expect(page.getByRole("main").getByRole("link")).not.toHaveCount(0);
       await page.addStyleTag({

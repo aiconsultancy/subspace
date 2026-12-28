@@ -1,4 +1,5 @@
 import { cn } from "cn";
+import { useLayoutEffect, useRef } from "react";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -22,10 +23,23 @@ export function InboxGroupControls({
   onRead,
 }: InboxGroupControlsProps) {
   const unread = [newest, ...earlier].filter((item) => !item.isRead);
+  const markable = unread.length > 1;
+  const toggle = useRef<HTMLButtonElement>(null);
+  const pressed = useRef(false);
+
+  // The button goes once they are read, and would take the focus with it.
+  useLayoutEffect(() => {
+    if (markable || !pressed.current) return;
+
+    pressed.current = false;
+
+    if (document.activeElement === document.body) toggle.current?.focus();
+  }, [markable]);
 
   return (
     <div className="flex flex-wrap gap-2 pt-1">
       <Button
+        ref={toggle}
         type="button"
         variant="ghost"
         size="sm"
@@ -41,7 +55,7 @@ export function InboxGroupControls({
         />
         {earlier.length} earlier
       </Button>
-      {unread.length > 1 ? (
+      {markable ? (
         <Button
           type="button"
           variant="ghost"
@@ -49,6 +63,7 @@ export function InboxGroupControls({
           disabled={busy}
           aria-label={`Mark ${unread.length} read: ${newest.title}`}
           onClick={() => {
+            pressed.current = true;
             onRead(new Set(unread.map((item) => item.id)));
           }}
         >

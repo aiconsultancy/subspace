@@ -61,7 +61,7 @@ export function ActionsMenu({
           aria-label={label}
           aria-disabled={busy || undefined}
           data-actions-for={id}
-          className="relative z-10 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:-my-2"
+          className="relative z-10 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:size-10"
         >
           <EllipsisIcon aria-hidden="true" />
         </Button>

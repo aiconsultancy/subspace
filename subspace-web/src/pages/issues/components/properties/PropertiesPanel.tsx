@@ -61,13 +61,18 @@ export function PropertiesPanel({
   );
 
   return (
-    <RecordProperties label="Properties" summary={summaryOf(issue)}>
-      <div className="flex flex-col gap-3">
-        {editor.lost === null ? null : (
-          <output className="text-xs text-muted-foreground">
+    <RecordProperties
+      label="Properties"
+      summary={summaryOf(issue)}
+      notice={
+        editor.lost === null ? null : (
+          <output className="block pt-3 text-xs text-muted-foreground">
             {`${rowLabel(editor.lost)} can no longer be changed here, so your edit was discarded.`}
           </output>
-        )}
+        )
+      }
+    >
+      <div className="flex flex-col gap-3">
         <dl className="flex flex-col text-[13px]">
           {rowsFor(issue, editable, evidenceCount, canEdit).map((row) => (
             <PropertyRow

@@ -98,7 +98,7 @@ export function BoardColumn({
               size="icon-sm"
               aria-label={`New issue in ${state.name}`}
               onClick={onCreate}
-              className="ml-auto text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+              className="ml-auto text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:size-10"
             >
               <Icon name="plus" size={16} />
             </Button>

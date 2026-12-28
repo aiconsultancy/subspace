@@ -114,7 +114,15 @@ export function useInboxSelection(
         { read, selected: only, scope: accessResets.scope() },
         {
           onSuccess: (failed) => {
-            if (failed) setPicked(failed);
+            if (!failed) return;
+
+            // Only the failed ones stay selected, to retry. Without any, what
+            // was selected apart from these stays.
+            setPicked(
+              failed.size > 0
+                ? failed
+                : new Set([...selected].filter((id) => !only.has(id))),
+            );
           },
         },
       );
