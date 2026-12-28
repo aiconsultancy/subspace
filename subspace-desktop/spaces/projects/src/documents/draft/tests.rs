@@ -2,6 +2,7 @@
 
 mod choices;
 mod keeping;
+mod publishing;
 
 use std::{sync::Arc, time::Duration};
 
@@ -15,7 +16,7 @@ use crate::{
     documents::tests::{
         click, open_served,
         service::{Kind, SHARED, Service},
-        shows,
+        shows, toasts,
     },
     requests::STAND_IN,
     view::tests::{Page, narrow, settle, wide},

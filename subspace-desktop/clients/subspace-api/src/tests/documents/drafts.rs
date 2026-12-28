@@ -254,7 +254,9 @@ fn publish_uses_the_supplied_normalised_text_and_recovers_a_lost_reply() {
                 session.publish(&mut edit),
                 Err(DocumentWriteError::Unconfirmed)
             ));
-            assert_eq!(session.retained_draft().unwrap().unwrap().content, content);
+            assert_eq!(edit.location(), DocumentDraftLocation::Server);
+            assert_eq!(session.retained_draft().unwrap(), Some(edit.clone()));
+            assert_eq!(edit.content, content);
             assert_eq!(session.publish(&mut edit).unwrap(), 5);
             assert_eq!(session.retained_draft().unwrap(), None);
         },

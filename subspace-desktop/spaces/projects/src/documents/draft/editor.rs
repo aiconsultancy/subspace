@@ -28,6 +28,8 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// How long to wait before trying again.
 const RETRY: Duration = Duration::from_secs(10);
 
+const ARCHIVED: &str = "This document is archived. Your draft is kept.";
+
 pub(in crate::documents) struct DraftEditor {
     pub(super) keeper: Arc<Keeper>,
     /// The draft as the keeper last returned it. A copy, because a write holds
@@ -37,6 +39,8 @@ pub(in crate::documents) struct DraftEditor {
     pub(super) content: Entity<MarkdownEditor>,
     /// Other text the person has to choose about first.
     pub(super) clash: Option<Clash>,
+    /// What went wrong last. It stays until the person types or tries something
+    /// else, whatever a delivery brings meanwhile.
     pub(super) error: Option<String>,
     kept_at: Option<DateTime<Local>>,
     /// Whether the last delivery did not get through.
@@ -53,6 +57,9 @@ pub(in crate::documents) struct DraftEditor {
 pub(in crate::documents) enum DraftEvent {
     /// The service has this newer document.
     Newer(Box<CoreDocument>),
+    /// A newer revision has the draft's own title and text, such as after a
+    /// publication whose reply was lost.
+    IsRevision,
     /// The draft is published as this revision, or was no different from it.
     Published(u32),
     /// The draft is gone from this computer, with what went wrong elsewhere.
@@ -251,7 +258,6 @@ impl DraftEditor {
         };
         self.draft = followed.draft;
         self.undelivered = self.draft.location() == DocumentDraftLocation::Pending;
-        self.error = None;
         if followed.other {
             self.show(window, cx);
         }
@@ -262,13 +268,22 @@ impl DraftEditor {
     /// Asks about a published document that is newer than the draft's base.
     /// A choice between two drafts comes before that.
     pub(super) fn follow_published(&mut self, current: &CoreDocument, cx: &mut Context<Self>) {
+        let archived = current.archived_at.is_some();
+        if !archived && self.error.as_deref() == Some(ARCHIVED) {
+            self.error = None;
+        }
         let asked = match self.clash.as_ref().map(|clash| &*clash.other) {
             Some(Other::Draft(_)) => return,
             Some(Other::Revision(asked)) => asked.revision_number,
             None => self.draft.base_revision,
         };
-        if current.revision_number > asked && !self.locked() {
+        if current.revision_number <= asked || self.locked() {
+            return;
+        }
+        if (&self.draft.title, &self.draft.content) != (&current.title, &current.content) {
             self.ask(Other::Revision(Box::new(current.clone())), cx);
+        } else if !archived {
+            cx.emit(DraftEvent::IsRevision);
         }
     }
 
@@ -284,7 +299,7 @@ impl DraftEditor {
                 cx.emit(DraftEvent::Newer(current));
             }
             DocumentWriteError::Archived { current } => {
-                self.error = Some("This document is archived. Your draft is kept.".into());
+                self.error = Some(ARCHIVED.into());
                 cx.emit(DraftEvent::Newer(current));
             }
             DocumentWriteError::OtherDraft { draft } => self.ask(Other::Draft(draft), cx),

@@ -85,12 +85,16 @@ impl Editing {
             cx.subscribe_in(
                 &editor,
                 window,
-                move |this, _, event, window, cx| match event {
+                move |this, editor, event, window, cx| match event {
                     DraftEvent::Newer(newer) => {
                         if let Some(tab) = this.documents.open.get_mut(&document) {
                             tab.publish(Published::from_record(newer.clone()));
                         }
                         this.follow_text(&document, cx);
+                    }
+                    // To publish it again finds that out, and ends the draft.
+                    DraftEvent::IsRevision => {
+                        editor.update(cx, |editor, cx| editor.publish(window, cx));
                     }
                     DraftEvent::Published(revision) => {
                         this.draft_published(&document, *revision, window, cx);
@@ -267,18 +271,24 @@ impl Projects {
         let Some(tab) = self.documents.open.get_mut(id) else {
             return;
         };
-        let mut said = format!("Revision {revision} published.");
-        if let (Some(record), Some(editing)) = (tab.record(), &tab.editing) {
-            if revision > record.revision_number {
-                let text = editing.editor.read(cx).draft.text();
-                let mut record = record.clone();
-                record.title = text.title;
-                record.content = text.content;
-                record.revision_number = revision;
-                tab.publish(Published::from_record(Box::new(record)));
-            } else {
-                said = format!("Nothing to publish: the text is the same as revision {revision}.");
-            }
+        let Some(editing) = &tab.editing else {
+            return;
+        };
+        let draft = &editing.editor.read(cx).draft;
+        let said = if revision > draft.base_revision {
+            format!("Revision {revision} published.")
+        } else {
+            format!("Nothing to publish: the text is the same as revision {revision}.")
+        };
+        if let Some(record) = tab
+            .record()
+            .filter(|record| record.revision_number < revision)
+        {
+            let mut record = record.clone();
+            record.title.clone_from(&draft.title);
+            record.content.clone_from(&draft.content);
+            record.revision_number = revision;
+            tab.publish(Published::from_record(Box::new(record)));
         }
         self.draft_ended(id, Ok(said), window, cx);
     }

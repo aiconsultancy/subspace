@@ -66,14 +66,16 @@ pub(crate) struct Stored {
     pub(crate) refusal: Option<(u16, Value)>,
     /// Drops every connection.
     pub(crate) offline: bool,
+    /// Drops the connection of the next publication once it is done.
+    pub(crate) loses_reply: bool,
 }
 
 type Reply = (u16, Value);
 
-impl Service {
+impl Stored {
     /// Two revisions, the second of them current.
-    pub(crate) fn start(kind: Kind) -> Self {
-        let record = Arc::new(Mutex::new(Stored {
+    fn new(kind: Kind) -> Self {
+        Self {
             kind,
             revisions: vec![
                 revision("Runbook", "Check the build.\n\nThen ship it.", "Ada Kim"),
@@ -94,7 +96,14 @@ impl Service {
             tokens: 0,
             refusal: None,
             offline: false,
-        }));
+            loses_reply: false,
+        }
+    }
+}
+
+impl Service {
+    pub(crate) fn start(kind: Kind) -> Self {
+        let record = Arc::new(Mutex::new(Stored::new(kind)));
         let replies = record.clone();
         let mock = Mock::with_headers(move |request| {
             let mut record = replies.lock().unwrap();
@@ -102,7 +111,11 @@ impl Service {
                 return (0, Vec::new(), String::new());
             }
             let body = serde_json::from_str(&request.body).unwrap_or_default();
+            let before = record.revisions.len();
             let (status, reply) = record.answer(&request.method, &request.path, &body);
+            if record.revisions.len() > before && std::mem::take(&mut record.loses_reply) {
+                return (0, Vec::new(), String::new());
+            }
             // By this the client knows the service's own refusals.
             let kind = if status < 400 { "json" } else { "problem+json" };
             let kind = ("content-type".to_owned(), format!("application/{kind}"));

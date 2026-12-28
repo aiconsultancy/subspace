@@ -15,11 +15,18 @@ impl DocumentDraftSession {
             let result = once_more(|| self.publish_staged(&draft));
             match &result {
                 Ok(_) => self.clear_if_current(&draft)?,
-                // Until the person chooses, refreshing must not take the other text.
-                Err(DocumentWriteError::OtherDraft { .. }) => {
-                    self.set_delivery(&draft, draft.delivery.clone().pending())?;
+                Err(error) => {
+                    // Until the person chooses, refreshing must not take the other text.
+                    if matches!(error, DocumentWriteError::OtherDraft { .. }) {
+                        self.set_delivery(&draft, draft.delivery.clone().pending())?;
+                    }
+                    // It may have been delivered before the failure.
+                    if let Ok(Some(kept)) = self.retained_draft()
+                        && kept.generation == draft.generation
+                    {
+                        *edit = kept;
+                    }
                 }
-                Err(_) => {}
             }
             result
         })
