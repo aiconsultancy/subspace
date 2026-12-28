@@ -9,7 +9,10 @@ A person who answers an ACP agent's permission request sees all of it, with
 
 [Approvals and board tools](../../acp-chat.md#approvals-and-board-tools)
 describes the card. Only the request text scrolls, down and never sideways,
-and each request starts at its top. A question keeps its scrolling card.
+and each request starts at its top. In a short pane, such as above a tall
+terminal, the text gives way first, down to a line; below that the whole card
+scrolls. A question keeps its scrolling card, which also shrinks in a short
+pane so that the message box stays in view.
 
 ## Delivery
 
@@ -27,5 +30,6 @@ by 760, with a fictional ACP agent as `chat.acp.command`. It asks to run
 ## Tasks
 
 - [x] Every part of the request, without repeats.
-- [x] Deny and Allow outside the scrolling text, with a headless render test.
+- [x] Deny and Allow outside the scrolling text, also in a short pane, with
+      headless render tests.
 - [x] Before and after captures.
