@@ -59,6 +59,7 @@ export function useAccessWrite(selfId: string) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const noticeRef = useRef<HTMLOutputElement>(null);
+  const removing = useRef(new Set<string>());
 
   async function write(
     target: AccessTarget,
@@ -69,6 +70,9 @@ export function useAccessWrite(selfId: string) {
     const text = sentenceFor(target, userId, name, role);
 
     let refused: ApiError | null = null;
+
+    if (role === null) removing.current.add(userId);
+    else removing.current.delete(userId);
 
     setBusy(userId);
     setNotice(null);
@@ -84,6 +88,7 @@ export function useAccessWrite(selfId: string) {
       afterChange(userId);
     } catch (error) {
       refused = toApiError(error);
+      removing.current.delete(userId);
     }
 
     setBusy(null);
@@ -101,5 +106,15 @@ export function useAccessWrite(selfId: string) {
       });
   }
 
-  return { notice, noticeRef, setNotice, busy, write, remove, afterChange };
+  return {
+    notice,
+    noticeRef,
+    setNotice,
+    busy,
+    write,
+    remove,
+    /** This page removes the person, or did. */
+    isRemoving: (userId: string) => removing.current.has(userId),
+    afterChange,
+  };
 }

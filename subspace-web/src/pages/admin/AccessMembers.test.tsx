@@ -17,6 +17,17 @@ const platform = `/admin/access?initiative=${initiativeIds.platform}`;
 const membership = "*/api/v1/initiatives/:id/members/:userId";
 const change = { name: "Change" };
 
+/** Where someone goes from an initiative. */
+const elsewhere = [
+  [
+    "another initiative",
+    { to: "/admin/access", search: { initiative: initiativeIds.payments } },
+  ],
+  ["another page", { to: "/admin/people" }],
+] as const;
+
+type App = Awaited<ReturnType<typeof renderApp>>;
+
 async function members(initiative: string) {
   return within(
     await screen.findByRole("region", { name: `Members of ${initiative}` }),
@@ -38,6 +49,15 @@ async function refused(name: string, chosen: string) {
   await table.findByRole("alert");
 
   return { ...app, user, table, role };
+}
+
+/** What the refusal of Rui's role says on the page, when its row can't. */
+const told = /^Rui Barros’s role .* You do not have permission/u;
+
+/** Someone else removes a person, which the page then reads. */
+async function removeElsewhere({ services }: App, userId: string) {
+  await changeInitiativeRole(initiativeIds.platform, userId, null);
+  await act(async () => services.queryClient.invalidateQueries());
 }
 
 describe("an initiative's members", () => {
@@ -90,13 +110,7 @@ describe("an initiative's members", () => {
     expect(other.queryByRole("button", change)).toBeNull();
   });
 
-  it.each([
-    [
-      "another initiative",
-      { to: "/admin/access", search: { initiative: initiativeIds.payments } },
-    ],
-    ["another page", { to: "/admin/people" }],
-  ] as const)(
+  it.each(elsewhere)(
     "tells why a role was refused once %s is open",
     async (_place, target) => {
       const user = userEvent.setup();
@@ -134,41 +148,75 @@ describe("an initiative's members", () => {
     expect(role).not.toBeInTheDocument();
   });
 
+  it("does not tell it again to whoever removes the person here", async () => {
+    const { user, role } = await refused("Rui Barros", "Viewer");
+    await user.click(screen.getByRole("button", { name: "Remove Rui Barros" }));
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await screen.findByText(
+      "Rui Barros no longer has access to Platform launch.",
+    );
+    expect(role).not.toBeInTheDocument();
+    await laterMessage();
+    expect(screen.queryByText(told)).toBeNull();
+  });
+
+  it("still tells it when the removal here was refused as well", async () => {
+    const opened = await refused("Jane Adeyemi", "Viewer");
+    const { user } = opened;
+    failNext({ status: 500, path: "/members/", method: "DELETE" });
+    await user.click(
+      screen.getByRole("button", { name: "Remove Jane Adeyemi" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await screen.findByText(/^Something went wrong/u);
+    await removeElsewhere(opened, people.jane.id);
+    await expect(
+      screen.findByText(/^Jane Adeyemi’s role .* You do not/u),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it.each(elsewhere)(
+    "does not tell it again once %s is open",
+    async (_place, target) => {
+      const { router, role } = await refused("Rui Barros", "Viewer");
+      await act(async () => router.navigate(target));
+      expect(role).not.toBeInTheDocument();
+      await laterMessage();
+      expect(screen.queryByText(told)).toBeNull();
+    },
+  );
+
   it("says nothing of an old refusal while the role is saved again", async () => {
-    const { user, table, role } = await refused("Noor Haddad", "Contributor");
+    const opened = await refused("Rui Barros", "Viewer");
+    const { user, table, role } = opened;
     const { started } = holdRefusal(membership, 403, "put");
     await user.click(table.getByRole("button", change));
     await started;
-    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
-    expect(role).not.toBeInTheDocument();
+    await removeElsewhere(opened, people.rui.id);
+    await waitFor(() => {
+      expect(role).not.toBeInTheDocument();
+    });
     await laterMessage();
-    expect(screen.queryByText(/^Noor Haddad’s role/u)).toBeNull();
+    expect(screen.queryByText(told)).toBeNull();
   });
 
   it("says nothing of an old refusal about a new choice", async () => {
-    const { user, table, role } = await refused("Jonas Weber", "Contributor");
+    const opened = await refused("Rui Barros", "Viewer");
+    const { user, table, role } = opened;
     await user.click(table.getByRole("button", { name: "Cancel" }));
-    await user.selectOptions(role, "Contributor");
-    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
-    expect(role).not.toBeInTheDocument();
+    await user.selectOptions(role, "Viewer");
+    await removeElsewhere(opened, people.rui.id);
+    await waitFor(() => {
+      expect(role).not.toBeInTheDocument();
+    });
     await laterMessage();
-    expect(screen.queryByText(/^Jonas Weber’s role/u)).toBeNull();
-  });
-
-  it("does not tell the next person why a role was refused", async () => {
-    const opened = await refused("Jane Adeyemi", "Viewer");
-    const { router, services, role } = opened;
-    await act(async () => services.auth.signOut());
-    await act(async () => router.navigate({ to: "/admin/people" }));
-    expect(role).not.toBeInTheDocument();
-    await laterMessage();
-    expect(screen.queryByText(/^Jane Adeyemi’s role/u)).toBeNull();
+    expect(screen.queryByText(told)).toBeNull();
   });
 
   it("leaves nothing to try when someone else chose the same role", async () => {
     const user = userEvent.setup();
     const { joe } = people;
-    await renderApp(platform);
+    const app = await renderApp(platform);
     const table = await members("Platform launch");
     const role = table.getByRole("combobox", { name: "Role for Joe Santos" });
     await changeInitiativeRole(initiativeIds.platform, joe.id, "viewer");
@@ -178,8 +226,10 @@ describe("an initiative's members", () => {
       expect(table.queryByRole("button", change)).toBeNull();
     });
     expect(role).toHaveValue("viewer");
-    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
-    expect(role).not.toBeInTheDocument();
+    await removeElsewhere(app, joe.id);
+    await waitFor(() => {
+      expect(role).not.toBeInTheDocument();
+    });
     await laterMessage();
     expect(
       screen.queryByText(/^(?:Joe Santos’s role.*)?Someone else changed/u),

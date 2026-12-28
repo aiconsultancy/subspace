@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
@@ -30,6 +30,7 @@ export function ProjectAccessEditor({
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const [projectId, setProjectId] = useState(initialProjectId);
+  const openId = useRef(initialProjectId);
   const roster = useProjectRoster(projectId);
   const change = useProjectMemberChange();
   const projectInput = useId();
@@ -82,6 +83,7 @@ export function ProjectAccessEditor({
           value={projectId}
           disabled={change.isPending}
           onChange={(event) => {
+            openId.current = event.currentTarget.value;
             setProjectId(event.currentTarget.value);
           }}
         >
@@ -119,7 +121,10 @@ export function ProjectAccessEditor({
                 ? "Someone else changed this project’s access while you were working. Check it and try again."
                 : writeProblem(error, "change project access")
             }
-            panel={panel}
+            panel={{
+              ...panel,
+              isOpen: () => openId.current === projectId && panel.isOpen(),
+            }}
           />
         </div>
       ) : null}

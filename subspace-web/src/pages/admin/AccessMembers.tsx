@@ -40,6 +40,8 @@ export interface AccessMembersProps {
   ) => Promise<ApiError | null>;
   readonly onRemove: (member: RosterMember) => void;
   readonly onSetHere: (member: InheritedMember) => void;
+  /** False once this person left the row, or removes the member. */
+  readonly isOpen: (member: RosterMember) => boolean;
 }
 
 const memberRowClass = `${rowClass} stacked:py-2.5`;
@@ -59,6 +61,7 @@ export function AccessMembers({
   onRole,
   onRemove,
   onSetHere,
+  isOpen,
 }: AccessMembersProps) {
   const remove = (member: RosterMember) => (
     <RemoveControl
@@ -142,6 +145,7 @@ export function AccessMembers({
                     options={roleOptions}
                     onSave={async (role) => onRole(member, role)}
                     explain={rosterWriteProblem}
+                    panel={{ isOpen: () => isOpen(member) }}
                   />
                   {replaces === null ? null : (
                     <div id={noteId} className={`${noteClass} mt-1`}>

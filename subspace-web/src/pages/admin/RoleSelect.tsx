@@ -22,7 +22,10 @@ export interface RolePanel {
   /** Counts the choices that wait, to ask about them before it closes. */
   readonly onWaiting: (count: (waiting: number) => number) => void;
   readonly onSaved: (message: string) => void;
-  /** False once this row was dropped, or slides away too briefly to read. */
+  /**
+   * False once the person closed, left or dropped the row, and so read what it
+   * said. An answer after that is told on the page.
+   */
   readonly isOpen: () => boolean;
 }
 
@@ -48,7 +51,7 @@ export interface RoleSelectProps<Role extends string> {
   readonly onSave: (value: Role) => Promise<ApiError | null>;
   /** The error in words, for the row to say. */
   readonly explain: (error: ApiError) => string;
-  readonly panel?: RolePanel;
+  readonly panel?: Partial<RolePanel> & Pick<RolePanel, "isOpen">;
 }
 
 /** Below the fold, the question or the reason would go unnoticed. */

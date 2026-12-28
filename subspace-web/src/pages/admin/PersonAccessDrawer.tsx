@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
@@ -47,9 +53,13 @@ export function PersonAccessDrawer({
   const shown = useRef(open);
   const dropped = useRef(-1);
 
-  // The rows stay while the panel slides away.
-  useEffect(() => {
+  // The rows stay while the panel slides away. It is cleared before they go.
+  useLayoutEffect(() => {
     shown.current = open;
+
+    return () => {
+      shown.current = false;
+    };
   }, [open]);
 
   const guard = useDiscardGuard({

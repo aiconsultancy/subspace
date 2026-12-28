@@ -10,6 +10,7 @@ import { get, json, request, send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   changeInitiativeRole,
+  laterMessage,
   openProjectRole,
   openRole,
   stepRole,
@@ -170,6 +171,22 @@ describe("a role that changes while a choice waits in a person's panel", () => {
     expect(role).toBeEnabled();
     expect(role).toHaveFocus();
     release();
+  });
+});
+
+describe("a project role that was refused", () => {
+  it("is not told again once another project is chosen", async () => {
+    const { user, drawer, project, role } = await openProjectRole();
+    failNext({ status: 403, path: "/members/", method: "PUT" });
+    await user.selectOptions(role, "Viewer");
+    await user.click(drawer.getByRole("button", change));
+    await drawer.findByRole("alert");
+    await user.selectOptions(project, "Choose a project");
+    expect(role).not.toBeInTheDocument();
+    await laterMessage();
+    expect(
+      screen.queryByText(/^Noor Haddad’s direct role .*was not/u),
+    ).toBeNull();
   });
 });
 
