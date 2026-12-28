@@ -189,7 +189,10 @@ function related(id: string | null) {
   };
 }
 
-/** Like the API: when a proposal got its answer; null for one logged as decided. */
+/**
+ * When a proposal got its answer; null for one logged as decided. The API
+ * tells them apart by fields the fixtures lack, so this reads the history.
+ */
 export function answerTime({ status, revisions, answeredAt }: FixtureDecision) {
   const hasAnswer = revisions.some(
     ({ changedFields }) =>
