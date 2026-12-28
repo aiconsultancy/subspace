@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHANNEL = "#smoke-command"
 CAPTAIN_CHANNEL = "#smoke-captain"
 INITIATIVE_CHANNEL = "#smoke-initiative"
+UNREGISTERED_CHANNEL = "#smoke-unregistered"
 CAPS = (
     "sasl account-tag account-notify batch message-tags server-time echo-message "
     "draft/chathistory draft/multiline draft/read-marker draft/metadata-2"
@@ -78,9 +79,9 @@ class Irc:
         self.expect(" 376 ")
 
     def join(self, channel=CHANNEL):
-        self.send("JOIN " + channel)
-        self.expect(" JOIN " + channel)
-        self.expect(" 366 ")
+        # Ergo keeps signed-in accounts in their channels, and does not answer a JOIN to one the account is in.
+        self.send("JOIN " + channel, "NAMES " + channel)
+        self.until(lambda line: " 353 " in line and f" {channel} " in line, "the members of " + channel)
 
     def login_external(self, name):
         self.send("CAP REQ :sasl", f"NICK {name}", f"USER {name} 0 * :Certificate seed")
@@ -92,11 +93,11 @@ class Irc:
         self.send("CAP END")
         self.expect(f" 001 {name} ")
 
-    def replay(self, text):
-        self.send(f"CHATHISTORY LATEST {CHANNEL} * 20")
-        start = self.expect(f" chathistory {CHANNEL}")
+    def replay(self, text, channel=CHANNEL):
+        self.send(f"CHATHISTORY LATEST {channel} * 20")
+        start = self.expect(f" chathistory {channel}")
         batch = start.split(" BATCH +")[1].split()[0]
-        seen = self.expect(f" PRIVMSG {CHANNEL} :{text}")
+        seen = self.expect(f" PRIVMSG {channel} :{text}")
         assert f"batch={batch}" in seen and "time=" in seen and "msgid=" in seen
         self.expect(" BATCH -" + batch)
 
@@ -169,6 +170,10 @@ def exercise(port, tls_port, context, operator_pw, agent_pw):
         operator.join(unseeded)
         operator.send(f"PRIVMSG ChanServ :REGISTER {unseeded}")
         operator.expect("successfully registered")
+        operator.join(UNREGISTERED_CHANNEL)
+        agent.join(UNREGISTERED_CHANNEL)
+        agent.send(f"PRIVMSG {UNREGISTERED_CHANNEL} :unregistered smoke message")
+        operator.expect(f" PRIVMSG {UNREGISTERED_CHANNEL} :unregistered smoke message")
 
         operator.join()
         agent.join()
@@ -406,6 +411,8 @@ def smoke():
             agent.login("smoke-agent", agent_pw)
             agent.join()
             agent.replay("persistent smoke message")
+            agent.join(UNREGISTERED_CHANNEL)
+            agent.replay("unregistered smoke message", UNREGISTERED_CHANNEL)
 
         # Exercise the mounted source, configured default founder and deliberate seed updates.
         updated = [

@@ -243,7 +243,10 @@ answer it now.
      for the account the operator signs in to first. Use `--irc-auth password` only for a
      server that cannot take certificates, and then its operator sets each
      officer's password. See
-     [IRC sign-in](subspace-installer/README.md#irc-sign-in).
+     [IRC sign-in](subspace-installer/README.md#irc-sign-in). Ask its operator
+     to confirm that it
+     [saves every channel's history](subspace-installer/README.md#channel-history);
+     otherwise its restarts can lose the fleet's messages.
 
    **If the user cannot answer, put Ergo on the fleet VM**: it creates no
    extra cloud resources and costs nothing more. Tell them that moving to a
