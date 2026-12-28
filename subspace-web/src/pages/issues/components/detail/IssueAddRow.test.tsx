@@ -379,15 +379,43 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     expect(row().queryByText("Drop to add the files.")).toBeNull();
   });
 
-  it("leaves files dropped anywhere else on the page alone", async () => {
+  // The browser opens a file in place of the app if the page leaves its drop alone.
+  it("refuses files dropped anywhere else on the page", async () => {
     await openEmptyIssue();
 
     const activity = screen.getByRole("region", { name: "Activity" });
 
-    expect(fireEvent.dragOver(activity, dragOf(notes))).toBe(true);
+    expect(fireEvent.dragEnter(activity, dragOf(notes))).toBe(false);
+    expect(fireEvent.dragOver(activity, dragOf(notes))).toBe(false);
     expect(row().queryByText("Drop to add the files.")).toBeNull();
-    expect(fireEvent.drop(activity, dragOf(notes))).toBe(true);
+    expect(fireEvent.drop(activity, dragOf(notes))).toBe(false);
     expect(boxes()).toStrictEqual([]);
+  });
+
+  it("leaves other drags, such as text into a field, to the browser", async () => {
+    await openEmptyIssue();
+
+    const text = { dataTransfer: { types: ["text/plain"] } };
+
+    expect(fireEvent.dragOver(document.body, text)).toBe(true);
+    expect(fireEvent.drop(document.body, text)).toBe(true);
+  });
+
+  it("refuses files dropped while the Edit drawer covers the page", async () => {
+    const { user } = await openEmptyIssue();
+    const add = row().getByRole("button", { name: "Add files" });
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+
+    const drawer = await screen.findByRole("dialog", { name: "Edit issue" });
+
+    for (const place of [drawer, document.body, add]) {
+      fireEvent.dragEnter(place, dragOf(notes));
+      expect(fireEvent.drop(place, dragOf(notes))).toBe(false);
+    }
+
+    expect(screen.queryByText("notes.md")).toBeNull();
+    expect(screen.queryByText("Drop to add the files.")).toBeNull();
   });
 
   it("still takes them on the row after the first opened Attachments", async () => {

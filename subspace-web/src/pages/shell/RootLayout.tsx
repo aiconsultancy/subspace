@@ -3,6 +3,8 @@ import { Suspense, lazy, useEffect } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
+import { useStrayFiles } from "./use-stray-files.ts";
+
 /* The toast host loads after the first paint; it is not in the entry bundle. */
 const Toaster = lazy(async () => {
   const module = await import("@/components/patterns/Toaster.tsx");
@@ -18,6 +20,8 @@ const Toaster = lazy(async () => {
 export function RootLayout() {
   const { auth } = useServices();
   const router = useRouter();
+
+  useStrayFiles();
 
   useEffect(
     () =>

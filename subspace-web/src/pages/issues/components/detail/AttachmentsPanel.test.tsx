@@ -429,9 +429,10 @@ describe("adding files to an issue", () => {
   });
 
   it.each([
+    { cover: "a confirmation", button: "Remove", role: "alertdialog" },
     { cover: "the file viewer", button: /^budget\.xlsx/u, role: "dialog" },
     { cover: "the Edit drawer", button: "Edit", role: "dialog" },
-  ])("takes no paste while $cover is open", async ({ button, role }) => {
+  ])("takes no files while $cover is open", async ({ button, role }) => {
     const { user, panel } = await attachmentsOf("PLAT-31");
     const tile = { name: /^budget\.xlsx/u };
 
@@ -439,13 +440,14 @@ describe("adding files to an issue", () => {
 
     await user.click(firstButton(button));
 
-    const paste = {
-      clipboardData: { files: [file("late.md")], types: ["Files"] },
-    };
+    const files = { files: [file("late.md")], types: ["Files"] };
 
-    fireEvent.paste(await screen.findByRole(role), paste);
     // Nothing in the dialog has focus after a click beside its content.
-    fireEvent.paste(document.body, paste);
+    for (const place of [await screen.findByRole(role), document.body]) {
+      expect(fireEvent.drop(place, { dataTransfer: files })).toBe(false);
+      fireEvent.paste(place, { clipboardData: files });
+    }
+
     expect(within(panel).queryByText("late.md")).toBeNull();
   });
 
