@@ -1,11 +1,17 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { holdRefusal } from "@/test/held-refusal.ts";
+import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
-import { openSearch, searchRows } from "@/test/search.ts";
+import {
+  chosenRow,
+  loadSearch,
+  openSearch,
+  searchRows,
+} from "@/test/search.ts";
 
 import type { Services } from "@/app/services.ts";
 
@@ -15,11 +21,8 @@ async function settled({ queryClient }: Services) {
   });
 }
 
-/** Waits for the menu, then for the last of its items that a read adds. */
+/** Waits for the last item that a read adds to the menu. */
 async function menuRead(services: Services) {
-  await screen.findByRole("list", { name: "Work" });
-  // The items that show a count load from files of their own.
-  await vi.dynamicImportSettled();
   await screen.findByRole("link", { name: /^Channels/u });
   await settled(services);
 }
@@ -30,13 +33,9 @@ function menuLink(name: RegExp) {
   return within(menu).queryByRole("link", { name, hidden: true });
 }
 
-function chosenRow() {
-  const rows = screen.getByRole("listbox", { name: "Search results" });
-
-  return within(rows).getByRole("option", { selected: true });
-}
-
 describe("what search takes from the reads of the menu", () => {
+  beforeAll(async () => loadSearch("/issues/mine"), 60_000);
+
   it("asks only for the projects when everything is old", async () => {
     const { services } = await renderApp("/issues/mine");
 
@@ -53,6 +52,24 @@ describe("what search takes from the reads of the menu", () => {
     await settled(services);
 
     expect(new Set(asked)).toStrictEqual(new Set(["/api/v1/projects"]));
+  });
+
+  it("opens New issue without asking again who the person is", async () => {
+    const { services } = await renderApp("/issues/mine");
+
+    await menuRead(services);
+
+    const { user, input } = await openSearch();
+
+    await settled(services);
+    await services.queryClient.invalidateQueries({ refetchType: "none" });
+
+    const asked = countRequests(server.events, "/api/v1/me");
+
+    await user.type(input, "new issue{Enter}");
+    await screen.findByRole("dialog", { name: "New issue" });
+    await settled(services);
+    expect(asked()).toBe(0);
   });
 
   it("keeps a refused Inbox out of the menu and of the results", async () => {

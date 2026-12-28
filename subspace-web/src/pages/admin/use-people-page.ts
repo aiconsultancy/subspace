@@ -36,7 +36,7 @@ export function usePeoplePage(
   const dismissed = useDismissedAccess();
   const [notice, setNotice] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const grant = useDrawer<PersonRow>();
+  const grant = useDrawer<PersonRow | null>();
   const change = useDrawer<PersonRow>();
   const noticeRef = useRef<HTMLOutputElement>(null);
 
@@ -116,6 +116,10 @@ export function usePeoplePage(
       if (identity.me.features.includes("projectMembershipRoles"))
         change.show(person);
       else grant.show(person);
+    },
+    /** Give access with the person still to choose. */
+    handleGiveAnyone: () => {
+      grant.show(null);
     },
     handleCloseGrant: () => {
       grant.hide();

@@ -15,14 +15,17 @@ import type { Identity } from "@/integrations/identity/identity.ts";
 import type { AdminPage } from "@/pages/admin/admin-pages.ts";
 import type { WorkPage } from "@/pages/shell/work-pages.ts";
 
-/** A page that search offers by name. */
-export interface PageOffer {
-  readonly to: WorkPage["to"] | AdminPage["to"];
+/** A page or action that search offers by name. */
+export interface Offer {
   readonly title: string;
-  /** The area it belongs to, if any. */
+  /** The area or project it belongs to, if any. */
   readonly context: string;
   /** What else people call it, such as its tab’s name. */
   readonly names?: readonly string[];
+}
+
+export interface PageOffer extends Offer {
+  readonly to: WorkPage["to"] | AdminPage["to"];
   /** What Fleet activity opens on, as from its tab. */
   readonly outcome?: "failed";
 }

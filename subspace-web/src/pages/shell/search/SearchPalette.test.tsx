@@ -6,13 +6,9 @@ import { describe, expect, it } from "vitest";
 import { launchGuideId } from "@/mocks/fixtures/documents.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
-import { openSearch } from "@/test/search.ts";
+import { openSearch, searchGroups } from "@/test/search.ts";
 
-function groupNames() {
-  return within(screen.getByRole("listbox", { name: "Search results" }))
-    .getAllByRole("group")
-    .map((group) => group.getAttribute("aria-label"));
-}
+const empty = { items: [], hasMore: false };
 
 describe("Global search", () => {
   it("distinguishes identical titles and still shows older results without context", async () => {
@@ -153,7 +149,7 @@ describe("Global search", () => {
     );
 
     await screen.findByRole("option", { name: /^Launch guide/u });
-    expect(groupNames()).toStrictEqual(["Issues", "Documents", "Decisions"]);
+    expect(searchGroups()).toStrictEqual(["Issues", "Documents", "Decisions"]);
     expect(
       within(screen.getByRole("group", { name: "Documents" }))
         .getAllByRole("option")
@@ -165,7 +161,7 @@ describe("Global search", () => {
 
     await user.click(screen.getByRole("button", { name: "Documents" }));
     await waitFor(() => {
-      expect(groupNames()).toStrictEqual(["Documents"]);
+      expect(searchGroups()).toStrictEqual(["Documents"]);
     });
     await expect(screen.findByText("2 results")).resolves.toBeVisible();
     await user.click(screen.getByRole("option", { name: /^Launch guide/u }));
@@ -186,11 +182,10 @@ describe("Global search", () => {
 
   it.each([
     ["a page", "inbox", "1 result"],
-    ["a typed key", "PLAT-999", "1 result"],
+    ["an action", "give access", "1 result"],
+    ["a typed key and its action", "PLAT-999", "2 results"],
     ["nothing", "unmatched", "0 results"],
   ])("counts %s when no record matches", async (_, text, count) => {
-    const empty = { items: [], hasMore: false };
-
     server.use(
       http.get("*/api/v1/search", () =>
         HttpResponse.json({ issues: empty, decisions: empty, projects: empty }),

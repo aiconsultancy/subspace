@@ -7,7 +7,7 @@ import { rowKey } from "./groups.ts";
 import type { ResultGroup, SearchRow } from "./groups.ts";
 
 function rowTitle(row: SearchRow) {
-  return row.type === "page" ? row.title : row.record.title;
+  return "record" in row ? row.record.title : row.title;
 }
 
 interface SearchRowsProps {
@@ -72,7 +72,7 @@ export function SearchRows({
                     <MatchedText text={rowTitle(row)} term={text} />
                   </span>
                   {row.type !== "open" && row.context ? (
-                    <span className="block text-xs text-foreground">
+                    <span className="block text-xs wrap-anywhere text-foreground">
                       {row.context}
                     </span>
                   ) : null}

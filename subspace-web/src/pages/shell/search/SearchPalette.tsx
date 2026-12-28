@@ -1,4 +1,3 @@
-import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useEffect, useId, useState } from "react";
 
@@ -8,6 +7,7 @@ import { SearchField } from "./SearchField.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { SearchRows } from "./SearchRows.tsx";
 import { resultGroups, rowKey } from "./groups.ts";
+import { useOpenRow } from "./use-open-row.ts";
 import { usePaletteStart } from "./use-palette-start.ts";
 
 import type { KeyboardEvent } from "react";
@@ -17,6 +17,8 @@ import type { SearchFilter, SearchRow } from "./groups.ts";
 interface SearchPaletteProps {
   readonly identity: Identity;
   readonly onClose: () => void;
+  /** Starts an issue in the project search names; empty when it names none. */
+  readonly onNewIssue: (project: string) => void;
   readonly restoreFocus: (event: Event) => void;
 }
 
@@ -46,9 +48,13 @@ function searchStatus(
 export function SearchPalette({
   identity,
   onClose,
+  onNewIssue,
   restoreFocus,
 }: SearchPaletteProps) {
-  const navigate = useNavigate();
+  const { openPage, openRecord, openAction, handleCloseAutoFocus } = useOpenRow(
+    { onNewIssue, restoreFocus },
+  );
+
   const id = useId();
   const [text, setText] = useState("");
   const [term, setTerm] = useState("");
@@ -56,7 +62,7 @@ export function SearchPalette({
   const [project, setProject] = useState("");
   const [chosen, setChosen] = useState<string>();
 
-  const { projects, recent, remember, pages } = usePaletteStart(identity);
+  const { projects, recent, remember, offers } = usePaletteStart(identity);
   const input = text.trim();
   const waiting = input !== term;
 
@@ -80,8 +86,8 @@ export function SearchPalette({
     project === ""
       ? recent
       : recent.filter((record) => record.projectKey === project),
-    pages,
-    project !== "",
+    offers,
+    project,
   );
 
   const rows = groups.flatMap((group) => group.rows);
@@ -118,39 +124,13 @@ export function SearchPalette({
   function choose(row: SearchRow) {
     onClose();
 
-    if (row.type === "page") {
-      void navigate({ to: row.to, search: { outcome: row.outcome } });
+    if (row.type === "page") void openPage(row);
+    else if (row.type === "action") openAction(row);
+    else {
+      if (row.type === "record") remember(row.record);
 
-      return;
+      void openRecord(row.record);
     }
-
-    const { record } = row;
-
-    if (row.type === "record") remember(record);
-
-    if (record.kind === "issue")
-      void navigate({
-        to: "/issues/$issueKey",
-        params: { issueKey: record.key },
-      });
-
-    if (record.kind === "document")
-      void navigate({
-        to: "/documents/$reference",
-        params: { reference: record.key },
-      });
-
-    if (record.kind === "decision")
-      void navigate({
-        to: "/decisions/$decisionId",
-        params: { decisionId: record.key },
-      });
-
-    if (record.kind === "project")
-      void navigate({
-        to: "/projects/$projectKey",
-        params: { projectKey: record.key },
-      });
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -181,7 +161,7 @@ export function SearchPalette({
       <Dialog.Overlay className="fixed inset-0 z-50 bg-overlay" />
       <Dialog.Content
         aria-describedby={undefined}
-        onCloseAutoFocus={restoreFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
         className="fixed inset-x-3 top-[8dvh] z-50 mx-auto flex max-h-[84dvh] max-w-xl flex-col rounded-lg border border-line bg-card text-foreground shadow-2xl outline-none sm:inset-x-6"
       >
         <Dialog.Title className="sr-only">Global search</Dialog.Title>
@@ -196,6 +176,8 @@ export function SearchPalette({
           onKeyDown={onKeyDown}
         />
         <SearchFilters
+          // The API learned to search documents in the same release.
+          documents={identity.me.features.includes("documentIssueLinks")}
           filter={filter}
           project={project}
           projects={projects}

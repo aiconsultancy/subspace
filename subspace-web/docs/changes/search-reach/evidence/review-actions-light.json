@@ -1,0 +1,13 @@
+{
+  "title": "Search before typing · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "actions-light-before.png"
+    },
+    {
+      "image": "actions-light-after.png"
+    }
+  ],
+  "crop": [500, 64, 1700, 1720]
+}

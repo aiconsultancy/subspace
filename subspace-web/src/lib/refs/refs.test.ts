@@ -4,6 +4,7 @@ import { REF_GROUP_CLASS, REF_KIND_ATTRIBUTE, linkRefs } from "./ref-dom.ts";
 import { codeSpanRanges, compileRefPattern, findRefs } from "./ref-pattern.ts";
 import { refOpenLabel, refPath } from "./ref-route.ts";
 import { tokeniseRefs } from "./ref-tokens.ts";
+import { wholeRef } from "./whole-ref.ts";
 
 import type { RefMatch, RefPattern } from "./ref-pattern.ts";
 import type { RefToken } from "./ref-tokens.ts";
@@ -21,6 +22,28 @@ const PATTERN = patternFor("PLAT", "MOB", "PLATFORM", "UTF", "ISO");
 function labels(text: string, pattern: RefPattern | null = PATTERN): string[] {
   return findRefs(text, pattern).map((match) => match.label);
 }
+
+describe("wholeRef", () => {
+  it.each([
+    ["mob-3", "MOB-3", "MOB"],
+    [" D-00042-plat ", "D-00042-PLAT", "PLAT"],
+    ["PLAT-DOC-4", "PLAT-DOC-4", "PLAT"],
+  ])("reads “%s”", (text, key, projectKey) => {
+    expect(wholeRef(text)).toMatchObject({ key, projectKey });
+  });
+
+  it.each([
+    "",
+    "PLAT",
+    "PLAT-3 first",
+    "PLAT-DOC-4/2",
+    "ISO-8601",
+    "owner/name#12",
+    "a0000000-0000-4000-8000-000000000902",
+  ])("finds no record in “%s”", (text) => {
+    expect(wholeRef(text)).toBeUndefined();
+  });
+});
 
 describe("compileRefPattern", () => {
   it("keeps only keys that follow the API's rule", () => {
