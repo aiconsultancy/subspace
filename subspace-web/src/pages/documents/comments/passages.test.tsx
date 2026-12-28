@@ -152,6 +152,19 @@ describe("a comment on a passage", () => {
     expect(within(card).queryByText(/“/u)).toBeNull();
   });
 
+  it("takes another quote in the same box, which can still undo", async () => {
+    await openComments();
+
+    const before = box();
+
+    await commentOn("The portal");
+    await userEvent.type(before, "Half a thought");
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    await commentOn("invoice");
+    expect(before).toHaveFocus();
+    expect(before).toBeVisible();
+  });
+
   it("is on the whole document where the text can't be quoted", async () => {
     replace(webDocumentIds.brief, {
       content: "Before.\n\n```mermaid\ngraph TD; A-->B;\n```\n",

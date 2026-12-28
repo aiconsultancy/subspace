@@ -20,7 +20,7 @@ export function NewComment({
 }: {
   readonly comments: DocumentComments;
 }) {
-  const { documentId, readOnly, rendered, started, showThread } = comments;
+  const { documentId, readOnly, rendered, showThread } = comments;
   const key = commentDraftKey(documentId, target);
   const drafts = useCommentDrafts();
   const draft = useCommentDraft(key);
@@ -30,7 +30,7 @@ export function NewComment({
     return <p className="text-[13px] text-muted-foreground">{readOnly}</p>;
 
   return (
-    <div className="flex flex-col gap-2">
+    <div id="new-comment" className="flex flex-col gap-2">
       {passage === null ? null : (
         <div className="flex flex-col items-start gap-1">
           <PassageQuote words={quoteText(passage)} onShow={null} />
@@ -48,8 +48,6 @@ export function NewComment({
         </div>
       )}
       <DraftForm
-        // Begun again from the text, it takes the focus again.
-        key={started}
         comments={comments}
         target={target}
         label="Add a comment"
@@ -59,7 +57,6 @@ export function NewComment({
             ? "Select text to comment on a passage."
             : undefined
         }
-        focusOnOpen={started > 0}
         stays
         toWrite={({ text, passage: about }) => ({
           action: "add",

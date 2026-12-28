@@ -23,7 +23,7 @@ interface DraftFormProps {
   readonly label: string;
   readonly submitLabel: string;
   readonly hint?: string | undefined;
-  readonly focusOnOpen: boolean;
+  readonly focusOnOpen?: boolean;
   /** A new comment's form is always there, so it has no Cancel while it can be sent. */
   readonly stays?: boolean;
   readonly toWrite: (draft: CommentDraft) => DocumentCommentWrite;
@@ -41,7 +41,7 @@ export function DraftForm({
   label,
   submitLabel,
   hint,
-  focusOnOpen,
+  focusOnOpen = false,
   stays = false,
   toWrite,
   onClose,

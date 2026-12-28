@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { flushSync } from "react-dom";
 
 import {
@@ -37,7 +37,6 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
   const [tab, setTab] = useSideTab(documentId);
   const target = useTargetComment();
   const [active, setActive] = useCommentChoice<string>(target);
-  const [started, setStarted] = useState(0);
 
   const linked = placed.threads.find(({ root, replies }) =>
     [root, ...replies].some(({ id }) => id === target),
@@ -70,17 +69,15 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
     showMark: (id: string) => {
       focusFound(`[data-mark="${id}"]`, "center");
     },
-    /** Counts the new comments begun from the text: each moves to the form. */
-    started,
     /** Begins a comment on a passage, or on the whole document. What was typed stays. */
     handleStart: (passage: Passage | null) => {
-      drafts.change(commentDraftKey(documentId, { on: "document" }), {
-        passage: passage && { ...passage, revisionNumber: revision },
-      });
       flushSync(() => {
+        drafts.change(commentDraftKey(documentId, { on: "document" }), {
+          passage: passage && { ...passage, revisionNumber: revision },
+        });
         setTab("comments");
-        setStarted((count) => count + 1);
       });
+      focusFound("#new-comment textarea", "center");
     },
   };
 }
