@@ -2,7 +2,7 @@
 """Fictional GitHub API for Subspace debug screenshots.
 
 Usage: python3 scripts/github_test_server.py [--port N] [--runs-delay SECONDS]
-    [--item-delay SECONDS]
+    [--item-delay SECONDS] [--sample-data]
 
 Port 0 picks a free port. The first line on stdout names the address as
 SUBSPACE_GITHUB_API_URL=http://127.0.0.1:<port>. scripts/capture.sh starts
@@ -17,6 +17,11 @@ Actions boards with invented data: the organisation `acme`, the repositories
 acme/web, acme/api and acme/design-system, and the people octo-dev, mona,
 hubot, lin-dev, sam-codes and ada-ops. Point a debug build at it with
 SUBSPACE_GITHUB_API_URL=http://127.0.0.1:<port>.
+
+--sample-data answers with the pull requests of the web app's sample data
+instead (scripts/github_sample_data.py): the organisation `marsh`, seen by
+ada. Below, ada then stands for octo-dev, rui for mona, and MRSH-1234 for
+OCTO-1234.
 
 The token selects the viewer: `fixture-<login>` (the capture script's fake
 gh CLI hands these out) answers as <login>; any other token is octo-dev.
@@ -40,7 +45,13 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
+
+from github_sample_data import MARSH
+from github_story import Story
 
 VIEWER = "octo-dev"
 WORK_VIEWER = "octo-dev_acme"
@@ -90,7 +101,7 @@ def sha(text):
 
 
 def actor(login):
-    return {"login": login, "name": PEOPLE.get(login)}
+    return {"login": login, "name": story.people.get(login)}
 
 
 # ---- Pull requests and issues ------------------------------------------------
@@ -290,8 +301,8 @@ def pr_row(pr):
 
 def section_nodes(section, kind_wanted):
     if kind_wanted == "PR":
-        return [pr_row(pr) for pr in PRS if section in pr["sections"]]
-    return [common(issue, "ISSUE") for issue in ISSUES if section in issue["sections"]]
+        return [pr_row(pr) for pr in story.prs if section in pr["sections"]]
+    return [common(issue, "ISSUE") for issue in story.issues if section in issue["sections"]]
 
 
 SECTION_QUALIFIERS = [
@@ -321,7 +332,7 @@ def search(query, variables):
     scope = repo_scope(text)
     if section is None and scope and "is:pr" in text:
         # All open: every PR in the named repositories.
-        items = [pr for pr in PRS if pr["repo"] in scope]
+        items = [pr for pr in story.prs if pr["repo"] in scope]
         if "isDraft" in query:
             rows = [pr_row(pr) for pr in items]
         elif "reviewDecision" in query:
@@ -341,7 +352,7 @@ def search(query, variables):
         rows = [row for row in rows if row["repository"]["nameWithOwner"] in scope]
     if "isDraft" not in query and kind == "PR":
         # The enrichment searches: review decisions or diff stats by node id.
-        items = [pr for pr in PRS if section in pr["sections"]
+        items = [pr for pr in story.prs if section in pr["sections"]
                  and (not scope or pr["repo"] in scope)]
         if "reviewDecision" in query:
             rows = [{"__typename": "PullRequest", "id": node_id("PR", pr),
@@ -356,12 +367,12 @@ def find_item(owner, name, number):
     repo = f"{owner}/{name}".lower()
     marker = os.environ.get("CAPTURE_OVERLAY_MERGED")
     if marker and repo == "example/navigation" and number == 86:
-        return dict(PRS[0], repo=repo, number=number, head="route-overlay",
+        return dict(story.prs[0], repo=repo, number=number, head="route-overlay",
                     title="Fix the route overlay", state="MERGED" if os.path.exists(marker) else "OPEN"), "PR"
-    for pr in PRS:
+    for pr in story.prs:
         if pr["repo"] == repo and pr["number"] == number:
             return pr, "PR"
-    for issue in ISSUES:
+    for issue in story.issues:
         if issue["repo"] == repo and issue["number"] == number:
             return issue, "ISSUE"
     return None, None
@@ -388,8 +399,8 @@ PR_BODIES = {
 
 
 def body_html(item, kind):
-    if kind == "PR" and item["head"] in PR_BODIES:
-        return PR_BODIES[item["head"]]
+    if kind == "PR" and item["head"] in story.pr_bodies:
+        return story.pr_bodies[item["head"]]
     if kind == "PR":
         return (f"<p>{item['title']}.</p><h3>Why</h3><p>This came up in the last planning "
                 "session; the current behaviour surprises people and costs support time.</p>"
@@ -410,10 +421,10 @@ COMMENTS = [
 
 
 def comment_events(item, kind):
-    count = min(item["comments"], len(COMMENTS))
+    count = min(item["comments"], len(story.comments))
     nodes = []
     for index in range(count):
-        login, text = COMMENTS[index]
+        login, text = story.comments[index]
         nodes.append({
             "author": actor(login),
             "createdAt": ago(hours=(count - index) * 5),
@@ -434,7 +445,7 @@ def detail(item, kind):
     node = common(item, kind)
     node.update({
         "bodyHTML": body_html(item, kind),
-        "viewerDidAuthor": item["author"] == VIEWER,
+        "viewerDidAuthor": item["author"] == story.viewer,
         "viewerCanReact": True,
         "locked": False,
         "commentEvents": comment_events(item, kind),
@@ -470,8 +481,8 @@ def detail(item, kind):
         "latestOpinionatedReviews": {"nodes": [r for r in latest if r["state"] != "COMMENTED"]},
         "reviewRequests": {"nodes": [
             {"requestedReviewer": {"__typename": "User", **actor(login)}} for login in pending
-        ] + ([{"requestedReviewer": {"__typename": "Team", "combinedSlug": "acme/frontend",
-                                     "name": "Frontend"}}] if item["repo"] == "acme/web" else [])},
+        ] + [{"requestedReviewer": {"__typename": "Team", "combinedSlug": slug, "name": name}}
+             for slug, name in story.teams.get(item["repo"], ())]},
         "commits": {"nodes": [{"commit": {"statusCheckRollup": {
             "state": item["checks"], "contexts": {"nodes": check_contexts(item)}}}}]},
         "reviews": {"nodes": reviews},
@@ -480,6 +491,8 @@ def detail(item, kind):
 
 
 def diff_files(pr):
+    if pr["head"] in story.diffs:
+        return story.diffs[pr["head"]]
     stem = pr["head"].split("/")[-1]
     return [
         {"filename": f"src/{stem}/index.ts", "status": "modified", "additions": 24, "deletions": 6,
@@ -552,7 +565,7 @@ def task_json(task, detail=False):
         "html_url": f"https://github.com/{task['repo']}/agents/tasks/{task['id']}",
         "created_at": ago(**task["created"]),
         "updated_at": ago(**task["updated"]),
-        "repository": {"id": REPOS[task["repo"]], "full_name": task["repo"]},
+        "repository": {"id": story.repos[task["repo"]], "full_name": task["repo"]},
         "artifacts": [],
     }
     if task["pr"]:
@@ -590,7 +603,7 @@ def sessions(task):
 
 
 def find_task(task_id):
-    for task in TASKS:
+    for task in story.tasks:
         if task_id.startswith(task["id"]):
             return task
     return None
@@ -707,7 +720,7 @@ def run_json(run):
     _, name, path = workflow(workflow_id)
     return {
         "id": run_id, "name": name, "path": path, "workflow_id": workflow_id,
-        "run_number": run_id % 1000 + 200, "run_attempt": 2 if run_id in RERUNS else 1,
+        "run_number": run_id % 1000 + 200, "run_attempt": 2 if run_id in story.reruns else 1,
         "event": event, "status": status,
         "conclusion": conclusion, "head_branch": branch, "head_sha": sha(f"{repo}{run_id}"),
         "html_url": f"https://github.com/{repo}/actions/runs/{run_id}",
@@ -731,7 +744,7 @@ def jobs_json(run):
             "html_url": f"https://github.com/{repo}/actions/runs/{run_id}/job/{run_id * 10 + index}",
             "started_at": at(index),
             "completed_at": at(index + 1 + (run_id + index * 3) % 7) if job_status == "completed" else None,
-            "runner_name": f"acme-runner-{index}", "labels": ["ubuntu-latest"],
+            "runner_name": f"{repo.split('/')[0]}-runner-{index}", "labels": ["ubuntu-latest"],
             "steps": [{"number": n + 1, "name": step, "status": job_status,
                        "conclusion": job_conclusion, "started_at": at(index),
                        "completed_at": at(index + 1) if job_status == "completed" else None}
@@ -812,7 +825,7 @@ def environment_json(repo, environment):
 def deployments_json(repo, environment):
     index = 1 if environment == "staging" else 2
     return [{
-        "id": 7000 + REPOS[repo] % 100 * 10 + index, "ref": "main",
+        "id": 7000 + story.repos[repo] % 100 * 10 + index, "ref": "main",
         "sha": sha(f"{repo}{environment}"), "environment": environment,
         "description": f"Deploy {repo.split('/')[1]} to {environment}",
         "created_at": ago(hours=index * 6), "updated_at": ago(hours=index * 6),
@@ -829,17 +842,17 @@ RELEASES = {
 
 def releases_json(repo):
     return [{
-        "id": 60000 + index + REPOS[repo], "tag_name": tag, "name": name,
+        "id": 60000 + index + story.repos[repo], "tag_name": tag, "name": name,
         "body": "## Changes\n- Faster startup\n- Fixes for keyboard navigation\n",
         "draft": False, "prerelease": pre,
         "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
         "created_at": ago(**age), "published_at": ago(**age), "author": actions_actor("mona"),
-    } for index, (tag, name, pre, age) in enumerate(RELEASES.get(repo, []))]
+    } for index, (tag, name, pre, age) in enumerate(story.releases.get(repo, []))]
 
 
 def tags_json(repo):
     tags = [{"name": tag, "commit": {"sha": sha(f"{repo}{tag}"), "url": ""}}
-            for tag, *_ in RELEASES.get(repo, [])]
+            for tag, *_ in story.releases.get(repo, [])]
     if repo == "acme/api":
         tags.append({"name": "v1.8.9-hotfix", "commit": {"sha": sha("hotfix"), "url": ""}})
     return tags
@@ -886,12 +899,12 @@ def authorize(query):
     host = LOOPBACK_HOSTS[parts.hostname]
     port = f":{parts.port}" if parts.port else ""
     path = quote(parts.path or "/", safe="/")
-    pairs = {"code": f"fixture-code-{SIGN_IN}", "state": query.get("state", [""])[0]}
+    pairs = {"code": f"fixture-code-{story.sign_in}", "state": query.get("state", [""])[0]}
     return f"http://{host}{port}{path}?{urlencode(pairs)}"
 
 
 def granted():
-    return {"access_token": f"fixture-{SIGN_IN}", "token_type": "bearer", "scope": "repo,read:org"}
+    return {"access_token": f"fixture-{story.sign_in}", "token_type": "bearer", "scope": "repo,read:org"}
 
 
 def access_token(form):
@@ -904,13 +917,13 @@ def access_token(form):
             return {"error": "authorization_pending"}
         DEVICE_POLLS.pop(code)
         return granted()
-    if form.get("code", [""])[0] != f"fixture-code-{SIGN_IN}" or not form.get("code_verifier", [""])[0]:
+    if form.get("code", [""])[0] != f"fixture-code-{story.sign_in}" or not form.get("code_verifier", [""])[0]:
         return {"error": "bad_verification_code", "error_description": "The code is not the fixture's."}
     return granted()
 
 
 def device_code():
-    return {"device_code": DEVICE_CODE, "user_code": USER_CODE,
+    return {"device_code": DEVICE_CODE, "user_code": story.user_code,
             "verification_uri": f"{BASE_URL}/login/device", "expires_in": 900, "interval": DEVICE_INTERVAL}
 
 
@@ -930,7 +943,7 @@ def graphql(body, login):
         nodes = []
         for node in variables.get("ids", []):
             number = int(node.rsplit("_", 1)[-1]) if node.startswith("PR_task_") else None
-            task = next((t for t in TASKS if t["pr"] == number), None)
+            task = next((t for t in story.tasks if t["pr"] == number), None)
             nodes.append(None if task is None else {
                 "databaseId": pull_database_id(task), "number": task["pr"],
                 "url": f"https://github.com/{task['repo']}/pull/{task['pr']}",
@@ -938,7 +951,7 @@ def graphql(body, login):
         return {"nodes": nodes}
     if "assignableUsers" in query:
         return {"repository": {"assignableUsers": {"nodes": [
-            actor(name) for name in PEOPLE if name != WORK_VIEWER]}}}
+            actor(name) for name in story.people if name != story.work_viewer]}}}
     if "issueOrPullRequest" in query:
         item, kind = find_item(variables.get("owner", ""), variables.get("name", ""),
                                int(variables.get("number", 0)))
@@ -982,17 +995,17 @@ def repo_json(name, description, private):
 def rest(path, query, login):
     parts = [part for part in path.split("/") if part]
     if parts == ["user", "repos"]:
-        return 200, [repo_json(*repo) for repo in SEARCHABLE_REPOS[:6]]
+        return 200, [repo_json(*repo) for repo in story.searchable_repos[:6]]
     if parts == ["search", "repositories"]:
         text = query.get("q", [""])[0].lower()
-        found = [repo_json(*repo) for repo in SEARCHABLE_REPOS
+        found = [repo_json(*repo) for repo in story.searchable_repos
                  if any(word in (repo[0] + " " + repo[1]).lower() for word in text.split())]
         return 200, {"total_count": len(found), "incomplete_results": False, "items": found}
     if parts == ["user"]:
-        return 200, {"login": login, "id": 1, "name": PEOPLE.get(login)}
+        return 200, {"login": login, "id": 1, "name": story.people.get(login)}
     if parts[:2] == ["agents", "tasks"]:
         if len(parts) == 2:
-            return 200, {"tasks": [task_json(task) for task in TASKS]}
+            return 200, {"tasks": [task_json(task) for task in story.tasks]}
         task = find_task(parts[2])
         return (200, task_json(task, detail=True)) if task else (404, {"message": "Not Found"})
     if parts[:2] == ["agents", "repos"] and len(parts) >= 6:
@@ -1010,20 +1023,20 @@ def rest(path, query, login):
                      "resource_type": "pull" if task["pr"] else "", "resource_number": task["pr"],
                      "created_at": ago(**task["created"]), "last_updated_at": ago(**task["updated"])}
     if parts[:1] == ["repositories"] and len(parts) == 2:
-        repo = next((name for name, rid in REPOS.items() if str(rid) == parts[1]), None)
+        repo = next((name for name, rid in story.repos.items() if str(rid) == parts[1]), None)
         return (200, {"id": int(parts[1]), "full_name": repo}) if repo else (404, {"message": "Not Found"})
     if parts[:1] != ["repos"] or len(parts) < 3:
         return None
     repo = f"{parts[1]}/{parts[2]}".lower()
     rest_parts = parts[3:]
     if not rest_parts:
-        return 200, {"full_name": repo, "default_branch": "main", "id": REPOS.get(repo, 0)}
+        return 200, {"full_name": repo, "default_branch": "main", "id": story.repos.get(repo, 0)}
     head = rest_parts[0]
     if head == "pulls" and len(rest_parts) == 1:
         return 200, [{"id": pull_database_id(t), "number": t["pr"], "state": "open" if t["pr_state"] == "OPEN" else "closed",
                       "draft": t["draft"], "merged_at": ago(days=3) if t["pr_state"] == "MERGED" else None,
                       "html_url": f"https://github.com/{t['repo']}/pull/{t['pr']}"}
-                     for t in TASKS if t["repo"] == repo and t["pr"]]
+                     for t in story.tasks if t["repo"] == repo and t["pr"]]
     if head == "pulls" and len(rest_parts) >= 2:
         pr, _ = find_item(parts[1], parts[2], int(rest_parts[1]))
         if pr is None or "head" not in pr:
@@ -1046,8 +1059,8 @@ def rest(path, query, login):
         return actions(repo, rest_parts[1:])
     if head == "environments":
         if len(rest_parts) == 1:
-            return 200, {"total_count": len(ENVIRONMENTS),
-                         "environments": [environment_json(repo, env) for env in ENVIRONMENTS]}
+            return 200, {"total_count": len(story.environments),
+                         "environments": [environment_json(repo, env) for env in story.environments]}
         return None
     if head == "deployments":
         if len(rest_parts) == 1:
@@ -1068,7 +1081,7 @@ def rest(path, query, login):
 
 
 def actions(repo, parts):
-    runs = [run for run in RUNS if run[0] == repo]
+    runs = [run for run in story.runs if run[0] == repo]
     if parts == ["workflows"]:
         return 200, {"total_count": len(WORKFLOWS), "workflows": [
             {"id": wid, "name": name, "path": path, "state": "active",
@@ -1098,9 +1111,9 @@ def actions(repo, parts):
         if parts[2] == "pending_deployments":
             if run[3] != "waiting":
                 return 200, []
-            return 200, [{"environment": environment_json(repo, ENVIRONMENTS[1]), "wait_timer": 0,
+            return 200, [{"environment": environment_json(repo, story.environments[1]), "wait_timer": 0,
                           "wait_timer_started_at": ago(minutes=30),
-                          "reviewers": ENVIRONMENTS[1][2][0]["reviewers"],
+                          "reviewers": story.environments[1][2][0]["reviewers"],
                           "current_user_can_approve": True}]
         return None
     if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "logs":
@@ -1108,21 +1121,32 @@ def actions(repo, parts):
     return None
 
 
+JOB_LOG = (
+    "##[group]Run actions/checkout@v4", "Syncing repository: acme/web", "##[endgroup]",
+    "##[group]Run npm ci", "added 1184 packages in 21s", "##[endgroup]",
+    "##[group]Run npm test", "> vitest run", "",
+    " ✓ src/palette/index.test.ts (12 tests) 84ms",
+    " ✓ src/settings/form.test.ts (31 tests) 212ms",
+    " × src/audit/pagination.test.ts > returns the next cursor",
+    "   AssertionError: expected undefined to be 'c_20'", "",
+    " Test Files  1 failed | 2 passed (3)", "      Tests  1 failed | 43 passed (44)",
+    "##[error]Process completed with exit code 1.", "##[endgroup]",
+)
+
+
 def job_log(job_id):
-    lines = [
-        "##[group]Run actions/checkout@v4", "Syncing repository: acme/web", "##[endgroup]",
-        "##[group]Run npm ci", "added 1184 packages in 21s", "##[endgroup]",
-        "##[group]Run npm test", "> vitest run", "",
-        " ✓ src/palette/index.test.ts (12 tests) 84ms",
-        " ✓ src/settings/form.test.ts (31 tests) 212ms",
-        " × src/audit/pagination.test.ts > returns the next cursor",
-        "   AssertionError: expected undefined to be 'c_20'", "",
-        " Test Files  1 failed | 2 passed (3)", "      Tests  1 failed | 43 passed (44)",
-        "##[error]Process completed with exit code 1.", "##[endgroup]",
-    ]
     stamp = NOW - timedelta(minutes=20)
     return "\n".join(f"{(stamp + timedelta(seconds=i * 2)).strftime('%Y-%m-%dT%H:%M:%S.0000000Z')} {line}"
-                     for i, line in enumerate(lines)) + "\n"
+                     for i, line in enumerate(story.job_log)) + "\n"
+
+
+# The default story. `main` picks the one that the answers above tell.
+ACME = Story(
+    viewer=VIEWER, work_viewer=WORK_VIEWER, sign_in=SIGN_IN, user_code=USER_CODE, people=PEOPLE, repos=REPOS,
+    prs=PRS, issues=ISSUES, pr_bodies=PR_BODIES, diffs={}, teams={"acme/web": [("acme/frontend", "Frontend")]},
+    comments=COMMENTS, tasks=TASKS, runs=RUNS, reruns=RERUNS, environments=ENVIRONMENTS, releases=RELEASES,
+    searchable_repos=SEARCHABLE_REPOS, job_log=JOB_LOG)
+story = ACME
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1145,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization", "")
         token = header.split(" ", 1)[-1].strip()
         candidate = token[len("fixture-"):] if token.startswith("fixture-") else ""
-        return candidate if candidate in PEOPLE else VIEWER
+        return candidate if candidate in story.people else story.viewer
 
     def reply(self, status, payload):
         if isinstance(payload, str):
@@ -1254,14 +1278,18 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    global BASE_URL, RUNS_DELAY, ITEM_DELAY
+    global BASE_URL, RUNS_DELAY, ITEM_DELAY, story
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=18162)
     parser.add_argument("--runs-delay", type=float, default=0.0,
                         help="seconds to hold each Actions run list")
     parser.add_argument("--item-delay", type=float, default=0.0,
                         help="seconds to hold each issue or pull request detail read")
+    parser.add_argument("--sample-data", action="store_true",
+                        help="serve the web app's sample data: the pull requests of subspace-web/src/mocks")
     args = parser.parse_args()
+    if args.sample_data:
+        story = MARSH
     RUNS_DELAY = args.runs_delay
     ITEM_DELAY = args.item_delay
     server = Server(("127.0.0.1", args.port), Handler)

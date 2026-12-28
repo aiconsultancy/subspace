@@ -450,9 +450,32 @@ async function verifyLibrary(query: Query, upgrade: () => Promise<void>) {
   ).rejects.toThrow(/foreign key/i);
 }
 
+async function verifyTemplateDates(query: Query, upgrade: () => Promise<void>, sqlite: boolean) {
+  const archived = "2026-12-27T20:45:00.456Z";
+  const archivedId = id();
+  await query(
+    `INSERT INTO document_templates (id, organisation_id, title, content, version, archived_at)
+     SELECT $1, organisation_id, 'Old guide', 'Draft', 3, $2 FROM document_templates`,
+    archivedId,
+    sqlite ? Date.parse(archived) : archived,
+  );
+  const rows = () => query("SELECT * FROM document_templates ORDER BY id");
+  const before = await rows();
+  expect(before).toHaveLength(2);
+  const start = Date.now();
+  await upgrade();
+  const after = await rows();
+  expect(after).toMatchObject(before);
+  for (const { id: rowId, updated_at } of after) {
+    const time = new Date(updated_at as number | Date).getTime();
+    if (rowId === archivedId) expect(time).toBe(Date.parse(archived));
+    else expect(time).toBeGreaterThanOrEqual(start - 1000);
+  }
+}
+
 for (const engine of ["sqlite", "postgres"] as const) {
   test.skipIf(engine === "postgres" && !testDatabase)(
-    `preserves documents and their dependants through storage, nesting and library upgrades on ${engine}`,
+    `preserves documents and their dependants through storage, nesting, library and template date upgrades on ${engine}`,
     async () => {
       const root = await mkdtemp(join(tmpdir(), "subspace-issue-document-storage-"));
       const folder = join(root, "migrations");
@@ -462,7 +485,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const migration = entries.find((name) => name.endsWith("_issue_document_storage"));
         const nesting = entries.find((name) => name.endsWith("_document_nesting"));
         const library = entries.find((name) => name.endsWith("_document_library"));
-        if (!migration || !nesting || !library) throw new Error("Missing document migration.");
+        const templateDate = entries.find((name) => name.endsWith("_document_template_updated_at"));
+        if (!migration || !nesting || !library || !templateDate)
+          throw new Error("Missing document migration.");
         await mkdir(folder);
         const add = (name: string) => symlink(join(source, name), join(folder, name), "dir");
         await Promise.all(entries.filter((name) => name < migration || name === "legacy").map(add));
@@ -485,6 +510,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
               await add(library);
               await applyMigrations(fixture.url, folder);
             });
+            await verifyTemplateDates(
+              query,
+              async () => {
+                await add(templateDate);
+                await applyMigrations(fixture.url, folder);
+              },
+              false,
+            );
           } finally {
             await fixture.drop();
           }
@@ -523,6 +556,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
           await Effect.runPromise(migrateSqlite(path, folder));
           expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
         });
+        await verifyTemplateDates(
+          sqliteQuery(db),
+          async () => {
+            await add(templateDate);
+            await Effect.runPromise(migrateSqlite(path, folder));
+            expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+          },
+          true,
+        );
 
         using enforced = new Sqlite(copy);
         enforced.run("PRAGMA foreign_keys = ON");

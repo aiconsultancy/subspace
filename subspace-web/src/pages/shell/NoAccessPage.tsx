@@ -3,7 +3,6 @@ import { Link } from "@tanstack/react-router";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
-import { homePath } from "@/lib/auth/return-url.ts";
 
 import type { ReactNode } from "react";
 
@@ -25,7 +24,7 @@ export function NoAccessPage({ title, children }: NoAccessPageProps) {
         heading="You can’t see this page"
         actions={
           <Link
-            to={homePath}
+            to="/issues/mine"
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
             Go to My issues

@@ -251,7 +251,7 @@ function editsPostgres(
     updateTemplate: (id, changes) =>
       tx
         .update(templates)
-        .set(changes)
+        .set({ ...changes, updatedAt: sql`now()` })
         .where(and(eq(templates.organisationId, organisationId), eq(templates.id, id)))
         .pipe(Effect.asVoid),
     issueEdits: issueEditsPostgres(tx, member),

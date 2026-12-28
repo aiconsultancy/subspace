@@ -12,6 +12,7 @@ const sideways = { width: 667, height: 375 };
 const asAdmin = "as=admin&latency=0";
 const initiative = "00000000-0000-4000-8000-000000000101";
 const document = "00000000-0000-4000-8000-000000000901";
+const principles = "00000000-0000-4000-8000-000000000905";
 const fleet = "00000000-0000-4000-8000-000000000040";
 const channel = "00000000-0000-4000-8000-000000070001";
 
@@ -24,6 +25,7 @@ const pages: readonly (readonly [
   title: string,
   table?: string,
 ])[] = [
+  [`/?${asAdmin}`, "Needs you"],
   ["/inbox?as=contributor&latency=0", "Inbox"],
   [`/issues/mine?${asAdmin}`, "My issues"],
   [`/channels?${asAdmin}`, "Channels"],
@@ -49,6 +51,10 @@ const pages: readonly (readonly [
   ],
   [`/documents?project=PLAT&${asAdmin}`, "Documents"],
   [`/documents/PLAT-DOC-4?${asAdmin}`, "PLAT-DOC-4"],
+  [
+    `/documents/${principles}?revision=${"x".repeat(120)}&${asAdmin}`,
+    "Launch principles",
+  ],
   [`/project-evidence?project=PLAT&${asAdmin}`, "Project evidence"],
   [`/admin/people?${asAdmin}`, "People", "People table"],
   [
@@ -249,6 +255,26 @@ test.describe("on the narrowest phone", () => {
       await expectWholeText(heading);
       await expectPageWidth(page, sideways.width);
       await expectNoSidewaysTables(page);
+    });
+  }
+
+  for (const [path, title] of [
+    [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+    [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  ] as const) {
+    test(`${title} fits the screen with a long fleet name`, async ({
+      page,
+    }) => {
+      await open(page, path, title);
+
+      const select = page.getByRole("combobox", { name: "Fleet", exact: true });
+
+      await select.locator("option:checked").evaluate((option) => {
+        option.textContent =
+          "Fleet for the shared services of every region".padEnd(64, "x");
+      });
+      await expect(select).toHaveText(/x{10}/u);
+      await expectPageWidth(page, width);
     });
   }
 });

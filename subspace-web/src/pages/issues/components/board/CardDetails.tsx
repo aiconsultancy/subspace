@@ -27,7 +27,7 @@ export function CardDetails({ card }: { readonly card: BoardCardModel }) {
       ) : null}
       {issue.labels.length > 0 ? (
         <span className="flex min-w-0 flex-wrap items-center gap-1">
-          <RowLabels labels={issue.labels} />
+          <RowLabels byWindow labels={issue.labels} />
         </span>
       ) : null}
       <div className="flex items-center gap-2">

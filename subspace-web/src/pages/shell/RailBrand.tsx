@@ -4,8 +4,6 @@ import { cn } from "cn";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { SubspaceMark } from "@/components/patterns/SubspaceMark.tsx";
 
-import { homePath } from "./rail-active.ts";
-
 import type { Ref } from "react";
 
 interface RailBrandProps {
@@ -27,7 +25,7 @@ export function RailBrand({
   return (
     <div className="flex items-center gap-1 pb-3.5">
       <Link
-        to={homePath}
+        to="/"
         title={collapsed ? "Subspace" : undefined}
         onClick={onNavigate}
         activeOptions={{ exact: true, includeSearch: true }}
