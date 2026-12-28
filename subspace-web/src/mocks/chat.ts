@@ -26,11 +26,16 @@ function startServer({ name, agents, ...fleet }: (typeof fleets)[number]) {
   return server;
 }
 
+/** Plays the servers that a browser can reach; any other is a real one. */
 function reset() {
   for (const fleet of fleets) {
+    const { host, websocketUrl } = fleet.irc;
+
+    if (host === null || websocketUrl === null) continue;
+
     const server = startServer(fleet);
 
-    servers.set(fleet.irc.host ?? "", server);
+    servers.set(host, server);
 
     // Unit tests, which leave this unset, say what they need themselves.
     if (import.meta.env.MOCK_API && fleet === exampleFleet)
