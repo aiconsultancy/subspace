@@ -528,9 +528,14 @@ class SampleFleetTests(unittest.TestCase):
             self.addCleanup(server.server_close)
             self.addCleanup(server.closing.set)
             self.assertEqual(server.tick, tick)
+
+    def test_a_tick_gives_its_crew_work_from_its_own_pool(self):
         for step in range(200):
             self.fleet.set_now(FIXTURE_AT * 1000 + step * 5000)
             self.fleet.tick()
+        lynx = self.fleet.crew('example-perseus', 'lynx')['member']
+        tasks = [work for row in lynx['contexts'] for work in (row['current'], *row['queued'], *row['recent']) if work]
+        self.assertTrue({work['summary'] for work in tasks} & set(self.story.pool), 'the pool gave no work')
 
 
 if __name__ == '__main__':
