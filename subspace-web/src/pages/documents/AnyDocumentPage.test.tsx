@@ -256,13 +256,31 @@ describe("a document opened by its ID", () => {
   });
 
   it("names an issue's document by its key when it lacks the revision", async () => {
-    const { id } = await issueDocument();
+    const { id: issueDocumentId } = await issueDocument();
+    const address = `/documents/${issueDocumentId.toUpperCase()}`;
 
-    await renderApp(`/documents/${id}?revision=9`);
+    await renderApp(`${address}?revision=9`);
 
     await expect(
       screen.findByText(/^PLAT-DOC-4 has 5 revisions\./u),
     ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Read revision 5, the latest" }),
+    ).toHaveAttribute("href", address);
+  });
+
+  it("links an issue's document's revisions at the address it was opened by", async () => {
+    const { id: issueDocumentId } = await issueDocument();
+    const address = `/documents/${issueDocumentId.toUpperCase()}`;
+
+    await renderApp(`${address}?revision=3`);
+
+    await expect(
+      screen.findByRole("link", { name: "Read revision 5" }),
+    ).resolves.toHaveAttribute("href", address);
+    await expect(
+      screen.findByRole("link", { name: "Revision 4" }),
+    ).resolves.toHaveAttribute("href", `${address}?revision=4`);
   });
 
   it("does not say whether a document it cannot open exists", async () => {
