@@ -287,6 +287,10 @@ test.describe("the bottom bar", () => {
     await page.keyboard.press("Escape");
 
     await expect(page.getByRole("main")).toBeFocused();
+    // The page stays where it was.
+    expect(await page.locator("html").evaluate((root) => root.scrollTop)).toBe(
+      0,
+    );
   });
 
   test("comes before the page by keyboard, as the menu does on a wide screen", async ({
