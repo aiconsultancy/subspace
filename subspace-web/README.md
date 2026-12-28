@@ -478,7 +478,7 @@ notifications.
 are on, and **Give access** for administrators. Start typing an action's name
 and it comes first, so that Enter runs it. New issue starts in the project you
 chose in search, else in that of a full key you typed, else in that of the
-page you are on.
+page you are on. See [actions in search](docs/changes/search-reach/README.md).
 
 With no search text, the palette offers pages, actions and up to five recent
 records from the current signed-in page session. Access changes, sign-out and

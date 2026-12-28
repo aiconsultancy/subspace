@@ -1,14 +1,10 @@
-# Search that reaches everything
+# Actions in search
 
-Workspace search (Cmd+K or Ctrl+K) now also finds documents, and offers two
-actions. It already offers [every page in the menu and under
+Workspace search (Cmd+K or Ctrl+K) offers two actions, beside the records it
+finds and [every page in the menu and under
 Admin](../one-page-list/README.md). People are not searched, because the API
 does not search them.
 
-- **Documents.** Search returns only a document's ID. It opens in the project
-  chosen in search, else at [its address by ID](../document-links/README.md). A
-  typed key such as `PLAT-DOC-4` also opens. Like other typed keys it is not
-  remembered, because nothing has confirmed that it exists.
 - **Actions.** New issue opens over the current page and leaves the address
   alone. Give access opens on People through `?grant=true`, which the page
   then removes. Each is offered only to people who may do it. Actions follow
@@ -19,10 +15,14 @@ does not search them.
   `PLAT-12`, search offers New issue in that project, below the record itself.
 - **Drafts.** Creating an issue goes to it. When an unsaved draft keeps the
   person on the page instead, a notice there links to the new issue.
+- **Documents.** [Search already finds them](../linked-documents/README.md).
+  With a project chosen in search, a document now opens in that project, else
+  at [its address by ID](../document-links/README.md). A typed key such as
+  `PLAT-DOC-4` also opens. Like other typed keys it is not remembered, because
+  nothing has confirmed that it exists. An API that does not search documents
+  gets no Documents filter, because it would refuse one.
 
-The captures are from mock mode in Chromium: a search for "checklist"
-([dark](evidence/card-documents-dark.png),
-[light](evidence/card-documents-light.png)), search before typing
+The captures are from mock mode in Chromium: search before typing
 ([dark](evidence/card-actions-dark.png),
 [light](evidence/card-actions-light.png)), a typed key on a phone
 ([dark](evidence/card-phone-dark.png), [light](evidence/card-phone-light.png)),
