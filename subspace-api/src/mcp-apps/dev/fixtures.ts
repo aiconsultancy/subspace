@@ -361,7 +361,8 @@ export function decisions(now: Date): Decision[] {
           agentModel: "Claude Opus 5.5",
           evidenceKind: "agentConversation",
         },
-        decidedOn: minutes(-60 * 24 * 2, now).slice(0, 10),
+        decidedOn: minutes(-60 * 24 * 3, now).slice(0, 10),
+        answeredAt: minutes(-60 * 24 * 2, now),
       },
       now,
     ),
@@ -652,7 +653,7 @@ export class FixtureServer {
     found.version += 1;
     found.canAnswer = false;
     found.chatExpiresAt = null;
-    found.decidedOn = this.now.toISOString().slice(0, 10);
+    found.answeredAt = this.now.toISOString();
     if (optionId) {
       found.madeByType = "human";
       found.madeBy = { userId: viewer.id, displayName: viewerName, kind: "human" };

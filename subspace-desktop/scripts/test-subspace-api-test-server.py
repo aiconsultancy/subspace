@@ -542,6 +542,11 @@ class FixtureTests(FixtureCase):
         self.assertTrue(detail['canChangeAnswer'])
         change, = detail['answerChanges']
         self.assertEqual((change['from']['status'], change['to']['status']), ('rejected', 'accepted'))
+        # The answer has its own date. A decision logged afterwards and an
+        # open proposal have only the date they were given.
+        self.assertEqual(detail['answeredAt'], change['changedAt'])
+        self.assertEqual({row['status']: row['answeredAt'] for row in rows},
+                         {'proposed': None, 'accepted': detail['acceptedAt'], 'superseded': None})
         roots = self.get(f"/decisions/{accepted['id']}/comments")
         self.assertEqual([root['replyCount'] for root in roots['items']], [1, 0])
         self.assertIsNone(roots['nextCursor'])
@@ -806,6 +811,8 @@ class FixtureTests(FixtureCase):
         self.assertEqual((status, saved['version']), (200, 3))
         status, accepted, _ = self.request(path + '/status', dict(version=3, status='accepted'), method='PUT')
         self.assertEqual((status, accepted['status']), (200, 'accepted'))
+        self.assertIsNone(saved['answeredAt'])
+        self.assertEqual((accepted['answeredAt'], accepted['decidedOn']), (accepted['acceptedAt'], '2026-11-24'))
         self.assertEqual(self.get('/decisions/' + previous['id'])['status'], 'superseded')
         self.assertEqual(self.request(path, dict(version=4, title='Edit after accept'), method='PUT')[0], 409)
         revisions = self.get(path + '/revisions')['items']
