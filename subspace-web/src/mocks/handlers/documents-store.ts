@@ -136,7 +136,7 @@ export function appendRevision(target: Target, { title, content }: Draft) {
       ...record,
       revisions: [...record.revisions, next],
     };
-    liveChange(issue, "document.revised");
+    liveChange(issue, "issueUpdated");
   } else {
     const doc = target.current;
 
