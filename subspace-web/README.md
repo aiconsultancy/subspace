@@ -18,6 +18,11 @@ you are reading. Check the [current approval rule](docs/changes/approval-status/
 separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
 
+A document's ID alone also opens it, at `/documents/<ID>`. A project's or an
+initiative's document opens in a project. If you can open no project that has
+it, you can read its latest revision there but not edit it. See
+[documents by ID](docs/changes/document-links/README.md).
+
 Use [**Previous page**](docs/changes/catalogue-navigation/README.md) to
 step back through pages you visited in this tab for the same project,
 document type and search. If you open a shared page or reload the browser,

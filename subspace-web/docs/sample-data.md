@@ -28,21 +28,22 @@ the public demo has no chat server, and unit tests start with empty channels.
 
 ## Which record to show
 
-| To show                                                       | Open                              |
-| ------------------------------------------------------------- | --------------------------------- |
-| An approval that any one of two people can give               | `D-00021-WEB`                     |
-| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                     |
-| An approval that everyone gave                                | `D-00018-WEB`                     |
-| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`        |
-| An approval by one named person                               | `D-00022-WEB`                     |
-| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`      |
-| An issue with several open decisions                          | `WEB-3`                           |
-| Evidence by a person and by an agent, with pictures           | `WEB-2`                           |
-| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`       |
-| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27` |
-| Chat with a request that is done, reactions and issue tiles   | `#example-starbase`               |
-| Chat with a request in progress, a thread, code and old pages | `#example-beacon`                 |
-| Chat that is read to the end                                  | `#example-command`                |
+| To show                                                       | Open                                              |
+| ------------------------------------------------------------- | ------------------------------------------------- |
+| An approval that any one of two people can give               | `D-00021-WEB`                                     |
+| An approval by everyone, waiting for the signed-in person     | `D-00023-WEB`                                     |
+| An approval that everyone gave                                | `D-00018-WEB`                                     |
+| Changes asked for, with notes, and the revision that followed | `D-00020-WEB`, `WEB-DOC-1`                        |
+| An approval by one named person                               | `D-00022-WEB`                                     |
+| A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`                      |
+| An issue with several open decisions                          | `WEB-3`                                           |
+| Evidence by a person and by an agent, with pictures           | `WEB-2`                                           |
+| Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |
+| Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
+| A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
+| Chat with a request that is done, reactions and issue tiles   | `#example-starbase`                               |
+| Chat with a request in progress, a thread, code and old pages | `#example-beacon`                                 |
+| Chat that is read to the end                                  | `#example-command`                                |
 
 ## Adding to it
 
