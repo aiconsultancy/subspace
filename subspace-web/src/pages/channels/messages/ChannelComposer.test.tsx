@@ -213,13 +213,11 @@ describe("the message box", () => {
     });
   });
 
-  it("says how long a message is kept, and addresses the officer", async () => {
+  it("says who can read a message, and addresses the officer", async () => {
     const { user } = await showComposer();
 
     expect(
-      screen.getByText(
-        "Everyone in the channel can read it for 90 days. No credentials.",
-      ),
+      screen.getByText("Everyone in the channel can read it. No credentials."),
     ).toBeVisible();
 
     await user.type(box(), "Any news?");

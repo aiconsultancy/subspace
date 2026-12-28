@@ -23,7 +23,8 @@ the messages stay in memory, and end with the session.
   have read is kept by the server, so the counts agree with the desktop app.
 - The arrow keys go from message to message, and Tab to what is in one. A
   screen reader hears what others write in the open channel or thread.
-- The fleet's server keeps messages for 90 days.
+- The fleet's IRC server decides how long messages stay. It does not tell
+  clients, so the page names no limit.
 - Whoever may not message a fleet's officers reads along: there is no box and
   no reaction to press.
 
