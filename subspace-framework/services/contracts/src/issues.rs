@@ -235,6 +235,23 @@ pub enum StateType {
     Duplicate,
 }
 
+impl StateType {
+    /// The category a tracker's API calls `name`, if this version knows it.
+    // qual:api — read by Spaces that hold a tracker session.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "triage" => Self::Triage,
+            "backlog" => Self::Backlog,
+            "unstarted" => Self::Unstarted,
+            "started" => Self::Started,
+            "completed" => Self::Completed,
+            "canceled" => Self::Canceled,
+            "duplicate" => Self::Duplicate,
+            _ => return None,
+        })
+    }
+}
+
 /// An issue's workflow state: its name and category.
 // qual:api — adopted in phases 3 and 4 of the board-contracts plan.
 #[derive(Clone, PartialEq, Eq)]

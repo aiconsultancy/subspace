@@ -36,6 +36,8 @@ Refresh stays in the toolbar in place of a menu that would hold nothing else.
 
 - The Framework gains `feedback::notice`, a notice with a title, a message and
   actions in one even border. It has a gallery sample.
+- The Framework gains `issue_state::glyph`, which Issues, Channels and Projects
+  now share for the look of an issue's state.
 - Everything else is what other Spaces use: the rich text, the segmented
   switch, the dialog frame and the inspector's sections.
 

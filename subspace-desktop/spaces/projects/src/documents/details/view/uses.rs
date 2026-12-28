@@ -5,15 +5,16 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement as _, Styled as _, div,
 };
 use subspace_api_client::{documents::DocumentUse, model::StateSummary};
+use subspace_framework::contracts::issues::StateType;
 use subspace_framework::dashboard::{
-    Tokens, action::row_button, feedback, icon_button::IconButton, truncated,
+    Tokens, action::row_button, feedback, icon_button::IconButton, issue_state, truncated,
 };
 use subspace_framework::lucide::IconName;
 
 use super::show_more;
 use crate::{
     Projects,
-    documents::details::uses::{IssueUse, Uses, state_glyph},
+    documents::details::uses::{IssueUse, Uses},
     view::project_label,
 };
 
@@ -81,7 +82,8 @@ fn issue_row(
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> IconButton {
-    let (glyph, tone) = state_glyph(state);
+    let kind = state.and_then(|state| StateType::parse(&state.kind));
+    let (glyph, tone) = issue_state::glyph(kind);
     let key = issue.key.clone();
     let content = h_flex()
         .min_w_0()

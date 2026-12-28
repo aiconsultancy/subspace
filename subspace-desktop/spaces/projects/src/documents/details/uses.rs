@@ -5,8 +5,6 @@ use std::collections::HashMap;
 use subspace_api_client::{
     Client, Error, PageRequest, documents::DocumentUse, model::StateSummary,
 };
-use subspace_framework::dashboard::Tone;
-use subspace_framework::lucide::{IconName, SvgIcon};
 
 /// How many issues show at first, and with each Show more. The state of each
 /// is a read of its own.
@@ -101,19 +99,5 @@ impl IssueUse {
             None => (item.target.id, item.label),
         };
         Self { key, title }
-    }
-}
-
-/// The glyph of an issue's state, as Issues draws it.
-pub(super) fn state_glyph(state: Option<&StateSummary>) -> (SvgIcon, Tone) {
-    match state.map(|state| state.kind.as_str()) {
-        Some("triage") => (IconName::CircleDotDashed, Tone::Orange),
-        Some("backlog") => (IconName::CircleDashed, Tone::Muted),
-        Some("unstarted") => (IconName::Circle, Tone::Fg),
-        Some("started") => (IconName::Contrast, Tone::Yellow),
-        Some("completed") => (IconName::CircleCheck, Tone::Accent),
-        Some("canceled") => (IconName::CircleX, Tone::Muted),
-        Some("duplicate") => (IconName::CircleSlash, Tone::Muted),
-        _ => (IconName::Circle, Tone::Muted),
     }
 }
