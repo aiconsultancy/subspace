@@ -1,8 +1,9 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { clearRecentSearches } from "@/lib/search-recents.ts";
+import { countRequests } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -92,6 +93,25 @@ describe("Global search", () => {
         name: /^Publish release notes\s*D-00005-PLAT$/u,
       }),
     ).toBeVisible();
+  });
+
+  it("opens without asking again who awaits access", async () => {
+    const { services } = await renderApp("/issues/mine");
+    const asked = countRequests(server.events, "/api/v1/users");
+
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    // As old as after half a minute, when a new reader would ask again.
+    await services.queryClient.invalidateQueries({ refetchType: "none" });
+
+    const before = asked();
+
+    await openSearch();
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    expect(asked()).toBe(before);
   });
 
   it.each([

@@ -2,6 +2,8 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { UserEvent } from "@testing-library/user-event";
+
 /** Opens the palette from the top bar. */
 export async function openSearch() {
   const user = userEvent.setup();
@@ -31,4 +33,37 @@ export function searchGroups() {
   return within(screen.getByRole("listbox"))
     .getAllByRole("group")
     .map((group) => group.getAttribute("aria-label"));
+}
+
+function linkPaths(container: HTMLElement) {
+  return within(container)
+    .queryAllByRole("link", { hidden: true })
+    .map((link) => new URL((link as HTMLAnchorElement).href).pathname);
+}
+
+/** Every address the menu and the Admin tabs link to. */
+export async function linkedPages(user: UserEvent) {
+  const rail = document.querySelector<HTMLElement>("#app-rail");
+
+  if (rail === null) throw new Error("No main menu");
+
+  const paths = linkPaths(rail);
+  const admin = within(rail).queryByRole("link", { name: /^Admin/u });
+
+  if (admin === null) return new Set(paths);
+
+  await user.click(admin);
+
+  const tabs = await screen.findByRole("navigation", { name: "Admin" });
+
+  paths.push(...linkPaths(tabs));
+  // The fleet pages are linked from each other.
+  await user.click(within(tabs).getByRole("link", { name: "Fleets" }));
+  await screen.findByRole("heading", { level: 1, name: /^Fleet/u });
+
+  const fleets = screen.queryByRole("navigation", { name: "Fleets" });
+
+  if (fleets !== null) paths.push(...linkPaths(fleets));
+
+  return new Set(paths);
 }

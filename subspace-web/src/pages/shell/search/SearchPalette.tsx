@@ -112,7 +112,8 @@ export function SearchPalette({
   function choose(row: SearchRow) {
     onClose();
 
-    if (row.type === "page") void router.navigate({ to: row.to });
+    if (row.type === "page")
+      void router.navigate({ to: row.to, search: { outcome: row.outcome } });
     else if (row.type === "action")
       afterClose.current = () => {
         if (row.id === "newIssue") onNewIssue(project);

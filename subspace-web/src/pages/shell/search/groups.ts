@@ -8,7 +8,8 @@ import {
 
 import type { SearchResults } from "@/integrations/search/types.ts";
 import type { SearchKind, SearchPick } from "@/lib/search-recents.ts";
-import type { ActionOffer, Offers, PageOffer } from "./use-palette-start.ts";
+import type { ActionOffer, Offers } from "./use-palette-start.ts";
+import type { Offer, PageOffer } from "./use-search-pages.ts";
 
 export type SearchFilter = "all" | SearchKind;
 
@@ -80,17 +81,14 @@ function recordRow(
   };
 }
 
-/** The offers whose name holds the text, or whose area starts with it. */
-function matching<Item extends PageOffer | ActionOffer>(
-  offers: readonly Item[],
-  text: string,
-) {
+/** The offers whose title holds the text, or whose area or names start with it. */
+function matching<Item extends Offer>(offers: readonly Item[], text: string) {
   const wanted = text.toLowerCase();
 
   return offers.filter(
-    ({ title, context }) =>
+    ({ title, context, names = [] }) =>
       title.toLowerCase().includes(wanted) ||
-      context.toLowerCase().startsWith(wanted),
+      [context, ...names].some((name) => name.toLowerCase().startsWith(wanted)),
   );
 }
 
