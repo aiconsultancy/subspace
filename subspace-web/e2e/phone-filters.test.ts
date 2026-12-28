@@ -36,7 +36,7 @@ const pages = [
     count: 1,
     filter: ["combobox", "Added by"],
     first: ["status", "Evidence totals"],
-    // The project with its tabs, and the button with the search.
+    // The project with its states, and the button with the search.
     below: 100,
   },
 ] as const;
@@ -80,10 +80,11 @@ test.describe("on a phone", () => {
       await expect(filters(page)).toHaveAttribute("aria-expanded", "false");
       await expect(control).toBeHidden();
 
-      const bar = await page.getByRole("banner").boundingBox();
+      // From under the top bar and, on one project, its row of tabs.
+      const main = await page.getByRole("main").boundingBox();
       const top = (await list.boundingBox())?.y ?? Number.NaN;
 
-      expect(top - (bar?.y ?? 0) - (bar?.height ?? 0)).toBeLessThan(below);
+      expect(top - (main?.y ?? 0)).toBeLessThan(below);
       await expectNoViolations(page);
 
       // The filters follow the button, for the keyboard as on the screen.
