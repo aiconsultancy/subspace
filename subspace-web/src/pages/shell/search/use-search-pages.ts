@@ -2,16 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { operatedFleetsQuery } from "@/integrations/fleets/queries.ts";
-import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   inboxReadDenied,
-  useUnreadCounts,
+  unreadCountsQuery,
 } from "@/integrations/notifications/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { adminPages } from "@/pages/admin/admin-pages.ts";
 import { opensNeedsYou } from "@/pages/shell/use-landing-projects.ts";
 import { workPages } from "@/pages/shell/work-pages.ts";
 
+import type { Identity } from "@/integrations/identity/identity.ts";
 import type { AdminPage } from "@/pages/admin/admin-pages.ts";
 import type { WorkPage } from "@/pages/shell/work-pages.ts";
 
@@ -28,16 +28,19 @@ export interface PageOffer {
 }
 
 /** Needs you, when it is this person's home, and the pages their main menu and Admin tabs link to. */
-export function useSearchPages(): readonly PageOffer[] {
+export function useSearchPages(identity: Identity): readonly PageOffer[] {
   const { api } = useServices();
-  const identity = useIdentity();
   const { me } = identity;
-  const fleets = useQuery(operatedFleetsQuery(api));
+
+  // The menu reads these two. Reading them again would forget that Inbox was
+  // refused, and show it in the menu until the next answer.
+  const fleets = useQuery({ ...operatedFleetsQuery(api), enabled: false });
+  const unread = useQuery({ ...unreadCountsQuery(api), enabled: false });
 
   // Home and two menu items decide this for themselves. Tests compare them.
   const hidden: Partial<Record<WorkPage["id"], boolean>> = {
     needsYou: !opensNeedsYou(identity, useProjectDirectory().data),
-    inbox: inboxReadDenied(useUnreadCounts().error),
+    inbox: inboxReadDenied(unread.error),
     channels: (fleets.data ?? []).length === 0,
   };
 

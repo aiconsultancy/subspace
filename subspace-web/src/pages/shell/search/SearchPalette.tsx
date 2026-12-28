@@ -3,19 +3,19 @@ import { Dialog } from "radix-ui";
 import { useEffect, useId, useState } from "react";
 
 import { useGlobalSearch } from "@/integrations/search/queries.ts";
-import { rememberSearch } from "@/lib/search-recents.ts";
 
 import { SearchField } from "./SearchField.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { SearchRows } from "./SearchRows.tsx";
-import { resultGroups } from "./groups.ts";
+import { resultGroups, rowKey } from "./groups.ts";
 import { usePaletteStart } from "./use-palette-start.ts";
 
 import type { KeyboardEvent } from "react";
+import type { Identity } from "@/integrations/identity/identity.ts";
 import type { SearchFilter, SearchRow } from "./groups.ts";
 
 interface SearchPaletteProps {
-  readonly user: string;
+  readonly identity: Identity;
   readonly onClose: () => void;
   readonly restoreFocus: (event: Event) => void;
 }
@@ -43,7 +43,7 @@ function searchStatus(
 }
 
 export function SearchPalette({
-  user,
+  identity,
   onClose,
   restoreFocus,
 }: SearchPaletteProps) {
@@ -53,9 +53,9 @@ export function SearchPalette({
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SearchFilter>("all");
   const [project, setProject] = useState("");
-  const [selected, setSelected] = useState(0);
+  const [chosen, setChosen] = useState<string>();
 
-  const { projects, recent, pages } = usePaletteStart(user);
+  const { projects, recent, remember, pages } = usePaletteStart(identity);
   const input = text.trim();
   const waiting = input !== term;
 
@@ -68,7 +68,7 @@ export function SearchPalette({
 
   if (kind !== undefined) query.types = kind;
 
-  const search = useGlobalSearch(user, query);
+  const search = useGlobalSearch(identity.me.userId, query);
 
   const results = waiting || search.isError ? undefined : search.data;
 
@@ -84,7 +84,12 @@ export function SearchPalette({
   );
 
   const rows = groups.flatMap((group) => group.rows);
-  const active = Math.min(selected, Math.max(0, rows.length - 1));
+
+  // By its key, as a row that arrives later must not move the choice.
+  const active = Math.max(
+    0,
+    rows.findIndex((row) => rowKey(row) === chosen),
+  );
 
   const busy = input !== "" && (waiting || search.isFetching);
 
@@ -111,7 +116,7 @@ export function SearchPalette({
 
     const { record } = row;
 
-    if (row.type === "record") rememberSearch(user, record);
+    if (row.type === "record") remember(record);
 
     if (record.kind === "issue")
       void navigate({
@@ -149,7 +154,10 @@ export function SearchPalette({
         (active + (event.key === "ArrowDown" ? 1 : -1) + rows.length) %
         rows.length;
 
-      setSelected(next);
+      const row = rows[next];
+
+      if (row) setChosen(rowKey(row));
+
       document
         .querySelector(`#${CSS.escape(`${id}-${String(next)}`)}`)
         ?.scrollIntoView({ block: "nearest" });
@@ -171,7 +179,7 @@ export function SearchPalette({
           active={rows.length > 0 ? active : null}
           onText={(next) => {
             setText(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
           onKeyDown={onKeyDown}
         />
@@ -181,11 +189,11 @@ export function SearchPalette({
           projects={projects}
           onFilter={(next) => {
             setFilter(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
           onProject={(next) => {
             setProject(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
         />
         <SearchRows

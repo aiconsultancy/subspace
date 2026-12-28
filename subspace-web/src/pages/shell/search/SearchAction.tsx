@@ -15,8 +15,8 @@ const SearchPalette = lazy(async () => {
 
 /** Opens workspace search only when the signed-in API advertises the endpoint. */
 export function SearchAction() {
-  const { me } = useIdentity();
-  const supported = me.features.includes("globalSearch");
+  const identity = useIdentity();
+  const supported = identity.me.features.includes("globalSearch");
   const { open, onOpenChange, restoreFocus } = useSearchModal(supported);
 
   if (!supported) return null;
@@ -38,7 +38,7 @@ export function SearchAction() {
       {open ? (
         <Suspense fallback={null}>
           <SearchPalette
-            user={me.userId}
+            identity={identity}
             onClose={() => {
               onOpenChange(false);
             }}

@@ -1,5 +1,7 @@
 import { cn } from "cn";
 
+import { rowKey } from "./groups.ts";
+
 import type { ResultGroup, SearchRow } from "./groups.ts";
 
 function rowTitle(row: SearchRow) {
@@ -60,14 +62,9 @@ export function SearchRows({
           {groupRows.map((row) => {
             const position = rows.indexOf(row);
 
-            const key =
-              row.type === "page"
-                ? row.to
-                : `${row.record.kind}:${row.record.key}`;
-
             return (
               <button
-                key={key}
+                key={rowKey(row)}
                 id={`${id}-${String(position)}`}
                 type="button"
                 // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The button activates a custom listbox option.

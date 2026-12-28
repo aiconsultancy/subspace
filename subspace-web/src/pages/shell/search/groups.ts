@@ -27,6 +27,11 @@ export type SearchRow =
     }
   | ({ readonly type: "page" } & PageOffer);
 
+/** Tells a row from the others, wherever it is in the list. */
+export function rowKey(row: SearchRow) {
+  return row.type === "page" ? row.to : `${row.record.kind}:${row.record.key}`;
+}
+
 export interface ResultGroup {
   readonly name: string;
   readonly rows: readonly SearchRow[];
