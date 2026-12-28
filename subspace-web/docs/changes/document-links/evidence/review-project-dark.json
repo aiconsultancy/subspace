@@ -1,0 +1,13 @@
+{
+  "title": "A project’s document opened by its ID · dark theme",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "project-dark-before.png"
+    },
+    {
+      "image": "project-dark-after.png"
+    }
+  ],
+  "crop": [420, 64, 2200, 880]
+}

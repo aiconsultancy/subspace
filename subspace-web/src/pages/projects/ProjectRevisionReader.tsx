@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router";
 
-import { Markdown } from "@/components/content/index.ts";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import {
@@ -11,6 +10,7 @@ import {
 import { isApiError, toApiError } from "@/lib/api/errors.ts";
 import { revisionSearch } from "@/lib/document-search.ts";
 
+import { ProjectDocumentText } from "./ProjectDocumentText.tsx";
 import { ProjectRevisionLine } from "./ProjectRevisionLine.tsx";
 import { ProjectRevisionList } from "./ProjectRevisionList.tsx";
 
@@ -89,14 +89,7 @@ export function ProjectRevisionReader({
           savedBy={savedBy}
         />
         {shown === latest ? null : <p>{latestLink}</p>}
-        <article aria-label={record.title} className={panelClass}>
-          <h2 className="sr-only">{record.title}</h2>
-          {record.content.trim() === "" ? (
-            <p className="text-muted-foreground">This document is empty.</p>
-          ) : (
-            <Markdown source={record.content} />
-          )}
-        </article>
+        <ProjectDocumentText title={record.title} content={record.content} />
       </div>
       <ProjectRevisionList
         params={params}
