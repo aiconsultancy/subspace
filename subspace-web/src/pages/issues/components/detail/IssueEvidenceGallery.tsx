@@ -101,6 +101,7 @@ export function IssueEvidenceGallery({
         description={
           <>“{removal.selection?.fileName}” will be permanently removed.</>
         }
+        problem={removal.problem}
         cancel="Cancel"
         confirm="Remove screenshot"
         onCancel={removal.handleDismiss}

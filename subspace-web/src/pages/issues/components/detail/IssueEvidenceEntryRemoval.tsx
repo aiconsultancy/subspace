@@ -30,6 +30,7 @@ export function IssueEvidenceEntryRemoval({
           removed.
         </>
       }
+      problem={removal.problem}
       cancel="Cancel"
       confirm="Remove evidence"
       onCancel={removal.handleDismiss}
