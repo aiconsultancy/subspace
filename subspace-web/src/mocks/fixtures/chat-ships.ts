@@ -3,19 +3,9 @@
  * captain says where the work stands, with the issues, decisions, documents
  * and project updates it is about. Anvil's says that its tracker is completed.
  */
-import type { SampleChannel } from "./chat.ts";
+import { projectAddress } from "./chat-seeds.ts";
 
-/**
- * A project's page, where its latest update is, on the site that shows the
- * chat. Updates have no key, so agents post the page's address. Node, where
- * the mock API also runs, has no site.
- */
-export const projectAddress = (key: string) =>
-  new URL(
-    `${import.meta.env.BASE_URL}projects/${key}`,
-    (globalThis.location as Location | undefined)?.origin ??
-      "https://subspace.example.test",
-  ).href;
+import type { SampleChannel } from "./chat-seeds.ts";
 
 const rowan = "example-rowan";
 const moss = "example-moss";
@@ -130,7 +120,7 @@ const compass: SampleChannel = {
     {
       nick: juno,
       at: "2026-12-01T11:59:40Z",
-      text: "Yes. Both of its issues wait for the index. PLAT-21 is with Perseus, who has WEB-3 first.",
+      text: "Yes. PLAT-21 is the index, and PLAT-22 waits for it. PLAT-21 is with Perseus, who has WEB-3 first.",
       answers: "size",
     },
     {
@@ -209,7 +199,7 @@ const trainingStarbase: SampleChannel = {
     {
       nick: hazel,
       at: "2026-12-02T08:15:00Z",
-      text: "Skiff has MOB-3 in progress, and MOB-4 after it. Its questions are in #training-skiff.",
+      text: "Skiff works on MOB-3 with Ada, and has MOB-4 after it. Its questions are in #training-skiff.",
     },
     {
       nick: "ada",
@@ -249,13 +239,13 @@ const skiff: SampleChannel = {
     },
     {
       nick: finch,
-      at: "2026-12-01T09:40:00Z",
+      at: "2026-12-01T10:20:00Z",
       text: "Reading offline works on every test phone (MOB-2). D-00012-MOB asks whether to turn it on for everyone.",
     },
     {
       nick: finch,
       at: "2026-12-02T08:10:00Z",
-      text: "MOB-3 keeps a comment and sends it later. When the signal drops twice, two comments can change places. May I send them oldest first?",
+      text: "Your MOB-3 keeps a comment and sends it later. When the signal drops twice, two comments can change places. May I send them oldest first?",
     },
     {
       nick: finch,

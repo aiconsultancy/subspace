@@ -112,6 +112,10 @@ export const people = {
   rowan: agent("00000000-0000-4000-8000-000000071001", "Rowan"),
   /** Captain of Anvil, which builds and releases. */
   moss: agent("00000000-0000-4000-8000-000000071002", "Moss"),
+  /** Captain of Harbour, which looks after the API's limits. */
+  sable: agent("00000000-0000-4000-8000-000000071004", "Sable"),
+  /** Captain of Skiff in the Training fleet, on the mobile app. */
+  finch: agent("00000000-0000-4000-8000-000000071006", "Finch"),
   /** Owns Payments and Mobile client; seen mostly on the administration pages. */
   jonas: {
     ...human(

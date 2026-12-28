@@ -88,7 +88,7 @@ function deliver(connection: Connection, record: StoredRecord, more: Tags) {
 /**
  * A stand-in for a fleet's IRC server: it speaks as much of the protocol as
  * the web app uses, keeps everything in memory, and lets in whoever has a
- * password it issued. Mock mode and tests talk to it over a WebSocket.
+ * password it issued. Mock mode, the demo and tests talk to it over a WebSocket.
  */
 export class FakeIrcServer {
   private readonly connections = new Set<Connection>();

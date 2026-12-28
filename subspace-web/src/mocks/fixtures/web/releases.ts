@@ -11,7 +11,7 @@ export const releases: readonly IssueSeed[] = [
     title: "Release the portal in steps, and undo it in a minute",
     summary: "The tested build, to a few customers first.",
     description:
-      "The release plan (WEB-DOC-3) moves customers in three steps, and must be able to take everybody back within five minutes. When we started, a release was built twice, went to everyone at once, and took half an hour to undo.",
+      "The release plan (WEB-DOC-3) moves customers in three steps, and must be able to take everybody back within five minutes. When we started, a release was built twice, the list of invited customers was part of the build, and it took half an hour to undo.",
     state: "done",
     priority: 2,
     owner: "rui",
@@ -61,7 +61,7 @@ export const releases: readonly IssueSeed[] = [
     key: "WEB-31",
     title: "Release to a list of customers first",
     description:
-      "The steps of WEB-DOC-3 are 200, 1,000 and 3,400 customers. Let a release name who gets it, and everyone else keep the page they have.",
+      "The steps of WEB-DOC-3 are 200, 1,000 and 3,400 customers. The list of invited customers is in the code, so each step would need a build. Let a release name who gets it, and everyone else keep the page they have.",
     state: "done",
     priority: 2,
     owner: "rui",

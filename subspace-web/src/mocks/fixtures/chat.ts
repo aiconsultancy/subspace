@@ -6,36 +6,13 @@
  * it on the fleets' servers; unit tests start with empty channels and say what
  * they need.
  */
-import { projectAddress, shipChats } from "./chat-ships.ts";
+import { projectAddress } from "./chat-seeds.ts";
+import { shipChats } from "./chat-ships.ts";
+
+import type { SampleChannel, SampleMessage } from "./chat-seeds.ts";
 
 /** Ada Kim, whose chat it is, by the account the mock API signs in. */
 export const chatReader = "ada";
-
-export interface SampleMessage {
-  /** Names the message, for one that answers it. */
-  readonly key?: string;
-  readonly nick: string;
-  readonly at: string;
-  /** A message, unless it sets the channel's topic. */
-  readonly command?: "PRIVMSG" | "TOPIC";
-  readonly text: string;
-  /** The key of the message it answers. */
-  readonly answers?: string;
-  /** Who reacted with what. */
-  readonly reactions?: readonly (readonly [nick: string, reaction: string])[];
-  /** What the officer it asks reported about it, and when. */
-  readonly progress?: {
-    readonly nick: string;
-    readonly stages: readonly (readonly [stage: string, at: string])[];
-  };
-}
-
-export interface SampleChannel {
-  readonly channel: string;
-  /** How far Ada has read. */
-  readonly readUntil: string;
-  readonly messages: readonly SampleMessage[];
-}
 
 const rowan = "example-rowan";
 const perseus = "example-perseus";

@@ -113,8 +113,8 @@ export const exampleFleet = {
         ship: "Compass",
       },
       {
-        userId: "00000000-0000-4000-8000-000000071004",
-        name: "Sable",
+        userId: people.sable.id,
+        name: people.sable.displayName,
         shipId: ships.harbour,
         ship: "Harbour",
       },
@@ -153,8 +153,8 @@ export const trainingFleet = {
     { userId: "00000000-0000-4000-8000-000000071005", name: "Hazel" },
     [
       {
-        userId: "00000000-0000-4000-8000-000000071006",
-        name: "Finch",
+        userId: people.finch.id,
+        name: people.finch.displayName,
         shipId: ships.skiff,
         ship: "Skiff",
       },

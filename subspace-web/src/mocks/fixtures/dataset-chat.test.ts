@@ -4,6 +4,7 @@ import { trackerStates } from "@/test/dataset.ts";
 
 import { fixtureChannels } from "./channels.ts";
 import { sampleChat } from "./chat.ts";
+import { decisions } from "./decisions.ts";
 import { fleets } from "./fleets.ts";
 import { issueSeeds } from "./issues.ts";
 import { projects } from "./projects.ts";
@@ -17,11 +18,38 @@ const ships = fleets.flatMap((fleet) =>
   })),
 );
 
-const messagesIn = (channel: string | null) =>
+const messagesIn = (channel: string | null | undefined) =>
   sampleChat.find((sample) => sample.channel === channel)?.messages ?? [];
 
 const record =
   /\b(?:(?:MOB|PLAT|WEB)-(?:DOC-)?\d+|D-\d{5}-(?:MOB|PLAT|WEB))\b/u;
+
+/** Everything said in chat and in the statuses, and when. */
+const said = [
+  ...sampleChat.flatMap(({ messages }) => messages),
+  ...fixtureChannels.flatMap(({ briefings }) =>
+    briefings.map(({ updatedAt, headline, body, nextStep }) => ({
+      at: updatedAt,
+      text: `${headline} ${body} ${nextStep}`,
+    })),
+  ),
+];
+
+/** The records that a text names before they were created. */
+const namedEarly = (
+  { at, text }: { readonly at: string; readonly text: string },
+  created: ReadonlyMap<string, string>,
+) =>
+  [...text.matchAll(new RegExp(record, "gu"))]
+    .map(([key]) => key)
+    .filter((key) => (created.get(key) ?? "") > at)
+    .map((key) => `${key} at ${at}`);
+
+/** The trackers that a text says are completed. */
+const completedIn = (text = "") =>
+  [...text.matchAll(/\beverything on (?<key>[A-Z]+-\d+)/giu)].map(
+    ({ groups }) => groups?.["key"],
+  );
 
 describe("the sample channels", () => {
   it("all have messages", () => {
@@ -77,21 +105,37 @@ describe("the sample channels", () => {
     );
   });
 
-  it("say that a tracker is completed only when it is, in chat and in the status", () => {
-    const texts = [
-      ...sampleChat.flatMap(({ messages }) => messages.map(({ text }) => text)),
-      ...fixtureChannels.flatMap(({ briefings }) =>
-        briefings.map(({ body }) => body),
+  it("name an issue or a decision only once it exists", () => {
+    const created = new Map([
+      ...issueSeeds.map((issue) => [issue.key, issue.created] as const),
+      ...decisions.map(
+        ({ identifier, createdAt }) => [identifier, createdAt] as const,
       ),
-    ];
+    ]);
 
-    const completed = texts.flatMap((text) =>
-      [...text.matchAll(/\beverything on (?<key>[A-Z]+-\d+)/giu)].map(
-        ({ groups }) => groups?.["key"],
-      ),
+    expect(said.flatMap((words) => namedEarly(words, created))).toStrictEqual(
+      [],
+    );
+  });
+
+  it("have Anvil's captain say, in chat and in the status, that a tracker is completed", () => {
+    const anvil = ships.find(({ name }) => name === "Anvil");
+
+    const status = fixtureChannels.find(({ shipId }) => shipId === anvil?.id);
+
+    const message = messagesIn(anvil?.channel).findLast(
+      ({ text }) => completedIn(text).length > 0,
     );
 
-    expect(completed.length).toBeGreaterThan(2);
+    expect(message?.nick).toBe(anvil?.captain?.ircNick);
+    expect(completedIn(message?.text)).toStrictEqual(["WEB-28"]);
+    expect(completedIn(status?.briefings[0]?.body)).toStrictEqual(["WEB-28"]);
+  });
+
+  it("say that a tracker is completed only when it is", () => {
+    const completed = said.flatMap(({ text }) => completedIn(text));
+
+    expect(completed).not.toHaveLength(0);
 
     for (const key of new Set(completed)) {
       expect(issueSeeds.find((issue) => issue.key === key)).toMatchObject({

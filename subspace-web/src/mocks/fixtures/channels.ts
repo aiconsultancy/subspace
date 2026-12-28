@@ -209,7 +209,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
     briefings: [
       briefing({
         revision: 24,
-        author: "Sable",
+        author: people.sable.displayName,
         updatedAt: "2026-12-02T09:22:00Z",
         headline: "The comment limit is holding under load",
         body: "The trial limit has run for a day without refusing a person. PLAT-14 asks to keep it for good.",
@@ -284,7 +284,7 @@ export const fixtureChannels: readonly FixtureChannel[] = [
         author: "Hazel",
         updatedAt: "2026-12-02T08:15:00Z",
         headline: "Skiff has questions on the offline work",
-        body: "MOB-3 is in progress, and MOB-4 comes next.",
+        body: "Skiff works on MOB-3 with Ada, and MOB-4 comes next.",
         generated: true,
       }),
     ],
@@ -299,10 +299,10 @@ export const fixtureChannels: readonly FixtureChannel[] = [
     briefings: [
       briefing({
         revision: 9,
-        author: "Finch",
+        author: people.finch.displayName,
         updatedAt: "2026-12-02T08:10:00Z",
         headline: "Offline comments queue, but the order needs settling.",
-        body: "MOB-3 stores a comment and sends it later. MOB-4 is next.",
+        body: "Finch works on MOB-3 with Ada: it stores a comment and sends it later. MOB-4 is next.",
         nextStep: "Next: start the sync in MOB-4.",
       }),
     ],

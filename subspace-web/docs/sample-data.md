@@ -87,8 +87,9 @@ for one picture.
 
 `dataset-chat.test.ts`, `dataset-decisions.test.ts`, `dataset-issues.test.ts`
 and `dataset-projects.test.ts` in `src/mocks/fixtures/` fail when a state in the
-table above is lost, when a ship has no messages or status, when one says that
-a tracker is completed and it is not, when a decision is not dated on the day it was logged,
+table above is lost, when a ship has no messages or status, when one names an
+issue or a decision before it was created, or says that a tracker is completed
+and it is not, when a decision is not dated on the day it was logged,
 when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.

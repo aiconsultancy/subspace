@@ -2,7 +2,7 @@ import { progressTag, reactTag, replyTag } from "@/lib/irc/read-line.ts";
 
 import { chatReader, sampleChat } from "./fixtures/chat.ts";
 
-import type { SampleChannel, SampleMessage } from "./fixtures/chat.ts";
+import type { SampleChannel, SampleMessage } from "./fixtures/chat-seeds.ts";
 import type { FakeIrcServer } from "./irc-server.ts";
 
 /** Says a message, with the reactions to it and the progress on it; returns its ID. */
