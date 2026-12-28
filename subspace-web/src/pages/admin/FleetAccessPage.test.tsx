@@ -557,7 +557,7 @@ describe("Fleet access", () => {
     const fleet = screen.getByRole("combobox", { name: "Fleet" });
     await user.selectOptions(fleet, trainingFleet.id);
     await expect(screen.findByText("No fleet access")).resolves.toBeVisible();
-    expect(screen.getByText("OfficerCode · Unavailable")).toBeVisible();
+    expect(screen.getByText("Configured services: none")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Fleet grants" })).toBeNull();
     expect(screen.queryByRole("link", { name: "People" })).toBeNull();
   });
@@ -571,6 +571,11 @@ describe("Fleet access", () => {
 
     expect(within(summary).getByText("Observer")).toBeVisible();
     expect(within(summary).getByText("OfficerCode · No grant")).toBeVisible();
+    expect(
+      screen.getByText(
+        "Configured services: Stargate · AgentsView · OfficerCode · Pairing",
+      ),
+    ).toBeVisible();
     expect(screen.queryByRole("combobox", addName)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Change/u })).toBeNull();
   });

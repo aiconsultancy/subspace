@@ -195,7 +195,8 @@ before saving or removing a grant.
 ## Fleet activity
 
 Administrators open **Fleet activity** beside **Fleet access** under
-**Admin → Fleets**. [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
+**Admin → Fleets**. It starts with the failures: choose **All outcomes** to
+[see the rest](docs/changes/fleet-page/README.md). [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
 `subject` as an alias for `repository`. Choose **Load older activity** to
 move focus to the first event on the next page.
 
