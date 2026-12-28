@@ -12,9 +12,13 @@ an editor's Activity section starts this far down the page:
 
 - A button appears once its own part was read and is empty. Until then, the
   row says what is loading. **Add description** waits for nothing.
-- A failed refresh keeps the row and adds one notice under it. A failed first
-  read keeps its section, with the button to try again.
-- The row takes dropped files while it has **Add files**.
+- A failed refresh keeps the row and adds one notice under it, for viewers
+  too. A failed first read keeps its section, with the button to try again.
+- The row takes dropped files at any time, also while Attachments shows.
+- Pressing a button that moves to its section scrolls to it if needed. A
+  change by someone else moves the focus with the button, not the page.
+- A removal of evidence that fails says why in a toast, as for files, because
+  the section goes with its last entry.
 - `#issue-evidence` scrolls there again as each part arrives, until the reader
   scrolls, clicks or types.
 - To add an action, add an entry to `actions` in `IssueAddRow.tsx`.
