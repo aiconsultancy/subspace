@@ -20,6 +20,10 @@ interface CatalogueResultsProps {
 export function CatalogueResults({ page, project }: CatalogueResultsProps) {
   const { data, list } = page;
 
+  const refresh = () => {
+    void list.refetch();
+  };
+
   const search = {
     catalogueProject: project.key,
     catalogueQ: page.query,
@@ -33,9 +37,7 @@ export function CatalogueResults({ page, project }: CatalogueResultsProps) {
         <ProblemState
           error={toApiError(list.error)}
           what="documents"
-          onRetry={() => {
-            void list.refetch();
-          }}
+          onRetry={refresh}
         />
       ) : null}
       {data === undefined && !list.isError ? (
@@ -44,13 +46,13 @@ export function CatalogueResults({ page, project }: CatalogueResultsProps) {
       {data === undefined ? null : (
         <CatalogueList
           data={data}
-          paged={page.paged}
           project={project}
           search={search}
+          onRefresh={refresh}
         />
       )}
       <CataloguePager page={page} />
-      {data?.tab === "tree" ? (
+      {data?.kind === "tree" ? (
         <OtherDocuments project={project} search={search} />
       ) : null}
       {page.tab === "project" && !page.denied ? (

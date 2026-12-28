@@ -1,6 +1,4 @@
-import { ChildRows } from "./ChildRows.tsx";
 import { PageRow } from "./PageRow.tsx";
-import { indentOf } from "./page-indent.ts";
 
 import type { DocumentListItem } from "@/integrations/documents/types.ts";
 import type { PageTreeState } from "./use-page-tree.ts";
@@ -10,30 +8,31 @@ interface PageRowsProps {
   readonly pages: readonly DocumentListItem[];
   /** 1 for the pages at the top. */
   readonly level: number;
-  /** The list goes on before or after these rows, on another page of it. */
-  readonly more?: { readonly before: boolean; readonly after: boolean };
 }
 
 /** Sibling pages in their set order, each with its child pages below it when it is open. */
-export function PageRows({ tree, pages, level, more }: PageRowsProps) {
-  return pages.map((page, index) => (
-    <PageRow
-      key={page.id}
-      tree={tree}
-      page={page}
-      level={level}
-      first={index === 0 && more?.before !== true}
-      last={index === pages.length - 1 && more?.after !== true}
-    >
-      <ChildRows
-        projectKey={tree.project.key}
-        parent={page}
-        noteClass={indentOf(level + 1)}
+export function PageRows({ tree, pages, level }: PageRowsProps) {
+  return pages.map((page, index) => {
+    const children = tree.childrenOf(page.id);
+
+    return (
+      <PageRow
+        key={page.id}
+        tree={tree}
+        page={page}
+        level={level}
+        before={pages[index - 1]}
+        after={pages[index + 1]}
       >
-        {(children) => (
-          <PageRows tree={tree} pages={children} level={level + 1} />
+        {children.length === 0 ? null : (
+          <ul
+            aria-label={`Child pages of ${page.title}`}
+            className="divide-y divide-line border-t border-line"
+          >
+            <PageRows tree={tree} pages={children} level={level + 1} />
+          </ul>
         )}
-      </ChildRows>
-    </PageRow>
-  ));
+      </PageRow>
+    );
+  });
 }

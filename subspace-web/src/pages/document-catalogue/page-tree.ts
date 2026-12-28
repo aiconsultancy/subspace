@@ -1,5 +1,5 @@
-/** Working with every page of a home at once: its levels, and what a move or an archive takes along. */
-import { maxDocumentLevels } from "@/integrations/documents/tree.ts";
+/** Working with every page of a home: its levels, and what a move or an archive takes along. */
+import { maxDocumentLevels } from "@/integrations/documents/types.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
@@ -11,30 +11,38 @@ export interface TreePage {
   readonly level: number;
 }
 
-/** Every page below `parentId`, or below the top for null, in the order that the tree shows. */
-export function pagesBelow(
-  pages: readonly DocumentListItem[],
-  parentId: string | null,
-): readonly TreePage[] {
-  const children = Map.groupBy(pages, (page) => page.parentId);
+/** The pages of a home, archived ones included, by the page they are under; null for the top. */
+export type PagesByParent = ReadonlyMap<
+  string | null,
+  readonly DocumentListItem[]
+>;
 
-  const below = (id: string | null, level: number): TreePage[] =>
-    (children.get(id) ?? []).flatMap((page) => [
-      { page, level },
-      ...below(page.id, level + 1),
-    ]);
-
-  return below(parentId, 1);
+export function byParent(pages: readonly DocumentListItem[]): PagesByParent {
+  return Map.groupBy(pages, ({ parentId }) => parentId);
 }
 
-/** How many active pages are below one. */
+export function isActive({ archivedAt }: Pick<DocumentListItem, "archivedAt">) {
+  return archivedAt === null;
+}
+
+/** Every page below `parentId`, or below the top for null, in the order that the tree shows. */
+export function pagesBelow(
+  pages: PagesByParent,
+  parentId: string | null,
+  level = 1,
+): readonly TreePage[] {
+  return (pages.get(parentId) ?? []).flatMap((page) => [
+    { page, level },
+    ...pagesBelow(pages, page.id, level + 1),
+  ]);
+}
+
+/** The active pages below one, which are those that the tree shows. */
 export function activePagesBelow(
-  pages: readonly DocumentListItem[],
-  parentId: string,
+  pages: PagesByParent,
+  parentId: string | null,
 ) {
-  return pagesBelow(pages, parentId).filter(
-    ({ page }) => page.archivedAt === null,
-  ).length;
+  return pagesBelow(pages, parentId).filter(({ page }) => isActive(page));
 }
 
 const levelWords = ["six", "seven", "eight", "nine", "ten"];
@@ -44,7 +52,7 @@ const levelWords = ["six", "seven", "eight", "nine", "ten"];
  * same: archived pages keep their place, so they count towards the levels.
  */
 export function moveProblem(
-  pages: readonly DocumentListItem[],
+  pages: PagesByParent,
   moving: DocumentListItem,
   target: TreePage | null,
 ) {

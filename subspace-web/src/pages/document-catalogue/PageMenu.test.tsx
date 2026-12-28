@@ -1,10 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import { axe } from "jest-axe";
-import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { projectDocuments } from "@/mocks/fixtures/documents.ts";
-import { server } from "@/test/msw-server.ts";
 import { openMenu, openPages, showChildPages } from "@/test/page-tree.ts";
 
 describe("what a person may do with the pages", () => {
@@ -69,31 +66,22 @@ describe("what a person may do with the pages", () => {
     expect(screen.queryByRole("button", { name: "New document" })).toBeNull();
   });
 
-  it("turns off a move past the end only at the ends of the whole list", async () => {
-    server.use(
-      http.get("*/api/v1/documents", () =>
-        HttpResponse.json({
-          items: projectDocuments
-            .slice(0, 2)
-            .map((item) => ({ ...item, childCount: 0 })),
-          nextCursor: "20",
-          totalCount: 21,
-        }),
-      ),
-    );
-
+  it("turns off a move past either end of the list", async () => {
     const { user } = await openPages({ project: "PLAT" });
     const first = await openMenu(user, "Platform API architecture");
 
     expect(
       within(first).getByRole("menuitem", { name: "Move up" }),
     ).toHaveAttribute("aria-disabled", "true");
+    expect(
+      within(first).getByRole("menuitem", { name: "Move down" }),
+    ).not.toHaveAttribute("aria-disabled");
     await user.keyboard("{Escape}");
 
     const last = await openMenu(user, "Release checklist");
 
     expect(
       within(last).getByRole("menuitem", { name: "Move down" }),
-    ).not.toHaveAttribute("aria-disabled");
+    ).toHaveAttribute("aria-disabled", "true");
   });
 });

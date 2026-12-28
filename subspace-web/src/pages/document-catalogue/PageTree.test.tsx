@@ -1,11 +1,16 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
-import { server } from "@/test/msw-server.ts";
-import { openPages, pageTitles, showChildPages } from "@/test/page-tree.ts";
+import { changeAnswer, server } from "@/test/msw-server.ts";
+import {
+  openPages,
+  pageTitles,
+  pick,
+  showChildPages,
+} from "@/test/page-tree.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const guide = "Billing questions: a guide for support";
@@ -101,31 +106,46 @@ describe("a project's page tree", () => {
     ).resolves.toBeVisible();
   });
 
-  it("says when child pages are loading or did not load, and tries again", async () => {
+  it("takes the arrow from a page whose last child page has gone", async () => {
     const { user } = await openPages();
-    const { promise, resolve } = Promise.withResolvers<undefined>();
+    const page = "Part-month charges";
+    const child = "How the sum is worked out";
+    const arrow = { name: `Child pages of ${page}` };
 
-    server.use(
-      http.get("*/api/v1/documents", async () => {
-        await promise;
+    await showChildPages(user, guide, page);
+    await pick(user, child, "Archive…");
+    await user.click(await screen.findByRole("radio", { name: /^Archive/u }));
+    await user.click(screen.getByRole("button", { name: "Archive page" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", arrow)).toBeNull();
+    });
+    expect(screen.getByRole("link", { name: page })).toBeVisible();
+  });
 
-        return HttpResponse.json({}, { status: 500 });
-      }),
+  it("shows the whole tree at an address from when it had pages of its own", async () => {
+    await renderApp("/documents?project=WEB&cursor=20");
+    await screen.findByRole("list", { name: "Documents" });
+
+    expect(pageTitles()).toStrictEqual(top);
+    expect(
+      screen.queryByRole("navigation", { name: "Document pages" }),
+    ).toBeNull();
+    expect(screen.getByRole("link", { name: guide })).toHaveAttribute(
+      "href",
+      `/projects/WEB/documents/${webDocumentIds.supportGuide}?catalogueProject=WEB&revision=1`,
     );
-    await user.click(
-      screen.getByRole("button", { name: `Child pages of ${guide}` }),
+  });
+
+  it("says that a project has more pages than it shows", async () => {
+    await changeAnswer<{ nextCursor: string | null }>(
+      "/documents",
+      (answer) => ({ ...answer, nextCursor: "again" }),
     );
-    expect(screen.getByText("Loading child pages…")).toBeVisible();
-    resolve(undefined);
+    await openPages();
 
-    const alert = await screen.findByRole("alert");
-
-    expect(alert).toHaveTextContent("The child pages did not load.");
-    server.resetHandlers();
-    await user.click(within(alert).getByRole("button", { name: "Try again" }));
-    await expect(
-      screen.findByRole("link", { name: "Part-month charges" }),
-    ).resolves.toBeVisible();
+    expect(
+      screen.getByText("Only the first 2,000 pages are shown."),
+    ).toBeVisible();
   });
 
   it("lists search matches flat, from every level", async () => {

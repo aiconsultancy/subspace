@@ -10,33 +10,33 @@ import type { CataloguePage } from "./use-catalogue-page.ts";
 
 interface CatalogueListProps {
   readonly data: NonNullable<CataloguePage["data"]>;
-  /** This is not the first page of the list. */
-  readonly paged: boolean;
   readonly project: Project;
   readonly search: DocumentSearch;
+  readonly onRefresh: () => void;
 }
 
 /** The project's page tree, or the flat list of a search or of its issue documents. */
 export function CatalogueList({
   data,
-  paged,
   project,
   search,
+  onRefresh,
 }: CatalogueListProps) {
-  if (data.tab === "tree")
+  if (data.kind === "tree")
     return (
       <PageTree
         project={project}
         search={search}
         pages={data.items}
-        more={{ before: paged, after: data.nextCursor !== null }}
+        more={data.more}
+        onRefresh={onRefresh}
       />
     );
 
   if (data.items.length === 0)
     return <EmptyState framed heading="No matching documents" />;
 
-  return data.tab === "issue" ? (
+  return data.kind === "issue" ? (
     <IssueDocumentRows documents={data.items} search={search} />
   ) : (
     <DocumentRows

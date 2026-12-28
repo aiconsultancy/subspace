@@ -5,22 +5,18 @@ import { PageRows } from "./PageRows.tsx";
 import { catalogueListClass } from "./catalogue-classes.ts";
 import { usePageTree } from "./use-page-tree.ts";
 
-import type { DocumentListItem } from "@/integrations/documents/types.ts";
-import type { Project } from "@/integrations/projects/types.ts";
-import type { DocumentSearch } from "@/lib/document-search.ts";
+import type { PageTreeOptions } from "./use-page-tree.ts";
 
-interface PageTreeProps {
-  readonly project: Project;
-  readonly search: DocumentSearch;
-  /** The pages at the top, one page of that list at a time. */
-  readonly pages: readonly DocumentListItem[];
-  readonly more: { readonly before: boolean; readonly after: boolean };
+interface PageTreeProps extends PageTreeOptions {
+  /** The project has more pages than were read. */
+  readonly more: boolean;
 }
 
 /** A project's documents as a tree of pages, with a menu to add, move, order and archive them. */
-export function PageTree({ project, search, pages, more }: PageTreeProps) {
-  const tree = usePageTree(project, search);
+export function PageTree({ more, ...options }: PageTreeProps) {
+  const tree = usePageTree(options);
   const { setContainer, action, announcement, problem } = tree;
+  const top = tree.childrenOf(null);
 
   return (
     <div
@@ -30,22 +26,22 @@ export function PageTree({ project, search, pages, more }: PageTreeProps) {
     >
       <output className="sr-only">{announcement}</output>
       {problem === null ? null : (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm wrap-anywhere text-destructive">
           {problem}
         </p>
       )}
-      {pages.length === 0 ? (
-        <EmptyState
-          framed
-          heading={
-            more.before ? "No documents on this page" : "No documents yet"
-          }
-        />
+      {top.length === 0 ? (
+        <EmptyState framed heading="No documents yet" />
       ) : (
         <ul aria-label="Documents" className={catalogueListClass}>
-          <PageRows tree={tree} pages={pages} level={1} more={more} />
+          <PageRows tree={tree} pages={top} level={1} />
         </ul>
       )}
+      {more ? (
+        <p className="text-sm text-muted-foreground">
+          Only the first 2,000 pages are shown.
+        </p>
+      ) : null}
       {action === null ? null : <PageDialog tree={tree} action={action} />}
     </div>
   );

@@ -18,7 +18,6 @@ import {
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
 
-import type { Project } from "@/integrations/projects/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   ArchivedChildren,
@@ -26,9 +25,6 @@ import type {
   DocumentMove,
   NewDocument,
 } from "./types.ts";
-
-/** The most levels a tree can have. */
-export const maxDocumentLevels = 5;
 
 /**
  * How often a tree on screen is read again while the page is visible: no
@@ -42,27 +38,8 @@ export function useChildDocuments(projectKey: string, parentId: string) {
 
   return useQuery({
     queryKey: documentKeys.children(projectKey, parentId),
-    queryFn: async () => fetchDocuments(api, { parentId }),
+    queryFn: async ({ signal }) => fetchDocuments(api, { parentId }, signal),
     refetchInterval: treeRefreshMs,
-  });
-}
-
-/**
- * Every page of a project's tree, read afresh. Archived pages are included:
- * they keep their place in the tree and count towards its levels.
- */
-export function useDocumentTree({ id, key }: Pick<Project, "id" | "key">) {
-  const { api } = useServices();
-
-  return useQuery({
-    queryKey: documentKeys.tree(key),
-    queryFn: async () =>
-      fetchDocuments(api, {
-        homeKind: "project",
-        homeId: id,
-        includeArchived: "true",
-      }),
-    staleTime: 0,
   });
 }
 
@@ -97,70 +74,17 @@ export function useCreateDocument() {
   );
 }
 
-type MovedDocument = Pick<DocumentListItem, "id" | "version">;
+type MoveVariables = Omit<DocumentMove, "version"> & {
+  readonly document: Pick<DocumentListItem, "id" | "version">;
+};
 
-/** Moves a page, with every page below it, to the end of another page's or the top's children. */
+/** Moves a page, with every page below it: under another one, to the top, or past a page beside it. */
 export function useMoveDocument() {
   return useTreeWrite(
     async (
       api,
-      {
-        document,
-        parentId,
-      }: {
-        readonly document: MovedDocument;
-        readonly parentId: string | null;
-      },
-    ) =>
-      moveDocument(api, document.id, { version: document.version, parentId }),
-  );
-}
-
-/** Before or after a sibling, or at that end when no sibling is there. */
-function positionBeside(
-  neighbour: string | undefined,
-  above: boolean,
-): NonNullable<DocumentMove["position"]> {
-  if (neighbour === undefined) return { at: above ? "first" : "last" };
-
-  return above ? { before: neighbour } : { after: neighbour };
-}
-
-export type OrderDirection = "up" | "down";
-
-/**
- * Moves a page past the sibling next to it. The siblings are read first, as
- * the neighbour can be on another page of the list.
- */
-export function useOrderDocument() {
-  return useTreeWrite(
-    async (
-      api,
-      {
-        document: { id, version, parentId, home },
-        direction,
-      }: {
-        readonly document: DocumentListItem;
-        readonly direction: OrderDirection;
-      },
-    ) => {
-      const siblings = await fetchDocuments(api, {
-        parentId: parentId ?? "none",
-        ...(home && { homeKind: home.kind, homeId: home.id }),
-      });
-
-      const index = siblings.findIndex((sibling) => sibling.id === id);
-      const above = direction === "up";
-
-      const neighbour =
-        index === -1 ? undefined : siblings[index + (above ? -1 : 1)];
-
-      return moveDocument(api, id, {
-        version,
-        parentId,
-        position: positionBeside(neighbour?.id, above),
-      });
-    },
+      { document: { id, version }, parentId, ...place }: MoveVariables,
+    ) => moveDocument(api, id, { version, parentId, ...place }),
   );
 }
 

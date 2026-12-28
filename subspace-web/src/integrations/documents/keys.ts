@@ -23,9 +23,6 @@ export const documentKeys = {
   /** The pages directly below another, under the catalogue so that they refresh together. */
   children: (projectKey: string, parentId: string) =>
     [...documentKeys.catalogue(projectKey), "children", parentId] as const,
-  /** Every page of the project's tree, for a choice that depends on all of it. */
-  tree: (projectKey: string) =>
-    [...documentKeys.catalogue(projectKey), "tree"] as const,
   projectDocument: projectDocumentKey,
   allSearches: [...documentReads, "search"] as const,
   /** The documents the person can read, by the text searched for. */

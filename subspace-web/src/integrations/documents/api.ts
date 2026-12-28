@@ -6,7 +6,6 @@ import type { PageQuery } from "@/lib/api/pages.ts";
 import type {
   ArchivedChildren,
   CataloguePageQuery,
-  DocumentListItem,
   DocumentListQuery,
   DocumentMove,
   DocumentPlace,
@@ -32,16 +31,17 @@ export async function fetchDocumentPage(
   );
 }
 
-/** A home's or a parent's documents in their set order, every page up to the cap. */
+/** A home's or a parent's documents in their set order, and whether the cap left any out. */
 export async function fetchDocuments(
   api: ApiClient,
   filter: DocumentListQuery,
-): Promise<readonly DocumentListItem[]> {
-  const { items } = await collectPages(async (page) =>
-    fetchDocumentPage(api, { ...filter, ...page, sort: "position" }),
+  signal?: AbortSignal,
+) {
+  const { items, more } = await collectPages(async (page) =>
+    fetchDocumentPage(api, { ...filter, ...page, sort: "position" }, signal),
   );
 
-  return items;
+  return { items, more };
 }
 
 export async function createDocument(api: ApiClient, body: NewDocument) {

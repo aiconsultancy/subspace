@@ -25,18 +25,18 @@ export function useCataloguePage() {
   const projectKey = project?.key ?? null;
   const tab: CatalogueTab = params.tab ?? "project";
 
-  const pageKey = (cursor: string) =>
-    JSON.stringify([projectKey, tab, params.q, cursor]);
+  // The tree is read whole. An old address can still have a page of its list.
+  const cursor =
+    tab === "project" && params.q === undefined ? undefined : params.cursor;
+
+  const pageKey = (at: string) =>
+    JSON.stringify([projectKey, tab, params.q, at]);
 
   const previousCursor = useSyncExternalStore(catalogueTrail.subscribe, () =>
-    params.cursor ? catalogueTrail.previous(pageKey(params.cursor)) : undefined,
+    cursor ? catalogueTrail.previous(pageKey(cursor)) : undefined,
   );
 
-  const list = useDocumentCatalogue(project, {
-    tab,
-    cursor: params.cursor,
-    q: params.q,
-  });
+  const list = useDocumentCatalogue(project, { tab, cursor, q: params.q });
 
   // Preserve the resolved project when this view becomes a Back destination.
   useEffect(() => {
@@ -62,6 +62,10 @@ export function useCataloguePage() {
   });
 
   const denied = catalogueReadDenied(list.error);
+  const data = denied ? undefined : list.data;
+
+  const nextCursor =
+    data === undefined || data.kind === "tree" ? null : data.nextCursor;
 
   return {
     directory,
@@ -70,11 +74,12 @@ export function useCataloguePage() {
     search,
     list,
     denied,
-    data: denied ? undefined : list.data,
+    data,
     query: params.q,
-    cursor: params.cursor,
-    paged: params.cursor !== undefined,
+    cursor,
+    paged: cursor !== undefined,
     previousCursor,
+    nextCursor,
     handleProjectChange: (key: string) => {
       void navigate({
         search: (previous) => ({
@@ -95,11 +100,11 @@ export function useCataloguePage() {
         },
       });
     },
-    goToPage: (cursor?: string) => {
-      if (cursor && cursor === list.data?.nextCursor)
-        catalogueTrail.remember(pageKey(cursor), params.cursor ?? null);
+    goToPage: (to?: string) => {
+      if (to && to === nextCursor)
+        catalogueTrail.remember(pageKey(to), cursor ?? null);
 
-      void navigate({ search: (previous) => ({ ...previous, cursor }) });
+      void navigate({ search: (previous) => ({ ...previous, cursor: to }) });
     },
   };
 }

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { activePagesBelow, moveProblem, pagesBelow } from "./page-tree.ts";
+import {
+  activePagesBelow,
+  byParent,
+  moveProblem,
+  pagesBelow,
+} from "./page-tree.ts";
 
 import type { DocumentListItem } from "@/integrations/documents/types.ts";
 
@@ -28,7 +33,7 @@ function page(
 }
 
 // A > b > c > d > e is five levels; f is on its own; g has an archived child.
-const pages = [
+const all = [
   page("a", null),
   page("b", "a"),
   page("c", "b"),
@@ -39,8 +44,10 @@ const pages = [
   page("h", "g", "2026-12-02T09:00:00Z"),
 ];
 
+const pages = byParent(all);
+
 const find = (id: string) => {
-  const found = pages.find((item) => item.id === id);
+  const found = all.find((item) => item.id === id);
 
   if (!found) throw new Error(id);
 
@@ -64,9 +71,9 @@ describe("the pages of a home", () => {
     ]);
   });
 
-  it("counts only the active pages below another", () => {
-    expect(activePagesBelow(pages, "a")).toBe(4);
-    expect(activePagesBelow(pages, "g")).toBe(0);
+  it("leaves out archived pages when only the active ones count", () => {
+    expect(activePagesBelow(pages, "a")).toHaveLength(4);
+    expect(activePagesBelow(pages, "g")).toHaveLength(0);
   });
 });
 

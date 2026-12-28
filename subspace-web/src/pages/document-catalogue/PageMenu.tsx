@@ -2,11 +2,10 @@ import { DropdownMenu } from "radix-ui";
 import { Fragment, useRef } from "react";
 
 import { menuItemClass } from "@/components/patterns/classes.ts";
-import { maxDocumentLevels } from "@/integrations/documents/tree.ts";
+import { maxDocumentLevels } from "@/integrations/documents/types.ts";
 
 import { RowMenu } from "./RowMenu.tsx";
 
-import type { OrderDirection } from "@/integrations/documents/tree.ts";
 import type { DocumentListItem } from "@/integrations/documents/types.ts";
 import type { PageAction, PageTreeState } from "./use-page-tree.ts";
 
@@ -15,13 +14,13 @@ export interface PageMenuProps {
   readonly page: DocumentListItem;
   /** Where the page is in the tree, 1 at the top. */
   readonly level: number;
-  /** Nothing is before it, or after it, among its siblings. */
-  readonly first: boolean;
-  readonly last: boolean;
+  /** The pages beside it, unless it is the first or the last. */
+  readonly before: DocumentListItem | undefined;
+  readonly after: DocumentListItem | undefined;
 }
 
 interface MenuItem {
-  readonly action: PageAction["kind"] | OrderDirection;
+  readonly action: PageAction["kind"] | "up" | "down";
   readonly label: string;
   readonly disabled?: boolean;
   /** Why it is disabled. */
@@ -29,7 +28,7 @@ interface MenuItem {
 }
 
 /** What the person may do with a page: its row's menu, or nothing. */
-export function PageMenu({ tree, page, level, first, last }: PageMenuProps) {
+export function PageMenu({ tree, page, level, before, after }: PageMenuProps) {
   const { canManage, canSave, container, ordering } = tree;
   // A dialog takes the focus, and gives it back when it closes.
   const asked = useRef(false);
@@ -38,8 +37,8 @@ export function PageMenu({ tree, page, level, first, last }: PageMenuProps) {
 
   const place: readonly MenuItem[] = [
     { action: "move", label: "Move under…" },
-    { action: "up", label: "Move up", disabled: first || ordering },
-    { action: "down", label: "Move down", disabled: last || ordering },
+    { action: "up", label: "Move up", disabled: !before || ordering },
+    { action: "down", label: "Move down", disabled: !after || ordering },
   ];
 
   const create: MenuItem = {
@@ -74,7 +73,9 @@ export function PageMenu({ tree, page, level, first, last }: PageMenuProps) {
             disabled={disabled}
             onSelect={() => {
               if (action === "up" || action === "down") {
-                void tree.handleOrder(page, action);
+                const neighbour = action === "up" ? before : after;
+
+                if (neighbour) void tree.handleOrder(page, action, neighbour);
 
                 return;
               }

@@ -64,7 +64,7 @@ export function ChildRows({
         aria-label={`Child pages of ${parent.title}`}
         className="divide-y divide-line border-t border-line"
       >
-        {children(list.data)}
+        {children(list.data.items)}
       </ul>
     </>
   );

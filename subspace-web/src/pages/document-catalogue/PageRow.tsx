@@ -14,7 +14,7 @@ import type { ReactNode } from "react";
 import type { PageMenuProps } from "./PageMenu.tsx";
 
 interface PageRowProps extends PageMenuProps {
-  /** Its child pages, shown while the row is open. */
+  /** Its child pages, shown while the row is open; null without any. */
   readonly children: ReactNode;
 }
 
@@ -23,12 +23,12 @@ export function PageRow({
   tree,
   page,
   level,
-  first,
-  last,
+  before,
+  after,
   children,
 }: PageRowProps) {
   const { catalogueTrail } = useServices();
-  const parent = page.childCount > 0;
+  const parent = children !== null;
 
   const open =
     useSyncExternalStore(catalogueTrail.subscribe, () =>
@@ -90,8 +90,8 @@ export function PageRow({
           tree={tree}
           page={page}
           level={level}
-          first={first}
-          last={last}
+          before={before}
+          after={after}
         />
       </div>
       {open ? children : null}

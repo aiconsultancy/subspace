@@ -4,6 +4,9 @@ import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 /** The API counts UTF-16 code units in the Markdown source, as String.length does. */
 export const documentContentLimit = 200_000;
 
+/** The most levels a tree of pages can have. */
+export const maxDocumentLevels = 5;
+
 /** The API links or unlinks at most this many documents at once. */
 export const documentLinkLimit = 50;
 

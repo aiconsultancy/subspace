@@ -4,7 +4,7 @@
  */
 import { HttpResponse } from "msw";
 
-import { maxDocumentLevels } from "@/integrations/documents/tree.ts";
+import { maxDocumentLevels } from "@/integrations/documents/types.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { problem } from "@/mocks/http.ts";
 import { canManageProject } from "@/mocks/scope.ts";

@@ -2,13 +2,12 @@ import { notifyManager } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { canManageProjectPages } from "@/integrations/documents/access.ts";
-import { useOrderDocument } from "@/integrations/documents/tree.ts";
+import { useMoveDocument } from "@/integrations/documents/tree.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { canEditWorkIn } from "@/integrations/issues/access.ts";
 
-import { notMoved } from "./page-tree.ts";
+import { byParent, isActive, notMoved } from "./page-tree.ts";
 
-import type { OrderDirection } from "@/integrations/documents/tree.ts";
 import type { DocumentListItem } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
@@ -19,16 +18,34 @@ export interface PageAction {
   readonly page: DocumentListItem;
 }
 
+export interface PageTreeOptions {
+  readonly project: Project;
+  /** The catalogue view that a document leads back to. */
+  readonly search: DocumentSearch;
+  /** Every page of the project, archived ones included. */
+  readonly pages: readonly DocumentListItem[];
+  /** Reads the pages again. */
+  readonly onRefresh: () => void;
+}
+
 export type PageTreeState = ReturnType<typeof usePageTree>;
 
-/** The actions of a project's page tree: who may do what, the open dialog, and how a move went. */
-export function usePageTree(project: Project, search: DocumentSearch) {
+/** A project's page tree and its actions: who may do what, the open dialog, and how a move went. */
+export function usePageTree({
+  project,
+  search,
+  pages: all,
+  onRefresh,
+}: PageTreeOptions) {
   const identity = useIdentity();
-  const order = useOrderDocument();
+  const move = useMoveDocument();
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
-  const [action, setAction] = useState<PageAction | null>(null);
+  const [asked, setAsked] = useState<PageAction | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+
+  const pages = byParent(all);
+  const findPage = (id: string | null) => all.find((page) => page.id === id);
 
   /** A page's menu button, or the tree when the page is no longer in it. */
   const focusPage = (id: string) => {
@@ -39,40 +56,57 @@ export function usePageTree(project: Project, search: DocumentSearch) {
 
   return {
     project,
-    /** The catalogue view that a document leads back to. */
     search,
+    pages,
+    findPage,
+    /** The pages to show below one, or at the top for null. */
+    childrenOf: (id: string | null) =>
+      (pages.get(id) ?? []).filter((page) => isActive(page)),
     canSave: canEditWorkIn(identity, project),
     canManage: canManageProjectPages(identity, project),
     container,
     setContainer,
-    action,
+    /** The page is as it was last read, so a try after a conflict sends its new version. */
+    action: asked && { ...asked, page: findPage(asked.page.id) ?? asked.page },
     announcement,
     problem,
-    ordering: order.isPending,
+    ordering: move.isPending,
+    /** Opens a dialog, which goes by the pages as they are now. */
     handleAsk: (next: PageAction) => {
       setProblem(null);
       setAnnouncement("");
-      setAction(next);
+      setAsked(next);
+      onRefresh();
     },
     handleClose: () => {
-      setAction(null);
+      setAsked(null);
     },
     /** Closes the dialog after its write, and says what it did. */
     handleDone: (text: string) => {
-      setAction(null);
+      setAsked(null);
       setAnnouncement(text);
     },
     /** Gives the focus back to the page that a dialog was open for. */
-    handleClosed: (event: Event, page: DocumentListItem) => {
+    handleClosed: (event: Event) => {
       event.preventDefault();
-      focusPage(page.id);
+
+      if (asked) focusPage(asked.page.id);
     },
-    handleOrder: async (page: DocumentListItem, direction: OrderDirection) => {
+    /** Moves a page past the one beside it. */
+    handleOrder: async (
+      page: DocumentListItem,
+      direction: "up" | "down",
+      { id }: DocumentListItem,
+    ) => {
       setProblem(null);
       setAnnouncement("");
 
       try {
-        await order.mutateAsync({ document: page, direction });
+        await move.mutateAsync({
+          document: page,
+          parentId: page.parentId,
+          position: direction === "up" ? { before: id } : { after: id },
+        });
         setAnnouncement(`“${page.title}” moved ${direction}.`);
       } catch (error) {
         setProblem(notMoved(page.title, error));

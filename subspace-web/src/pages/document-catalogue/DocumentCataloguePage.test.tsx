@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -10,16 +10,9 @@ import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-const endpoint = "*/api/v1/documents";
+const endpoint = "*/api/v1/document-references/project/PLAT";
 const architecture = /^Platform API architecture/u;
-const rows = projectDocuments.map((item) => ({ ...item, childCount: 0 }));
-
-/** A row of the page tree, apart from the lists around it. */
-const findRow = async (name: RegExp) =>
-  within(await screen.findByRole("list", { name: "Documents" })).findByRole(
-    "link",
-    { name },
-  );
+const rows = projectDocuments.map((item) => ({ ...item, home: null }));
 
 describe("Documents", () => {
   it("searches issue documents and opens the revision from the result", async () => {
@@ -68,7 +61,7 @@ describe("Documents", () => {
         { once: true },
       ),
     );
-    const { router } = await renderApp("/documents?project=PLAT");
+    const { router } = await renderApp("/documents?project=PLAT&q=the");
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: "Next page" }));
@@ -79,6 +72,7 @@ describe("Documents", () => {
 
     expect(router.state.location.search).toMatchObject({
       project: "PLAT",
+      q: "the",
       cursor: "1",
     });
     await user.click(result);
@@ -92,7 +86,7 @@ describe("Documents", () => {
 
   it("returns from the reader to page three, then goes back one cursor at a time", async () => {
     mockDocumentPages();
-    await renderApp("/documents?project=PLAT");
+    await renderApp("/documents?project=PLAT&q=the");
     const user = userEvent.setup();
     const next = () => screen.findByRole("button", { name: "Next page" });
 
@@ -102,11 +96,13 @@ describe("Documents", () => {
     await user.click(await next());
     await screen.findByRole("link", { name: /^Release checklist/u });
     await user.click(await next());
-    await user.click(await findRow(/^Old onboarding notes/u));
+    await user.click(
+      await screen.findByRole("link", { name: /^Old onboarding notes/u }),
+    );
     await user.click(
       await screen.findByRole("link", { name: "Back to Documents" }),
     );
-    await findRow(/^Old onboarding notes/u);
+    await screen.findByRole("link", { name: /^Old onboarding notes/u });
 
     const pager = screen.getByRole("navigation", { name: "Document pages" });
 
@@ -121,7 +117,10 @@ describe("Documents", () => {
   it("isolates visits by search and clears them when access changes", async () => {
     mockDocumentPages();
 
-    const { services, router } = await renderApp("/documents?project=PLAT");
+    const { services, router } = await renderApp(
+      "/documents?project=PLAT&q=the",
+    );
+
     const user = userEvent.setup();
     const previous = { name: "Previous page" };
 
@@ -146,7 +145,7 @@ describe("Documents", () => {
           project: "PLAT",
           cursor: "middle",
           tab: undefined,
-          q: undefined,
+          q: "the",
         },
       });
     });
@@ -229,7 +228,9 @@ describe("Documents", () => {
     });
 
     server.use(
-      http.get(endpoint, () => HttpResponse.json({}, { status: 403 })),
+      http.get("*/api/v1/documents", () =>
+        HttpResponse.json({}, { status: 403 }),
+      ),
     );
     act(() => {
       live.change("PLAT", "fixture", "PLAT-31");

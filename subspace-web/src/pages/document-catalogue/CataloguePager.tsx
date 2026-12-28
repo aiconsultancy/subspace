@@ -4,10 +4,9 @@ import type { CataloguePage } from "./use-catalogue-page.ts";
 
 /** Steps through a list of documents one page at a time. */
 export function CataloguePager({ page }: { readonly page: CataloguePage }) {
-  const { paged, goToPage } = page;
-  const next = page.data?.nextCursor;
+  const { paged, nextCursor, goToPage } = page;
 
-  if (!paged && !next) return null;
+  if (!paged && nextCursor === null) return null;
 
   return (
     <nav
@@ -38,18 +37,18 @@ export function CataloguePager({ page }: { readonly page: CataloguePage }) {
           Previous page
         </Button>
       )}
-      {next ? (
+      {nextCursor === null ? null : (
         <Button
           type="button"
           size="sm"
           variant="outline"
           onClick={() => {
-            goToPage(next);
+            goToPage(nextCursor);
           }}
         >
           Next page
         </Button>
-      ) : null}
+      )}
     </nav>
   );
 }

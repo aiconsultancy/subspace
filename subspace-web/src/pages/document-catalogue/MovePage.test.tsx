@@ -1,9 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { axe } from "jest-axe";
-import { HttpResponse, http } from "msw";
+import { http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { projectDocuments } from "@/mocks/handlers/documents-store.ts";
+import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
+import { replace } from "@/mocks/handlers/document-pages-store.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -30,23 +31,15 @@ async function openDrawer(user: UserEvent, title: string) {
   };
 }
 
-/** Someone else saves the page after this person read the tree. */
-function saveElsewhere(title: string) {
-  const index = projectDocuments.findIndex((item) => item.title === title);
-  const page = projectDocuments[index];
-
-  if (!page) throw new Error(`No page ${title}.`);
-
-  projectDocuments[index] = { ...page, version: page.version + 1 };
-}
-
-/** Refuses the read of every page at once, and no other. */
-function failTree() {
+/** Someone else saves the page just before the next move of it arrives. */
+function saveElsewhere(id: string) {
   server.use(
-    http.get("*/api/v1/documents", ({ request }) =>
-      new URL(request.url).searchParams.has("includeArchived")
-        ? HttpResponse.json({}, { status: 500 })
-        : undefined,
+    http.put(
+      `*/api/v1/documents/${id}/parent`,
+      () => {
+        replace(id, {});
+      },
+      { once: true },
     ),
   );
 }
@@ -166,7 +159,7 @@ describe("moving a page under another", () => {
     const { dialog, place, move } = await openDrawer(user, brief);
 
     await user.selectOptions(place, billing);
-    saveElsewhere(brief);
+    saveElsewhere(webDocumentIds.brief);
     await user.click(move);
     await expect(
       within(dialog).findByText(
@@ -177,25 +170,6 @@ describe("moving a page under another", () => {
     await expect(
       screen.findByText(`“${brief}” moved under “${billing}”.`),
     ).resolves.toBeInTheDocument();
-  });
-
-  it("says when the pages did not load, and tries again", async () => {
-    const { user } = await openPages();
-
-    failTree();
-    await pick(user, brief, "Move under…");
-
-    const dialog = await screen.findByRole("dialog");
-
-    const retry = await within(dialog).findByRole("button", {
-      name: "Try again",
-    });
-
-    server.resetHandlers();
-    await user.click(retry);
-    await expect(
-      within(dialog).findByLabelText("Put it under"),
-    ).resolves.toBeVisible();
   });
 });
 
@@ -219,6 +193,17 @@ describe("moving a page up or down", () => {
     });
   });
 
+  it("goes past the page beside it on screen, whatever is archived between them", async () => {
+    replace(webDocumentIds.billing, { archivedAt: "2026-12-01T09:00:00Z" });
+
+    const { user } = await openPages();
+
+    await pick(user, guide, "Move up");
+    await waitFor(() => {
+      expect(pageTitles()).toStrictEqual([guide, brief]);
+    });
+  });
+
   it("orders child pages among themselves", async () => {
     const { user } = await openPages();
 
@@ -236,7 +221,7 @@ describe("moving a page up or down", () => {
   it("changes nothing after a conflict, and says what happened", async () => {
     const { user } = await openPages();
 
-    saveElsewhere(guide);
+    saveElsewhere(webDocumentIds.supportGuide);
     await pick(user, guide, "Move up");
     await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
       `“${guide}” changed before your move, so it was not moved. Check it, then move it again.`,

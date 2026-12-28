@@ -2,7 +2,7 @@
 import { accessFor } from "@/integrations/identity/identity.ts";
 import { canEditWorkIn } from "@/integrations/issues/access.ts";
 
-import { maxDocumentLevels } from "./tree.ts";
+import { maxDocumentLevels } from "./types.ts";
 
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { Project } from "@/integrations/projects/types.ts";

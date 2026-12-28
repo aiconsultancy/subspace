@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { maxDocumentLevels } from "@/integrations/documents/tree.ts";
+import { maxDocumentLevels } from "@/integrations/documents/types.ts";
 import { ancestorsOf } from "@/mocks/handlers/documents-store.ts";
 import {
   deadKeys,

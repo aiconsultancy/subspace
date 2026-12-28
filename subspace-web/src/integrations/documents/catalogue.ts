@@ -6,7 +6,7 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
-  fetchDocumentPage,
+  fetchDocuments,
   fetchLinkedDocumentPage,
   fetchProjectIssueDocumentPage,
 } from "./api.ts";
@@ -34,9 +34,11 @@ export function catalogueReadDenied(error: unknown) {
 }
 
 /**
- * One accessible project and one server-paged result for the active tab:
- * the top of the project's page tree, the project documents that match a
- * search, or its issue documents.
+ * One accessible project and what the active tab shows of it: without a
+ * search every page of its tree, read at once; otherwise one server-paged
+ * result, the project documents that match a search or its issue documents.
+ * Archived pages come with the tree. They keep their place in it and count
+ * towards its levels.
  */
 export function useDocumentCatalogue(
   project: Pick<Project, "id" | "key"> | null,
@@ -69,40 +71,33 @@ export function useDocumentCatalogue(
       try {
         if (tab === "issue")
           return {
-            tab,
+            kind: "issue",
             ...(await fetchProjectIssueDocumentPage(api, key, query, signal)),
           } as const;
 
-        if (q === undefined)
+        if (q !== undefined)
           return {
-            tab: "tree",
-            ...(await fetchDocumentPage(
+            kind: "matches",
+            ...(await fetchLinkedDocumentPage(
               api,
-              {
-                homeKind: "project",
-                homeId: id,
-                parentId: "none",
-                sort: "position",
-                ...query,
-              },
+              { targetKind: "project", targetId: key },
+              query,
               signal,
             )),
           } as const;
 
         return {
-          tab,
-          ...(await fetchLinkedDocumentPage(
+          kind: "tree",
+          ...(await fetchDocuments(
             api,
-            { targetKind: "project", targetId: key },
-            query,
+            { homeKind: "project", homeId: id, includeArchived: "true" },
             signal,
           )),
         } as const;
       } catch (error) {
         if (!signal.aborted && catalogueReadDenied(error)) {
           // Keep the denied query mounted to publish its error, but discard its
-          // old rows, their child pages and cached pages that could reappear
-          // through Back.
+          // old rows and cached pages that could reappear through Back.
           client.getQueryCache().find({ queryKey })?.setState({
             data: undefined,
             dataUpdatedAt: 0,
