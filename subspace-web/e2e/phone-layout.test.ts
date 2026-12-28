@@ -57,6 +57,7 @@ const pages: readonly (readonly [
   ],
   [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
   [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  [`/admin/document-types?${asAdmin}`, "Organisation"],
 ];
 
 /** A page that is too wide also widens a phone's layout. */
@@ -184,6 +185,36 @@ test.describe("on the narrowest phone", () => {
       await expectPageWidth(page, sideways.width);
       await expectNoSidewaysTables(page);
     });
+  }
+});
+
+test("Tab moves through a wrapped top bar in the order it shows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width, height: 700 });
+  await open(page, "/projects?as=contributor&latency=0", "Projects");
+
+  const bar = page.getByRole("banner");
+
+  await expect(
+    bar.getByRole("button", { name: "Archived projects" }),
+  ).toBeVisible();
+  await bar.getByRole("button", { name: "Open menu" }).focus();
+
+  for (const name of [
+    "Search workspace",
+    /^Account:/u,
+    "Document types",
+    "Archived projects",
+  ]) {
+    await page.keyboard.press("Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
+  }
+
+  // And back up from the second row to the first.
+  for (const name of ["Document types", /^Account:/u]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
   }
 });
 

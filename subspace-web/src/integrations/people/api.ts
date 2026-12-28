@@ -42,7 +42,7 @@ export interface PendingAccess {
   readonly more: boolean;
 }
 
-/** People who belong to no initiative yet, for the People badge and Needs you. */
+/** People who belong to no initiative yet, for the Admin badge and Needs you. */
 export async function fetchPendingAccess(
   api: ApiClient,
   selfId: string,

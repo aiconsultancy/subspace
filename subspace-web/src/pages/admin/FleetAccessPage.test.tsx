@@ -26,10 +26,8 @@ describe("Fleet access", () => {
   it("opens from People and limits All members to Observer", async () => {
     const user = userEvent.setup();
     const { container } = await renderApp("/admin/people");
-    const header = await screen.findByRole("banner");
-    await user.click(
-      within(header).getByRole("link", { name: "Fleet access" }),
-    );
+    const tabs = await screen.findByRole("navigation", { name: "Admin" });
+    await user.click(within(tabs).getByRole("link", { name: "Fleets" }));
 
     const recipient = await screen.findByRole("combobox", {
       name: "Grant recipient",

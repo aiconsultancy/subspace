@@ -54,6 +54,7 @@ const pages = [
   ],
   ["/admin/fleet-access", "/_shell/admin_/fleet-access", "Fleet access"],
   ["/admin/fleet-activity", "/_shell/admin/fleet-activity", "Fleet activity"],
+  ["/admin/document-types", "/_shell/admin/document-types", "Organisation"],
   ["/admin/unknown", "/_shell/admin/$", "Page not found"],
   ["/no/such/page", "/_shell/$", "Page not found"],
 ] as const;

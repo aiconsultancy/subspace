@@ -1,7 +1,8 @@
 # Document types and approvals
 
-Open **Projects** and select **Document types**. The catalogue applies across
-the organisation. Administrators can add, rename, retire and restore types.
+Administrators add, rename, retire and restore types under **Admin →
+Organisation**. Everyone else can read them in **Projects**, under **Document
+types**. The catalogue applies across the organisation.
 Retiring a type keeps its ID, existing documents and existing approval rules.
 Restore a retired type to use it again. Names must be unique, even among
 retired types.

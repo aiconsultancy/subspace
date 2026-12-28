@@ -39,7 +39,7 @@ export const needKinds: Readonly<Record<NeedKind, KindWording>> = {
     all: { to: "/inbox", search: { types: "mentioned" } },
   },
   access: {
-    icon: "people",
+    icon: "access",
     label: "Awaiting access",
     many: "people awaiting access",
     all: { to: "/admin/people" },
