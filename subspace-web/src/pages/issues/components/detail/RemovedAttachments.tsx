@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import { useRemovedAttachments } from "@/integrations/issues/queries.ts";
@@ -8,6 +8,9 @@ import type { Attachment } from "@/integrations/issues/types.ts";
 
 export interface RemovedAttachmentsProps {
   readonly issueKey: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly buttonId: string | undefined;
   readonly busy: boolean;
   readonly onRestore: (file: Attachment) => void;
 }
@@ -15,10 +18,12 @@ export interface RemovedAttachmentsProps {
 /** The files removed from the issue, read when shown, each with Restore. */
 export function RemovedAttachments({
   issueKey,
+  open,
+  onOpenChange,
+  buttonId,
   busy,
   onRestore,
 }: RemovedAttachmentsProps) {
-  const [open, setOpen] = useState(false);
   const removed = useRemovedAttachments(issueKey, open);
   const listId = useId();
   const items = removed.data ?? [];
@@ -26,13 +31,14 @@ export function RemovedAttachments({
   return (
     <div className="flex flex-col gap-2">
       <Button
+        id={buttonId}
         variant="ghost"
         size="xs"
         className="self-start"
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => {
-          setOpen((shown) => !shown);
+          onOpenChange(!open);
         }}
       >
         {open ? "Hide removed files" : "Show removed files"}

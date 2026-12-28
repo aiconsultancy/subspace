@@ -29,7 +29,8 @@ export type IssueEvidenceEditor =
 
 export type IssueEvidenceState =
   | { readonly status: "unsupported" }
-  | { readonly status: "loading" }
+  /** `retrying` follows a failed read. */
+  | { readonly status: "loading"; readonly retrying: boolean }
   | {
       readonly status: "failed";
       readonly error: ApiError;
@@ -48,7 +49,9 @@ export type IssueEvidenceState =
  * entries and show a notice. Only ready evidence has a count.
  */
 export function useIssueEvidenceState(key: string): IssueEvidenceState {
-  const { data, error, isRefetchError, refetch } = useIssueEvidence(key);
+  const { data, error, isFetched, isRefetchError, refetch } =
+    useIssueEvidence(key);
+
   const removedEntries = useRemovedEvidenceEntries(key);
   const failure = error === null ? null : toApiError(error);
 
@@ -72,7 +75,7 @@ export function useIssueEvidenceState(key: string): IssueEvidenceState {
       removedEntries,
     };
 
-  if (failure === null) return { status: "loading" };
+  if (failure === null) return { status: "loading", retrying: isFetched };
 
   return {
     status: "failed",

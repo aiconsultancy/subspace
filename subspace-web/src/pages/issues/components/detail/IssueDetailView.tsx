@@ -21,6 +21,7 @@ export interface IssueDetailViewProps {
   readonly states: readonly WorkflowState[] | undefined;
   readonly userId: string;
   readonly onPropertyDirtyChange: (dirty: boolean) => void;
+  readonly onAddDescription: () => void;
 }
 
 /** The loaded issue: breadcrumbs and notices, the main column and the Properties panel. */
@@ -33,6 +34,7 @@ export function IssueDetailView({
   states,
   userId,
   onPropertyDirtyChange,
+  onAddDescription,
 }: IssueDetailViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [version, setVersion] = useState(issue.version);
@@ -61,6 +63,7 @@ export function IssueDetailView({
           canEdit={canEdit}
           userId={userId}
           evidence={evidence}
+          onAddDescription={onAddDescription}
         />
         <PropertiesPanel
           issueKey={issueKey}

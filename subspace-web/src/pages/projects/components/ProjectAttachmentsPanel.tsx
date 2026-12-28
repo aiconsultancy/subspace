@@ -5,11 +5,11 @@ import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useProjectAttachments } from "@/integrations/projects/queries.ts";
 import { FileDropArea } from "@/pages/issues/components/files/FileDropArea.tsx";
 
 import { ProjectAttachmentActions } from "./ProjectAttachmentActions.tsx";
 import { useProjectAttachmentDeletion } from "./use-project-attachment-deletion.ts";
+import { useProjectFiles } from "./use-project-files.ts";
 
 export interface ProjectAttachmentsPanelProps {
   readonly projectKey: string;
@@ -33,7 +33,7 @@ export function ProjectAttachmentsPanel({
   headingLevel = 3,
 }: ProjectAttachmentsPanelProps) {
   const { me } = useIdentity();
-  const attachments = useProjectAttachments(projectKey);
+  const { attachments, uploads } = useProjectFiles(projectKey, canEdit);
   const files = useRef<HTMLDivElement>(null);
   const deletion = useProjectAttachmentDeletion(projectKey, files);
 
@@ -55,11 +55,7 @@ export function ProjectAttachmentsPanel({
         tabIndex={-1}
         className="rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
       >
-        <FileDropArea
-          target={{ key: projectKey, kind: "project" }}
-          canEdit={canEdit}
-          pasteEnabled
-        >
+        <FileDropArea canEdit={canEdit} uploads={uploads}>
           {failed ? (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
               <p className="text-[13px] text-muted-foreground">

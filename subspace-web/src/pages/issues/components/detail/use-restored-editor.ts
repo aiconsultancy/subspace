@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { useServices } from "@/app/services-context.ts";
 
@@ -32,8 +33,13 @@ export function useRestoredEditor(
     // A save from an earlier visit must not clear a newer draft.
     if (!mounted.current) return;
 
-    if (next === null) drafts.delete(issue.id);
-    setEditor(next);
+    if (next === null) {
+      drafts.delete(issue.id);
+      // At once: closing can bring back the button that the caller then focuses.
+      flushSync(() => {
+        setEditor(null);
+      });
+    } else setEditor(next);
   }
 
   const held = drafts.get(issue.id);
