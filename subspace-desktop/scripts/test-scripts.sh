@@ -32,16 +32,26 @@ names=()
 cleaned=0
 
 terminate_groups() {
-	local index pid
+	local index pid tries alive
 	for index in "${!pids[@]}"; do
 		pid="${pids[$index]}"
 		[[ -n "$pid" ]] || continue
 		kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
 	done
-	for index in "${!pids[@]}"; do
-		pid="${pids[$index]}"
-		[[ -n "$pid" ]] || continue
-		wait "$pid" 2>/dev/null || true
+	tries=0
+	while (( tries < 20 )); do
+		alive=0
+		for index in "${!pids[@]}"; do
+			pid="${pids[$index]}"
+			[[ -n "$pid" ]] || continue
+			if kill -0 -- "-$pid" 2>/dev/null; then
+				alive=1
+				break
+			fi
+		done
+		(( alive == 0 )) && break
+		sleep 0.1
+		tries=$((tries + 1))
 	done
 	for index in "${!pids[@]}"; do
 		pid="${pids[$index]}"
@@ -53,11 +63,7 @@ terminate_groups() {
 	for index in "${!pids[@]}"; do
 		pid="${pids[$index]}"
 		[[ -n "$pid" ]] || continue
-		local waited=0
-		while kill -0 -- "-$pid" 2>/dev/null && (( waited < 5 )); do
-			sleep 1
-			waited=$((waited + 1))
-		done
+		wait "$pid" 2>/dev/null || true
 	done
 	pids=()
 }

@@ -16,10 +16,15 @@ checks even though most fixtures are independent.
 - Stop a group at its first failure, name the failed group, print its log and
   exit non-zero after waiting for every group to finish.
 - Keep the Cargo shim `PATH` adjustment local to the release-files fixture.
-- Give each group its own process group. On `HUP`, `INT` or `TERM`, stop the
-  groups and their descendants, wait for the group children, then remove the
-  logs. Repeat signals during cleanup do not skip termination or log removal.
-  Only the runner's children are signalled; the caller is untouched.
+- Give each group its own process group. On `HUP`, `INT` or `TERM`, send
+  `TERM` to the groups, allow a bounded 2-second grace while polling them,
+  `KILL` any surviving group, reap every group child, then remove the logs.
+  A stopped or `TERM`-ignoring leader cannot hang cleanup, and repeat signals
+  during cleanup do not skip termination or log removal. Only the runner's
+  children are signalled; the caller is untouched.
+- The regression fixture also cleans its own detached caller session on outer
+  `HUP`, `INT` or `TERM`, blocking cancellation signals while it spawns so the
+  cleanup cannot miss a startup process.
 
 ## Delivery
 
@@ -29,11 +34,12 @@ checks even though most fixtures are independent.
   Linux 24, Darwin 30, Windows 15, other platforms 23.
 - The same harness checked that a failed fixture exits 1, reports its group and
   still lets the other groups finish and print their logs.
-- `test-script-runner.py` passes. It copies the runner with stub fixtures that
-  ignore `SIGTERM` in a nested child, sends `SIGTERM` only to the runner in a
-  separate caller session, and checks, with bounded waits, that the runner
-  exits 143, every fixture and nested child stops, the caller survives and the
-  log folder is removed.
+- `test-script-runner.py` passes five bounded tests: runner-only `SIGTERM`
+  stops nested fixtures without harming the caller; stopped and
+  `TERM`-ignoring group leaders do not hang cleanup; outer interruption stops
+  a detached startup caller and a running detached runner with all recorded
+  descendants. The tests check exit 143, process death and log removal with
+  bounded waits.
 - The real script fixtures and `mise run check` pass.
 
 ## Tasks
