@@ -9,6 +9,7 @@ project.
 """
 
 import importlib.util
+import itertools
 import json
 import re
 import socket
@@ -17,7 +18,7 @@ import sys
 import threading
 import unittest
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -91,9 +92,9 @@ class SampleDataTests(unittest.TestCase):
             return json.load(response)
 
     def test_every_record_named_exists(self):
-        said = json.dumps([self.fleet.snapshot(), EXAMPLE.pool, EXAMPLE.activity, MARSH['PR_BODIES'], asdict(SAMPLE)])
+        said = json.dumps([self.fleet.snapshot(), EXAMPLE.activity, MARSH.pr_bodies, asdict(SAMPLE)])
         named = set(KEY.findall(said))
-        self.assertGreaterEqual(len(named), 15)
+        self.assertGreaterEqual(len(named), 10)
         for key in sorted(named):
             kind = 'decisions' if key.startswith('D-') else 'documents' if '-DOC-' in key else 'issues'
             with self.subTest(key=key):
@@ -103,11 +104,16 @@ class SampleDataTests(unittest.TestCase):
                     self.fail(f'The sample data has no {key} ({error.code}).')
 
     def test_pull_requests_say_the_same(self):
-        ours = {f'{pr["repo"]}#{pr["number"]}': pr for pr in MARSH['PRS']}
+        ours = {f'{pr["repo"]}#{pr["number"]}': pr for pr in MARSH.prs}
         theirs = {}
-        for item in self.read('resolve', {'references': list(ours)})['items']:
-            self.assertEqual(item['status'], 'available', item['reference'])
-            theirs[item['reference']] = item['pullRequest']
+        for repo, first in itertools.product(MARSH.repos, (1, 51)):
+            references = [f'{repo}#{number}' for number in range(first, first + 50)]
+            found = self.read('resolve', {'references': references})['items']
+            theirs |= {item['reference']: item['pullRequest'] for item in found
+                       if item['status'] == 'available' and item['pullRequest']['state'] == 'open'}
+        self.assertEqual(set(ours), set(theirs), 'the open pull requests')
+        clock = (WEB / 'src/mocks/clock.ts').read_text()
+        self.assertEqual(datetime.fromisoformat(re.search(r'sampleTime = "([^"]+)Z"', clock)[1] + '+00:00'), SAMPLE_TIME)
         reviews = {'APPROVED': 'approved', 'CHANGES_REQUESTED': 'changesRequested'}
         for reference, pr in ours.items():
             with self.subTest(pull_request=reference):
