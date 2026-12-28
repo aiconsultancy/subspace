@@ -185,6 +185,8 @@ export const webProjectDocuments: readonly FixtureProjectDocument[] = [
     version: 2,
     revisionNumber: 2,
     lastSavedAt: "2026-11-02T10:00:00Z",
+    // Ada has commented on it.
+    subscription: { subscribed: true, explicitChoice: false },
     content: brief,
     earlier: [
       {

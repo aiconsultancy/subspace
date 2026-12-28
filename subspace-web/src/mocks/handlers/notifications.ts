@@ -11,6 +11,7 @@ import {
 import { onMockReset } from "@/mocks/state.ts";
 
 import { findReadable } from "./decisions-store.ts";
+import { readableSavedDocument } from "./documents-store.ts";
 import { issueById } from "./issues-store.ts";
 
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
@@ -30,6 +31,9 @@ function view() {
 
   const items = notificationSeeds
     .filter((item) => {
+      if (item.documentId)
+        return readableSavedDocument(item.documentId) !== undefined;
+
       if (item.decisionId) return findReadable(item.decisionId) !== undefined;
 
       const issue = issueById(item.issueId);

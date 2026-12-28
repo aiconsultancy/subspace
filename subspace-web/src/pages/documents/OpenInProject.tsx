@@ -15,8 +15,8 @@ interface OpenInProjectProps {
 }
 
 /**
- * Moves on to the document's page in a project, in place of this address. The
- * document goes with it, so that page does not read it again. It renders
+ * Moves on to the document's page in a project, in place of this address and
+ * at the same comment. The document goes with it, so that page does not read it again. It renders
  * nothing: show that the document is loading until the page takes over.
  */
 export function OpenInProject({
@@ -34,6 +34,7 @@ export function OpenInProject({
       to: "/projects/$projectKey/documents/$documentId",
       params: { projectKey, documentId: document.id },
       search,
+      hash: true,
       replace: true,
     });
   }, [queryClient, navigate, projectKey, document, readAt, search]);

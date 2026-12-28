@@ -14,6 +14,10 @@ const notificationsPath = "*/api/v1/notifications";
 const decisionRow = /^Decision · D-00040-PLAT Keep audit events for 400 days/u;
 const mentionRow = /^Mention · PLAT-31 You were mentioned in PLAT-31/u;
 
+const documentComment = notificationSeeds.find(
+  ({ type }) => type === "documentCommentAdded",
+);
+
 function empty() {
   return HttpResponse.json({ items: [], nextCursor: null });
 }
@@ -162,7 +166,7 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
     expect(screen.getByRole("main")).toHaveFocus();
   });
 
-  it("leaves a document's mention to the Inbox, unread", async () => {
+  it("opens a document's mention, and marks it as read", async () => {
     const user = userEvent.setup();
     const changes = recordWrites();
 
@@ -171,13 +175,9 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
         HttpResponse.json({
           items: [
             {
-              ...notificationSeeds[0],
+              ...documentComment,
               type: "mentioned",
-              title: "Release plan",
-              relatedEntityType: "DocumentComment",
-              issueId: null,
-              decisionId: null,
-              documentId: "00000000-0000-4000-8000-000000000901",
+              body: "Jane Adeyemi mentioned you.",
             },
           ],
           nextCursor: null,
@@ -188,14 +188,21 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
     const { router } = await renderApp("/");
 
     await user.click(
-      await screen.findByRole("link", { name: /^Mention Release plan/u }),
+      await screen.findByRole("link", {
+        name: /^Mention · Document Customer portal brief/u,
+      }),
     );
 
     await expect(
-      screen.findByRole("heading", { level: 1, name: "Inbox" }),
+      screen.findByRole("article", { name: "Customer portal brief" }),
     ).resolves.toBeVisible();
-    expect(router.state.location.searchStr).toBe("?types=mentioned");
-    expect(changes).toStrictEqual([]);
+    expect(router.state.location.pathname).toBe(
+      `/projects/WEB/documents/${documentComment?.documentId}`,
+    );
+    expect(router.state.location.hash).toBe(
+      `comment-${documentComment?.commentId}`,
+    );
+    expect(changes).toHaveLength(1);
   });
 
   it("leaves mentions out where the inbox is closed", async () => {

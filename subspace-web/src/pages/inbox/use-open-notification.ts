@@ -67,7 +67,7 @@ export function useOpenNotification(
         // The read-only demo would refuse it, and the person did not ask.
         if (!item.isRead && !import.meta.env.DEMO) void markRead(item.id);
 
-        if (!newTab && link) void navigate(link);
+        if (!newTab) void navigate(link);
       }
 
       write.reset();

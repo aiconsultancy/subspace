@@ -1,9 +1,10 @@
 /** What reached Ada's inbox from the Customer portal. */
 import { decisionId } from "@/mocks/fixtures/decision-seeds.ts";
+import { documentCommentId } from "@/mocks/fixtures/document-comments.ts";
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
 import { notification } from "@/mocks/fixtures/notification-seeds.ts";
 
-import { webId } from "./ids.ts";
+import { webDocumentIds, webId } from "./ids.ts";
 
 export const webNotifications = [
   notification(21, {
@@ -49,6 +50,24 @@ export const webNotifications = [
     at: "2026-11-20T15:02:00Z",
     issueId: issueIdOf("WEB-2"),
     commentId: webId("comment", 21),
+    isRead: true,
+  }),
+  notification(26, {
+    type: "documentCommentAdded",
+    title: "Customer portal brief",
+    body: "Jane Adeyemi commented on a document you follow.",
+    by: "jane",
+    at: "2026-12-03T10:15:00Z",
+    documentId: webDocumentIds.brief,
+    commentId: documentCommentId(8),
+  }),
+  notification(27, {
+    type: "documentRevisionAdded",
+    title: "Customer portal brief",
+    body: "Joe Santos saved a new version of a document you follow.",
+    by: "joe",
+    at: "2026-11-02T10:00:00Z",
+    documentId: webDocumentIds.brief,
     isRead: true,
   }),
 ] as const;

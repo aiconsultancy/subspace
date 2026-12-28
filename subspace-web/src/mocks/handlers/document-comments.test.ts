@@ -303,26 +303,26 @@ describe("who may comment in the mock", () => {
 
 describe("following a document in the mock", () => {
   it("starts with the first comment, unless the person chose not to", async () => {
-    await post({ body: "Hello" });
-    await expect(call(document)).resolves.toMatchObject({
+    const path = `/documents/${launchPrinciplesId}`;
+
+    await expect(call(path)).resolves.toMatchObject({
+      body: { subscription: { subscribed: false, explicitChoice: false } },
+    });
+    await post({ body: "Hello" }, `${path}/comments`);
+    await expect(call(path)).resolves.toMatchObject({
       body: { subscription: { subscribed: true, explicitChoice: false } },
     });
 
+    const choice = { subscribed: false, explicitChoice: true };
+
     await expect(
-      put(`${document}/subscription`, { subscribed: false }),
+      put(`${path}/subscription`, { subscribed: false }),
     ).resolves.toMatchObject({
-      body: {
-        documentId: webDocumentIds.brief,
-        subscribed: false,
-        explicitChoice: true,
-      },
+      body: { documentId: launchPrinciplesId, ...choice },
     });
-    await post({ body: "Hello again" });
-    await expect(call(document)).resolves.toMatchObject({
-      body: {
-        version: 2,
-        subscription: { subscribed: false, explicitChoice: true },
-      },
+    await post({ body: "Hello again" }, `${path}/comments`);
+    await expect(call(path)).resolves.toMatchObject({
+      body: { version: 1, subscription: choice },
     });
   });
 });
