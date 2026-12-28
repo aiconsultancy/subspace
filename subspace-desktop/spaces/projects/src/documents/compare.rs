@@ -4,7 +4,6 @@
 mod blocks;
 mod merged;
 pub(super) mod view;
-mod words;
 
 use std::time::{Duration, Instant};
 
@@ -47,9 +46,13 @@ pub(super) struct Changes {
 impl Changes {
     /// Takes up to about [`TIME`], so call it off the app's thread.
     pub(super) fn between(old: Version<'_>, new: Version<'_>) -> Self {
+        Self::within(TIME, old, new)
+    }
+
+    fn within(time: Duration, old: Version<'_>, new: Version<'_>) -> Self {
         let [old_title, new_title] =
             [old, new].map(|version| format!("# {}", escape_markdown(version.title)));
-        let mut merged = Merged::new(Instant::now() + TIME);
+        let mut merged = Merged::new(Instant::now() + time);
         merged.blocks(&blocks::split(&old_title), &blocks::split(&new_title));
         merged.blocks(&blocks::split(old.content), &blocks::split(new.content));
         Self {

@@ -21,8 +21,11 @@ and the [editing client](../document-editing-client/README.md).
 - **Comparison.** One component compares two Markdown texts in one column. What
   only the older text has is struck through and what only the newer has is
   underlined, each named in a legend. A switch shows either text whole. It
-  works off the UI thread and falls back to whole blocks where word marks would
-  cost too much, so a text of 200,000 characters does not hold the window.
+  takes its blocks from the parser of the rich text: words are marked in
+  paragraphs and headings, and code, tables and formulas show their changed
+  lines. It works off the UI thread and falls back to whole blocks where word
+  marks would cost too much, so a text of 200,000 characters does not hold the
+  window.
 - **Access.** Restore and archive show only to a person whose access the app
   knows allows them. Any other refusal shows in the service's words.
 - **Older services.** A Subspace API without the `documents` feature shows the
@@ -37,7 +40,8 @@ Refresh stays in the toolbar in place of a menu that would hold nothing else.
 - The Framework gains `feedback::notice`, a notice with a title, a message and
   actions in one even border. It has a gallery sample.
 - The Framework gains `issue_state::glyph`, which Issues, Channels and Projects
-  now share for the look of an issue's state.
+  now share for the look of an issue's state, and `rich::parse_options` for a
+  caller that has to find the blocks the rich text draws.
 - Everything else is what other Spaces use: the rich text, the segmented
   switch, the dialog frame and the inspector's sections.
 

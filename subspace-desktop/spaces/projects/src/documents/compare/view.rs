@@ -41,7 +41,7 @@ impl Named {
 
 /// What the switch shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shown {
+enum Choice {
     Changes,
     Whole(usize),
 }
@@ -49,7 +49,7 @@ enum Shown {
 pub(in crate::documents) struct Comparison {
     /// The old version, then the new one.
     versions: Arc<[Named; 2]>,
-    shown: Shown,
+    choice: Choice,
     /// `None` until the comparison is made.
     changes: Option<Changes>,
     marked: Prepared,
@@ -67,7 +67,7 @@ impl Comparison {
         });
         Self {
             versions,
-            shown: Shown::Changes,
+            choice: Choice::Changes,
             changes: None,
             marked: Prepared::default(),
             whole: Default::default(),
@@ -82,12 +82,12 @@ impl Comparison {
     }
 
     fn switch(&self, tokens: &Tokens, cx: &Context<Self>) -> impl IntoElement {
-        let choices = [Shown::Changes, Shown::Whole(0), Shown::Whole(1)];
+        let choices = [Choice::Changes, Choice::Whole(0), Choice::Whole(1)];
         let segments = choices.map(|choice| match choice {
-            Shown::Changes => Segment::new("Changes"),
-            Shown::Whole(version) => Segment::new(self.versions[version].name.clone()),
+            Choice::Changes => Segment::new("Changes"),
+            Choice::Whole(version) => Segment::new(self.versions[version].name.clone()),
         });
-        let selected = choices.iter().position(|choice| *choice == self.shown);
+        let selected = choices.iter().position(|choice| *choice == self.choice);
         let owner = cx.weak_entity();
         segmented::control(
             "document-comparison",
@@ -96,7 +96,7 @@ impl Comparison {
             tokens,
             move |index, _, _, cx| {
                 _ = owner.update(cx, |this, cx| {
-                    this.shown = choices[index];
+                    this.choice = choices[index];
                     cx.notify();
                 });
             },
@@ -128,7 +128,7 @@ impl Render for Comparison {
             .gap_4()
             .child(h_flex().child(self.switch(&tokens, cx)));
         let id = |part| format!("document-comparison:{}:{part}", cx.entity_id());
-        if let Shown::Whole(version) = self.shown {
+        if let Choice::Whole(version) = self.choice {
             let Named { title, content, .. } = &self.versions[version];
             return page
                 .child(heading(title.clone(), &tokens))

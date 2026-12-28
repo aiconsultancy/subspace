@@ -3,7 +3,7 @@ use std::{hint::black_box, mem::size_of, time::Instant};
 use gpui_kit::{SharedString, base::TextView};
 
 use super::{
-    Cache, Key, MAX_ENTRIES, MAX_PREFLIGHT_BYTES, kit_options, needs_preflight, parses, prepare,
+    Cache, Key, MAX_ENTRIES, MAX_PREFLIGHT_BYTES, needs_preflight, parse_options, parses, prepare,
 };
 
 #[test]
@@ -13,7 +13,7 @@ fn parser_panics_return_errors_and_small_crashes_remain_readable() {
         "1. a\n   ```\n- x\n",
         "1. a\n   ```\n- x\n```",
     ] {
-        let parsed = std::panic::catch_unwind(|| markdown::to_mdast(source, &kit_options()));
+        let parsed = std::panic::catch_unwind(|| markdown::to_mdast(source, &parse_options()));
         let error = parsed
             .expect("the public parser must not unwind")
             .expect_err("regression input");

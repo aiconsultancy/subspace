@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 gpui-kit.workspace = true
+markdown = "=1.0.0"
 serde_json.workspace = true
 similar.workspace = true
 subspace-api-client = { workspace = true, features = ["gpui"] }

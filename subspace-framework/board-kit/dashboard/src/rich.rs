@@ -35,6 +35,7 @@ mod payload_tests;
 pub(crate) mod plain;
 mod view;
 
+pub use markdown_guard::parse_options;
 pub use plain::PlainText;
 pub use view::{RichText, RichTextContext};
 

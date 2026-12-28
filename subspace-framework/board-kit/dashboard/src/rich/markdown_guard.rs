@@ -89,11 +89,14 @@ impl Cache {
 }
 
 fn parses(source: &str) -> bool {
-    markdown::to_mdast(source, &kit_options()).is_ok()
+    markdown::to_mdast(source, &parse_options()).is_ok()
 }
 
-/// Match MarkdownExtensions::default().parse_options() in gpui-base 0.9.1.
-fn kit_options() -> ParseOptions {
+/// The options rich text is parsed with, for a caller that has to find the same
+/// blocks. Match MarkdownExtensions::default().parse_options() in gpui-base
+/// 0.9.1.
+// qual:api - Consumed by app crates through the Framework facade.
+pub fn parse_options() -> ParseOptions {
     let mut options = ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
