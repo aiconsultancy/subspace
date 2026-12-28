@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 
 import { getRouteApi } from "@tanstack/react-router";
 
@@ -23,6 +23,7 @@ export function DetailsPanel({ conversation, shown }: DetailsPanelProps) {
   const { thread } = route.useSearch();
   const navigate = route.useNavigate();
   const panel = useRef<HTMLElement>(null);
+  const heading = useId();
   const opened = shown === "thread" ? thread : undefined;
 
   usePanelFocus(panel, opened ?? "people");
@@ -41,11 +42,14 @@ export function DetailsPanel({ conversation, shown }: DetailsPanelProps) {
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <aside
       ref={panel}
-      aria-label="Channel details"
+      aria-labelledby={heading}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       className="absolute inset-0 z-10 flex flex-col bg-sidebar outline-none @2xl:static @2xl:w-78 @2xl:shrink-0 @2xl:border-l @2xl:border-line"
     >
+      <h2 id={heading} className="sr-only">
+        Channel details
+      </h2>
       <DetailsHeader
         shown={opened === undefined ? "people" : "thread"}
         hasThread={thread !== undefined}

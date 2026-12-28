@@ -54,7 +54,16 @@ describe("the panel beside a channel", () => {
         "MossCaptain",
       ]);
     });
-    expect(panel.getByRole("heading", { name: "Away" })).toBeVisible();
+    // Over a narrow screen it is all there is under the page's own heading.
+    expect(
+      panel
+        .getAllByRole("heading")
+        .map(({ tagName, textContent }) => [tagName, textContent]),
+    ).toStrictEqual([
+      ["H2", "Channel details"],
+      ["H3", "Here now"],
+      ["H3", "Away"],
+    ]);
     expect(panel.queryByRole("link", { name: "Thread" })).toBeNull();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
