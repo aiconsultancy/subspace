@@ -29,7 +29,7 @@ fn notification_master_precedes_copilot_and_only_applies_on_save(cx: &mut TestAp
     let fixture = Fixture::open(root.path(), cx);
     cx.update(|cx| {
         prefs::set(cx, THEME_PREF, "Cupertino Dark");
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
     });
     cx.simulate_window_resize(fixture.window, size(px(1280.), px(800.)));
     cx.update_window(fixture.window, |_, window, cx| {
@@ -60,7 +60,7 @@ impl Fixture {
         cx.update(|cx| {
             cx.set_reduce_motion(true);
             prefs::set(cx, THEME_PREF, "Solarized Dark");
-            theme::initialize(cx);
+            theme::preview_tests::initialize_bundled(cx);
             prefs::save(cx).unwrap();
         });
         cx.simulate_window_resize(window, size(px(2200.), px(1100.)));

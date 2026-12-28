@@ -38,9 +38,12 @@ fn press(window: WindowHandle<SubspaceApp>, key: &str, cx: &mut TestAppContext) 
 
 /// Every focus Tab or Shift-Tab reaches from `state`, which must all be
 /// the gate's own controls.
-fn visits(state: &str, key: &str, cx: &mut TestAppContext) -> Vec<&'static str> {
-    let root = tempfile::tempdir().unwrap();
-    let (window, _) = gated(state, root.path(), cx);
+fn visits(
+    window: WindowHandle<SubspaceApp>,
+    state: &str,
+    key: &str,
+    cx: &mut TestAppContext,
+) -> Vec<&'static str> {
     let mut seen = Vec::new();
     for _ in 0..6 {
         press(window, key, cx);
@@ -75,8 +78,10 @@ fn tab_and_shift_tab_cycle_the_gate_s_own_controls_in_every_state(cx: &mut TestA
             ][..],
         ),
     ] {
+        let root = tempfile::tempdir().unwrap();
+        let (window, _) = gated(state, root.path(), cx);
         for key in ["tab", "shift-tab"] {
-            let seen = visits(state, key, cx);
+            let seen = visits(window, state, key, cx);
             for control in controls {
                 assert!(
                     seen.contains(control),

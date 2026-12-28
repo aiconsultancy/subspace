@@ -30,7 +30,7 @@ fn open_settings_with(
         source.settings.notification_defaults = defaults;
         crate::notifications::install_defaults(std::slice::from_ref(&source), cx);
         cx.set_global(crate::registry::IncludedBoards(vec![source]));
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         prefs::save(cx).unwrap();
     });
     let path = root.path().join("config.json");

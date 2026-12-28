@@ -50,7 +50,7 @@ fn open_fixture(
 ) {
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         cx.set_global(crate::registry::BoardFactories(vec![
             crate::registry::BoardRegistration::new::<Fixture>(),
         ]));

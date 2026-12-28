@@ -105,7 +105,7 @@ impl Shell {
         let path = root.path().to_path_buf();
         cx.update(|cx| {
             crate::theme::preview_tests::init_app(cx, &path, path.join("state.json"));
-            crate::theme::initialize(cx);
+            crate::theme::preview_tests::initialize_bundled(cx);
             prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
             prefs::set(cx, CHAT_OPEN_KEY, "0");
             for (key, value) in stored {

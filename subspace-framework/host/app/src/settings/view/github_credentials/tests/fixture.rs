@@ -73,7 +73,7 @@ fn create(_: &mut Window, cx: &mut App) -> AnyView {
 
 fn initialize(root: &Path, cx: &mut App) {
     theme::preview_tests::init_app(cx, root, root.join("state.json"));
-    theme::initialize(cx);
+    theme::preview_tests::initialize_bundled(cx);
     prefs::set(cx, GITHUB_ACCOUNT_KEY, INITIAL);
     prefs::save(cx).unwrap();
     let boards = ["github", "actions", "github-copilot-agents"].map(|id| {

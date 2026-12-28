@@ -496,7 +496,7 @@ mod tests {
     ) -> WindowHandle<SubspaceApp> {
         cx.update(|cx| {
             crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-            crate::theme::initialize(cx);
+            crate::theme::preview_tests::initialize_bundled(cx);
             prefs::set(cx, super::NAVIGATION_KEY, "vertical");
             prefs::set(cx, COLLAPSED_KEY, if collapsed { "1" } else { "0" });
             if let Some(width) = width {

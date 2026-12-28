@@ -13,7 +13,7 @@ fn a_toasts_action_runs_once_and_closes_the_toast(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         cx.set_global(crate::registry::BoardFactories(Vec::new()));
     });

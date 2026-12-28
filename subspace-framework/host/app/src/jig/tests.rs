@@ -23,7 +23,7 @@ fn initialize(root: &Path, cx: &mut TestAppContext) -> PathBuf {
     state.save(&state_file).unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, state_file.clone());
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
     });
     state_file
 }

@@ -87,7 +87,7 @@ fn open_with(
     std::fs::write(&path, "{}").unwrap();
     let sign_in = cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         let mut board = crate::settings::navigation_tests::registration();
         board.id = "github";
         board.title = "PRs".into();

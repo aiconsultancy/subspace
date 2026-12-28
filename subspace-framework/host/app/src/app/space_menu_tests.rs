@@ -31,7 +31,7 @@ fn open(root: &std::path::Path, cx: &mut TestAppContext) -> (AnyWindowHandle, En
     std::fs::write(&path, r#"{"boards": {"gamma": true}}"#).unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         crate::theme::preview_tests::nominal_controls(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         prefs::set(cx, NAVIGATION_KEY, "horizontal");

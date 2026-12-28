@@ -18,7 +18,7 @@ fn sidebar_fills_the_dialog_and_contains_updates_beside_right_hand_actions(
     for theme_name in ["Solarized Light", "Solarized Dark"] {
         cx.update(|cx| {
             prefs::set(cx, THEME_PREF, theme_name);
-            theme::initialize(cx);
+            theme::preview_tests::initialize_bundled(cx);
         });
         for font_size in [16., 20.] {
             cx.update(|cx| Theme::update(cx, |theme| theme.font_size = px(font_size)));

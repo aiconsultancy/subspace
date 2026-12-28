@@ -64,7 +64,7 @@ fn described_notices_post_who_and_where_and_a_click_opens_the_board(cx: &mut Tes
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         cx.set_app_identity("dev.subspace.fixture", "Subspace");
         cx.set_global(Observed::default());
@@ -115,7 +115,7 @@ fn pending_native_route_precedes_restore_and_unknown_route_covers_old_details(
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         prefs::set(cx, subspace_chat::OPEN_KEY, "1");
         cx.set_global(Observed::default());
@@ -158,7 +158,7 @@ fn notification_queued_after_view_construction_routes_when_the_window_opens(
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         cx.set_global(Observed {
             route_during_open: Some(23),

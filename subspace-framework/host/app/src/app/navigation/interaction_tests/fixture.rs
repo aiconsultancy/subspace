@@ -54,7 +54,7 @@ pub(super) fn open_fixture(
 ) -> WindowHandle<SubspaceApp> {
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         crate::theme::preview_tests::nominal_controls(cx);
         cx.set_global(MutableBadge(RefCell::new(badge.map(Into::into))));
         prefs::set(cx, NAVIGATION_KEY, "vertical");

@@ -10,7 +10,7 @@ use crate::settings::{Settings, SettingsPage};
 pub(super) fn open(root: &Path, saved: bool, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         let boards = ["actions", "github-copilot-agents", "terminal"].map(|id| {
             let mut board = crate::settings::navigation_tests::registration();
             board.id = id;

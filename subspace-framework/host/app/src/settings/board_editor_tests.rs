@@ -88,7 +88,7 @@ fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     subspace_core::private_file::set_owner_only(&board).unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         let mut board = super::navigation_tests::registration();
         board.id = "fixture";
         board.settings_editor = Some(factory);
@@ -210,7 +210,7 @@ fn an_unreadable_board_file_is_named_and_its_editor_left_out(cx: &mut TestAppCon
         // The test text system lacks Cupertino's Menlo; a font warning would
         // take the place of the board error.
         subspace_dashboard::prefs::set(cx, crate::theme::THEME_PREF, crate::theme::THEME_NAME);
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         let mut registration = super::navigation_tests::registration();
         registration.id = "fixture";
         registration.settings_editor = Some(factory);

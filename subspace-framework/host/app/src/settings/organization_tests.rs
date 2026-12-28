@@ -18,7 +18,7 @@ pub(super) fn open_settings(root: &Path, cx: &mut TestAppContext) -> WindowHandl
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
         prefs::set(cx, THEME_PREF, "Solarized Light");
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         let mut future = super::navigation_tests::registration();
         future.settings.notifications = true;
         future.settings.background_updates = true;

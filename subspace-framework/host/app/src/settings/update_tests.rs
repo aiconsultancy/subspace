@@ -17,7 +17,7 @@ fn open_settings(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings>
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
         prefs::set(cx, THEME_PREF, "Solarized Light");
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         prefs::save(cx).unwrap();
     });
     let path = root.join("config.json");
@@ -84,7 +84,7 @@ fn the_update_switch_is_hidden_without_an_update_source(cx: &mut TestAppContext)
         cx.set_global(CurrentProduct(Arc::new(product_without_update(
             root.path(),
         ))));
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         assert!(!super::has_update_source(cx));
     });
 }

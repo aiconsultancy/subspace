@@ -211,7 +211,7 @@ fn production_sidebar_contains_every_update_state_at_narrow_width_and_larger_fon
         .unwrap();
     cx.run_until_parked();
     let panel = cx.update(|cx| super::panel(cx).unwrap());
-    let states = [
+    let states: Vec<_> = [
         UpdateState::Idle,
         UpdateState::Checking,
         UpdateState::UpToDate,
@@ -221,20 +221,23 @@ fn production_sidebar_contains_every_update_state_at_narrow_width_and_larger_fon
             version: "1.2.0-test-only-long-release-name-".repeat(8),
             html_url: "https://example.test/release".into(),
         }),
-    ];
-    for state in states.into_iter().chain(update_states()) {
-        panel.update(cx, |panel, cx| {
-            panel.state = state;
-            panel.progress = UpdateProgress::Downloading {
-                received: 50,
-                total: Some(100),
-            };
-            cx.notify();
-        });
-        for font_size in [16., 20.] {
-            cx.update(|cx| Theme::update(cx, |theme| theme.font_size = px(font_size)));
-            for width in [320., 640., 1000.] {
-                cx.simulate_window_resize(handle, size(px(width), px(900.)));
+    ]
+    .into_iter()
+    .chain(update_states())
+    .collect();
+    for font_size in [16., 20.] {
+        cx.update(|cx| Theme::update(cx, |theme| theme.font_size = px(font_size)));
+        for width in [320., 640., 1000.] {
+            cx.simulate_window_resize(handle, size(px(width), px(900.)));
+            for state in &states {
+                panel.update(cx, |panel, cx| {
+                    panel.state = state.clone();
+                    panel.progress = UpdateProgress::Downloading {
+                        received: 50,
+                        total: Some(100),
+                    };
+                    cx.notify();
+                });
                 cx.update_window(handle, |_, window, cx| {
                     window.render_frame(cx);
                     assert_update_containment(window);

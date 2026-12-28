@@ -65,7 +65,7 @@ fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<SubspaceApp> {
     .unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         let config = Config::default();
         cx.set_global(Services {
             credentials: Arc::new(Credentials::from_system(&config)),

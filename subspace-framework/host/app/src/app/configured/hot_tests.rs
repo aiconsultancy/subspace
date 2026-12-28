@@ -107,7 +107,7 @@ fn open(root: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<Subspac
     std::fs::write(&path, "{}").unwrap();
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
         let mut context = (*cx.global::<CurrentProduct>().0).clone();
         context.product = product();

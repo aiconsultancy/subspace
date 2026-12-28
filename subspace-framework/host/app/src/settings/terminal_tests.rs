@@ -58,7 +58,7 @@ fn registration() -> DockPanelRegistration {
 fn open(root: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root, root.join("state.json"));
-        crate::theme::initialize(cx);
+        crate::theme::preview_tests::initialize_bundled(cx);
         crate::terminal::install(Some(registration()), cx);
     });
     let path = root.join("config.json");

@@ -32,7 +32,7 @@ fn configuration_opens_the_registered_board_page(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         cx.set_global(crate::registry::IncludedBoards(vec![registration()]));
     });
     let file = SettingsFile::open(&root.path().join("config.json")).unwrap();
@@ -55,7 +55,7 @@ fn first_run_configuration_is_saved_and_read_without_a_precreated_file(cx: &mut 
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
     });
     let path = root.path().join("config.json");
     assert!(!path.exists());
@@ -86,7 +86,7 @@ fn native_settings_tree_uses_arrow_selection_and_expansion(cx: &mut TestAppConte
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
         prefs::set(cx, THEME_PREF, "Solarized Light");
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         cx.set_global(crate::registry::IncludedBoards(vec![registration()]));
     });
     let path = root.path().join("config.json");

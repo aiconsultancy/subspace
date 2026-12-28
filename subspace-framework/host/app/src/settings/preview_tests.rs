@@ -25,7 +25,7 @@ fn open_settings_with_config(
     cx.update(|cx| {
         theme::preview_tests::init_app(cx, root, root.join("state.json"));
         prefs::set(cx, THEME_PREF, "Solarized Light");
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         prefs::save(cx).unwrap();
     });
     let path = root.join("config.json");
@@ -236,7 +236,7 @@ fn saved_font_sizes_restore_independently_to_the_live_theme(cx: &mut TestAppCont
             density::STATE_KEY,
             r#"{"--heading-font":"19px","--row-font":"16px","--mono-font":"17.5px"}"#,
         );
-        theme::initialize(cx);
+        theme::preview_tests::initialize_bundled(cx);
         assert_eq!(cx.global::<Density>().get("--heading-font"), 19.);
         assert_eq!(cx.global::<Density>().get("--row-font"), 16.);
         assert_eq!(cx.global::<Density>().get("--mono-font"), 17.5);
@@ -305,7 +305,7 @@ fn settings_save_and_reload_keep_sizes_and_unrelated_density(cx: &mut TestAppCon
             assert_eq!(Tokens::current(cx).heading_font, px(18.));
             assert!(!cx.global::<DensityPreview>().0);
             prefs::init_file(Some(root.path().join("state.json")), cx);
-            theme::initialize(cx);
+            theme::preview_tests::initialize_bundled(cx);
             assert_eq!(cx.global::<Density>().get("--row-h"), 37.);
             assert_eq!(cx.global::<Density>().get("--heading-font"), 18.);
             assert_eq!(cx.global::<Density>().get("--row-font"), 14.5);
