@@ -40,10 +40,12 @@ describe.each([
 
     return {
       mention,
-      refresh: async () =>
-        services.queryClient.invalidateQueries({
+      refresh: async () => {
+        await services.queryClient.invalidateQueries({
           queryKey: projectKeys.directory,
-        }),
+        });
+        await told();
+      },
     };
   }
 
@@ -81,6 +83,15 @@ describe.each([
     server.use(
       http.get(directoryPath, () => new HttpResponse(null, { status: 503 })),
     );
+    await act(refresh);
+
+    expect(mention).toHaveFocus();
+  });
+
+  it("stays when another tab chooses a project and the projects are read again", async () => {
+    const { mention, refresh } = await openMention();
+
+    rememberProject("PLAT");
     await act(refresh);
 
     expect(mention).toHaveFocus();

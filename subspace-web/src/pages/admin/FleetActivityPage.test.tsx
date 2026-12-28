@@ -38,17 +38,93 @@ function mockActivityPages() {
   return actorId;
 }
 
+/** One failure, older than a success. */
+function mockFailure() {
+  server.use(
+    http.get("*/api/v1/fleets/:fleetId/activity", ({ request }) => {
+      const outcome = new URL(request.url).searchParams.get("outcome");
+
+      return HttpResponse.json({
+        items: ["ready", "failed"]
+          .filter((entry) => outcome === null || outcome === entry)
+          .map((entry) => ({
+            id: crypto.randomUUID(),
+            actorId: "00000000-0000-4000-8000-000000000042",
+            actorName: null,
+            occurredAt: "2026-01-02T03:04:05.000Z",
+            kind: "repository.checkout",
+            outcome: entry,
+            subject: null,
+            summary: `Checkout: ${entry}.`,
+          })),
+        nextCursor: null,
+      });
+    }),
+  );
+}
+
+/** The choice of outcome, and with it what shows. */
+function outcome() {
+  return screen.getByRole("combobox", { name: "Outcome" });
+}
+
+const onlyFailed = /^Showing failed activity only/u;
+
 describe("Fleet activity", () => {
+  it("opens on failures from Fleet access and shows the rest in one step", async () => {
+    const user = userEvent.setup();
+    mockFailure();
+    const { container } = await renderApp("/admin/fleet-access");
+    await user.click(
+      await screen.findByRole("link", { name: "Fleet activity" }),
+    );
+    await screen.findByText("Checkout: failed.");
+    expect(outcome()).toHaveDisplayValue("Failed");
+    expect(screen.getByText(onlyFailed)).toBeVisible();
+    expect(screen.queryByText("Checkout: ready.")).toBeNull();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+    await user.selectOptions(outcome(), "All outcomes");
+    await screen.findByText("Checkout: ready.");
+    expect(screen.queryByText(onlyFailed)).toBeNull();
+  });
+
+  it("says that nothing failed, but not when other filters hide it", async () => {
+    server.use(
+      http.get("*/api/v1/fleets/:fleetId/activity", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await renderApp("/admin/fleet-activity?outcome=failed");
+    await screen.findByText("No failed activity.");
+    await userEvent
+      .setup()
+      .selectOptions(
+        screen.getByRole("combobox", { name: "Event type" }),
+        "repository.checkout",
+      );
+    await expect(
+      screen.findByText("No activity matches these filters."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByText("No failed activity.")).toBeNull();
+  });
+
+  it("offers no choice of outcome without a fleet", async () => {
+    server.use(
+      http.get("*/api/v1/fleets", () => HttpResponse.json({ items: [] })),
+    );
+    await renderApp("/admin/fleet-activity?outcome=failed");
+    await screen.findByText("No fleets are registered.");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByText(onlyFailed)).toBeNull();
+  });
+
   it("lists and filters repository checkout activity for the selected fleet", async () => {
     const user = userEvent.setup();
     const { container } = await renderApp("/admin/fleet-activity");
     await expect(
       screen.findByRole("list", { name: "Fleet events" }),
     ).resolves.toHaveTextContent("GitHub denied read access.");
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Outcome" }),
-      "waiting",
-    );
+    await user.selectOptions(outcome(), "waiting");
     await waitFor(() => {
       expect(
         within(screen.getByRole("list", { name: "Fleet events" })).getByRole(
@@ -75,7 +151,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("combobox", { name: "Event type" })).toHaveValue(
       "",
     );
-    expect(screen.getByRole("combobox", { name: "Outcome" })).toHaveValue("");
+    expect(outcome()).toHaveDisplayValue("All outcomes");
     const repository = screen.getByRole("textbox", { name: "Repository" });
     expect(repository).toHaveValue("");
     await user.type(repository, "example/draft");
@@ -95,9 +171,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("combobox", { name: "Event type" })).toHaveValue(
       "repository.checkout",
     );
-    expect(screen.getByRole("combobox", { name: "Outcome" })).toHaveValue(
-      "failed",
-    );
+    expect(outcome()).toHaveDisplayValue("Failed");
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => {
       expect(router.state.location.searchStr).toBe(
@@ -181,10 +255,7 @@ describe("Fleet activity", () => {
     expect(screen.getByRole("textbox", { name: "Repository" })).toHaveValue(
       "marsh/status-page",
     );
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Outcome" }),
-      "failed",
-    );
+    await user.selectOptions(outcome(), "failed");
     await waitFor(() => {
       expect(router.state.location.search.repository).toBe("marsh/status-page");
       expect(router.state.location.searchStr).not.toContain("subject");

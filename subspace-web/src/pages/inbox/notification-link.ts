@@ -3,7 +3,7 @@ import { linkOptions } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 
-/** What a notification is about, by the record's key or ID; null when no page here shows it. */
+/** What a notification is about, by the record's key or ID; null for a document, whose page shows no comments. */
 export function notificationLink(item: NotificationItem, key?: string) {
   const { commentId, decisionId, issueId } = item;
   const hash = commentId === null ? "" : `comment-${commentId}`;

@@ -39,7 +39,14 @@ export function useLandingProjects() {
   const { api, accessResets } = useServices();
   const router = useRouter();
 
-  const saved = readLastProject();
+  // The saved project is read once: a choice in another tab must not take this
+  // page away when the projects are read again.
+  const [arrival, setArrival] = useState(() => ({
+    saved: readLastProject(),
+    hasConfirmed: false,
+  }));
+
+  const { saved, hasConfirmed } = arrival;
 
   // All projects leads to Needs you, whatever the projects are.
   const enabled =
@@ -50,8 +57,6 @@ export function useLandingProjects() {
     me.initiativeAccessMode === "scoped" &&
     me.features.includes("projectMembershipRoles") &&
     initiatives.length === 0;
-
-  const [hasConfirmed, setHasConfirmed] = useState(false);
 
   const directory = useQuery({
     ...projectDirectoryQuery(api),
@@ -80,7 +85,7 @@ export function useLandingProjects() {
     directory.isSuccess &&
     directory.fetchStatus === "idle";
 
-  if (confirmed && !hasConfirmed) setHasConfirmed(true);
+  if (confirmed && !hasConfirmed) setArrival({ saved, hasConfirmed: true });
 
   if (directory.data === undefined || (!confirmed && !hasConfirmed))
     return unconfirmed;

@@ -1,12 +1,11 @@
 import { Link } from "@tanstack/react-router";
+import { useRef } from "react";
 
 import {
   panelFrameClass,
   textLinkClass,
 } from "@/components/patterns/classes.ts";
 import { useRowFocus } from "@/components/patterns/use-row-focus.ts";
-import { useChangeReadState } from "@/integrations/notifications/mutations.ts";
-import { useOpenNotification } from "@/pages/inbox/use-open-notification.ts";
 
 import { MentionRow } from "./MentionRow.tsx";
 import { NeedRow } from "./NeedRow.tsx";
@@ -16,15 +15,18 @@ import type { listNeeds } from "./needs.ts";
 /** The rows of every kind in one list, then links to what each kind has beyond them. */
 export function NeedList({ rows, rest }: ReturnType<typeof listNeeds>) {
   const { list, handleFocus } = useRowFocus<HTMLUListElement>();
-  const opening = useOpenNotification(useChangeReadState());
+  const claims = useRef(0);
+
+  // While several mentions load, this tab goes to the last one clicked.
+  function claimTab() {
+    claims.current += 1;
+    const claim = claims.current;
+
+    return () => claim === claims.current;
+  }
 
   return (
     <>
-      {opening.problem ? (
-        <p role="alert" className="text-sm text-danger">
-          {opening.problem}
-        </p>
-      ) : null}
       {rows.length > 0 ? (
         <ul
           ref={list}
@@ -37,7 +39,7 @@ export function NeedList({ rows, rest }: ReturnType<typeof listNeeds>) {
               <MentionRow
                 key={need.key}
                 item={need.notification}
-                opening={opening}
+                claimTab={claimTab}
               />
             ) : (
               <NeedRow key={need.key} need={need} />

@@ -29,6 +29,15 @@ export function parseRevision(value: string | undefined): RequestedRevision {
     : { kind: "invalid", text };
 }
 
+/** The revision asked for, unless it is the one shown. */
+export function missingRevision(requested: RequestedRevision, shown: number) {
+  if (requested.kind === "invalid") return requested.text;
+
+  return requested.kind === "latest" || requested.number === shown
+    ? null
+    : requested.number;
+}
+
 const kindLabels: Readonly<Record<string, string>> = {
   spec: "Spec",
   requirements: "Requirements",
