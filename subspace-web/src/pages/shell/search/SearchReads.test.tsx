@@ -6,7 +6,7 @@ import { holdRefusal } from "@/test/held-refusal.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
-import { openSearch, searchRows } from "@/test/search.ts";
+import { chosenRow, openSearch, searchRows } from "@/test/search.ts";
 
 import type { Services } from "@/app/services.ts";
 
@@ -27,12 +27,6 @@ function menuLink(name: RegExp) {
   const menu = screen.getByRole("list", { name: "Work", hidden: true });
 
   return within(menu).queryByRole("link", { name, hidden: true });
-}
-
-function chosenRow() {
-  const rows = screen.getByRole("listbox", { name: "Search results" });
-
-  return within(rows).getByRole("option", { selected: true });
 }
 
 describe("what search takes from the reads of the menu", () => {

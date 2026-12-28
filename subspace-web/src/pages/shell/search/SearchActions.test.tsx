@@ -4,7 +4,12 @@ import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
-import { openSearch, searchGroups, searchRows } from "@/test/search.ts";
+import {
+  chosenRow,
+  openSearch,
+  searchGroups,
+  searchRows,
+} from "@/test/search.ts";
 
 /** Opens New issue from search and returns its drawer. */
 async function newIssue({
@@ -44,6 +49,21 @@ describe("the actions search offers", () => {
     await user.clear(input);
     await user.type(input, "New I");
     expect(searchGroups()[0]).toBe("Actions");
+  });
+});
+
+describe("the arrow keys in search", () => {
+  it("choose each action in turn", async () => {
+    // The arrow keys scroll to the row, which jsdom cannot do.
+    Element.prototype.scrollIntoView = () => undefined;
+    await renderApp("/issues/mine");
+
+    const { user } = await openSearch();
+
+    await user.keyboard("{ArrowUp}");
+    expect(chosenRow()).toHaveTextContent(/^Give access/u);
+    await user.keyboard("{ArrowUp}");
+    expect(chosenRow()).toHaveTextContent(/^New issue$/u);
   });
 });
 

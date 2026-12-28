@@ -28,11 +28,20 @@ export function searchRows(name: string) {
         .map((row) => row.textContent);
 }
 
+function results() {
+  return within(screen.getByRole("listbox", { name: "Search results" }));
+}
+
 /** The names of the groups shown, in order. */
 export function searchGroups() {
-  return within(screen.getByRole("listbox"))
+  return results()
     .getAllByRole("group")
     .map((group) => group.getAttribute("aria-label"));
+}
+
+/** The row that Enter opens. */
+export function chosenRow() {
+  return results().getByRole("option", { selected: true });
 }
 
 function linkPaths(container: HTMLElement) {
