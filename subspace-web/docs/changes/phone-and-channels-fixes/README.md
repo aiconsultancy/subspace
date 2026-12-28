@@ -1,8 +1,8 @@
-# Phone top bar and Channels fixes
+# Phone top bar, Channels and administration fixes
 
 Fixes for faults that later reviews found in
-[Pages that fit a phone](../phone-layout/README.md) and
-[Channels with Status](../web-channels/README.md).
+[Pages that fit a phone](../phone-layout/README.md),
+[Channels with Status](../web-channels/README.md) and the administration tabs.
 
 ## On a phone
 
@@ -12,12 +12,25 @@ Fixes for faults that later reviews found in
   theme, then opened mostly outside the screen. One action now takes a row of
   its own there, as two or more already did, so it does not cut the title short
   either.
-- **Links to a section stop clear of the bar.** The bar is one row taller on
-  those screens, so an issue's evidence and an initiative's settings keep a
-  wider margin above them.
 - **Project rows say what is missing.** "No issues", "Issues unavailable" and
   "Initiative unavailable" replace a dash that had no column heading to explain
   it.
+
+## At every width
+
+- **The top bar covers nothing that has the focus.** A control reached with the
+  Tab key, or a section opened by a link, stops below the bar. One rule in
+  `app.css` replaces a margin that four sections each set for themselves.
+
+## Administration
+
+- **Admin is marked as current** only on a page that the person may open.
+- **The number of people waiting for access** goes when the person stops being
+  an administrator.
+- **The old address of the document types** opens the list while Projects is
+  already open, and again after it is closed.
+- **The installer names Admin > Initiatives** when it asks for an initiative to
+  be assigned. It named a menu link that is gone.
 
 ## Channels
 
@@ -42,7 +55,10 @@ Fixes for faults that later reviews found in
 
 `e2e/phone-layout.test.ts` opens the account menu on every signed-in page at
 320 px and checks that all of it is on the screen. It also checks a long action,
-and that a link to either section scrolls there by itself.
+and that a link to an issue's evidence or an initiative's settings scrolls
+there by itself and stops clear of the bar. `e2e/shell.test.ts`
+checks on two pages that the bar does not cover a control reached with the Tab
+key.
 `e2e/channels.test.ts` checks the button's focus, and that no Channels page
 scrolls sideways at 320 px.
 
