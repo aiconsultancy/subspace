@@ -3,7 +3,7 @@
 
 use chrono::Local;
 use gpui_kit::{AppContext as _, Context, Window};
-use subspace_api_client::documents::{CoreDocument, DocumentWriteError};
+use subspace_api_client::documents::CoreDocument;
 
 use super::{DraftEditor, DraftEvent};
 use crate::documents::draft::keeper::{DraftResult, Keeper, bring_back};
@@ -101,17 +101,13 @@ impl DraftEditor {
     ) {
         self.lock_for(
             |keeper| {
-                let discarded = keeper.with_session(|session, draft| session.discard(draft));
-                match discarded {
-                    // The draft is still here.
-                    Err(
-                        error @ (DocumentWriteError::DraftChanged
-                        | DocumentWriteError::DraftStorage(_)
-                        | DocumentWriteError::Archived { .. }
-                        | DocumentWriteError::Refused(_)),
-                    ) => Err(error),
-                    discarded => Ok(discarded.err().map(|error| error.to_string())),
-                }
+                keeper.with_session(|session, draft| match session.discard(draft) {
+                    // It is gone from here, but maybe not from the service.
+                    Err(error) if matches!(session.retained_draft(), Ok(None)) => {
+                        Ok(Some(error.to_string()))
+                    }
+                    discarded => discarded.map(|()| None),
+                })
             },
             |_, error, _, cx| cx.emit(DraftEvent::Discarded(error)),
             window,

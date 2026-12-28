@@ -47,9 +47,14 @@ editor can use that copy or keep the local text by supplying the draft it
 showed to the person. The server token limits replacement to that copy. The
 choice is kept through a lost connection, and a copy that has not been
 replaced yet is never discarded with the local one.
-Discard clears the local copy first, then any server copy that belongs to it.
-If the service cannot be reached, it reports the failure after clearing the
-local copy. If the service refuses, the local copy is put back.
+
+Discard asks the service first, for any server copy that belongs to the draft,
+and clears the local copy once the answer is there. If the service refuses, or
+asks for a new sign-in, the draft stays as it is. If the service cannot be
+reached, the local copy goes all the same and the failure is reported. Text
+that another window stores meanwhile stays, and the caller gets `DraftChanged`.
+Quitting during the request can at worst bring a draft back, which the person
+can discard again. With the local copy cleared first, text could be lost.
 
 Text the person chose other text over goes in the draft's `set_aside`. It is
 only in the draft's file on this computer, so either choice can be undone, and

@@ -296,48 +296,36 @@ impl DocumentDraftSession {
         })
     }
 
-    /// Clear the local copy, then discard a server draft that belongs to it. If
-    /// the service refuses that, the draft stays on both sides. Newer text is
-    /// kept, and reported as `DraftChanged`.
+    /// Discard a server draft that belongs to the local copy, then clear that
+    /// copy. If the service refuses, the draft stays on both sides. If it cannot
+    /// be reached, the local copy still goes. Newer text is kept, and reported
+    /// as `DraftChanged`.
     pub fn discard(&self, edit: &DocumentDraft) -> DraftResult<()> {
         self.with_delivery_lock(|| {
-            let discarded = self.with_storage_lock(|| {
-                let Some(draft) = storage::read(&self.file)? else {
-                    return Ok(None);
-                };
-                check_generation(edit, Some(&draft))?;
-                storage::remove(&self.file)?;
-                Ok(Some(draft))
-            })?;
-            let Some(draft) = discarded else {
+            let Some(draft) = self.retained_draft()? else {
                 return Ok(());
             };
+            check_generation(edit, Some(&draft))?;
             let result = self.discard_remote(&draft);
-            if let Err(DocumentWriteError::Refused(_) | DocumentWriteError::Archived { .. }) =
-                result
-            {
-                self.put_back(&draft)?;
+            if result.as_ref().is_err_and(|error| !error.retryable()) {
+                return result;
+            }
+            if !self.clear_if_current(&draft)? {
+                return Err(DocumentWriteError::DraftChanged);
             }
             result
         })
     }
 
-    /// Another window can have started a draft since.
-    fn put_back(&self, draft: &DocumentDraft) -> DraftResult<()> {
-        self.with_storage_lock(|| match storage::read(&self.file)? {
-            Some(_) => Ok(()),
-            None => storage::write(&self.file, draft),
-        })
-    }
-
-    fn clear_if_current(&self, draft: &DocumentDraft) -> DraftResult<()> {
+    /// Whether the local copy is gone. Text that is newer than `draft` stays.
+    fn clear_if_current(&self, draft: &DocumentDraft) -> DraftResult<bool> {
         self.with_storage_lock(|| {
-            if storage::read(&self.file)?
-                .is_some_and(|current| current.generation == draft.generation)
-            {
+            let newer = storage::read(&self.file)?
+                .is_some_and(|current| current.generation != draft.generation);
+            if !newer {
                 storage::remove(&self.file)?;
             }
-            Ok(())
+            Ok(!newer)
         })
     }
 }

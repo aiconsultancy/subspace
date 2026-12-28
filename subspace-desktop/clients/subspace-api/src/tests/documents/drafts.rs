@@ -14,6 +14,7 @@ use crate::{
 mod archived;
 mod conflicts;
 mod device;
+mod discard;
 mod rebase;
 mod recovery;
 mod refresh;

@@ -8,6 +8,7 @@ mod publishing;
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, test::TestWindowExt as _};
+use serde_json::json;
 use subspace_api_client::documents::{CoreDocument, DocumentDraftLocation};
 use subspace_framework::dashboard::{Dashboard as _, icon_button::IconButtonSize};
 
@@ -198,6 +199,29 @@ fn discarding_asks_first_and_deletes_the_draft_everywhere(cx: &mut TestAppContex
     assert!(!shows("document-draft", view) && !shows("document-draft-offer", view));
     assert!(service.record().draft.is_none());
     assert_eq!(service.record().revisions.len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_discard_that_needs_a_sign_in_leaves_the_editor_open(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    write(&board, "Rest first. ", view);
+    rest(1, view);
+    let said = toasts(&board, view);
+    service.record().refusal = Some((401, json!({"detail": "Sign in again."})));
+    click("document-draft-discard", view);
+    click("confirm-action", view);
+    assert!(text(&board, view).contains("Rest first. "));
+    let refused = editor(&board, view).read_with(view, |editor, _| editor.error.is_some());
+    assert!(refused && said.borrow().is_empty());
+    assert!(elsewhere(&document(&board, view)).draft().is_stored());
+
+    // Out of reach, the draft ends here alone, and the person hears of it.
+    service.record().offline = true;
+    click("document-draft-discard", view);
+    click("confirm-action", view);
+    assert!(!shows("document-draft", view));
+    assert!(service.record().draft.is_some());
 }
 
 #[gpui_kit::test]

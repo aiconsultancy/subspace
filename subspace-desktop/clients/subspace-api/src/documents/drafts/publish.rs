@@ -15,7 +15,9 @@ impl DocumentDraftSession {
             edit.clone_from(&draft);
             let result = once_more(|| self.publish_staged(&draft));
             match &result {
-                Ok(_) => self.clear_if_current(&draft)?,
+                Ok(_) => {
+                    self.clear_if_current(&draft)?;
+                }
                 Err(error) => {
                     // Until the person chooses, refreshing must not take the other text.
                     if matches!(error, DocumentWriteError::OtherDraft { .. }) {
