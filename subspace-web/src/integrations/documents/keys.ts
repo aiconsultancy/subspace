@@ -2,6 +2,7 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import {
   documentPlaceKey,
+  documentPlaces,
   documentReads,
   projectDocumentKey,
 } from "./read-keys.ts";
@@ -40,6 +41,7 @@ export const documentKeys = {
   uses: (documentId: string) => [...documentKeys.allUses, documentId] as const,
   document: (reference: string) =>
     ["document", reference.toUpperCase()] as const,
+  allPlaces: documentPlaces,
   place: documentPlaceKey,
   latest: (reference: string) =>
     ["document", reference.toUpperCase(), "latest"] as const,

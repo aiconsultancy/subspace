@@ -17,7 +17,6 @@ import {
   unarchiveDocument,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
-import { documentReads } from "./read-keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
@@ -63,18 +62,14 @@ function useTreeWrite<Data, Variables>(
   const { api, queryClient, sessionResets } = useServices();
 
   const refresh = async () => {
-    await Promise.all([
-      ...[
+    await Promise.all(
+      [
         projectKeys.perProject,
         documentKeys.allSearches,
+        documentKeys.allPlaces,
         issueKeys.details,
       ].map(async (queryKey) => queryClient.invalidateQueries({ queryKey })),
-      // Every document read by its ID, with its child pages.
-      queryClient.invalidateQueries({
-        queryKey: documentReads,
-        predicate: ({ queryKey }) => queryKey.includes("place"),
-      }),
-    ]);
+    );
   };
 
   return useSessionMutation(sessionResets, {
