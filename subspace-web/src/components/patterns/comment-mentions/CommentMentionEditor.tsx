@@ -70,7 +70,6 @@ export function CommentMentionEditor({
 
   const suggestions = useSuggestions({
     choices: people,
-    typed: query?.text,
     onPick: choose,
     onClose: () => {
       setCaret(null);
@@ -311,7 +310,7 @@ export function CommentMentionEditor({
         }}
         onPaste={paste}
       />
-      <MentionSuggestions suggestions={suggestions} />
+      <MentionSuggestions key={query?.text} suggestions={suggestions} />
     </div>
   );
 }

@@ -44,7 +44,6 @@ export function MessageInput({
 
   const suggestions = useSuggestions({
     choices,
-    typed: query?.text,
     // A message of one word is sent by Enter, whoever's name starts like it.
     preselect: query?.mention === true,
     onPick: choose,
@@ -114,7 +113,7 @@ export function MessageInput({
         }}
         onKeyDown={onKeyDown}
       />
-      <MentionSuggestions suggestions={suggestions} above />
+      <MentionSuggestions key={query?.text} suggestions={suggestions} above />
     </div>
   );
 }

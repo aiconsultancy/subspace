@@ -18,9 +18,12 @@ export interface MentionSuggestionsProps<Choice extends Suggestion> {
   readonly above?: boolean;
 }
 
-/** The people a textarea suggests; nothing while there are none. */
+/**
+ * The people a textarea suggests; nothing while there are none. Its key is
+ * what is typed of a name, so that the list for more of it starts at its top.
+ */
 export function MentionSuggestions<Choice extends Suggestion>({
-  suggestions: { id, choices, typed, active, onPick },
+  suggestions: { id, choices, active, onPick },
   above = false,
 }: MentionSuggestionsProps<Choice>) {
   const list = useRef<HTMLDivElement>(null);
@@ -37,8 +40,6 @@ export function MentionSuggestions<Choice extends Suggestion>({
 
   return (
     <div
-      // Each letter brings another list, which starts at its top.
-      key={typed}
       ref={list}
       id={id}
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A textarea's mention choices form a custom listbox.
