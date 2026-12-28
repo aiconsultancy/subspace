@@ -1,9 +1,11 @@
-//! A draft that is published or discarded elsewhere ends here too.
+//! A draft that is published or discarded elsewhere ends here too, and one
+//! that ends here alone says so.
 
 use gpui_kit::TestAppContext;
+use serde_json::json;
 
 use super::{
-    Board, Kind, SHARED, Service, VisualTestContext, document, editing, editor, elsewhere,
+    Board, Kind, SHARED, Service, VisualTestContext, click, document, editing, editor, elsewhere,
     open_served, rest, settle, shows, text, write,
 };
 use crate::documents::tests::service::DOCUMENT;
@@ -100,4 +102,22 @@ fn typing_on_after_the_draft_ended_elsewhere_starts_another(cx: &mut TestAppCont
     rest(1, view);
     let draft = service.record().draft.take().unwrap();
     assert!(draft.content.contains("Rest first. ") && draft.content.contains("Then go. "));
+}
+
+/// The service fails once, at the discard, and can be read right after.
+#[gpui_kit::test]
+fn a_discard_that_did_not_reach_the_service_says_so(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    write(&board, "Rest first. ", view);
+    rest(1, view);
+    service.record().refusal = Some((503, json!({})));
+    click("document-draft-discard", view);
+    click("confirm-action", view);
+    assert!(!shows("document-draft", view), "gone from here");
+    assert!(service.record().draft.is_some(), "but not from the service");
+    let error = board.read_with(view, |board, _| {
+        board.documents.open.active().unwrap().error.clone()
+    });
+    assert!(error.is_some(), "nobody said so");
 }

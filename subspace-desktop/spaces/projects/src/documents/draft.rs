@@ -389,14 +389,17 @@ impl Projects {
             return;
         };
         tab.end_draft();
-        match ended {
-            Ok(said) => cx.emit(DashboardEvent::Toast(Toast::info(said))),
-            Err(error) => tab.error = Some(error),
-        }
+        let refusal = match ended {
+            Ok(said) => {
+                cx.emit(DashboardEvent::Toast(Toast::info(said)));
+                None
+            }
+            Err(error) => Some(error),
+        };
         if self.active && self.shows_document(id) {
             self.focus.focus(window, cx);
         }
-        self.read_open_document(cx);
+        self.reread_document(id.to_owned(), refusal, cx);
         self.read_section(cx);
     }
 

@@ -217,7 +217,7 @@ fn a_discard_that_needs_a_sign_in_leaves_the_editor_open(cx: &mut TestAppContext
     assert!(refused && said.borrow().is_empty());
     assert!(elsewhere(&document(&board, view)).draft().is_stored());
 
-    // Out of reach, the draft ends here alone, and the person hears of it.
+    // Out of reach, the draft ends here alone.
     service.record().offline = true;
     click("document-draft-discard", view);
     click("confirm-action", view);
