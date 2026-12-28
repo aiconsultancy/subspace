@@ -55,8 +55,9 @@ const pages: readonly (readonly [
     "Initiatives and access",
     "Members of Mobile client",
   ],
-  [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+  [`/admin/fleet-access?${asAdmin}`, "Fleet access", "Current fleet grants"],
   [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  [`/admin/document-types?${asAdmin}`, "Organisation"],
 ];
 
 /** A page that is too wide also widens a phone's layout. */
@@ -187,6 +188,36 @@ test.describe("on the narrowest phone", () => {
   }
 });
 
+test("Tab moves through a wrapped top bar in the order it shows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width, height: 700 });
+  await open(page, "/projects?as=contributor&latency=0", "Projects");
+
+  const bar = page.getByRole("banner");
+
+  await expect(
+    bar.getByRole("button", { name: "Archived projects" }),
+  ).toBeVisible();
+  await bar.getByRole("button", { name: "Open menu" }).focus();
+
+  for (const name of [
+    "Search workspace",
+    /^Account:/u,
+    "Document types",
+    "Archived projects",
+  ]) {
+    await page.keyboard.press("Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
+  }
+
+  // And back up from the second row to the first.
+  for (const name of ["Document types", /^Account:/u]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
+  }
+});
+
 /** Gives a table's region this much room inside its border. */
 async function setRoom(region: Locator, room: number) {
   await region.evaluate((element, wanted) => {
@@ -208,6 +239,12 @@ test.describe("where a table starts to stack", () => {
   for (const [path, title, table, room] of [
     [`/projects?${asAdmin}`, "Projects", "Projects", projectsRoom],
     [`/admin/people?${asAdmin}`, "People", "People table", 720],
+    [
+      `/admin/fleet-access?${asAdmin}`,
+      "Fleet access",
+      "Current fleet grants",
+      560,
+    ],
   ] as const) {
     test(`${title} fits with just enough room and with just too little`, async ({
       page,

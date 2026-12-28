@@ -1,5 +1,5 @@
 import { startSampleClock } from "./clock.ts";
-import { listedFleets } from "./fixtures/fleets.ts";
+import { removeIrcServers } from "./fixtures/fleets.ts";
 import { installInPageApi } from "./in-page-api.ts";
 import { mockBuildMarker } from "./markers.ts";
 import { signInForMock } from "./sign-in.ts";
@@ -16,13 +16,7 @@ export async function startDemo(auth: AuthSession) {
   startSampleClock(new URLSearchParams(globalThis.location.search));
   applyMockParams(new URLSearchParams({ latency: "0" }));
 
-  // Nothing plays a chat server here, so the fleets have no address for one.
-  for (const fleet of listedFleets)
-    Object.assign(fleet, {
-      ircWebsocketUrl: null,
-      irc: { ...fleet.irc, websocketUrl: null },
-    });
-
+  removeIrcServers();
   installInPageApi();
   document.documentElement.dataset["mockApi"] = mockBuildMarker;
   await signInForMock(auth);

@@ -30,7 +30,7 @@ async function openComms() {
     http.post("*/api/v1/me/irc-credential", async ({ request }) => {
       const asked = await request.clone().text();
 
-      const [password] = listedFleets
+      const [password] = listedFleets()
         .filter(({ ircHost }) => asked.includes(ircHost ?? ""))
         .map(({ ircHost }) => chatServer(ircHost ?? "")?.issuePassword("ada"));
 
@@ -168,7 +168,7 @@ describe("what Comms does not know", () => {
     server.use(
       http.get("*/api/v1/fleets", () =>
         HttpResponse.json({
-          items: listedFleets.map((fleet) => ({
+          items: listedFleets().map((fleet) => ({
             ...fleet,
             irc: { ...fleet.irc, websocketUrl: null },
           })),

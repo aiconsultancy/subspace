@@ -1,0 +1,12 @@
+{
+  "title": "Document types, from Projects to Admin · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "types-light-before.png"
+    },
+    {
+      "image": "types-light-after.png"
+    }
+  ]
+}

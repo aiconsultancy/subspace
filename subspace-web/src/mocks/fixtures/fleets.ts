@@ -17,6 +17,15 @@ export const ships = {
 
 type Officer = Pick<Fleet["agents"][number], "name" | "userId">;
 
+/** Where a fleet's IRC server is, which its record says in two shapes. */
+export const ircFields = (irc: Fleet["irc"]) => ({
+  ircHost: irc.host,
+  ircPort: irc.port,
+  ircTls: irc.tls,
+  ircWebsocketUrl: irc.websocketUrl,
+  irc,
+});
+
 /** A fleet as the directory lists it: its rear admiral, and a captain for each ship. */
 function directoryEntry(
   id: string,
@@ -30,21 +39,16 @@ function directoryEntry(
 ): Fleet {
   const nick = (officer: string) => `${slug}-${officer.toLowerCase()}`;
 
-  const server = {
-    host: `${slug}.chat.example.test`,
-    port: 6697,
-    tls: true,
-    websocketUrl: `wss://${slug}.chat.example.test/irc`,
-  };
-
   return {
     id,
     slug,
     name,
-    ircHost: server.host,
-    ircPort: server.port,
-    ircTls: server.tls,
-    ircWebsocketUrl: server.websocketUrl,
+    ...ircFields({
+      host: `${slug}.chat.example.test`,
+      port: 6697,
+      tls: true,
+      websocketUrl: `wss://${slug}.chat.example.test/irc`,
+    }),
     vmHost: null,
     starbaseChannel: `#${slug}-starbase`,
     commandChannel: `#${slug}-command`,
@@ -52,7 +56,6 @@ function directoryEntry(
     agentsViewUrl: null,
     rearAdmiralName: rearAdmiral.name,
     captainNames: captains.map((captain) => captain.name),
-    irc: server,
     createdAt: "2026-10-01T09:00:00Z",
     updatedAt: "2026-11-20T09:00:00Z",
     version: 1,
@@ -169,7 +172,16 @@ export const trainingFleet = {
 
 export const fleets = [exampleFleet, trainingFleet];
 
+/** Takes the fleets off their IRC servers, for where nothing plays those. */
+export function removeIrcServers() {
+  const nowhere = { host: null, port: null, tls: null, websocketUrl: null };
+
+  for (const fleet of fleets) Object.assign(fleet, ircFields(nowhere));
+}
+
 /** The fleets as the API lists them, without what only the mock keeps. */
-export const listedFleets: readonly Fleet[] = fleets.map(
-  ({ services: _services, grants: _grants, ...fleet }) => fleet,
-);
+export function listedFleets(): readonly Fleet[] {
+  return fleets.map(
+    ({ services: _services, grants: _grants, ...fleet }) => fleet,
+  );
+}

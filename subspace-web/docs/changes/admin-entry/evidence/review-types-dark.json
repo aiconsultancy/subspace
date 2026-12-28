@@ -1,0 +1,12 @@
+{
+  "title": "Document types, from Projects to Admin · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "types-dark-before.png"
+    },
+    {
+      "image": "types-dark-after.png"
+    }
+  ]
+}
