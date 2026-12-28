@@ -49,12 +49,21 @@ function put<Item>(
     : [...items, item];
 }
 
-/** The threads with a comment that was just saved, new or changed. */
+/**
+ * The threads with a comment that was just saved, new or changed. They stay as
+ * they are when they already have a later version of it, by someone else.
+ */
 export function withComment(
   data: DocumentThreads,
   saved: DocumentComment,
 ): DocumentThreads {
-  const { id, parentCommentId: parent } = saved;
+  const { id, parentCommentId: parent, version } = saved;
+
+  const known = data.threads
+    .flatMap(({ root, replies }) => [root, ...replies])
+    .find((comment) => comment.id === id);
+
+  if (known && known.version > version) return data;
 
   if (parent !== null)
     return {

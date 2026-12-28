@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { people, personOf } from "@/mocks/fixtures/people.ts";
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 import { renderPlacedMarkdown } from "@/lib/markdown/render-markdown.ts";
+import { comment, thread } from "@/test/document-threads.ts";
 
 import { placeThreads } from "./placed-threads.ts";
 
-import type { DocumentComment } from "@/integrations/documents/comments.ts";
 import type { PlacedThread } from "./placed-threads.ts";
 
 const content = "First **bold** words.\r\n\r\nLast words here.";
@@ -15,36 +14,9 @@ const { positions } = renderPlacedMarkdown(content, {
   refPattern: compileRefPattern([]),
 });
 
-function comment(id: string, changes: Partial<DocumentComment> = {}) {
-  return {
-    id,
-    documentId: "document",
-    parentCommentId: null,
-    passage: null,
-    body: id,
-    version: 1,
-    actualAuthor: personOf(people.ada),
-    createdAt: "2026-12-01T09:00:00Z",
-    editedAt: null,
-    deletedAt: null,
-    resolved: false,
-    resolvedBy: null,
-    resolvedAt: null,
-    hasReplies: false,
-    replyCount: 0,
-    mentions: [],
-    ...changes,
-  } satisfies DocumentComment;
-}
-
 const on = (quote: string, before = "", after = "") => ({
   passage: { revisionNumber: 1, quote, before, after },
 });
-
-const thread = (
-  root: DocumentComment,
-  replies: readonly DocumentComment[] = [],
-) => ({ root, replies, more: false });
 
 /** The rendered text under a mark. */
 const marked = (mark: PlacedThread["mark"]) =>
