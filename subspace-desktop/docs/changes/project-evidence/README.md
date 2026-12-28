@@ -11,6 +11,8 @@ record and its screenshots.
 The four pages use latched toolbar buttons, following Projects' existing
 convention. This departs from design-guide rule 6 because the navigator
 selects the project and the toolbar selects a page within that project.
+[Sections and document tabs](../project-document-tabs/README.md) later moved
+the pages to the navigator, which ended this departure.
 
 The toolbar offers **Tracker**, **Milestone** and **None** grouping and
 **All states**, **Done** and **Open** filters. The Done filter sends

@@ -11,10 +11,14 @@ export function ChannelsRailItem({
   active,
   collapsed,
   onNavigate,
+  to,
+  title,
 }: {
   readonly active: boolean;
   readonly collapsed: boolean;
   readonly onNavigate: () => void;
+  readonly to: string;
+  readonly title: string;
 }) {
   const count = useAllComms();
 
@@ -30,8 +34,8 @@ export function ChannelsRailItem({
     <RailItem
       collapsed={collapsed}
       onNavigate={onNavigate}
-      to="/channels"
-      label="Channels"
+      to={to}
+      label={title}
       icon="channels"
       active={active}
       badge={
@@ -43,7 +47,7 @@ export function ChannelsRailItem({
           </RailBadge>
         ) : undefined
       }
-      collapsedLabel={total > 0 ? `Channels ${words}` : undefined}
+      collapsedLabel={total > 0 ? `${title} ${words}` : undefined}
     />
   );
 }

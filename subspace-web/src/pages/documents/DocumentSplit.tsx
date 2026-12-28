@@ -34,12 +34,7 @@ export function DocumentSplit({
   return (
     <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
       <div className="flex min-w-0 flex-col gap-4">
-        <DocumentTitle
-          reference={reference}
-          document={document}
-          shown={shown}
-          issue={issue}
-        />
+        <DocumentTitle document={document} shown={shown} issue={issue} />
         {shown.number === document.revision ? null : (
           <OlderRevisionNotice
             reference={reference}

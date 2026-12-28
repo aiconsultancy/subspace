@@ -188,6 +188,7 @@ and DELETE with `405`. Press Ctrl+C to stop it.
 | `--allow-host <HOST>` | Also accept this `Host` header value. |
 
 Loopback origins and hosts are always accepted. Any other `Origin` gets `403`.
+A request that repeats the `Host` or `Origin` header gets `400`.
 A bind to an address beyond loopback, such as `--bind 0.0.0.0`, refuses to start
 without a token unless you pass `--no-auth`: these tools can write to external
 services including GitHub. The server does not terminate TLS; put a TLS proxy in

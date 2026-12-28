@@ -54,9 +54,13 @@ describe("Project evidence availability", () => {
         params: { projectKey: "PLAT" },
       }),
     );
-    await screen.findByRole("link", { name: "View issues" });
+
+    const tabs = within(
+      await screen.findByRole("navigation", { name: "Platform API pages" }),
+    );
+
     expect(
-      screen.queryByRole("link", { name: "Project evidence" }),
+      tabs.queryByRole("link", { name: "Evidence" }),
     ).not.toBeInTheDocument();
   });
 

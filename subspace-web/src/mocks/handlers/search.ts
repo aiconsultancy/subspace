@@ -8,7 +8,7 @@ import {
   waitsForAccess,
 } from "@/mocks/scope.ts";
 
-import { allRecords, canReadKey } from "./decisions-store.ts";
+import { allRecords, answerTime, canReadKey } from "./decisions-store.ts";
 import {
   isLinkedToProject,
   readableHome,
@@ -123,16 +123,15 @@ export const handlers = [
                 right.createdAt.localeCompare(left.createdAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map(
-              ({ id, identifier, title, projectKey, status, decidedOn }) => ({
-                status,
-                decidedOn,
-                id,
-                identifier,
-                title,
-                projectKey,
-              }),
-            )
+            .map((decision) => ({
+              status: decision.status,
+              decidedOn: decision.decidedOn,
+              answeredAt: answerTime(decision),
+              id: decision.id,
+              identifier: decision.identifier,
+              title: decision.title,
+              projectKey: decision.projectKey,
+            }))
         : [];
 
       const projects = wants("projects")

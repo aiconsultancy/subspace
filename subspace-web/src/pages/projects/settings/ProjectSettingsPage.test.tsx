@@ -19,9 +19,7 @@ describe("project settings", () => {
   it("opens settings from the overview, saves changed fields and leaves unrelated settings alone", async () => {
     const user = userEvent.setup();
     const { container } = await renderApp("/projects/PLAT");
-    await user.click(
-      await screen.findByRole("link", { name: "Project settings" }),
-    );
+    await user.click(await screen.findByRole("link", { name: "Settings" }));
     const name = await nameInput();
     await user.clear(name);
     await user.type(name, "New platform");
@@ -278,7 +276,8 @@ describe("project settings", () => {
     await renderApp(path);
     await screen.findByRole("button", { name: "Edit In review" });
     await user.click(screen.getByRole("link", { name: "Overview" }));
-    const link = await screen.findByRole("link", { name: "Project settings" });
+    await screen.findByRole("heading", { level: 2, name: "Platform API" });
+    const link = screen.getByRole("link", { name: "Settings" });
     const endpoint = "/projects/PLAT/workflow-states";
     const { body } = await call<{ items: WorkflowState[] }>(endpoint);
     await send("PUT", endpoint, {

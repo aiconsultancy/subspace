@@ -8,8 +8,8 @@ work, and see which completed issues still need evidence.
 ## Specification
 
 - The main menu's Work group reads **My issues**, **Issues**, **Decisions**,
-  **Projects** and **Project evidence**. The project overview offers **Project
-  evidence** beside **View issues**.
+  **Projects** and **Project evidence**. A project's tabs link it as
+  **Evidence**.
 - Project evidence shares the last project chosen in the Issues picker.
   When that project is archived or no longer readable, a menu visit opens
   the first open project or shows the empty state.
@@ -36,7 +36,7 @@ work, and see which completed issues still need evidence.
   removing the chip on its own keeps Type. Done shows all completed
   workflow states and accepts the same Type filter as the other views.
 - The `projectEvidence` capability in `/me.features` enables the menu item,
-  the overview action and the page. Without it, the route shows the usual
+  the project tab and the page. Without it, the route shows the usual
   page-not-found state. A failed project evidence read is shown on that page.
 
 ## Delivery

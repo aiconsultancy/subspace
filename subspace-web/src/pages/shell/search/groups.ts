@@ -1,4 +1,4 @@
-import { formatDate } from "@/lib/format/dates.ts";
+import { decisionDate, formatDate } from "@/lib/format/dates.ts";
 import { describeStatus } from "@/lib/format/statuses.ts";
 import {
   PROJECT_KEY_PATTERN,
@@ -8,6 +8,7 @@ import {
 
 import type { SearchResults } from "@/integrations/search/types.ts";
 import type { SearchKind, SearchPick } from "@/lib/search-recents.ts";
+import type { PageOffer } from "./use-search-pages.ts";
 
 export type SearchFilter = "all" | SearchKind;
 
@@ -19,18 +20,6 @@ export const filters = [
   { id: "project", label: "Projects" },
 ] as const;
 
-const searchPages = [
-  { to: "/issues/mine", title: "My issues" },
-  { to: "/inbox", title: "Inbox" },
-  { to: "/issues", title: "Issues" },
-  { to: "/trackers", title: "Trackers" },
-  { to: "/decisions", title: "Decisions" },
-  { to: "/projects", title: "Projects" },
-  { to: "/project-evidence", title: "Project evidence" },
-] as const;
-
-type PageTarget = (typeof searchPages)[number]["to"];
-
 export type SearchRow =
   | {
       readonly type: "record" | "open";
@@ -39,7 +28,12 @@ export type SearchRow =
       /** The text around the match in a document. */
       readonly snippet?: string | null;
     }
-  | { readonly type: "page"; readonly to: PageTarget; readonly title: string };
+  | ({ readonly type: "page" } & PageOffer);
+
+/** Tells a row from the others, wherever it is in the list. */
+export function rowKey(row: SearchRow) {
+  return row.type === "page" ? row.to : `${row.record.kind}:${row.record.key}`;
+}
 
 export interface ResultGroup {
   readonly name: string;
@@ -86,12 +80,23 @@ function recordRow(
   };
 }
 
+/** The pages whose title holds the text, or whose area or names start with it. */
+function matching(pages: readonly PageOffer[], text: string) {
+  const wanted = text.toLowerCase();
+
+  return pages.filter(
+    ({ title, context, names = [] }) =>
+      title.toLowerCase().includes(wanted) ||
+      [context, ...names].some((name) => name.toLowerCase().startsWith(wanted)),
+  );
+}
+
 export function resultGroups(
   text: string,
   filter: SearchFilter,
   data: SearchResults | undefined,
   recent: readonly SearchPick[],
-  evidence: boolean,
+  pages: readonly PageOffer[],
   scopedProject: boolean,
 ) {
   const groups: ResultGroup[] = [];
@@ -132,7 +137,7 @@ export function resultGroups(
         "decision",
         row,
         row.decidedOn
-          ? `${describeStatus("decision", row.status).label} · ${formatDate(row.decidedOn)}`
+          ? `${describeStatus("decision", row.status).label} · ${formatDate(decisionDate(row))}`
           : "",
       ),
     ) ?? [];
@@ -190,13 +195,7 @@ export function resultGroups(
   if (filter === "all") {
     append(
       "Go to",
-      searchPages.flatMap((page) => {
-        if (!evidence && page.to === "/project-evidence") return [];
-
-        if (!page.title.toLowerCase().includes(text.toLowerCase())) return [];
-
-        return [{ type: "page", ...page }];
-      }),
+      matching(pages, text).map((page) => ({ type: "page", ...page })),
     );
   }
 

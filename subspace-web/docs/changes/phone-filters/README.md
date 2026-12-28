@@ -16,7 +16,9 @@ bar in mock mode:
 - **What is set stays in sight.** The button shows how many filters are set.
   **Clear**, beside it, does what each page's own Clear filters does, without
   opening them: it removes the filters and the search, and on Project evidence
-  also the state. The focus stays on the button.
+  also the state. The focus stays on the button. With one project chosen,
+  Decisions is that project's page, so the project is not counted and **Clear**
+  keeps it.
 - **What stays outside the fold.** The search, and the tabs that say what the
   list shows: the decision status, read or unread, the evidence state. The
   project picker stays on Project evidence. It takes a line of its own when the

@@ -229,9 +229,15 @@ See [Inspect project access in People](docs/changes/project-access/README.md).
 [Shared administration links](docs/changes/admin-links/README.md) open initiative
 settings, document types or a project’s member list.
 
+## Projects
+
+A project's pages share one row of [tabs](docs/changes/project-hub/README.md):
+**Overview**, **Issues**, **Decisions**, **Documents**, **Evidence** and
+**Settings**. The overview also lists the project's open decisions.
+
 ## Project settings
 
-Open a project and choose **Project settings** for its details, issue
+Open a project and choose **Settings** for its details, issue
 workflow and estimates. Use the
 [section links and access summary](docs/changes/settings-context/README.md)
 to share a panel or open the project roster.
@@ -258,9 +264,10 @@ and model review requirements. See [Document types and approvals](docs/changes/d
 
 ## Project evidence
 
-In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
-**Projects** and **Project evidence**. You can also open **Project evidence**
-from the project overview beside **View issues**.
+In the main menu, **Work** lists **Inbox**, **Channels** if you command or
+administer a fleet, **My issues**, **Issues**, **Trackers**, **Decisions**,
+**Projects**, **Documents** and **Project evidence**. You can also open
+**Project evidence** from the **Evidence** tab on a project.
 
 The Issues and Project evidence pickers remember the same project in this
 browser. Filter evidence by state, author or search, and group by tracker
@@ -471,10 +478,11 @@ result, Enter to open it, and Escape to return to the page.
 Issue results show the issue type and workflow state. Decisions show their
 status and date. Documents match by title or by their latest published text,
 and show the text around the match. Older servers return just the title and
-key, and no documents. Type **Inbox** in the **All** tab to jump to your
+key, and no documents. **Go to** lists **Needs you** and the pages under
+**Work** and **Admin**: type **Inbox** in the **All** tab to jump to your
 notifications.
 
-With no search text, the palette offers page shortcuts and up to five recent
+With no search text, the palette offers those pages and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
 reloading the app clear recent records. The palette appears when the signed-in
 API supports global search.
@@ -513,7 +521,7 @@ If you sign in with direct Contributor access and no initiative membership,
 Subspace opens your last accessible project or your only active project.
 If you can choose between several projects, select one to save it as your
 default. **All projects** opens [Needs you](docs/changes/needs-you/README.md),
-the page other people see at sign-in: what waits for you, newest first. See the
+the page other people see at sign-in: what waits for you. See the
 [contributor landing change record](docs/changes/contributor-landing/README.md).
 
 Open **Filters** to select several assignees or owners. Assignee includes
@@ -537,9 +545,9 @@ Use **New tracker** to create a tracker in a project where you can edit.
 Project, view and filter choices in the address are restored when you
 return with the browser's Back button.
 
-If the timeline or trackers fail to load on a project overview, choose
-**Retry milestones** or **Retry trackers**. Only that section reloads.
-Unsaved repository choices stay in place. See the [overview example](docs/changes/overview-retry/README.md).
+If the timeline, decisions or trackers fail to load on a project overview,
+choose **Retry milestones**, **Retry decisions** or **Retry trackers**. Only
+that section reloads. See the [overview example](docs/changes/overview-retry/README.md).
 
 ## Issue relations
 

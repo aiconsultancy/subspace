@@ -90,6 +90,10 @@ export function searchQueries(
       limit ${limit + 1}`,
     decisions: sql`select ${decisions.id} as id, ${decisions.identifier} as identifier,
         ${decisions.status} as status, cast(${decisions.decidedOn} as text) as "decidedOn",
+        ${decisions.choices} is not null as "hasChoices",
+        ${decisions.humanResponseRequired} as "humanResponseRequired",
+        ${decisions.answerProvenance} is not null as "hasAnswerProvenance",
+        coalesce(${decisions.acceptedAt}, ${decisions.rejectedAt}) as "outcomeAt",
         ${decisions.title} as title, ${projects.key} as "projectKey"
       from ${decisions}
       inner join ${projects} on ${decision.projectJoin}

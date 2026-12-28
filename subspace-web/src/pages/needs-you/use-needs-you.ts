@@ -1,50 +1,57 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { notificationKeys } from "@/integrations/notifications/keys.ts";
-import { useInbox } from "@/integrations/notifications/queries.ts";
 import { usePendingAccess } from "@/integrations/people/queries.ts";
 import { awaitingAccess } from "@/pages/admin/roster.ts";
 import { useDismissedAccess } from "@/pages/admin/use-dismissed-access.ts";
 
-import { accessNeed, decisionNeed, mentionNeed } from "./needs.ts";
+import { accessNeed, decisionNeed, mentionNeed, requestNeed } from "./needs.ts";
 import { useAssignedDecisions } from "./use-assigned-decisions.ts";
-import { useReadRefused } from "./use-read-refused.ts";
+import { useFleetRequests } from "./use-fleet-requests.ts";
+import { useUnreadMentions } from "./use-unread-mentions.ts";
 
-import type { NotificationFilters } from "@/integrations/notifications/types.ts";
 import type { NeedSource } from "./needs.ts";
-
-const mentions: NotificationFilters = { types: ["mentioned"] };
 
 /** What waits for the person, by source, leaving out a source whose own page is closed to them. */
 export function useNeedsYou() {
   const identity = useIdentity();
   const decisions = useAssignedDecisions();
-  const inbox = useInbox(mentions, true);
-  const inboxKey = notificationKeys.list(mentions, true);
-  const inboxClosed = useReadRefused(inboxKey, inbox);
+  const mentions = useUnreadMentions();
+  const { closed, requests, read } = useFleetRequests(decisions.leftAt);
   const pending = usePendingAccess(identity);
   const { dismissed } = useDismissedAccess();
+
+  const assignedIds = new Set(decisions.items.map(({ id }) => id));
 
   const sources: NeedSource[] = [
     {
       kind: "decision",
-      needs:
-        decisions.data?.pages.flatMap(({ items }) =>
-          items.map((item) => decisionNeed(item)),
-        ) ?? [],
-      more: decisions.hasNextPage,
-      read: decisions,
+      needs: decisions.items.map((item) =>
+        decisionNeed(item, requests.get(item.id)?.request.urgent ?? false),
+      ),
+      more: decisions.list.hasNextPage,
+      read: decisions.list,
     },
   ];
 
-  if (!inboxClosed)
+  if (!mentions.closed)
     sources.push({
       kind: "mention",
       needs:
-        inbox.data?.pages.flatMap(({ items }) =>
+        mentions.list.data?.pages.flatMap(({ items }) =>
           items.map((item) => mentionNeed(item)),
         ) ?? [],
-      more: inbox.hasNextPage,
-      read: inbox,
+      more: mentions.list.hasNextPage,
+      read: mentions.list,
+    });
+
+  if (!closed)
+    sources.push({
+      kind: "request",
+      // A decision assigned to the person is already in the list.
+      needs: Array.from(requests.values())
+        .filter(({ request }) => !assignedIds.has(request.id))
+        .map((asked) => requestNeed(asked)),
+      more: false,
+      read,
     });
 
   if (identity.me.isAdmin) {

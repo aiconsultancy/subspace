@@ -236,17 +236,30 @@ test.describe("on the narrowest phone", () => {
     });
   }
 
-  for (const [path, title] of [
-    [`/projects?${asAdmin}`, "Projects"],
-    [`/projects/PLAT?${asAdmin}`, "Platform API"],
-    [`/projects/PLAT/settings?${asAdmin}`, "Project settings"],
-    [`/admin/people?${asAdmin}`, "People"],
-    [`/projects?initiative=${initiative}&${asAdmin}`, "Platform launch"],
+  // Projects is the page with the most actions, and Inbox has the longest one.
+  for (const [path, title, actions] of [
+    [
+      "/projects?as=contributor&latency=0",
+      "Projects",
+      ["Document types", "Archived projects"],
+    ],
+    ["/inbox?as=contributor&latency=0", "Inbox", [/^Mark all as read/u]],
+    [`/admin/people?${asAdmin}`, "People", ["Export"]],
+    [
+      `/projects?initiative=${initiative}&${asAdmin}`,
+      "Platform launch",
+      ["Initiative settings"],
+    ],
   ] as const) {
     test(`the actions leave room for the title “${title}”, either way up`, async ({
       page,
     }) => {
       const heading = await open(page, path, title);
+
+      for (const name of actions)
+        await expect(
+          page.getByRole("banner").getByRole("button", { name }),
+        ).toBeVisible();
 
       await expectWholeText(heading);
 
@@ -258,6 +271,26 @@ test.describe("on the narrowest phone", () => {
       await expectWholeText(heading);
       await expectPageWidth(page, sideways.width);
       await expectNoSidewaysTables(page);
+    });
+  }
+
+  const long = "x".repeat(120);
+
+  for (const [path, title] of [
+    [
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000902",
+      "Release checklist",
+    ],
+    ["/documents/PLAT-DOC-4", "PLAT-DOC-4"],
+  ] as const) {
+    test(`${path} fits the screen, whatever revision is asked for`, async ({
+      page,
+    }) => {
+      await open(page, `${path}?revision=${long}&${asAdmin}`, title);
+      await expect(
+        page.getByRole("heading", { name: `Revision ${long}` }),
+      ).toBeVisible();
+      await expectPageWidth(page, width);
     });
   }
 

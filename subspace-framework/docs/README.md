@@ -102,6 +102,8 @@ If you want to build a Space or know what the Framework offers one, read
   family wins.
 - [An app's default chat engine](changes/default-chat-engine/README.md):
   `core::config::configure_default_chat_engine` for configs that name none.
+- [The whole request on an ACP approval card](changes/acp-approval-card/README.md):
+  every part of a permission request, with Deny and Allow in view.
 - [Selectable text in find in page](changes/gpui-text-patch/README.md): native
   range highlights, reveal and Markdown link context actions.
 - [App-owned Copilot task subjects](changes/copilot-task-subjects/README.md):
