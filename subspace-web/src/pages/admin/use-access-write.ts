@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import {
   useAfterRosterChange,
   useMemberChange,
-  useRosterReset,
+  useRosterRefresh,
 } from "@/integrations/admin/mutations.ts";
 import {
   describeRosterChange,
@@ -55,7 +55,7 @@ function sentenceFor(
  */
 export function useAccessWrite(selfId: string) {
   const change = useMemberChange();
-  const resetRoster = useRosterReset();
+  const refreshRoster = useRosterRefresh();
   const afterChange = useAfterRosterChange(selfId);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -69,9 +69,11 @@ export function useAccessWrite(selfId: string) {
   ) {
     const plan = planRoleChange(target.roster, userId, role);
 
-    if (plan.kind === "none" || plan.kind === "owner") return;
+    if (plan.kind === "none" || plan.kind === "owner") return null;
 
     const text = sentenceFor(target, userId, name, role);
+
+    let refused: string | null = null;
 
     setBusy(userId);
     setNotice(null);
@@ -88,15 +90,18 @@ export function useAccessWrite(selfId: string) {
     } catch (error) {
       const apiError = toApiError(error);
 
+      refused = rosterWriteProblem(apiError);
       setNotice({
         tone: apiError.kind === "versionConflict" ? "warning" : "error",
-        text: rosterWriteProblem(apiError),
+        text: refused,
       });
       // Read it afresh so every select shows what is saved.
-      resetRoster(target.initiative.id);
+      refreshRoster(target.initiative.id);
     }
 
     setBusy(null);
+
+    return refused;
   }
 
   return { notice, noticeRef, setNotice, busy, write, afterChange };

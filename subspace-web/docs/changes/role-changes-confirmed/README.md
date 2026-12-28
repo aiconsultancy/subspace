@@ -1,0 +1,13 @@
+# Confirm a role before it is saved
+
+In a person's access panel on **People**, and in the members list on
+**Initiatives**, a role you choose now waits in its row. Press **Change** there
+to save it, or **Cancel** to go back. Before, each choice saved at once, and one
+arrow key on the list was a choice.
+
+If the change is refused, the row says why and keeps your choice. When someone
+else changed the access meanwhile, the question starts from their role: check
+it, then confirm again. If you closed the panel first, a message says what was
+not changed.
+
+The captures are from mock mode in Chromium.

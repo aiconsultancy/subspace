@@ -46,14 +46,15 @@ export function AccessPanelBody({ page, initiative }: AccessPanelBodyProps) {
 
   return (
     <AccessMembers
+      key={initiative.id}
       rows={rows}
       readKey={rosters.readKey}
       busy={page.busy}
       nameOf={page.nameOf}
       label={`Members of ${initiative.name}`}
-      onRole={(member, role) => {
-        void page.write(target, member.userId, member.displayName, role);
-      }}
+      onRole={async (member, role) =>
+        page.write(target, member.userId, member.displayName, role)
+      }
       onRemove={(member) => {
         void page.write(target, member.userId, member.displayName, null);
       }}

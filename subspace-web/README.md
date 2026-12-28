@@ -197,6 +197,8 @@ move focus to the first event on the next page.
 In **People**, administrators can filter by project to see direct and inherited roles.
 Choose **Change** to edit a direct role or check what will remain after removal.
 See [Inspect project access in People](docs/changes/project-access/README.md).
+A role you choose there or in **Initiatives** is [confirmed in its row](docs/changes/role-changes-confirmed/README.md)
+before it is saved.
 
 [Shared administration links](docs/changes/admin-links/README.md) open initiative
 settings, document types or a project’s member list.

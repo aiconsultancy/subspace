@@ -9,22 +9,27 @@ import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { RoleSelect } from "./RoleSelect.tsx";
+
+import type { RolePanel } from "./RoleSelect.tsx";
+
 interface ProjectAccessEditorProps {
   readonly initialProjectId?: string;
   readonly personId: string;
-  readonly onSaved: (message: string) => void;
+  readonly personName: string;
+  readonly panel: RolePanel;
 }
 
 /** Change one person's direct role on a project using its current roster version. */
 export function ProjectAccessEditor({
   initialProjectId = "",
   personId,
-  onSaved,
+  personName,
+  panel,
 }: ProjectAccessEditorProps) {
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const [projectId, setProjectId] = useState(initialProjectId);
-  const [problem, setProblem] = useState<string | null>(null);
   const roster = useProjectRoster(projectId);
   const change = useProjectMemberChange();
   const projectInput = useId();
@@ -40,35 +45,27 @@ export function ProjectAccessEditor({
     roster.data?.members.find((member) => member.userId === personId)?.role ??
     "";
 
-  function setRole(value: string) {
+  const project = selectedProject?.name ?? "the project";
+
+  async function setRole(value: string) {
     const role = value === "viewer" || value === "contributor" ? value : null;
 
-    if (
-      !roster.data ||
-      change.isPending ||
-      (role && !canAssign) ||
-      (role ?? "") === current
-    )
-      return;
+    if (!roster.data || (role && !canAssign)) return null;
 
-    setProblem(null);
-    change.mutate(
-      { projectId, userId: personId, version: roster.data.version, role },
-      {
-        onSuccess: () => {
-          const project = selectedProject?.name ?? "the project";
+    const { version } = roster.data;
 
-          onSaved(
-            role
-              ? `Project access updated for ${project}.`
-              : `Direct access removed from ${project}.`,
-          );
-        },
-        onError: (error) => {
-          setProblem(writeProblem(toApiError(error), "change project access"));
-        },
-      },
-    );
+    try {
+      await change.mutateAsync({ projectId, userId: personId, version, role });
+      panel.onSaved(
+        role
+          ? `Project access updated for ${project}.`
+          : `Direct access removed from ${project}.`,
+      );
+
+      return null;
+    } catch (error) {
+      return writeProblem(toApiError(error), "change project access");
+    }
   }
 
   return (
@@ -89,7 +86,6 @@ export function ProjectAccessEditor({
           disabled={change.isPending}
           onChange={(event) => {
             setProjectId(event.currentTarget.value);
-            setProblem(null);
           }}
         >
           <option value="">Choose a project</option>
@@ -101,19 +97,16 @@ export function ProjectAccessEditor({
         </NativeSelect>
       </label>
       {projectId !== "" && roster.data ? (
-        <label htmlFor={roleInput} className="flex min-w-0 flex-col gap-1">
-          Direct project role
-          <NativeSelect
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={roleInput}>Direct project role</label>
+          <RoleSelect
+            key={projectId}
             id={roleInput}
+            subject={`${personName}’s direct role in ${project}`}
             value={current}
-            disabled={
-              change.isPending ||
-              roster.isFetching ||
-              (!canAssign && current === "")
-            }
-            onChange={(event) => {
-              setRole(event.currentTarget.value);
-            }}
+            disabled={roster.isFetching || (!canAssign && current === "")}
+            onSave={setRole}
+            panel={panel}
           >
             <option value="">Use initiative access</option>
             {canAssign || current === "viewer" ? (
@@ -122,8 +115,8 @@ export function ProjectAccessEditor({
             {canAssign || current === "contributor" ? (
               <option value="contributor">Contributor</option>
             ) : null}
-          </NativeSelect>
-        </label>
+          </RoleSelect>
+        </div>
       ) : null}
       {projectId !== "" && !roster.data && roster.isError ? (
         <div>
@@ -144,11 +137,6 @@ export function ProjectAccessEditor({
           Reading project access…
         </output>
       ) : null}
-      {problem === null ? null : (
-        <p role="alert" className="text-destructive">
-          {problem}
-        </p>
-      )}
     </section>
   );
 }

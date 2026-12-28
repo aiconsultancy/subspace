@@ -1,10 +1,10 @@
-import { NativeSelect } from "@/components/ui/input.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { membershipRoles, roleLabels } from "./roster.ts";
 
 import { RemoveControl } from "./RemoveControl.tsx";
+import { RoleSelect } from "./RoleSelect.tsx";
 import {
   cellClass,
   headCellClass,
@@ -29,7 +29,10 @@ export interface AccessMembersProps {
   /** The heading that names the scrolling region. */
   /** The scroll region's name. */
   readonly label: string;
-  readonly onRole: (member: RosterMember, role: MembershipRole) => void;
+  readonly onRole: (
+    member: RosterMember,
+    role: MembershipRole,
+  ) => Promise<string | null>;
   readonly onRemove: (member: RosterMember) => void;
   readonly onSetHere: (member: InheritedMember) => void;
 }
@@ -125,18 +128,19 @@ export function AccessMembers({
                   <label htmlFor={selectId} className="sr-only">
                     Role for {member.displayName}
                   </label>
-                  <NativeSelect
+                  <RoleSelect
                     id={selectId}
                     className="min-[521px]:min-w-[150px]"
+                    subject={`${member.displayName}’s role`}
                     value={member.role}
                     disabled={busy === member.userId}
                     aria-describedby={replaces === null ? undefined : noteId}
-                    onChange={(event) => {
+                    onSave={async (value) => {
                       const role = membershipRoles.find(
-                        (item) => item === event.target.value,
+                        (item) => item === value,
                       );
 
-                      if (role !== undefined) onRole(member, role);
+                      return role === undefined ? null : onRole(member, role);
                     }}
                   >
                     {membershipRoles.map((role) => (
@@ -144,7 +148,7 @@ export function AccessMembers({
                         {roleLabels[role]}
                       </option>
                     ))}
-                  </NativeSelect>
+                  </RoleSelect>
                   {replaces === null ? null : (
                     <div id={noteId} className={`${noteClass} mt-1`}>
                       Set here. Replaces {roleLabels[replaces.role]} from{" "}

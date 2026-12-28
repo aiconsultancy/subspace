@@ -406,6 +406,7 @@ describe("the People page", () => {
 
     expect(platform).toHaveDisplayValue("Viewer");
     await user.selectOptions(platform, "Contributor");
+    await user.click(within(drawer).getByRole("button", { name: "Change" }));
 
     await expect(
       within(drawer).findByText(
@@ -463,16 +464,16 @@ describe("the People page", () => {
     expect(payments).toHaveDisplayValue("Contributor from Platform launch");
     failNext({ status: 409, path: "/members/", method: "PUT" });
     await user.selectOptions(payments, "Viewer");
+    await user.click(within(drawer).getByRole("button", { name: "Change" }));
 
     await expect(within(drawer).findByRole("alert")).resolves.toHaveTextContent(
       "Someone else changed this initiative’s access while you were working.",
     );
-    await waitFor(() => {
-      expect(
-        within(drawer).getByRole("combobox", { name: "Payments" }),
-      ).toHaveDisplayValue("Contributor from Platform launch");
-    });
-    expect(within(drawer).queryByRole("status")).not.toBeInTheDocument();
+    // What was chosen stays, beside the saved role, until it is saved.
+    expect(payments).toHaveDisplayValue("Viewer");
+    expect(within(drawer).getByRole("status")).toHaveTextContent(
+      "from “Contributor from Platform launch” to “Viewer”?",
+    );
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 

@@ -1,10 +1,9 @@
-import { NativeSelect } from "@/components/ui/input.tsx";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import {
   useMemberChange,
-  useRosterReset,
+  useRosterRefresh,
 } from "@/integrations/admin/mutations.ts";
 import { useRosters } from "@/integrations/admin/queries.ts";
 import {
@@ -20,12 +19,15 @@ import {
 } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { RoleSelect } from "./RoleSelect.tsx";
+
 import type {
   AdminInitiative,
   InitiativeName,
   MembershipRole,
   Roster,
 } from "@/integrations/admin/types.ts";
+import type { RolePanel } from "./RoleSelect.tsx";
 import type {
   AncestorRoster,
   InheritedRole,
@@ -116,12 +118,6 @@ function lineState(
   };
 }
 
-function without(record: Readonly<Record<string, string>>, key: string) {
-  return Object.fromEntries(
-    Object.entries(record).filter(([name]) => name !== key),
-  );
-}
-
 function inheritedLabel(inherited: InheritedRole) {
   return `${roleLabels[inherited.role]} from ${inherited.from.name}`;
 }
@@ -129,8 +125,7 @@ function inheritedLabel(inherited: InheritedRole) {
 export interface PersonAccessLinesProps {
   readonly person: AccessPerson;
   readonly initiatives: readonly AdminInitiative[];
-  readonly onSaving: () => void;
-  readonly onSaved: (message: string) => void;
+  readonly panel: RolePanel;
 }
 
 /**
@@ -140,8 +135,7 @@ export interface PersonAccessLinesProps {
 export function PersonAccessLines({
   person,
   initiatives,
-  onSaving,
-  onSaved,
+  panel,
 }: PersonAccessLinesProps) {
   const initiativeIndex = useMemo(
     () => buildInitiativeIndex(initiatives),
@@ -151,9 +145,7 @@ export function PersonAccessLines({
   const { tree, order: ordered } = initiativeIndex;
   const queries = useRosters(ordered.map((item) => item.id));
   const change = useMemberChange();
-  const resetRoster = useRosterReset();
-  const [saving, setSaving] = useState<Readonly<Record<string, string>>>({});
-  const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
+  const refreshRoster = useRosterRefresh();
 
   const reads = new Map(
     ordered.map((item, index) => {
@@ -171,11 +163,7 @@ export function PersonAccessLines({
     const role = membershipRoles.find((item) => item === value) ?? null;
     const plan = planRoleChange(state.roster, person.id, role);
 
-    if (plan.kind === "none" || plan.kind === "owner") return;
-
-    setSaving((current) => ({ ...current, [initiative.id]: value }));
-    setErrors((current) => without(current, initiative.id));
-    onSaving();
+    if (plan.kind === "none" || plan.kind === "owner") return null;
 
     try {
       await change.mutateAsync({
@@ -184,7 +172,7 @@ export function PersonAccessLines({
         role,
         version: state.roster.version,
       });
-      onSaved(
+      panel.onSaved(
         describeRosterChange(
           person.displayName,
           initiative.name,
@@ -192,21 +180,18 @@ export function PersonAccessLines({
           state.inherited,
         ),
       );
-    } catch (error) {
-      setErrors((current) => ({
-        ...current,
-        [initiative.id]: rosterWriteProblem(toApiError(error)),
-      }));
-      // Read it again so the line shows what is saved, with the reason.
-      resetRoster(initiative.id);
-    }
 
-    setSaving((current) => without(current, initiative.id));
+      return null;
+    } catch (error) {
+      // Read it again so the line shows what is saved, with the reason.
+      refreshRoster(initiative.id);
+
+      return rosterWriteProblem(toApiError(error));
+    }
   }
 
   function line(initiative: AdminInitiative) {
     const state = lineState(initiative, initiativeIndex, reads, person.id);
-    const error = errors[initiative.id];
     const selectId = `role-${initiative.id}`;
     const describedBy = `replaces-${initiative.id}`;
 
@@ -217,18 +202,17 @@ export function PersonAccessLines({
             <label htmlFor={selectId} className="font-semibold">
               {initiative.name}
             </label>
-            <NativeSelect
+            <RoleSelect
               id={selectId}
-              value={saving[initiative.id] ?? state.direct ?? ""}
-              disabled={saving[initiative.id] !== undefined}
+              subject={`${person.displayName}’s role in ${initiative.name}`}
+              value={state.direct ?? ""}
               aria-describedby={
                 state.direct !== null && state.inherited !== null
                   ? describedBy
                   : undefined
               }
-              onChange={(event) => {
-                void choose(initiative, state, event.target.value);
-              }}
+              onSave={async (value) => choose(initiative, state, value)}
+              panel={panel}
             >
               <option value="">
                 {state.inherited === null
@@ -240,7 +224,7 @@ export function PersonAccessLines({
                   {roleLabels[role]}
                 </option>
               ))}
-            </NativeSelect>
+            </RoleSelect>
             {state.direct !== null && state.inherited !== null ? (
               <p
                 id={describedBy}
@@ -279,11 +263,6 @@ export function PersonAccessLines({
               <Skeleton variant="text" count={1} label="Loading" />
             ) : null}
           </>
-        )}
-        {error === undefined ? null : (
-          <p role="alert" className="col-span-full text-xs text-danger">
-            {error}
-          </p>
         )}
       </div>
     );

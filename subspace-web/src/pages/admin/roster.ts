@@ -555,7 +555,7 @@ export function describeChangedMembership(
 
 /** A write met a newer roster. */
 export const staleRoster =
-  "Someone else changed this initiative’s access while you were working. The latest members are shown: check them and try again.";
+  "Someone else changed this initiative’s access while you were working. Check the members and try again.";
 
 /** A roster read kept meeting changes, so nothing is shown to check. */
 export const busyRoster =
