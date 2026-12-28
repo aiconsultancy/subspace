@@ -430,9 +430,10 @@ describe("removing files from an issue", () => {
       await within(panel).findByRole("button", { name: "Remove budget.xlsx" }),
     );
 
-    await expect(
-      screen.findByText("budget.xlsx removed."),
-    ).resolves.toBeVisible();
+    // A toast is in the page, hidden, just before it shows.
+    await waitFor(() => {
+      expect(screen.getByText("budget.xlsx removed.")).toBeVisible();
+    });
     await waitFor(() => {
       expect(tile()).not.toBeInTheDocument();
     });
@@ -440,9 +441,9 @@ describe("removing files from an issue", () => {
     // A pointer press on a toast captures the pointer, which jsdom lacks.
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
 
-    await expect(
-      screen.findByText("budget.xlsx is back."),
-    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByText("budget.xlsx is back.")).toBeVisible();
+    });
     await waitFor(() => {
       expect(tile()).toBeInTheDocument();
     });

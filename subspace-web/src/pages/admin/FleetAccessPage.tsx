@@ -1,9 +1,9 @@
 import { FormField } from "@/components/patterns/FormField.tsx";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { AdminHeader } from "./AdminHeader.tsx";
 import { FleetAccessSummary } from "./FleetAccessSummary.tsx";
 import { FleetSelect } from "./FleetSelect.tsx";
 import { FleetGrants } from "./FleetGrants.tsx";
@@ -15,10 +15,9 @@ export function FleetAccessPage() {
 
   return (
     <>
-      <PageHeader
+      <AdminHeader
         title="Fleet access"
         description="Check fleet permissions and manage grants."
-        width="narrow"
         actions={
           <Button
             variant="outline"

@@ -68,6 +68,7 @@ const pages = [
   ["admin/access", "Initiatives and access"],
   ["admin/fleet-activity", "Fleet activity"],
   ["admin/fleet-access", "Fleet access"],
+  ["admin/document-types", "Organisation"],
 ] as const;
 
 test.describe("the demo", () => {

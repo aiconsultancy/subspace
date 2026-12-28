@@ -4669,7 +4669,7 @@ dispatch enabled while the newest Stargate release lacks shared-initiative
 dispatch. On fleets with an explicit old pin, run setup with
 `--stargate-ref latest` to select the compatible source.
 An organisation administrator can assign fleets and enable repository
-checkout in Subspace Web under **Admin → Initiatives and access**. The fleet
+checkout in Subspace Web under **Admin → Initiatives**. The fleet
 reads the distinct enabled repositories from its assigned initiatives through
 the rear admiral's signing proxy, and uses the installed GitHub Apps for
 private clones and existing GitHub operations. An operator must grant any
@@ -4681,7 +4681,7 @@ then verifies their crew mappings before releasing the drain. If the new
 configuration fails to start, it attempts to restore the previous registry
 and configuration. A rolled-back checkout list waits for a list or Stargate
 revision change before retrying. Busy fleets retry at the next configured time.
-Checkout results appear under **Admin → Fleet activity**. Filter by fleet,
+Checkout results appear under **Admin → Fleets → Fleet activity**. Filter by fleet,
 outcome or repository. The systemd journal retains the detailed installer
 output.
 
