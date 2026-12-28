@@ -132,23 +132,26 @@ impl Projects {
             }
             self.follow_text(id, cx);
         }
-        let mut refusal = None;
-        if asks && self.editor.is_some() {
-            self.ask_about_pages();
-        } else if self.editor.is_some() {
-            self.error = Some(message);
-        } else if self.documents.open.shows(id) {
-            refusal = Some(message);
-        } else {
+        let in_document = match &self.editor {
+            Some(_) if asks => {
+                self.ask_about_pages();
+                None
+            }
+            Some(_) => {
+                self.error = Some(message);
+                None
+            }
+            None if self.documents.open.shows(id) => Some(message),
             // Back has left the document, where it would not be seen.
-            cx.emit(DashboardEvent::Toast(Toast::error(message)));
-        }
+            None => {
+                cx.emit(DashboardEvent::Toast(Toast::error(message)));
+                None
+            }
+        };
         if out_of_reach {
-            self.reread_document(id.to_owned(), refusal, cx);
-        } else if refusal.is_some()
-            && let Some(tab) = self.documents.open.get_mut(id)
-        {
-            tab.error = refusal;
+            self.reread_document(id.to_owned(), in_document, cx);
+        } else if let (Some(message), Some(tab)) = (in_document, self.documents.open.get_mut(id)) {
+            tab.error = Some(message);
         }
         cx.notify();
     }
