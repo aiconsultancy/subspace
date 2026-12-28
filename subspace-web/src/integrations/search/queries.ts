@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 
-import type { SearchQuery } from "./types.ts";
+import type { SearchQuery, SearchResults } from "./types.ts";
 
 /** One bounded page of current search results, cancelled when the query changes. */
 export function useGlobalSearch(user: string, query: SearchQuery) {
@@ -19,7 +19,7 @@ export function useGlobalSearch(user: string, query: SearchQuery) {
   return useQuery({
     queryKey: ["global-search", user, query],
     enabled: query.q !== "",
-    queryFn: async ({ signal }) =>
+    queryFn: async ({ signal }): Promise<SearchResults> =>
       api.unwrap(
         api.client.GET("/api/v1/search", {
           params: { query: request },

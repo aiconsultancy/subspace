@@ -38,7 +38,7 @@ describe("mock document catalogue", () => {
     );
   });
 
-  it("searches a project's documents by title, sorts them and applies the page limit", async () => {
+  it("searches a project's documents by title and text, sorts them and applies the page limit", async () => {
     const list = "/document-references/project/PLAT";
 
     const titles = async (query: string) => {
@@ -56,8 +56,9 @@ describe("mock document catalogue", () => {
       "Old onboarding notes",
       "Platform API architecture",
     ]);
-    await expect(titles("?query=RELEASE")).resolves.toStrictEqual([
+    await expect(titles("?q=RELEASE")).resolves.toStrictEqual([
       "Release checklist",
+      "Old onboarding notes",
     ]);
     expect((await call(`${list}?limit=201`)).status).toBe(400);
   });

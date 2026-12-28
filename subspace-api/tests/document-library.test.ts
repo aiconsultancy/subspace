@@ -328,8 +328,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(ids(await pinned(viewer, continuePage))).toEqual([b.id, c.id]);
       await stack.call(400, favourites + continuePage, stack.lead);
       expect(ids(await pinned(stack.lead))).toEqual([]);
-      const page = await stack.call<Page<Row>>(200, "/documents", viewer);
-      expect(first.items[0]).toEqual(page.items.find((row) => row.id === a.id));
+      const page = await stack.call<Page<Row & { snippet: string | null }>>(
+        200,
+        "/documents",
+        viewer,
+      );
+      const favouriteRow = first.items[0]!;
+      expect(favouriteRow).not.toHaveProperty("snippet");
+      expect(page.items.find((row) => row.id === a.id)).toEqual({
+        ...favouriteRow,
+        snippet: null,
+      });
       for (const position of [
         { before: a.id },
         { before: b.id, at: "first" },
