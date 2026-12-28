@@ -1,11 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { useAttachments } from "@/integrations/issues/queries.ts";
 import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
 import { usePastedFiles } from "@/pages/issues/components/files/use-pasted-files.ts";
 import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
-
-import { addIds } from "./use-moving-focus.ts";
 
 /**
  * An issue's files, those being added, and what to show for them: "loading"
@@ -50,32 +48,13 @@ export function useIssueAttachments(
   usePastedFiles(canEdit && pasteEnabled, handleFiles);
 
   const { isError, isFetching, isFetched, isPending, refetch } = attachments;
-  const heading = useRef<HTMLHeadingElement>(null);
-  const retried = useRef(false);
-
-  // Retry goes once the files are read. Its focus goes to what took its place.
-  useLayoutEffect(() => {
-    if (!retried.current || isFetching) return;
-
-    retried.current = false;
-
-    if (isError || document.activeElement !== document.body) return;
-
-    const add = document.querySelector<HTMLElement>(`#${addIds.files}`);
-
-    (view === "empty" ? add : heading.current)?.focus();
-  });
 
   return {
     attachments,
-    heading,
     /** A failed read, also while it is tried again. */
     failed: isError || (isPending && isFetched),
     handleRetry: () => {
-      if (isFetching) return;
-
-      retried.current = true;
-      void refetch();
+      if (!isFetching) void refetch();
     },
     uploads: { ...uploads, handleFiles },
     view,

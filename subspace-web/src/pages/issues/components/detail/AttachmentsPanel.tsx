@@ -7,7 +7,7 @@ import { FileDropArea } from "@/pages/issues/components/files/FileDropArea.tsx";
 import { AttachmentTiles } from "./AttachmentTiles.tsx";
 import { RemovedAttachments } from "./RemovedAttachments.tsx";
 import { useAttachmentRemoval } from "./use-attachment-removal.ts";
-import { addIds } from "./use-moving-focus.ts";
+import { addIds, retryIds } from "./use-moving-focus.ts";
 
 import type { ReactNode, RefObject } from "react";
 import type { IssueAttachments } from "./use-issue-attachments.ts";
@@ -45,7 +45,7 @@ export function AttachmentsPanel({
   return (
     <Panel
       title="Attachments"
-      headingRef={files.heading}
+      headingId={empty ? undefined : retryIds.files}
       count={items.length > 0 ? String(items.length) : undefined}
       hidden={empty}
     >
@@ -60,6 +60,7 @@ export function AttachmentsPanel({
         </output>
         {files.failed ? (
           <Button
+            id={retryIds.button}
             type="button"
             size="sm"
             variant="outline"
