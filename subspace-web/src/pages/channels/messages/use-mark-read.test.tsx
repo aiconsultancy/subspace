@@ -1,9 +1,10 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useChannelView } from "@/integrations/chat/use-chats.ts";
 import { openConversation } from "@/test/chat.ts";
+import { setListHeight } from "@/test/list-size.ts";
 import { setTab } from "@/test/tab.ts";
 
 import { useMarkRead } from "./use-mark-read.ts";
@@ -53,6 +54,10 @@ function List({
 }
 
 describe("marking a channel as read", () => {
+  beforeEach(() => {
+    setListHeight(600);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     // The list reads the chat for as long as it is there.

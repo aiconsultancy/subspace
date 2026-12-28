@@ -1,14 +1,12 @@
 import { useEffect } from "react";
 
+import { isListShown } from "./use-screen-check.ts";
+
 import type { RefObject } from "react";
 import type { Conversation } from "./conversation.ts";
 
 /** Loads the page before once so few rows are left above those in view. */
 const rowsLeft = 15;
-
-/** Whether a list can be seen: it is on this screen, and no panel covers it. */
-const isShown = (list: HTMLElement) =>
-  list.clientHeight > 0 && getComputedStyle(list).visibility === "visible";
 
 /**
  * Whether a list is this near its first row by its own account. The rows said
@@ -35,7 +33,7 @@ export function useOlderMessages(
       older === "available" &&
       firstInView < rowsLeft &&
       list.current !== null &&
-      isShown(list.current) &&
+      isListShown(list.current) &&
       isNearTop(list.current)
     )
       chat.loadOlder(channel.name);

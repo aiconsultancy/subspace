@@ -213,6 +213,23 @@ describe("MessageList", () => {
     opened.chat.close();
   });
 
+  it("stays at the newest message while the tab is hidden", async () => {
+    const opened = await openConversation(messages(90));
+    const list = await showMessageList(opened);
+
+    setTab("hidden");
+    await hear(opened, "First");
+    await hear(opened, "Second");
+    await hear(opened, "Third");
+    setTab("visible");
+
+    expect(list.scrollTop).toBe(listEnd(list));
+    await hear(opened, "Fourth");
+    expect(list.scrollTop).toBe(listEnd(list));
+    expect(queryJump()).not.toBeInTheDocument();
+    opened.chat.close();
+  });
+
   it("marks what came while the connection was lost", async () => {
     const opened = await openConversation(messages(3));
 

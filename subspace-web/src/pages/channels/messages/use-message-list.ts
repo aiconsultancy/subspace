@@ -26,10 +26,10 @@ export function useMessageList(conversation: Conversation) {
   }, [lines, isWhole, unread]);
 
   const state = useMessageRows(list, rows);
-  const { virtualizer, firstInView, atNewest } = state;
+  const { firstInView, atNewest, toEnd } = state;
 
   useOlderMessages(conversation, list, firstInView);
-  useOwnMessages(messages, virtualizer.scrollToEnd);
+  useOwnMessages(messages, toEnd);
 
   const wanted = useWantedMessage(conversation, list, rows, state);
 
@@ -69,7 +69,7 @@ export function useMessageList(conversation: Conversation) {
       focusList();
     },
     jump: () => {
-      virtualizer.scrollToEnd();
+      toEnd();
       focusList();
     },
   };

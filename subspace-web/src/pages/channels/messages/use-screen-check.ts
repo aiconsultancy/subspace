@@ -29,3 +29,9 @@ export function useScreenCheck(check: () => void) {
 
 /** Whether the tab is the one shown in its window. */
 export const isTabShown = () => document.visibilityState === "visible";
+
+/** Whether a list has a place on this screen, and no panel covers it. */
+export const isListShown = (list: HTMLElement | null) =>
+  list !== null &&
+  list.clientHeight > 0 &&
+  getComputedStyle(list).visibility === "visible";

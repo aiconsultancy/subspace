@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { replyTag } from "@/lib/irc/read-line.ts";
 import { openConversation } from "@/test/chat.ts";
-import { sizeLists } from "@/test/list-size.ts";
+import { holdScrollEvents, sizeLists } from "@/test/list-size.ts";
 import { messageOf, messages, showMessageList } from "@/test/message-list.tsx";
 import { showConversation } from "@/test/show-conversation.tsx";
 
@@ -33,6 +33,29 @@ describe("useWantedMessage", () => {
     expect(
       screen.getByRole("button", { name: "Jump to newest" }),
     ).toBeVisible();
+    opened.chat.close();
+  });
+
+  it("leaves the newest messages unread on the way to an older one", async () => {
+    const opened = await openConversation(messages(90));
+
+    opened.say("example-moss", "Newer");
+    await waitFor(() => {
+      expect(opened.read().view.unread).toBe(1);
+    });
+    holdScrollEvents();
+
+    const { router } = await showConversation(
+      opened,
+      (conversation) => <MessageList conversation={conversation} />,
+      "/?message=message-20",
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/");
+    });
+    expect(messageOf("Message 20")).toHaveFocus();
+    expect(opened.read().view.unread).toBe(1);
     opened.chat.close();
   });
 

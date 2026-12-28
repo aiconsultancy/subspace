@@ -60,6 +60,17 @@ export function useMessageRows(
   const staysAtNewest = useRef(true);
   const id = useId();
 
+  /** Reads from the list itself where it is, however it came there. */
+  const checkPlace = useCallback(() => {
+    const { clientHeight, scrollHeight, scrollTop } =
+      list.current ?? document.body;
+
+    if (clientHeight === 0) return;
+
+    staysAtNewest.current = scrollHeight - clientHeight - scrollTop <= endPx;
+    setAtNewest(staysAtNewest.current);
+  }, [list]);
+
   const getItemKey = useCallback(
     (index: number) => rows[index]?.key ?? index,
     [rows],
@@ -79,8 +90,6 @@ export function useMessageRows(
     paddingEnd: 8,
     overscan: 30,
     anchorTo: "end",
-    followOnAppend: atNewest,
-    scrollEndThreshold: endPx,
     rangeExtractor: (range) => {
       const drawn = defaultRangeExtractor(range);
 
@@ -98,24 +107,36 @@ export function useMessageRows(
     observeElementOffset: (instance, report) =>
       observeElementOffset(instance, (offset, isScrolling) => {
         report(offset, isScrolling);
-
-        const { clientHeight, scrollHeight, scrollTop } =
-          instance.scrollElement ?? document.body;
-
-        if (clientHeight === 0) return;
-
-        staysAtNewest.current =
-          scrollHeight - clientHeight - scrollTop <= endPx;
-        setAtNewest(staysAtNewest.current);
+        checkPlace();
       }),
   });
+
+  const height = virtualizer.getTotalSize();
 
   useLayoutEffect(() => {
     // Else the router gives this list the place of the channel before it.
     if (list.current !== null) list.current.dataset["scrollRestorationId"] = id;
+  }, [id, list]);
 
+  // More messages come, or a row proves higher than expected. A browser says
+  // nothing of scrolling in a hidden tab, so this does not wait for that.
+  useLayoutEffect(() => {
+    if (staysAtNewest.current) virtualizer.scrollToEnd();
+  }, [height, virtualizer]);
+
+  // The list is known to be there at once, before the browser tells of it.
+  const toEnd = useCallback(() => {
     virtualizer.scrollToEnd();
-  }, [id, list, virtualizer]);
+    checkPlace();
+  }, [virtualizer, checkPlace]);
+
+  const toRow = useCallback(
+    (index: number) => {
+      virtualizer.scrollToIndex(index, { align: "center" });
+      checkPlace();
+    },
+    [virtualizer, checkPlace],
+  );
 
   // Works out the range too, which is out of date until then.
   const items = virtualizer.getVirtualItems();
@@ -130,9 +151,11 @@ export function useMessageRows(
         );
 
   return {
-    virtualizer,
+    measureRow: virtualizer.measureElement,
+    toEnd,
+    toRow,
     items,
-    height: virtualizer.getTotalSize(),
+    height,
     firstInView: startIndex,
     focusedIndex,
     setFocused,

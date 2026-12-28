@@ -20,6 +20,32 @@ const tell = (area: Element) => {
   });
 };
 
+/** Tells of a scroll as a browser does: later, and only while the tab is shown. */
+function tellLater(area: Element) {
+  if (document.visibilityState === "visible")
+    queueMicrotask(() => {
+      tell(area);
+    });
+  else
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        tellLater(area);
+      },
+      { once: true },
+    );
+}
+
+/** Makes the browser slow to tell of a scroll: not before the test ends. */
+export function holdScrollEvents() {
+  Element.prototype.scrollTo = function scrollTo(
+    this: Element,
+    options?: ScrollToOptions | number,
+  ) {
+    if (typeof options === "object") moveTo(this, options.top ?? 0);
+  };
+}
+
 /** Scrolls as the reader does. */
 export function scrollList(area: Element, top: number) {
   moveTo(area, top);
@@ -47,9 +73,6 @@ export function sizeLists() {
     if (typeof options !== "object") return;
 
     moveTo(this, options.top ?? 0);
-    // A browser tells of it later too.
-    queueMicrotask(() => {
-      tell(this);
-    });
+    tellLater(this);
   };
 }

@@ -33,7 +33,7 @@ export function useWantedMessage(
   { chat, channel, view }: Conversation,
   list: RefObject<HTMLElement | null>,
   rows: readonly ChannelRow[],
-  { virtualizer, focusedIndex, setFocused }: MessageRowsState,
+  { focusedIndex, setFocused, toRow }: MessageRowsState,
 ) {
   const { message, details } = useSearch({ strict: false });
   const navigate = useNavigate();
@@ -61,7 +61,7 @@ export function useWantedMessage(
       // Has the row drawn, however far away it is.
       setFocused(rows[index]?.key ?? null);
     } else if (index !== -1) {
-      virtualizer.scrollToIndex(index, { align: "center" });
+      toRow(index);
 
       // An open thread shows the message itself, and has the focus.
       if (details !== "thread")
@@ -97,7 +97,7 @@ export function useWantedMessage(
     list,
     navigate,
     setFocused,
-    virtualizer,
+    toRow,
   ]);
 
   return {

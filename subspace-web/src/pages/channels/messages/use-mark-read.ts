@@ -1,6 +1,6 @@
 import { useRef } from "react";
 
-import { isTabShown, useScreenCheck } from "./use-screen-check.ts";
+import { isListShown, isTabShown, useScreenCheck } from "./use-screen-check.ts";
 
 import type { RefObject } from "react";
 import type { Conversation } from "./conversation.ts";
@@ -28,11 +28,7 @@ export function useMarkRead(
   const wasReading = useRef(false);
 
   useScreenCheck(() => {
-    // A panel over the channel makes the whole channel invisible.
-    const isShown =
-      isTabShown() &&
-      list.current !== null &&
-      getComputedStyle(list.current).visibility === "visible";
+    const isShown = isTabShown() && isListShown(list.current);
 
     if (!wasReading.current && view.unread > 0) onUnseen(isShown && !atNewest);
 

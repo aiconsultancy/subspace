@@ -13,7 +13,7 @@ export interface MessageRowsProps {
 
 /** The rows in view and some around them, each in its place. */
 export function MessageRows({ conversation, rows, state }: MessageRowsProps) {
-  const { virtualizer, items, height, stop, setFocused } = state;
+  const { measureRow, items, height, stop, setFocused } = state;
 
   return (
     // The keys and the focus are those of the messages in the list.
@@ -35,7 +35,7 @@ export function MessageRows({ conversation, rows, state }: MessageRowsProps) {
         return row === undefined ? null : (
           <li
             key={key}
-            ref={virtualizer.measureElement}
+            ref={measureRow}
             data-index={index}
             className="absolute inset-x-1 md:inset-x-3"
             style={{ top: start }}
