@@ -7,11 +7,9 @@ import { PlacedText } from "@/components/content/index.ts";
 import { renderPlacedMarkdown } from "@/lib/markdown/render-markdown.ts";
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 
-import { MarkButtons } from "./MarkButtons.tsx";
-import { MarkedRun } from "./MarkedRun.tsx";
+import { markedRuns } from "./marked-runs.ts";
 import { ThreadMarksContext } from "./thread-marks.ts";
 
-const runs = { Run: MarkedRun, BeforeLink: MarkButtons };
 const refPattern = compileRefPattern(["WEB"]);
 
 /** Marks each of `marked` in the text, which it gives with the element that holds it. */
@@ -49,7 +47,7 @@ export async function renderMarkedText(
       <p>Before it</p>
       <ThreadMarksContext value={context}>
         <div data-testid="text">
-          <PlacedText rendered={rendered} runs={runs} />
+          <PlacedText rendered={rendered} runs={markedRuns} />
         </div>
       </ThreadMarksContext>
       <p>After it</p>
