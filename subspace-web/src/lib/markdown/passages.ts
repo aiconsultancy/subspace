@@ -117,14 +117,21 @@ export function findPassage(
   return start === -1 ? null : { start, end: start + quote.length };
 }
 
-/** The rendered text that shows any of `range` of the source, or `null` when none does. */
+/**
+ * The rendered text that shows any of `range` of the source, without space at
+ * its ends, or `null` when none does.
+ */
 export function renderedRange(
-  { from, to }: SourcePositions,
+  { text, from, to }: SourcePositions,
   range: TextRange,
 ): TextRange | null {
-  const start = to.findIndex((end) => end > range.start);
+  const shows = (index: number) => /\S/u.test(text.charAt(index));
 
-  const last = from.findLastIndex((place) => place !== -1 && place < range.end);
+  const start = to.findIndex((end, at) => end > range.start && shows(at));
+
+  const last = from.findLastIndex(
+    (place, at) => place !== -1 && place < range.end && shows(at),
+  );
 
   return start === -1 || last < start ? null : { start, end: last + 1 };
 }

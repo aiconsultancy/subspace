@@ -10,6 +10,13 @@ export function useTargetComment() {
   });
 }
 
+/** Focuses an element in the middle of the screen. */
+export function focusInView(element: HTMLElement) {
+  element.focus({ preventScroll: true });
+
+  if ("scrollIntoView" in element) element.scrollIntoView({ block: "center" });
+}
+
 /** An already linked target will not remount on a second click. */
 export function focusComment(id: string) {
   document.querySelector<HTMLElement>(`#comment-${id}`)?.focus();
@@ -22,12 +29,7 @@ export function useCommentAnchor(id: string) {
 
   const ref = useCallback(
     (element: HTMLElement | null) => {
-      if (anchored && element) {
-        element.focus({ preventScroll: true });
-
-        if ("scrollIntoView" in element)
-          element.scrollIntoView({ block: "center" });
-      }
+      if (anchored && element) focusInView(element);
     },
     [anchored],
   );
