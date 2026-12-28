@@ -42,11 +42,12 @@ export function EditTemplate({ id, caption, onClose }: EditTemplateProps) {
       caption={caption}
       form={form}
       ready={opened !== undefined}
+      blocked={stale}
       version={opened?.version}
       saving={save.isPending}
       submitLabel="Save template"
       onSave={(text) => {
-        if (opened && !stale)
+        if (opened)
           save.mutate(
             { ...text, version: opened.version },
             { onSuccess: onClose },

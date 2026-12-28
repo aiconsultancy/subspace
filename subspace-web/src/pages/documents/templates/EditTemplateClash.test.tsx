@@ -55,11 +55,6 @@ describe("a template that someone else saved meanwhile", () => {
     expect(notice.getByText("Their title · Runbook")).toBeVisible();
     expect(notice.getByText("Their text")).toBeVisible();
 
-    // Saving again changes nothing before the person has decided.
-    await save();
-    await expect(savedTemplate(id)).resolves.toMatchObject({
-      content: "Their text",
-    });
     await user.click(notice.getByRole("button", { name: "Keep my edits" }));
     // A field that the person left alone takes the other change.
     expect(form.getByLabelText("Title")).toHaveValue("Their title");
@@ -69,6 +64,29 @@ describe("a template that someone else saved meanwhile", () => {
       content: expect.stringMatching(/ Mine\.$/u),
       version: 5,
     });
+  });
+
+  it("can only be saved once the person has decided", async () => {
+    const { form, save, title, user } = await openAnswer();
+    const button = form.getByRole("button", { name: "Save template" });
+
+    await user.type(title, "!");
+    await send("PUT", `/document-templates/${id}`, {
+      ...(await savedTemplate(id)),
+      title: "Their title",
+    });
+    await save();
+
+    const keep = await form.findByRole("button", { name: "Keep my edits" });
+
+    expect(button).toBeDisabled();
+    // Nor with Enter in a field.
+    await user.type(title, "{Enter}");
+    await expect(savedTemplate(id)).resolves.toMatchObject({
+      title: "Their title",
+    });
+    await user.click(keep);
+    expect(button).toBeEnabled();
   });
 
   it("replaces a field that the person changed back", async () => {

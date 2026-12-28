@@ -11,9 +11,11 @@ interface TemplateDrawerProps {
   readonly title: string;
   /** Whose template it is. */
   readonly caption: string;
-  /** The fields; undefined until there is a template to fill them. */
   readonly form: TemplateForm;
+  /** Whether the fields show: not before there is a template to fill them. */
   readonly ready?: boolean;
+  /** The person has something to decide before they can save. */
+  readonly blocked?: boolean;
   /**
    * The version that the fields change. With another one they open again, in
    * Markdown, as the formatted editor may not be able to keep its text.
@@ -35,6 +37,7 @@ export function TemplateDrawer({
   caption,
   form,
   ready = true,
+  blocked = false,
   version,
   saving,
   submitLabel,
@@ -64,7 +67,7 @@ export function TemplateDrawer({
           guard={guard}
           question="Discard your changes?"
           submitLabel={saving ? "Saving…" : submitLabel}
-          submitting={saving || !ready}
+          submitting={saving || !ready || blocked}
         />
       }
     >
