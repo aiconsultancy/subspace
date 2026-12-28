@@ -49,14 +49,21 @@ async function closed() {
   });
 }
 
-/** Creates an issue, and closes the drawer before the API answers. */
-async function closeWhileSaving(user: UserEvent) {
+/** Creates an issue, whose answer waits until the test releases it. */
+async function save(user: UserEvent) {
   const release = hold("post", "*/api/v1/issues");
 
   await user.type(screen.getByRole("textbox", { name: "Title" }), "Notes");
   await user.type(screen.getByRole("textbox", { name: "Summary" }), "Read.");
   await user.click(screen.getByRole("button", { name: "Create issue" }));
   await screen.findByRole("button", { name: "Saving…" });
+
+  return release;
+}
+
+async function closeWhileSaving(user: UserEvent) {
+  const release = await save(user);
+
   await user.keyboard("{Escape}");
   await closed();
 
@@ -65,6 +72,23 @@ async function closeWhileSaving(user: UserEvent) {
 
 describe("the New issue drawer that search opens", () => {
   beforeAll(async () => loadSearch("/decisions"), 60_000);
+
+  // First, as the drawer comes at once after its first opening.
+  it("does not come once the person has gone to another page", async () => {
+    const { router } = await renderApp("/decisions");
+    const { user, input } = await openSearch();
+
+    await user.type(input, "new issue");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Search workspace" }),
+      ).toHaveFocus();
+    });
+    await act(async () => router.navigate({ href: "/inbox" }));
+    await screen.findByRole("heading", { level: 1, name: "Inbox" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
 
   it("tells of an issue saved after it closed, and does not go there later", async () => {
     const { router } = await renderApp("/decisions?project=MOB");
@@ -83,6 +107,19 @@ describe("the New issue drawer that search opens", () => {
       screen.getByRole("button", { name: "Search workspace" }),
     ).toHaveFocus();
     expect(router.state.location.href).toBe("/decisions?project=MOB");
+  });
+
+  it("tells of an issue saved after the person left the page", async () => {
+    const { router } = await renderApp("/inbox?project=MOB");
+    const release = await save(await newIssue());
+
+    await act(async () => router.navigate({ href: "/decisions" }));
+    await closed();
+    release();
+    await expect(
+      screen.findByRole("link", { name: /^MOB-\d+$/u }),
+    ).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/decisions");
   });
 
   it("keeps the next draft when the issue before it is saved", async () => {

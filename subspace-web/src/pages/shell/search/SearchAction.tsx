@@ -5,12 +5,13 @@ import { Icon } from "@/components/patterns/Icon.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
+import { useOnLeave } from "./use-on-leave.ts";
 import { useSearchModal } from "./use-search-modal.ts";
 
 const loadNewIssue = async () => import("./NewIssue.tsx");
 
 const SearchPalette = lazy(async () => {
-  // New issue loads now, so that it comes at once when it is chosen.
+  // Fetches New issue early, so that choosing it does not wait for its file.
   void Promise.allSettled([loadNewIssue()]);
 
   const { SearchPalette: Palette } = await import("./SearchPalette.tsx");
@@ -34,6 +35,11 @@ export function SearchAction() {
   const { open, onOpenChange, restoreFocus } = useSearchModal(supported);
   // The project search names, or empty; null once the drawer has gone.
   const [newIssue, setNewIssue] = useState<string | null>();
+
+  // The drawer closes itself, but not before it has come.
+  useOnLeave(() => {
+    setNewIssue((project) => (project === undefined ? project : null));
+  });
 
   if (!supported) return null;
 
