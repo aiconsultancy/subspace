@@ -3,8 +3,10 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect } from "vitest";
 
+import { call } from "./mock-requests.ts";
 import { renderApp } from "./render.tsx";
 
+import type { DocumentTemplate } from "@/integrations/documents/types.ts";
 import type { Persona } from "@/mocks/state.ts";
 
 /** Opens a page and finds its templates once they show. */
@@ -50,3 +52,7 @@ export async function edit(user: Opened["user"], panel: Panel, title: string) {
 
   return form;
 }
+
+/** A template as the API has it. */
+export const savedTemplate = async (id: string) =>
+  (await call<DocumentTemplate>(`/document-templates/${id}`)).body;

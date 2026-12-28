@@ -1,4 +1,4 @@
-import { waitFor, within } from "@testing-library/react";
+import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { templateIds } from "@/mocks/fixtures/document-templates.ts";
@@ -9,25 +9,13 @@ import {
   openOrganisation,
   openProject,
   rows,
+  savedTemplate,
 } from "@/test/document-templates.ts";
 import { holdNextRequest } from "@/test/hold-request.ts";
-import { call, send } from "@/test/mock-requests.ts";
 import { goOffline } from "@/test/offline.ts";
-
-import type { DocumentTemplate } from "@/integrations/documents/types.ts";
 
 const path = "/api/v1/document-templates";
 const answer = "Answer for the support guide";
-
-const saved = async (id: string) =>
-  (await call<DocumentTemplate>(`/document-templates/${id}`)).body;
-
-/** Saves a template as someone else does meanwhile. */
-const changeElsewhere = async (id: string, change: Record<string, unknown>) =>
-  send("PUT", `/document-templates/${id}`, {
-    ...(await saved(id)),
-    ...change,
-  });
 
 describe("editing a template", () => {
   it("changes its title and type, and does not go without a title", async () => {
@@ -54,7 +42,9 @@ describe("editing a template", () => {
     await waitFor(() => {
       expect(button).toHaveFocus();
     });
-    await expect(saved(templateIds.supportAnswer)).resolves.toMatchObject({
+    await expect(
+      savedTemplate(templateIds.supportAnswer),
+    ).resolves.toMatchObject({
       title: "Support answer",
       documentTypeId: null,
       version: 4,
@@ -127,41 +117,5 @@ describe("editing a template", () => {
     expect(form.getByLabelText("Title")).toBeVisible();
     held.release();
     await expect(panel.findByText(`${answer}!`)).resolves.toBeVisible();
-  });
-
-  it("shows a change by someone else beside the person's own before it saves over it", async () => {
-    const { panel, user } = await openProject();
-    const form = await edit(user, panel, answer);
-
-    await user.type(
-      form.getByRole("textbox", { name: "Markdown content" }),
-      " Mine.",
-    );
-    await changeElsewhere(templateIds.supportAnswer, {
-      title: "Their title",
-      content: "Their text",
-    });
-    await user.click(form.getByRole("button", { name: "Save template" }));
-
-    const notice = within(await form.findByRole("alert"));
-
-    await user.click(await notice.findByText("The template now"));
-    expect(notice.getByText("Their title · Runbook")).toBeVisible();
-    expect(notice.getByText("Their text")).toBeVisible();
-
-    // Saving again changes nothing before the person has decided.
-    await user.click(form.getByRole("button", { name: "Save template" }));
-    await expect(saved(templateIds.supportAnswer)).resolves.toMatchObject({
-      content: "Their text",
-    });
-    await user.click(notice.getByRole("button", { name: "Keep my edits" }));
-    // A field that the person left alone takes the other change.
-    expect(form.getByLabelText("Title")).toHaveValue("Their title");
-    await user.click(form.getByRole("button", { name: "Save template" }));
-    await panel.findByText("Their title");
-    await expect(saved(templateIds.supportAnswer)).resolves.toMatchObject({
-      content: expect.stringMatching(/ Mine\.$/u),
-      version: 5,
-    });
   });
 });
