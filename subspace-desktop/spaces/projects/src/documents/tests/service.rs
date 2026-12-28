@@ -2,6 +2,7 @@
 //! of server answers.
 
 mod drafts;
+mod pages;
 mod replies;
 
 use std::{
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 use subspace_api_client::Client;
 use subspace_framework::client_test_support::Mock;
 
+pub(crate) use self::pages::ServicePage;
 pub(crate) use self::replies::{used_by_issue, used_by_project};
 use self::{
     drafts::ServiceDraft,
@@ -53,6 +55,10 @@ pub(crate) struct Stored {
     pub(crate) version: u32,
     pub(crate) archived: bool,
     pub(crate) below: u32,
+    /// The other documents, in the order of their places.
+    pub(crate) pages: Vec<ServicePage>,
+    /// What the service says it has.
+    pub(crate) features: Vec<&'static str>,
     pub(crate) uses: Vec<Value>,
     /// Whether the person may no longer see it.
     pub(crate) gone: bool,
@@ -88,6 +94,8 @@ impl Stored {
             version: 2,
             archived: false,
             below: 0,
+            pages: Vec::new(),
+            features: vec!["documentNesting"],
             uses: Vec::new(),
             gone: false,
             kind_id: None,
@@ -192,7 +200,7 @@ impl Stored {
         match (method, route) {
             ("GET", "/me" | "/auth/context") => return (200, self.identity()),
             ("GET", "/desktop/capabilities") => {
-                return (200, json!({"features": ["documentNesting"]}));
+                return (200, json!({"features": self.features}));
             }
             ("GET", _) if route.starts_with("/issues/") => return issue(route),
             ("GET", "/document-types") if self.kind != Kind::Older => return (200, types()),
@@ -203,6 +211,9 @@ impl Stored {
         }
         if route.starts_with("/document-references/project/") {
             return (200, self.list());
+        }
+        if let Some(reply) = self.answer_pages((method, route), query, body) {
+            return reply;
         }
         let action = route.strip_prefix(&document);
         let Some(action) = action.filter(|_| !self.gone) else {
@@ -224,7 +235,8 @@ impl Stored {
     fn identity(&self) -> Value {
         let mut me = json!({"userId": "ada", "kind": "human", "displayName": "Ada Kim"});
         if self.kind == Kind::Subspace {
-            me["features"] = json!(["documents", "documentNesting"]);
+            let documents = std::iter::once(&"documents");
+            me["features"] = json!(documents.chain(&self.features).collect::<Vec<_>>());
         }
         me
     }
@@ -244,15 +256,11 @@ impl Stored {
         (200, document)
     }
 
-    /// The project's documents: this one.
+    /// The project's documents: this one, and the pages.
     fn list(&self) -> Value {
-        let (title, ..) = self.revisions.last().unwrap();
-        let row = json!({
-            "id": DOCUMENT, "title": title, "revisionNumber": self.revisions.len(),
-            "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "documentType": null
-        });
-        json!({"version": 1, "canChangeReferences": true, "items": [row], "nextCursor": null})
+        let mut rows = vec![self.row()];
+        rows.extend(self.pages.iter().map(|page| page.row(self)));
+        json!({"version": 1, "canChangeReferences": true, "items": rows, "nextCursor": null})
     }
 
     fn read(&self, action: &str, query: &str) -> Reply {
@@ -317,7 +325,7 @@ impl Stored {
             "version": self.version, "revisionNumber": self.revisions.len(),
             "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": person(by),
             "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below,
+            "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below(),
             "home": {"kind": "project", "id": "project-sub", "name": "Subspace fixture"}
         })
     }

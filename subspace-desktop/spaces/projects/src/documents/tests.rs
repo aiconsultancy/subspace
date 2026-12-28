@@ -20,6 +20,8 @@ pub(crate) fn row(id: &str, title: &str) -> ProjectDocument {
         document_type: None,
         last_edited_at: None,
         already_referenced: false,
+        version: None,
+        home: None,
     }
 }
 

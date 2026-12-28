@@ -47,13 +47,14 @@ pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects
         } else if docs.choosing {
             candidates(docs, tokens, cx)
         } else {
-            documents(docs, tokens, cx)
+            documents(projects, tokens, cx)
         })
         .into_any_element()
 }
 
-fn documents(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
-    let busy = docs.busy();
+fn documents(this: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
+    let docs = &this.documents;
+    let busy = docs.busy() || this.write_task.is_some();
     let refresh = button("project-documents-refresh", "Reload documents")
         .disabled(busy)
         .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)));
@@ -80,29 +81,32 @@ fn documents(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyEl
                 .on_click(cx.listener(|this, _, _, cx| this.read_documents(true, false, cx))),
         );
     }
-    v_flex()
-        .gap_2()
-        .child(actions)
-        .when(list.items.is_empty(), |page| {
-            page.child(feedback::empty_line(
-                tokens,
-                "project-documents-empty",
-                if docs.title.is_empty() {
-                    "No documents linked yet"
-                } else {
-                    "No matching documents"
-                },
-            ))
-        })
-        .children(
-            list.items
-                .iter()
-                .map(|item| open_row("project-document", item, busy, tokens, cx)),
-        )
-        .when(list.next_cursor.is_some(), |page| {
-            page.child(more(false, busy, cx))
-        })
-        .into_any_element()
+    let page = v_flex().gap_2().child(actions);
+    if docs.shows_tree() {
+        return page
+            .child(super::pages::render(this, &list.items, tokens, cx))
+            .into_any_element();
+    }
+    page.when(list.items.is_empty(), |page| {
+        page.child(feedback::empty_line(
+            tokens,
+            "project-documents-empty",
+            if docs.title.is_empty() {
+                "No documents linked yet"
+            } else {
+                "No matching documents"
+            },
+        ))
+    })
+    .children(
+        list.items
+            .iter()
+            .map(|item| open_row("project-document", item, busy, tokens, cx)),
+    )
+    .when(list.next_cursor.is_some(), |page| {
+        page.child(more(false, busy, cx))
+    })
+    .into_any_element()
 }
 
 fn candidates(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {

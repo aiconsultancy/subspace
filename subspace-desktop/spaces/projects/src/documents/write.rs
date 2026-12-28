@@ -1,9 +1,9 @@
-//! Writes to the open document itself, and what they leave on show.
+//! Writes to a document itself, and what they leave on show.
 
 use gpui_kit::{Context, Window};
 use subspace_api_client::{
     Client, Error,
-    documents::{CoreDocument, DocumentWriteError},
+    documents::{CoreDocument, DocumentPage, DocumentWriteError},
 };
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
@@ -23,6 +23,15 @@ impl From<&CoreDocument> for Target {
         Self {
             id: document.id.clone(),
             version: document.version,
+        }
+    }
+}
+
+impl From<&DocumentPage> for Target {
+    fn from(page: &DocumentPage) -> Self {
+        Self {
+            id: page.id.clone(),
+            version: page.version,
         }
     }
 }
@@ -86,10 +95,11 @@ impl Projects {
                 match result {
                     Ok(document) => {
                         cx.emit(DashboardEvent::Toast(Toast::info(said(&document))));
+                        this.reveal_moved(&document);
                         this.close_dialog(window, cx);
                         this.document_written(&id, document, cx);
                     }
-                    Err(error) => this.document_refused(&id, error, cx),
+                    Err(error) => this.document_refused(&id, error, window, cx),
                 }
             },
             window,
@@ -106,10 +116,23 @@ impl Projects {
             tab.publish(Published::from_record(Box::new(document)));
         }
         self.follow_text(id, cx);
+        self.reread_section(cx);
+    }
+
+    /// Reads what the section lists again. A read of it that is running may
+    /// bring what there was before the write.
+    fn reread_section(&mut self, cx: &mut Context<Self>) {
+        self.documents.task = None;
         self.read_section(cx);
     }
 
-    fn document_refused(&mut self, id: &str, error: DocumentWriteError, cx: &mut Context<Self>) {
+    fn document_refused(
+        &mut self,
+        id: &str,
+        error: DocumentWriteError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let message = match &error {
             DocumentWriteError::Conflict { .. } => {
                 "The document changed meanwhile. Check what is new, then try again.".to_owned()
@@ -122,6 +145,7 @@ impl Projects {
             error
         {
             self.archive_changed(&current);
+            self.move_changed(&current, window, cx);
             if let Some(tab) = self.documents.open.get_mut(id) {
                 tab.publish(Published::from_record(current));
             }
@@ -143,6 +167,10 @@ impl Projects {
                 None
             }
         };
+        // The list is behind too: it offered what the service does not do.
+        if self.shows_documents_list() {
+            self.reread_section(cx);
+        }
         if out_of_reach {
             self.reread_document(id.to_owned(), in_document, cx);
         } else if let (Some(message), Some(tab)) = (in_document, self.documents.open.get_mut(id)) {

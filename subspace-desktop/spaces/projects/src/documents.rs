@@ -8,6 +8,7 @@ mod form;
 mod history;
 mod open;
 pub(crate) mod page;
+pub(crate) mod pages;
 mod prepared;
 mod published;
 mod recent;
@@ -45,6 +46,7 @@ pub(crate) struct Documents {
         subspace_api_client::model::Page<subspace_api_client::documents::ProjectIssueDocument>,
     >,
     list: Option<ProjectDocuments>,
+    pages: pages::Pages,
     candidates: Option<ProjectDocuments>,
     choosing: bool,
     form: Option<form::Form>,
@@ -76,12 +78,17 @@ impl Documents {
             Error::Forbidden | Error::NotFound => {
                 self.close_page();
                 self.open.close_refused();
-                self.list = None;
+                self.forget_list();
                 self.recent = Recent::default();
             }
-            _ => self.list = None,
+            _ => self.forget_list(),
         }
         self.error = Some(error.to_string());
+    }
+
+    fn forget_list(&mut self) {
+        self.list = None;
+        self.pages = pages::Pages::default();
     }
 
     /// Leaves the list as it first shows. The open documents keep their tabs.
@@ -90,6 +97,7 @@ impl Documents {
         self.choosing = false;
         self.error = None;
         self.task = None;
+        self.pages.stop();
         self.uncertain = false;
     }
 }
@@ -227,14 +235,25 @@ impl Projects {
             .flatten();
         self.documents.choosing = candidates;
         let title = self.documents.title.clone();
+        let whole = !candidates && !more && title.is_empty();
+        let open = self.open_pages.clone();
+        self.documents.pages.stop();
         self.document_io(
             move |client, project| {
-                client.search_project_documents(&project, candidates, cursor.as_deref(), &title)
+                if whole {
+                    return pages::read(&client, &project, &open);
+                }
+                let cursor = cursor.as_deref();
+                let page = client.search_project_documents(&project, candidates, cursor, &title)?;
+                Ok((page, None))
             },
-            move |this, result, _| {
+            move |this, result, cx| {
                 let docs = &mut this.documents;
                 match result {
-                    Ok(mut page) => {
+                    Ok((mut page, tree)) => {
+                        if whole {
+                            docs.pages.show(tree, cx);
+                        }
                         let current = if candidates {
                             &mut docs.candidates
                         } else {
@@ -264,6 +283,7 @@ impl Projects {
                     }
                     Err(error) => docs.failed_page(candidates, error),
                 }
+                this.read_open_branches(cx);
             },
             cx,
         );

@@ -21,9 +21,9 @@ const MARKDOWN_MIN_ROWS: usize = 6;
 const MARKDOWN_MAX_ROWS: usize = 18;
 
 #[derive(Clone)]
-struct Choice {
-    id: String,
-    name: SharedString,
+pub(super) struct Choice {
+    pub(super) id: String,
+    pub(super) name: SharedString,
 }
 
 impl SelectItem for Choice {

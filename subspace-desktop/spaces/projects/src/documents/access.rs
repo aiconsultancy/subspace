@@ -2,7 +2,7 @@
 //! that home is called.
 
 use subspace_api_client::{
-    documents::{CoreDocument, DocumentHomeKind},
+    documents::{CoreDocument, DocumentHome, DocumentHomeKind},
     projects::PlanningProject,
 };
 
@@ -33,7 +33,10 @@ impl Projects {
     /// The project a document lives in. Nothing here knows what the person
     /// may do in another home, so there the service decides.
     fn home_project(&self, document: &CoreDocument) -> Option<&PlanningProject> {
-        let home = document.home.as_ref()?;
+        self.known_home(document.home.as_ref()?)
+    }
+
+    pub(super) fn known_home(&self, home: &DocumentHome) -> Option<&PlanningProject> {
         if home.kind != DocumentHomeKind::Project {
             return None;
         }
