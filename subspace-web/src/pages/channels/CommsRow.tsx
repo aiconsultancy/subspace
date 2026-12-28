@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { DateText } from "@/components/patterns/DateText.tsx";
 
 import type { ReactNode } from "react";
+import type { ChannelSearch } from "./channel-search.ts";
 import type { Channel } from "./channels.ts";
 
 export interface CommsRowProps {
@@ -10,7 +11,7 @@ export interface CommsRowProps {
   /** The channel it opens. */
   readonly channel: Channel;
   /** What to show there; the channel's own first page by default. */
-  readonly search?: Readonly<Record<string, string>>;
+  readonly search?: ChannelSearch;
   readonly onOpen?: () => void;
   readonly icon: ReactNode;
   /** Who asks or writes. */

@@ -13,18 +13,23 @@ import type { Conversation } from "./conversation.ts";
 
 export interface DetailsPanelProps {
   readonly conversation: Conversation;
-  readonly shown: "people" | "thread";
+  /** A message in the thread to show; undefined to show the people. */
+  readonly opened: string | undefined;
+  /** Whether there is a thread to go back to. */
+  readonly hasThread: boolean;
 }
 
 const route = getRouteApi("/_shell/channels/$fleet/$channel");
 
 /** Beside a channel: one of its threads, or who is in it. */
-export function DetailsPanel({ conversation, shown }: DetailsPanelProps) {
-  const { thread } = route.useSearch();
+export function DetailsPanel({
+  conversation,
+  opened,
+  hasThread,
+}: DetailsPanelProps) {
   const navigate = route.useNavigate();
   const panel = useRef<HTMLElement>(null);
   const heading = useId();
-  const opened = shown === "thread" ? thread : undefined;
 
   usePanelFocus(panel, opened ?? "people");
 
@@ -52,7 +57,7 @@ export function DetailsPanel({ conversation, shown }: DetailsPanelProps) {
       </h2>
       <DetailsHeader
         shown={opened === undefined ? "people" : "thread"}
-        hasThread={thread !== undefined}
+        hasThread={hasThread}
       />
       {opened === undefined ? (
         <PeoplePanel conversation={conversation} />

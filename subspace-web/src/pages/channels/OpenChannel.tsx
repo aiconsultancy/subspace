@@ -17,17 +17,16 @@ const route = getRouteApi("/_shell/channels/$fleet/$channel");
 
 /** A channel, with the thread or the people opened beside it. */
 export function OpenChannel({ fleet, channel }: OpenChannelProps) {
-  const { details } = route.useSearch();
+  const { details, thread } = route.useSearch();
   const chat = useChat(fleet.id);
   const view = useChannelView(chat, channel.name);
 
   const conversation =
     chat === null || view === null ? null : { fleet, channel, chat, view };
 
-  const shown =
-    conversation !== null && (details === "people" || details === "thread")
-      ? details
-      : null;
+  /** The thread that is open; undefined while the people are. */
+  const opened = details === "thread" ? thread : undefined;
+  const isPanelOpen = conversation !== null && details !== undefined;
 
   return (
     <div className="@container relative flex min-h-0 flex-1">
@@ -35,19 +34,23 @@ export function OpenChannel({ fleet, channel }: OpenChannelProps) {
         className={cn(
           "flex min-w-0 flex-1 flex-col",
           // A panel that covers the channel hides it from the keyboard too.
-          shown !== null && "@max-2xl:invisible",
+          isPanelOpen && "@max-2xl:invisible",
         )}
       >
         <ChannelColumn
           fleet={fleet}
           channel={channel}
           conversation={conversation}
-          detailsShown={shown !== null}
+          detailsShown={isPanelOpen}
         />
       </div>
-      {conversation === null || shown === null ? null : (
-        <DetailsPanel conversation={conversation} shown={shown} />
-      )}
+      {isPanelOpen ? (
+        <DetailsPanel
+          conversation={conversation}
+          opened={opened}
+          hasThread={thread !== undefined}
+        />
+      ) : null}
     </div>
   );
 }
