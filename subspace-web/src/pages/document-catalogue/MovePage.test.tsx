@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { replace } from "@/mocks/handlers/documents-store.ts";
+import { holdNextRequest } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -192,6 +193,31 @@ describe("moving a page under another", () => {
     await user.click(move);
     await expect(
       screen.findByText(`“${brief}” moved under “${billing}”.`),
+    ).resolves.toBeInTheDocument();
+  });
+});
+
+describe("another place chosen after a conflict", () => {
+  it("waits until the page has been read again", async () => {
+    const { user } = await openPages();
+    const { dialog, place, move } = await openDrawer(user, brief);
+
+    await user.selectOptions(place, billing);
+    saveElsewhere(webDocumentIds.brief);
+
+    const tree = holdNextRequest("*/api/v1/documents", "get");
+
+    await user.click(move);
+    await within(dialog).findByText(/changed before your move/u);
+    await user.selectOptions(place, guide);
+    expect(move).toBeDisabled();
+    tree.release();
+    await waitFor(() => {
+      expect(move).toBeEnabled();
+    });
+    await user.click(move);
+    await expect(
+      screen.findByText(`“${brief}” moved under “${guide}”.`),
     ).resolves.toBeInTheDocument();
   });
 });

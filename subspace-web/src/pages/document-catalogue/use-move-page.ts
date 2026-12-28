@@ -48,7 +48,8 @@ export function useMovePage(
       if (!move.isPending) handleClose();
     },
     handleChoose: (next: string) => {
-      move.reset();
+      if (!outdated) move.reset();
+
       setChoice(next);
     },
     handleMove: () => {
