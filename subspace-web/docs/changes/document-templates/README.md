@@ -45,8 +45,9 @@ keeps a document in the main menu.
   shows within a minute while the page is visible.
 
 What follows **Work** in the menu now loads as one piece after the first
-render, and shows when the favourites have answered or failed once. The menu
-moves only once, and the entry bundle stays within its budget.
+render. It shows after **Inbox** and **Channels**, and when the favourites have
+answered or failed once. So nothing moves under the pointer when those arrive,
+and the entry bundle stays within its budget.
 
 ## Evidence
 

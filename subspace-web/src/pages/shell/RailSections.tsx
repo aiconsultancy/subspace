@@ -1,13 +1,11 @@
 import { useLocation } from "@tanstack/react-router";
-import { useState } from "react";
-
-import { useFavourites } from "@/integrations/documents/favourites.ts";
 
 import { RailBadge } from "./RailBadge.tsx";
 import { RailItem } from "./RailItem.tsx";
 import { RailFavourites } from "./favourites/RailFavourites.tsx";
 import { railHeadingClass } from "./rail-classes.ts";
 import { useRailAccess } from "./use-rail-access.ts";
+import { useRailFavourites } from "./use-rail-favourites.ts";
 
 interface RailSectionsProps {
   readonly collapsed: boolean;
@@ -18,8 +16,7 @@ interface RailSectionsProps {
 
 /**
  * The menu after Work: Favourites, Your initiatives and, for whoever can open
- * an administration page, Admin. They wait for the favourites once, so that
- * nothing moves under the pointer when those arrive.
+ * an administration page, Admin.
  */
 export function RailSections({
   collapsed,
@@ -27,12 +24,9 @@ export function RailSections({
   onNavigate,
 }: RailSectionsProps) {
   const { identity, adminPages, pending } = useRailAccess();
-  const { items, waiting } = useFavourites();
+  const { items, shown } = useRailFavourites();
   const { pathname } = useLocation();
-  const [shown, setShown] = useState(!waiting);
   const [adminPage] = adminPages;
-
-  if (!shown && !waiting) setShown(true);
 
   if (!shown) return null;
 

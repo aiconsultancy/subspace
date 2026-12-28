@@ -31,9 +31,12 @@ const ChannelsRailItem = lazy(async () => {
   return { default: Item };
 });
 
-/** What follows Work. It comes as one, so that the menu moves only once. */
+/** What follows Work. It comes as one and after the items above it, for the same reason. */
 const RailSections = lazy(async () => {
-  const module = await import("./RailSections.tsx");
+  const [module] = await Promise.all([
+    import("./RailSections.tsx"),
+    countedItems(),
+  ]);
 
   return { default: module.RailSections };
 });

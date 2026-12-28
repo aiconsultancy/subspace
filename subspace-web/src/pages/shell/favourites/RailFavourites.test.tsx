@@ -103,6 +103,21 @@ describe("the favourites in the main menu", () => {
     ).toBeVisible();
   });
 
+  it("wait for Channels above them, so that a click finds its row", async () => {
+    const release = holdReads("*/api/v1/me/fleets");
+
+    await renderApp("/documents?project=WEB");
+    // The star knows, so the favourites have answered.
+    await screen.findByRole("button", {
+      name: `Favourite ${billing}`,
+      pressed: true,
+    });
+    expect(shownFavourites()).toStrictEqual([]);
+    release();
+    await findFavourites();
+    expect(screen.getByRole("link", { name: /^Channels/u })).toBeVisible();
+  });
+
   it("do not keep the rest of the menu waiting when they fail", async () => {
     failNext({ status: 503, path: "/document-favourites", method: "GET" });
     await renderApp("/issues/mine");
