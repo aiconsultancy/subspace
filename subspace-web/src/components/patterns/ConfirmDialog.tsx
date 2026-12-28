@@ -18,11 +18,11 @@ interface ConfirmDialogProps {
   readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
-/** As after a change of page, but not when a drawer or the menu covers it. */
+/** As after a change of page, but not behind a drawer. */
 function focusPage() {
   const page = document.querySelector<HTMLElement>("#main");
 
-  if (page?.closest("[aria-hidden='true'], [inert]") === null)
+  if (page?.closest("[aria-hidden='true']") === null)
     page.focus({ preventScroll: true });
 }
 

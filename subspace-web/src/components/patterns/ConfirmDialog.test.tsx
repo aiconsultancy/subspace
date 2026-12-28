@@ -106,14 +106,15 @@ function renderInMain(after: ReactNode) {
   );
 }
 
+const off = (
+  <button type="button" disabled>
+    Archive
+  </button>
+);
+
 describe("focus after a question whose button cannot take it", () => {
   it.each([
-    [
-      "is off",
-      <button key="off" type="button" disabled>
-        Archive
-      </button>,
-    ],
+    ["is off", off],
     ["is gone", null],
   ])("goes to the page when the button %s", async (_, after) => {
     renderInMain(after);
@@ -158,14 +159,14 @@ describe("focus after a question whose button cannot take it", () => {
     ).resolves.toHaveFocus();
   });
 
-  it("stays in a drawer over the page", async () => {
+  it("does not go to the page behind a drawer", async () => {
     const closed = vi.fn<(event: Event) => void>();
 
     render(
       <>
         <main id="main" tabIndex={-1} />
         <Drawer open title="Settings" onOpenChange={() => undefined}>
-          <Page after={null} onClosed={closed} />
+          <Page after={off} onClosed={closed} />
         </Drawer>
       </>,
     );
