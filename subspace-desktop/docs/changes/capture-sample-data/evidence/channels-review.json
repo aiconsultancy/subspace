@@ -1,0 +1,9 @@
+{
+  "title": "Channels: Beacon's conversation from the shared sample data",
+  "description": "Captured with CAPTURE_SAMPLE_DATA=1 against the loopback IRC server, after the fixture played the conversation.",
+  "panels": [
+    {
+      "image": "channels-after.png"
+    }
+  ]
+}
