@@ -1,12 +1,13 @@
 import { Dialog } from "radix-ui";
 import { Suspense, lazy, useState } from "react";
 
-import { Icon } from "@/components/patterns/Icon.tsx";
-import { Button } from "@/components/ui/button.tsx";
 import { useIdentity } from "@/integrations/identity/queries.ts";
+import { useSearchSupport } from "@/integrations/search/support.ts";
 
 import { useOnLeave } from "./use-on-leave.ts";
 import { useSearchModal } from "./use-search-modal.ts";
+
+import type { ReactNode } from "react";
 
 const loadNewIssue = async () => import("./NewIssue.tsx");
 
@@ -26,13 +27,21 @@ const NewIssue = lazy(async () => {
 });
 
 /**
- * Opens workspace search only when the signed-in API advertises the endpoint,
- * and the New issue drawer when search is asked for it.
+ * Workspace search for the shell inside it: a `Dialog.Trigger` anywhere in
+ * `children` opens the one palette, as do the shortcuts, and search opens the
+ * New issue drawer when asked for it. Show a trigger only where
+ * `useSearchSupport` allows.
  */
-export function SearchAction() {
+export function WorkspaceSearch({
+  children,
+}: {
+  readonly children: ReactNode;
+}) {
   const identity = useIdentity();
-  const supported = identity.me.features.includes("globalSearch");
-  const { open, onOpenChange, restoreFocus } = useSearchModal(supported);
+
+  const { open, onOpenChange, restoreFocus } =
+    useSearchModal(useSearchSupport());
+
   // The project search names, or empty; null once the drawer has gone.
   const [newIssue, setNewIssue] = useState<string | null>();
 
@@ -41,25 +50,12 @@ export function SearchAction() {
     setNewIssue((project) => (project === undefined ? project : null));
   });
 
-  if (!supported) return null;
-
   // Search is open again before the drawer came, so the person has gone on.
   if (open && typeof newIssue === "string") setNewIssue(null);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Trigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-label="Search workspace"
-          aria-keyshortcuts="Meta+K Control+K /"
-        >
-          <Icon name="search" size={16} />
-          <span className="hidden sm:inline">Search</span>
-        </Button>
-      </Dialog.Trigger>
+      {children}
       {open ? (
         <Suspense fallback={null}>
           <SearchPalette

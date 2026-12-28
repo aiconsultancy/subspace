@@ -8,7 +8,6 @@ import { Rail } from "./Rail.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { usePageChrome } from "./use-page-chrome.ts";
 import { useRailLayout } from "./use-rail-layout.ts";
-import { useShellSync } from "./use-shell-sync.ts";
 import { useSignOut } from "./use-sign-out.ts";
 
 /**
@@ -34,8 +33,6 @@ const widths = {
  * drawer, open only on the page where it was opened.
  */
 export function AppShell() {
-  useShellSync();
-
   const signOut = useSignOut();
   const { chrome, context, setActionsSlot, setTabsSlot } = usePageChrome();
 
