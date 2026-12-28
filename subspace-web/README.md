@@ -264,9 +264,10 @@ and model review requirements. See [Document types and approvals](docs/changes/d
 
 ## Project evidence
 
-In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
-**Projects** and **Project evidence**. You can also open **Project evidence**
-from the **Evidence** tab on a project.
+In the main menu, **Work** lists **Inbox**, **Channels** if you command or
+administer a fleet, **My issues**, **Issues**, **Trackers**, **Decisions**,
+**Projects**, **Documents** and **Project evidence**. You can also open
+**Project evidence** from the **Evidence** tab on a project.
 
 The Issues and Project evidence pickers remember the same project in this
 browser. Filter evidence by state, author or search, and group by tracker
@@ -475,10 +476,11 @@ result, Enter to open it, and Escape to return to the page.
 Issue results show the issue type and workflow state. Decisions show their
 status and date. Documents match by title or by their latest published text,
 and show the text around the match. Older servers return just the title and
-key, and no documents. Type **Inbox** in the **All** tab to jump to your
+key, and no documents. **Go to** lists **Needs you** and the pages under
+**Work** and **Admin**: type **Inbox** in the **All** tab to jump to your
 notifications.
 
-With no search text, the palette offers page shortcuts and up to five recent
+With no search text, the palette offers those pages and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
 reloading the app clear recent records. The palette appears when the signed-in
 API supports global search.

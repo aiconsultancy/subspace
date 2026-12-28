@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { launchGuideId } from "@/mocks/fixtures/documents.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
+import { openSearch } from "@/test/search.ts";
 
 function groupNames() {
   return within(screen.getByRole("listbox", { name: "Search results" }))
@@ -181,5 +182,25 @@ describe("Global search", () => {
     await expect(
       screen.findByRole("option", { name: /^Launch guide/u }),
     ).resolves.toBeVisible();
+  });
+
+  it.each([
+    ["a page", "inbox", "1 result"],
+    ["a typed key", "PLAT-999", "1 result"],
+    ["nothing", "unmatched", "0 results"],
+  ])("counts %s when no record matches", async (_, text, count) => {
+    const empty = { items: [], hasMore: false };
+
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({ issues: empty, decisions: empty, projects: empty }),
+      ),
+    );
+    await renderApp("/issues/mine");
+
+    const { user, input } = await openSearch();
+
+    await user.type(input, text);
+    await expect(screen.findByText(count)).resolves.toBeVisible();
   });
 });
