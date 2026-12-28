@@ -96,7 +96,7 @@ export function MessageInput({
         aria-label={label}
         aria-describedby={describedBy}
         aria-autocomplete="list"
-        aria-controls={choices.length > 0 ? suggestions.id : undefined}
+        aria-controls={suggestions.listId}
         aria-activedescendant={suggestions.activeId}
         placeholder={label}
         value={text}
@@ -113,15 +113,7 @@ export function MessageInput({
         }}
         onKeyDown={onKeyDown}
       />
-      {choices.length > 0 ? (
-        <MentionSuggestions
-          id={suggestions.id}
-          people={choices}
-          active={suggestions.active}
-          onPick={choose}
-          above
-        />
-      ) : null}
+      <MentionSuggestions suggestions={suggestions} above />
     </div>
   );
 }

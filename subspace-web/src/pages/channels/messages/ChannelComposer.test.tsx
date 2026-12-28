@@ -212,6 +212,23 @@ describe("the message box", () => {
     });
   });
 
+  it("brings a suggestion into view once an arrow key gets to it", async () => {
+    const { user } = await showComposer();
+    const brought: Element[] = [];
+
+    // Jsdom has none.
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      brought.push(this);
+    };
+
+    await user.type(box(), "@example{ArrowUp}");
+
+    const last = screen.getAllByRole("option").at(-1);
+
+    expect(last).toHaveAttribute("aria-selected", "true");
+    expect(brought.at(-1)).toBe(last);
+  });
+
   it("says who can read a message, and addresses the officer", async () => {
     const { user } = await showComposer();
 

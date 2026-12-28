@@ -10,7 +10,7 @@ export interface SuggestionsOptions<Choice> {
   readonly preselect?: boolean;
 }
 
-/** The keys that work a textarea's suggestions while the text keeps the focus. */
+/** A textarea's suggestions, which its keys work while the text keeps the focus. */
 export function useSuggestions<Choice>({
   choices,
   onPick,
@@ -46,10 +46,15 @@ export function useSuggestions<Choice>({
 
   return {
     id,
+    choices,
     active,
-    /** For `aria-activedescendant`. */
+    onPick,
+    /** For the textarea's `aria-controls`; undefined while nothing shows. */
+    listId: count === 0 ? undefined : id,
+    /** For the textarea's `aria-activedescendant`. */
     activeId:
       count === 0 || active === null ? undefined : suggestionId(id, active),
+    /** For the textarea. */
     onKeyDown,
     /** Back to the first choice, for another list. */
     reset: () => {
@@ -57,6 +62,12 @@ export function useSuggestions<Choice>({
     },
   };
 }
+
+/** What `MentionSuggestions` shows. */
+export type Suggestions<Choice> = Pick<
+  ReturnType<typeof useSuggestions<Choice>>,
+  "active" | "choices" | "id" | "onPick"
+>;
 
 /** The element ID of one choice in the list `id`. */
 export const suggestionId = (id: string, index: number) =>

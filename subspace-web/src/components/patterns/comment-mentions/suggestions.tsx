@@ -1,6 +1,9 @@
 import { cn } from "cn";
+import { useLayoutEffect, useRef } from "react";
 
 import { suggestionId } from "./use-suggestions.ts";
+
+import type { Suggestions } from "./use-suggestions.ts";
 
 export interface Suggestion {
   readonly id: string;
@@ -10,23 +13,31 @@ export interface Suggestion {
 }
 
 export interface MentionSuggestionsProps<Choice extends Suggestion> {
-  readonly id: string;
-  readonly people: readonly Choice[];
-  readonly active: number | null;
-  readonly onPick: (person: Choice) => void;
+  readonly suggestions: Suggestions<Choice>;
   /** Opens above the text, for a box at the foot of the page. */
   readonly above?: boolean;
 }
 
+/** The people a textarea suggests; nothing while there are none. */
 export function MentionSuggestions<Choice extends Suggestion>({
-  id,
-  people,
-  active,
-  onPick,
+  suggestions: { id, choices, active, onPick },
   above = false,
 }: MentionSuggestionsProps<Choice>) {
+  const list = useRef<HTMLDivElement>(null);
+
+  // The text keeps the focus, so nothing else brings the choice into view.
+  useLayoutEffect(() => {
+    const option = list.current?.querySelectorAll("button")[active ?? -1];
+
+    if (option && "scrollIntoView" in option)
+      option.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  if (choices.length === 0) return null;
+
   return (
     <div
+      ref={list}
       id={id}
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A textarea's mention choices form a custom listbox.
       role="listbox"
@@ -36,7 +47,7 @@ export function MentionSuggestions<Choice extends Suggestion>({
         above ? "bottom-full mb-1" : "top-full mt-1",
       )}
     >
-      {people.map((person, index) => (
+      {choices.map((person, index) => (
         <div key={person.id} role="presentation">
           <button
             id={suggestionId(id, index)}

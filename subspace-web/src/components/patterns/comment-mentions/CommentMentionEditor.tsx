@@ -274,7 +274,7 @@ export function CommentMentionEditor({
         value={model.text}
         maxLength={commentLimit}
         aria-autocomplete="list"
-        aria-controls={people.length > 0 ? suggestions.id : undefined}
+        aria-controls={suggestions.listId}
         aria-activedescendant={suggestions.activeId}
         className={cn(
           "mention-editor__input",
@@ -310,14 +310,7 @@ export function CommentMentionEditor({
         }}
         onPaste={paste}
       />
-      {people.length > 0 ? (
-        <MentionSuggestions
-          id={suggestions.id}
-          people={people}
-          active={suggestions.active}
-          onPick={choose}
-        />
-      ) : null}
+      <MentionSuggestions suggestions={suggestions} />
     </div>
   );
 }
