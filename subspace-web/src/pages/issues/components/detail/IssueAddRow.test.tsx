@@ -8,12 +8,13 @@ import {
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
+import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Persona } from "@/mocks/state.ts";
 
 // PLAT-5 has no description, evidence or attachments.
@@ -153,6 +154,25 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
     ]);
   });
 
+  it("offers a description to an issue that has only a summary", async () => {
+    const { services } = await openEmptyIssue();
+
+    const issue = services.queryClient.getQueryData<IssueDetail>(
+      issueKeys.detail(key),
+    );
+
+    act(() => {
+      services.queryClient.setQueryData(issueKeys.detail(key), {
+        ...issue,
+        summary: "Shows if a page is live.",
+      });
+    });
+    await expect(
+      screen.findByRole("region", { name: "Description" }),
+    ).resolves.toHaveTextContent("Shows if a page is live.");
+    expect(actions()).toContain("Add description");
+  });
+
   it("opens the evidence form, and Cancel returns to the button", async () => {
     const { user } = await openEmptyIssue();
     const add = row().getByRole("button", { name: "Add evidence" });
@@ -204,12 +224,22 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
     expect(actions()).not.toContain("Add evidence");
   });
 
+  it("opens the file picker", async () => {
+    const { user } = await openEmptyIssue();
+    const opened = vi.fn<() => void>();
+
+    screen.getByLabelText("Add files").addEventListener("click", opened);
+    await user.click(row().getByRole("button", { name: "Add files" }));
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
   it("opens Attachments for a chosen file and closes it when that is dismissed", async () => {
     const { user } = await openEmptyIssue();
     const add = row().getByRole("button", { name: "Add files" });
 
     add.focus();
-    // The picker leaves focus on the button.
+    // The picker takes focus from the window. The button stays the active element.
+    fireEvent.blur(add);
     fireEvent.change(screen.getByLabelText("Add files"), {
       target: { files: [new File(["PK"], "archive.zip")] },
     });
@@ -246,6 +276,18 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
       row().getByRole("button", { name: "Show removed files" }),
     ).toHaveFocus();
     expect(boxes()).toStrictEqual([]);
+  });
+
+  it("scrolls to the button that the person's own press moved", async () => {
+    const { user } = await openEmptyIssue();
+    const show = row().getByRole("button", { name: "Show removed files" });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+
+    await user.click(show);
+    expect(
+      screen.getByRole("button", { name: "Hide removed files" }),
+    ).toHaveFocus();
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: false });
   });
 
   it("points Attachments to Evidence only while Evidence shows", async () => {
@@ -293,9 +335,20 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
         removal: "available",
       },
     ];
+    row().getByRole("button", { name: "Add files" }).focus();
+
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+
     await refresh();
-    await screen.findByRole("region", { name: /^Attachments/u });
+
+    const panel = await screen.findByRole("region", { name: /^Attachments/u });
+
     expect(actions()).toStrictEqual(["Add description", "Add evidence"]);
+    // Focus follows the button. The page stays where the reader has it.
+    expect(
+      within(panel).getByRole("button", { name: "Add files" }),
+    ).toHaveFocus();
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
 
     items = [];
     await refresh();
@@ -336,6 +389,26 @@ describe("files dropped on an issue without files", { timeout: 30_000 }, () => {
     expect(fireEvent.drop(activity, dragOf(notes))).toBe(true);
     expect(boxes()).toStrictEqual([]);
   });
+
+  it("still takes them on the row after the first opened Attachments", async () => {
+    holdUploads();
+    await openEmptyIssue();
+
+    const more = new File(["more"], "more.md", { type: "text/markdown" });
+    const place = row().getByRole("button", { name: "Add evidence" });
+
+    fireEvent.drop(place, dragOf(notes));
+    await screen.findByRole("region", { name: "Attachments" });
+    fireEvent.dragEnter(place, dragOf(more));
+    expect(screen.getAllByText("Drop to add the files.")).toHaveLength(1);
+    fireEvent.drop(place, dragOf(more));
+    await expect(
+      screen.findByRole("progressbar", { name: "Adding more.md" }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", { name: "Adding notes.md" }),
+    ).toBeInTheDocument();
+  });
 });
 
 /** Holds a list read; `release` answers it with nothing in it. */
@@ -357,6 +430,16 @@ function holdRead(route: string) {
 }
 
 describe("reads that have not finished", { timeout: 30_000 }, () => {
+  it("takes files dropped on the row while the files load", async () => {
+    holdRead(attachmentsRoute);
+    holdUploads();
+    await openIssue();
+    fireEvent.drop(screen.getByText("Loading attachments…"), dragOf(notes));
+    await expect(
+      screen.findByRole("progressbar", { name: "Adding notes.md" }),
+    ).resolves.toBeInTheDocument();
+  });
+
   it.each([
     {
       part: "evidence",
@@ -409,6 +492,22 @@ describe("reads that have not finished", { timeout: 30_000 }, () => {
 });
 
 describe("reads that failed", { timeout: 30_000 }, () => {
+  it("takes files dropped on the row after the files did not load", async () => {
+    server.use(
+      http.get(attachmentsRoute, () => new HttpResponse(null, { status: 403 })),
+    );
+    holdUploads();
+    await openIssue();
+    await screen.findByText("Attachments did not load.", undefined, patient);
+    fireEvent.drop(
+      row().getByRole("button", { name: "Add description" }),
+      dragOf(notes),
+    );
+    await expect(
+      screen.findByRole("progressbar", { name: "Adding notes.md" }),
+    ).resolves.toBeInTheDocument();
+  });
+
   it("keeps the row, with one notice, when neither part can be read again", async () => {
     const { user, services } = await openEmptyIssue();
     const offered = actions();
@@ -430,28 +529,27 @@ describe("reads that failed", { timeout: 30_000 }, () => {
     expect(screen.getByText(/the latest could not be read/u)).toBeVisible();
   });
 
-  it("tells a viewer of a failed refresh without an empty box", async () => {
-    const { services } = await openIssue("viewer");
+  it.each([
+    { part: "evidence", route: evidenceRoute },
+    { part: "attachments", route: attachmentsRoute },
+  ])(
+    "tells a viewer that $part could not be read again, without an empty box",
+    async ({ route }) => {
+      const { services } = await openIssue("viewer");
 
-    await waitFor(() => {
-      expect(
-        services.queryClient.getQueryData(issueKeys.attachments(key)),
-      ).toStrictEqual([]);
-    });
-    server.use(
-      http.get(attachmentsRoute, () => new HttpResponse(null, { status: 503 })),
-    );
-    await act(async () =>
-      services.queryClient.invalidateQueries({
-        queryKey: issueKeys.attachments(key),
-        exact: true,
-      }),
-    );
-    await expect(
-      screen.findByText(/the latest could not be read/u),
-    ).resolves.toBeVisible();
-    expect(boxes()).toStrictEqual([]);
-  });
+      await waitFor(() => {
+        expect(screen.queryByText(/^Loading/u)).toBeNull();
+      });
+      server.use(
+        http.get(route, () => new HttpResponse(null, { status: 503 })),
+      );
+      await act(async () => services.queryClient.invalidateQueries());
+      await expect(
+        screen.findByText(/the latest could not be read/u),
+      ).resolves.toBeVisible();
+      expect(boxes()).toStrictEqual([]);
+    },
+  );
 
   it.each([
     {

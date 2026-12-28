@@ -490,6 +490,47 @@ test.describe("the issue page by keyboard", () => {
     await expect(prove).toBeFocused();
   });
 
+  test("keeps the buttons that leave the Add row on a small screen", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 400 });
+    await openIssue(page, "PLAT-5");
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+    const files = page.getByRole("region", { name: "Attachments" });
+    const hide = files.getByRole("button", { name: "Hide removed files" });
+
+    await row
+      .getByRole("button", { name: "Show removed files" })
+      .press("Enter");
+    await expect(hide).toBeFocused();
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await hide.press("Enter");
+
+    const chooser = page.waitForEvent("filechooser");
+
+    await row.getByRole("button", { name: "Add files" }).press("Enter");
+    await (
+      await chooser
+    ).setFiles({
+      name: "archive.zip",
+      mimeType: "application/zip",
+      buffer: Buffer.from("PK"),
+    });
+
+    const add = files.getByRole("button", { name: "Add files" });
+
+    await expect(add).toBeFocused();
+    await expect(add).toBeInViewport({ ratio: 1 });
+  });
+
+  test("follows a link to evidence down the page", async ({ page }) => {
+    await openIssue(page, "PLAT-31", `${asAdmin}#issue-evidence`);
+    await expect(
+      page.getByRole("heading", { name: /^Evidence/u }),
+    ).toBeInViewport();
+  });
+
   test("ticks a to-do and posts a comment", async ({ page }) => {
     await openIssue(page);
 

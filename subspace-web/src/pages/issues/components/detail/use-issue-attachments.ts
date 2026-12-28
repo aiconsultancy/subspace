@@ -13,6 +13,7 @@ export function useIssueAttachments(
   issueKey: string,
   canEdit: boolean,
   pasteEnabled: boolean,
+  onPress: () => void,
 ) {
   const attachments = useAttachments(issueKey, true);
 
@@ -34,7 +35,23 @@ export function useIssueAttachments(
   // Of its own, so that only the place under the files says it takes them.
   const rowDrop = useFileDrop(canEdit, uploads.handleFiles);
 
-  return { attachments, uploads, view, rowDrop, removedOpen, setRemovedOpen };
+  return {
+    attachments,
+    uploads: {
+      ...uploads,
+      handleFiles: (files: readonly File[]) => {
+        onPress();
+        uploads.handleFiles(files);
+      },
+    },
+    view,
+    rowDrop,
+    removedOpen,
+    handleRemovedOpen: (open: boolean) => {
+      onPress();
+      setRemovedOpen(open);
+    },
+  };
 }
 
 export type IssueAttachments = ReturnType<typeof useIssueAttachments>;

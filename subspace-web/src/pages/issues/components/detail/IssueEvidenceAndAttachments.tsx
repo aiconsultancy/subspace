@@ -37,9 +37,16 @@ export function IssueEvidenceAndAttachments({
   onAddDescription,
 }: IssueEvidenceAndAttachmentsProps) {
   const { editor, changeEditor } = useRestoredEditor(issue, canEdit, evidence);
-  const files = useIssueAttachments(issue.identifier, canEdit, editor === null);
+  const { handleFocus, handleBlur, handlePress } = useMovingFocus();
+
+  const files = useIssueAttachments(
+    issue.identifier,
+    canEdit,
+    editor === null,
+    handlePress,
+  );
+
   const picker = useRef<HTMLInputElement>(null);
-  const { handleFocus, handleBlur } = useMovingFocus();
 
   const evidenceLoading = evidence.status === "loading" && !evidence.retrying;
   const filesLoading = files.view === "loading";
@@ -71,7 +78,7 @@ export function IssueEvidenceAndAttachments({
   }
 
   function handleShowRemoved() {
-    files.setRemovedOpen(true);
+    files.handleRemovedOpen(true);
   }
 
   return (

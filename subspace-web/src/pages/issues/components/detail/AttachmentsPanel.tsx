@@ -33,7 +33,7 @@ export function AttachmentsPanel({
   picker,
   note,
 }: AttachmentsPanelProps) {
-  const { attachments, uploads, view, removedOpen, setRemovedOpen } = files;
+  const { attachments, uploads, view, removedOpen, handleRemovedOpen } = files;
   const removal = useAttachmentRemoval(issueKey);
   const items = attachments.data ?? [];
 
@@ -80,7 +80,7 @@ export function AttachmentsPanel({
           <RemovedAttachments
             issueKey={issueKey}
             open={removedOpen}
-            onOpenChange={setRemovedOpen}
+            onOpenChange={handleRemovedOpen}
             buttonId={ids.removedFiles}
             busy={removal.busy}
             onRestore={removal.handleRestore}
