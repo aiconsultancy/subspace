@@ -2,6 +2,7 @@
 //! order people chose. Each branch is read once its parent is open.
 
 mod keys;
+mod listing;
 mod menu;
 mod place;
 mod view;
@@ -11,11 +12,11 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::{App, Context, FocusHandle, Task, Window};
 use subspace_api_client::{
     Client, Error, collect_pages,
-    documents::{
-        DocumentHomeKind, DocumentHomeRef, DocumentPage, ProjectDocument, ProjectDocuments,
-    },
+    documents::{DocumentHomeKind, DocumentHomeRef, DocumentPage, ProjectDocument},
 };
 
+use listing::extend_list;
+pub(super) use listing::read;
 pub(crate) use place::{Move, render as render_move};
 pub(super) use view::render;
 
@@ -175,29 +176,6 @@ fn read_branches(
     Ok(branches)
 }
 
-/// All of the project's documents, with their tree. A service that has no
-/// nested pages gives the first page of a flat list.
-pub(super) fn read(
-    client: &Client,
-    project: &str,
-    open: &HashSet<String>,
-) -> Result<(ProjectDocuments, Option<Branches>), Error> {
-    let mut list = client.search_project_documents(project, false, None, "")?;
-    if !client.supports_document_nesting()? {
-        return Ok((list, None));
-    }
-    while let Some(cursor) = list.next_cursor.take() {
-        let next = client.search_project_documents(project, false, Some(&cursor), "")?;
-        if next.next_cursor.as_ref() == Some(&cursor) {
-            return Err(Error::InvalidResponse);
-        }
-        list.items.extend(next.items);
-        list.next_cursor = next.next_cursor;
-    }
-    let branches = read_branches(client, project, Branches::new(), |page| is_open(page, open))?;
-    Ok((list, Some(branches)))
-}
-
 /// Whether the project's tree leaves out a document that is linked to it: one
 /// that is archived, or that lives elsewhere.
 fn is_outside(document: &ProjectDocument, project: &str) -> bool {
@@ -291,17 +269,35 @@ impl Projects {
             }
             return;
         }
+        if self.shows_documents_list() && docs.pages.served() && !docs.issues && !docs.choosing {
+            self.refresh_listing(cx);
+        }
+    }
+
+    fn refresh_listing(&mut self, cx: &mut Context<Self>) {
+        let docs = &self.documents;
         let reading = docs.busy() || docs.pages.task.is_some();
-        if reading || !self.shows_documents_list() || !docs.shows_tree() {
+        if reading {
             return;
         }
         let open = self.open_pages.clone();
+        let title = docs.title.clone();
+        let count = docs.list.as_ref().map_or(0, |list| list.items.len());
         self.read_tree(
-            move |client, project| read(client, project, &open),
+            move |client, project| {
+                if title.is_empty() {
+                    return read(client, project, &open);
+                }
+                let mut list = client.search_project_documents(project, false, None, &title)?;
+                extend_list(client, project, &title, &mut list, count)?;
+                Ok((list, None))
+            },
             |this, result, cx| match result {
                 Ok((list, branches)) => {
                     this.documents.list = Some(list);
-                    this.documents.pages.show(branches, cx);
+                    if this.documents.title.is_empty() {
+                        this.documents.pages.show(branches, cx);
+                    }
                 }
                 Err(error) if transient_read(error) => {}
                 Err(error) => this.documents.failed_page(false, error),

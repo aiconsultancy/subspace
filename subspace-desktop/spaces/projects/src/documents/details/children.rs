@@ -9,7 +9,6 @@ use gpui_kit::{
 use subspace_api_client::{
     collect_pages,
     documents::{CoreDocument, DocumentHomeKind, DocumentHomeRef, DocumentPage},
-    projects::PlanningProject,
 };
 use subspace_framework::dashboard::{
     Tokens,
@@ -19,6 +18,7 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 
 use super::view::shown;
+use crate::search::Home;
 use crate::{
     Projects,
     documents::{OpenDocument, form::Parent, open_row, pages::LEVELS},
@@ -30,8 +30,11 @@ pub(super) type Children = Vec<DocumentPage>;
 // qual:allow(coupling, oi) reason: "The Space binds the read of the pages below a document to its account, project and tab."
 impl Projects {
     pub(super) fn read_children(&mut self, id: &str, cx: &mut Context<Self>) {
-        let record = self.documents.open.get_mut(id).and_then(|tab| tab.record());
-        let Some(home) = record.and_then(|record| record.home.clone()) else {
+        let Some(tab) = self.documents.open.get_mut(id) else {
+            return;
+        };
+        let known = tab.details.nested();
+        let Some(home) = tab.record().and_then(|record| record.home.clone()) else {
             return;
         };
         let document = id.to_owned();
@@ -39,8 +42,10 @@ impl Projects {
             id,
             |details| &mut details.children,
             move |client, document| {
-                if !client.supports_document_nesting().unwrap_or(false) {
-                    return Err(subspace_api_client::Error::Unsupported);
+                match client.supports_document_nesting() {
+                    Ok(true) => {}
+                    Err(error) if known => return Err(error),
+                    _ => return Err(subspace_api_client::Error::Unsupported),
                 }
                 let home = match home.kind {
                     DocumentHomeKind::Project => DocumentHomeRef::Project(&home.id),
@@ -58,14 +63,28 @@ impl Projects {
         );
     }
 
-    /// Whether the person may make a page below the document, as far as the
-    /// app knows. It does not know who may in an initiative.
-    fn may_add_below(&self, document: &CoreDocument) -> bool {
-        let home = document
-            .home
-            .as_ref()
-            .and_then(|home| self.known_home(home));
-        document.archived_at.is_none() && home.is_some_and(PlanningProject::can_manage_settings)
+    fn child_home(&self, document: &CoreDocument, cx: &Context<Self>) -> Option<Home> {
+        if document.archived_at.is_some() {
+            return None;
+        }
+        let home = document.home.as_ref()?;
+        match home.kind {
+            DocumentHomeKind::Project => self
+                .known_home(home)?
+                .can_manage_settings()
+                .then(|| Home::Project(home.id.clone())),
+            DocumentHomeKind::Initiative => self
+                .initiatives
+                .read(cx)
+                .memberships()
+                .iter()
+                .find(|item| item.id == home.id)?
+                .access
+                .as_ref()?
+                .can_manage_documents()
+                .then(|| Home::Initiative(home.id.clone())),
+            _ => None,
+        }
     }
 }
 
@@ -117,7 +136,10 @@ pub(in crate::documents) fn below(
     let note = shown(children, "document-children-note", tokens)?;
     let pages = children.value.as_deref().unwrap_or_default();
     let served = children.value.is_some();
-    let add = (served && this.may_add_below(record)).then(|| new_page(this, record, cx));
+    let add = this
+        .child_home(record, cx)
+        .filter(|_| served)
+        .map(|home| new_page(this, record, home, cx));
     if pages.is_empty() && note.is_none() {
         // Only the way to add one shows until there is one.
         return add.map(|add| h_flex().child(add).into_any_element());
@@ -141,13 +163,14 @@ pub(in crate::documents) fn below(
     )
 }
 
-fn new_page(this: &Projects, record: &CoreDocument, cx: &Context<Projects>) -> IconButton {
+fn new_page(
+    this: &Projects,
+    record: &CoreDocument,
+    home: Home,
+    cx: &Context<Projects>,
+) -> IconButton {
     let parent = Parent {
-        project: record
-            .home
-            .as_ref()
-            .map(|h| h.id.clone())
-            .unwrap_or_default(),
+        home,
         id: record.id.clone(),
         title: record.title.clone(),
     };

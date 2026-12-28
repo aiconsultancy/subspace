@@ -34,6 +34,31 @@ pub struct DocumentTemplateRow {
 
 const FEATURE: Option<Feature> = Some(Feature::DocumentTemplates);
 
+/// Where a copy goes. A project form checks the version it opened on.
+#[derive(Clone, Copy)]
+pub enum TemplateTarget<'a> {
+    Project {
+        id: &'a str,
+        version: u32,
+    },
+    Initiative(&'a str),
+    Child {
+        home: DocumentHomeRef<'a>,
+        parent: &'a str,
+    },
+}
+
+impl TemplateTarget<'_> {
+    fn home(self) -> serde_json::Value {
+        match self {
+            Self::Project { id, .. } => DocumentHomeRef::Project(id),
+            Self::Initiative(id) => DocumentHomeRef::Initiative(id),
+            Self::Child { home, .. } => home,
+        }
+        .payload()
+    }
+}
+
 // qual:allow(coupling, oi) reason: "Template operations share the scoped document transport and page requests."
 impl Client {
     pub fn supports_document_templates(&self) -> Result<bool, Error> {
@@ -59,17 +84,20 @@ impl Client {
     /// Copies the chosen template's text and type into a new document.
     pub fn create_document_from_template(
         &self,
-        home: DocumentHomeRef<'_>,
-        parent: Option<&str>,
+        target: TemplateTarget<'_>,
         title: &str,
         template: &str,
         without_type: bool,
     ) -> Result<CoreDocument, DocumentWriteError> {
-        let mut body = json!({"title": title, "home": home.payload(), "templateId": template});
+        let mut body = json!({"title": title, "home": target.home(), "templateId": template});
+        if let TemplateTarget::Project { id, version } = target {
+            body["referenceContext"] =
+                json!({"target":{"kind":"project","id":id},"version":version});
+        }
         if without_type {
             body["documentTypeId"] = serde_json::Value::Null;
         }
-        if let Some(parent) = parent {
+        if let TemplateTarget::Child { parent, .. } = target {
             if !self.supports_document_nesting()? {
                 return Err(Error::Unsupported.into());
             }

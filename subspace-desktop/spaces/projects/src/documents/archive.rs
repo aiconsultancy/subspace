@@ -134,6 +134,7 @@ pub(super) fn button(
         return None;
     }
     let target = Target::from(document);
+    let mut checking = false;
     let button = if document.archived_at.is_some() {
         action_button(
             "document-unarchive",
@@ -145,6 +146,12 @@ pub(super) fn button(
             this.unarchive_document(target.clone(), window, cx);
         }))
     } else {
+        checking = document.child_count > 0
+            && this
+                .documents
+                .open
+                .active()
+                .is_some_and(|tab| tab.details.checking_nesting());
         let nested = this
             .documents
             .open
@@ -162,7 +169,7 @@ pub(super) fn button(
             this.confirm_archive(target.clone(), &title, below, window, cx);
         }))
     };
-    Some(button.disabled(this.editing_held()))
+    Some(button.disabled(checking || this.editing_held()))
 }
 
 pub(crate) fn render(
@@ -206,7 +213,7 @@ fn choice(pages: &Pages, tokens: &Tokens, cx: &Context<Projects>) -> Div {
         .items_start()
         .gap_2()
         .child(format!(
-            "It has {below} below it. What should happen to them?"
+            "It had {below} below it at the last check. Your choice applies to all pages below it when you archive it."
         ))
         .child(segmented::control(
             "document-archive-pages",

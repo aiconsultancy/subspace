@@ -151,7 +151,7 @@ project or organisation. A template gives you a separate copy. If its type
 has been retired the copy has no type. Manage templates in the web app.
 
 Select the star beside a document to keep it in **Favourites** above the
-projects. Select it again to remove it. Drag a favourite to reorder it or
+projects. Select it again to remove it. Drag a favourite in the side navigator or
 choose **Move up** or **Move down** in its menu.
 
 Select **Archive…** in a document's inspector to archive it, and

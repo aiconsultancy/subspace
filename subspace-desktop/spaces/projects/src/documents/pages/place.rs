@@ -1,6 +1,8 @@
 //! Move…: the dialog that puts a page, with the pages below it, under another
 //! page of its project or at the top level.
 
+use std::collections::HashSet;
+
 use gpui_kit::component::{
     select::{SearchableVec, SelectState},
     v_flex,
@@ -9,7 +11,9 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, IntoElement as _,
     ParentElement as _, Styled as _, Subscription, Task, Window,
 };
-use subspace_api_client::documents::{CoreDocument, DocumentHomeRef, DocumentPage};
+use subspace_api_client::documents::{
+    CoreDocument, DocumentHomeKind, DocumentHomeRef, DocumentPage,
+};
 use subspace_framework::dashboard::{Tokens, action::Intent, anchored, feedback, fields};
 use subspace_framework::lucide::IconName;
 
@@ -85,7 +89,12 @@ fn below(branches: &Branches, parent: Option<&str>) -> Vec<Placed> {
 
 /// Why `moving` can't go under `target`, or to the top level without one. The
 /// service checks the same.
-fn problem(moving: &DocumentPage, under_it: &[Placed], target: Option<&Placed>) -> Option<String> {
+fn problem(
+    moving: &DocumentPage,
+    under_it: &HashSet<&str>,
+    deepest: Option<&Placed>,
+    target: Option<&Placed>,
+) -> Option<String> {
     let title = &moving.title;
     if target.map(|target| &target.page.id) == moving.parent_id.as_ref() {
         return Some(format!("“{title}” is already there."));
@@ -95,13 +104,12 @@ fn problem(moving: &DocumentPage, under_it: &[Placed], target: Option<&Placed>) 
     if to.id == moving.id {
         return Some(format!("“{title}” can’t go under itself."));
     }
-    if under_it.iter().any(|below| below.page.id == to.id) {
+    if under_it.contains(to.id.as_str()) {
         return Some(format!(
             "“{}” is below “{title}”. Choose a page outside it.",
             to.title
         ));
     }
-    let deepest = under_it.iter().rev().max_by_key(|below| below.level);
     let (title, depth) = deepest.map_or((title, 0), |below| (&below.page.title, below.level));
     let over = (target.level + 1 + depth).checked_sub(LEVELS + 1)?;
     let levels = TOO_DEEP.get(over).unwrap_or(&"too many");
@@ -174,13 +182,24 @@ impl Projects {
         current: &CoreDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(Editor::Move(moving)) = &mut self.editor {
-            moving.page.version = current.version;
-            moving.page.title.clone_from(&current.title);
-            moving.page.parent_id.clone_from(&current.parent_id);
-            self.read_places(window, cx);
+    ) -> Option<&'static str> {
+        let Some(Editor::Move(moving)) = &mut self.editor else {
+            return None;
+        };
+        let here = current.home.as_ref().is_some_and(|home| {
+            home.kind == DocumentHomeKind::Project && Some(&home.id) == self.selected.as_ref()
+        });
+        if !here || current.archived_at.is_some() {
+            self.close_dialog(window, cx);
+            return Some(
+                "This page is no longer active in this project. Open it in its current home.",
+            );
         }
+        moving.page.version = current.version;
+        moving.page.title.clone_from(&current.title);
+        moving.page.parent_id.clone_from(&current.parent_id);
+        self.read_places(window, cx);
+        None
     }
 
     fn move_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,6 +244,8 @@ impl Places {
         cx: &mut Context<Projects>,
     ) -> Self {
         let under_it = below(branches, Some(&moving.id));
+        let deepest = under_it.iter().rev().max_by_key(|below| below.level);
+        let descendants = under_it.iter().map(|row| row.page.id.as_str()).collect();
         let pages = below(branches, None)
             .into_iter()
             .filter(|row| row.page.archived_at.is_none())
@@ -232,7 +253,7 @@ impl Places {
         let offered: Vec<_> = std::iter::once(None)
             .chain(pages)
             .map(|page| Place {
-                problem: problem(moving, &under_it, page.as_ref()),
+                problem: problem(moving, &descendants, deepest, page.as_ref()),
                 page,
             })
             .collect();

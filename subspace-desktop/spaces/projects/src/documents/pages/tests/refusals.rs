@@ -166,3 +166,24 @@ fn a_row_offers_only_what_the_person_may_do(cx: &mut TestAppContext) {
     press("escape", view);
     assert!(shows("document-actions:old", view));
 }
+
+#[gpui_kit::test]
+fn the_move_dialog_cannot_retry_in_a_different_home(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = handbook(kind);
+        let (board, view) = list(cx);
+        let said = toasts(&board, view);
+        menu("checklist", view);
+        choose("Move…", view);
+        super::moving::put_under(&board, "handbook", view);
+        {
+            let mut record = service.record();
+            record.pages[4].version += 1;
+            record.pages[4].home = "another-project";
+        }
+        click("confirm-action", view);
+        assert!(!shows("confirm-dialog", view));
+        assert!(said.take()[0].contains("current home"));
+        assert_eq!(service.writes().len(), 1);
+    }
+}

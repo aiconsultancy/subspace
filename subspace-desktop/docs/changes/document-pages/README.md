@@ -31,7 +31,8 @@ the [pages client](../document-pages-client/README.md).
   below it, the place it already has, or a sixth level. The pages below it move
   with it.
 - **Archiving a page with pages below it** asks whether they move up a level or
-  are archived too. Nothing is archived without a choice.
+  are archived too. The choice covers the pages there when the service
+  applies the change, including any added since the confirmation opened.
 - **An open document** has the pages above it over its title and **Child pages**
   under its text, each a way to its page. A person who may add one has **New
   child page** there too.
@@ -53,7 +54,8 @@ the [pages client](../document-pages-client/README.md).
 - **Favourites** comes first in the navigator in every project, in the person's
   own order, and is not there while it is empty. A favourite opens in its own
   project. An archived one stays and says **Archived**.
-- Drag one to another place, or use **Move up** and **Move down** in its menu.
+- In the side navigator, drag one to another place. Both layouts offer
+  **Move up** and **Move down** in the menu.
 - A change shows at once. Changes are sent one after another. One that is
   refused goes back, with the reason in a toast. When the reply is lost, the
   toast says that it could not be confirmed, and the list is read again.
@@ -69,7 +71,9 @@ answer.
 
 **Move up**, **Move down** and **Move…** show to a person who can edit the
 project's work. **New child page**, **Archive…** and **Unarchive** show to one
-who can manage it. Any other refusal shows in the service's words.
+who can manage it. The reader also honours the owner and administrator
+permissions on a page that belongs to an initiative. A child stays in that
+initiative, even when opened from a different project.
 
 ## Shared parts
 

@@ -1,5 +1,7 @@
 //! The star on a document, and the Favourites section of the navigator.
 
+use std::{collections::HashMap, rc::Rc};
+
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, EntityId, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
@@ -61,11 +63,14 @@ pub(crate) fn section(
         return navigator;
     }
     navigator = navigator.section("Favourites");
-    let side = !navigator_position::top(cx);
+    let positions = (!navigator_position::top(cx) && list.len() > 1).then(|| {
+        let ids = list.iter().enumerate().map(|(i, row)| (row.id.clone(), i));
+        Rc::new(ids.collect::<HashMap<_, _>>())
+    });
     for (at, document) in list.iter().enumerate() {
         let row = row(this, &list, at, cx);
-        navigator = if side && list.len() > 1 {
-            navigator.child(dragged(document, at, &list, row, cx))
+        navigator = if let Some(positions) = &positions {
+            navigator.child(dragged(document, at, positions.clone(), row, cx))
         } else {
             navigator.row(row)
         };
@@ -197,15 +202,14 @@ impl Render for FavouriteDrag {
 fn dragged(
     document: &ProjectDocument,
     at: usize,
-    list: &[ProjectDocument],
+    positions: Rc<HashMap<String, usize>>,
     row: NavRow,
     cx: &Context<Projects>,
 ) -> AnyElement {
     let owner = cx.entity_id();
     let accent = Tokens::current(cx).accent;
-    let ids: Vec<_> = list.iter().map(|row| row.id.clone()).collect();
     let from = move |drag: &FavouriteDrag| {
-        let from = ids.iter().position(|id| *id == drag.document.id)?;
+        let from = *positions.get(&drag.document.id)?;
         (drag.scope.is_current() && drag.owner == owner && from != at).then_some(from)
     };
     let target = document.id.clone();

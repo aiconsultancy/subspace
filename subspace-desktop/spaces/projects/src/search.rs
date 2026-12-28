@@ -18,10 +18,20 @@ pub(super) struct Destination {
 }
 
 /// Where something is kept. What an initiative keeps shows in its projects.
-#[derive(PartialEq, Eq)]
-enum Home {
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Home {
     Project(String),
     Initiative(String),
+}
+
+impl Home {
+    pub(super) fn as_ref(&self) -> subspace_api_client::documents::DocumentHomeRef<'_> {
+        use subspace_api_client::documents::DocumentHomeRef;
+        match self {
+            Self::Project(id) => DocumentHomeRef::Project(id),
+            Self::Initiative(id) => DocumentHomeRef::Initiative(id),
+        }
+    }
 }
 
 /// What opens in the project.
@@ -96,7 +106,13 @@ impl Projects {
         };
         let open = |project: &&PlanningProject| Some(&project.id) == self.selected.as_ref();
         let mut kept = self.directory_projects().filter(keeps);
-        let first = kept.next()?;
+        let Some(first) = kept.next() else {
+            // An initiative page may also be linked from a project outside it.
+            return match home {
+                Home::Initiative(_) => self.visible_projects().find(open),
+                Home::Project(_) => None,
+            };
+        };
         Some(
             std::iter::once(first)
                 .chain(kept)

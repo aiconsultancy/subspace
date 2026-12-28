@@ -66,7 +66,11 @@ impl<T> Listing<T> {
 
 impl Details {
     pub(super) fn nested(&self) -> bool {
-        self.children.value.is_some()
+        self.children.value.is_some() || self.children.error.is_some()
+    }
+
+    pub(super) fn checking_nesting(&self) -> bool {
+        self.children.task.is_some() && !self.nested()
     }
 
     pub(super) fn reading(&self) -> bool {

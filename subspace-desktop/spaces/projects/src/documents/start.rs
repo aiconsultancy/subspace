@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use subspace_api_client::{
     Client, Error, collect_pages,
-    documents::{DocumentHomeRef, DocumentTemplateRow, DocumentTypeRow, TemplateHome},
+    documents::{DocumentTemplateRow, DocumentTypeRow, TemplateHome},
 };
 use subspace_framework::dashboard::{
     Tokens,
@@ -17,7 +17,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::{dashboard::anchored, lucide::IconName};
 
-use crate::{Projects, requests::ProjectScope};
+use crate::{Projects, requests::ProjectScope, search::Home};
 
 const GONE: &str = "The template you chose is no longer offered. Choose what to start from.";
 
@@ -29,12 +29,12 @@ pub(super) struct Offered {
 }
 
 impl Offered {
-    pub(super) fn read(client: &Client, home: &str) -> Self {
-        let home = DocumentHomeRef::Project(home);
-        let templates = if client.supports_document_templates() == Ok(true) {
-            Some(collect_pages(|page| client.document_templates(home, page)))
-        } else {
-            None
+    pub(super) fn read(client: &Client, home: &Home, known: bool) -> Self {
+        let home = home.as_ref();
+        let templates = match client.supports_document_templates() {
+            Ok(true) => Some(collect_pages(|page| client.document_templates(home, page))),
+            Err(error) if known => Some(Err(error)),
+            _ => None,
         };
         Self {
             // A template can have a type that is retired since.
@@ -54,8 +54,8 @@ impl Offered {
 
 /// The choice of what to start from.
 pub(super) struct Start {
-    /// The ID of the project that the document goes in.
-    home: String,
+    /// Where the document goes.
+    home: Home,
     templates: Result<Vec<DocumentTemplateRow>, Error>,
     types: Vec<DocumentTypeRow>,
     /// The ID of the chosen template, or `None` for a blank document.
@@ -63,7 +63,7 @@ pub(super) struct Start {
 }
 
 impl Start {
-    pub(super) fn new(home: String, offered: Offered) -> Option<Self> {
+    pub(super) fn new(home: Home, offered: Offered) -> Option<Self> {
         Some(Self {
             home,
             templates: offered.templates?,
@@ -131,7 +131,7 @@ impl Projects {
             return;
         };
         self.documents.task = Some(scope.spawn(
-            move |client, _| Ok::<_, Error>(Offered::read(&client, &home)),
+            move |client, _| Ok::<_, Error>(Offered::read(&client, &home, true)),
             |this, offered, cx| {
                 this.documents.task = None;
                 let form = this.documents.form.as_mut();

@@ -134,7 +134,7 @@ impl Projects {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let message = match &error {
+        let mut message = match &error {
             DocumentWriteError::Conflict { .. } => {
                 "The document changed meanwhile. Check what is new, then try again.".to_owned()
             }
@@ -146,7 +146,9 @@ impl Projects {
             error
         {
             self.archive_changed(&current);
-            self.move_changed(&current, window, cx);
+            if let Some(reason) = self.move_changed(&current, window, cx) {
+                message = reason.to_owned();
+            }
             if let Some(tab) = self.documents.open.get_mut(id) {
                 tab.publish(Published::from_record(current));
             }

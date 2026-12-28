@@ -3,13 +3,13 @@
 use gpui_kit::{Context, Window};
 use subspace_api_client::{
     Client, Error,
-    documents::{DocumentHomeRef, DocumentWriteError, NewProjectDocument},
+    documents::{DocumentWriteError, NewProjectDocument, TemplateTarget},
 };
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
 use super::form::{Form, Parent, Place, Text};
 use super::start::{Offered, Start};
-use crate::{Projects, requests::ProjectScope};
+use crate::{Projects, requests::ProjectScope, search::Home};
 
 fn send(
     client: &Client,
@@ -24,18 +24,18 @@ fn send(
         template,
     } = text;
     if let Some((id, retired)) = template {
-        let (home, parent) = match &place {
-            Place::Under(p) => (p.project.as_str(), Some(p.id.as_str())),
-            Place::Project { .. } => (project, None),
+        let target = match &place {
+            Place::Under(p) => TemplateTarget::Child {
+                home: p.home.as_ref(),
+                parent: &p.id,
+            },
+            Place::Project { version, .. } => TemplateTarget::Project {
+                id: project,
+                version: *version,
+            },
         };
         return client
-            .create_document_from_template(
-                DocumentHomeRef::Project(home),
-                parent,
-                &title,
-                &id,
-                retired,
-            )
+            .create_document_from_template(target, &title, &id, retired)
             .map(drop);
     }
     match place {
@@ -50,7 +50,7 @@ fn send(
         }
         Place::Under(parent) => {
             let page = client.create_document_page(
-                DocumentHomeRef::Project(&parent.project),
+                parent.home.as_ref(),
                 &parent.id,
                 &title,
                 &content,
@@ -95,10 +95,10 @@ impl Projects {
                 let place = place.clone();
                 move |client, project| {
                     let home = match place {
-                        Place::Under(p) => p.project,
-                        _ => project,
+                        Place::Under(p) => p.home,
+                        _ => Home::Project(project),
                     };
-                    let offered = Offered::read(&client, &home);
+                    let offered = Offered::read(&client, &home, false);
                     Ok::<_, Error>((home, offered))
                 }
             },
@@ -113,7 +113,7 @@ impl Projects {
                 }
                 let (home, offered) = types.unwrap_or_else(|error| {
                     (
-                        String::new(),
+                        Home::Project(String::new()),
                         Offered {
                             types: Err(error),
                             templates: None,
@@ -177,8 +177,7 @@ impl Projects {
             move |this, result, cx| match result {
                 Ok(()) => this.document_created(under, cx),
                 Err(error) => {
-                    if !copying
-                        && error.is_conflict()
+                    if error.is_conflict()
                         && let Some(form) = this.documents.form.as_mut()
                     {
                         form.refused();

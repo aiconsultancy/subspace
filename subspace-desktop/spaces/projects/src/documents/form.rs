@@ -54,7 +54,7 @@ pub(super) enum Place {
 /// The page that a new one goes under.
 #[derive(Clone)]
 pub(super) struct Parent {
-    pub(super) project: String,
+    pub(super) home: crate::search::Home,
     pub(super) id: String,
     pub(super) title: String,
 }

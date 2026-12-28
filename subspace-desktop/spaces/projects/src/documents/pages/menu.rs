@@ -100,7 +100,7 @@ impl Commands {
         let mut commands = Vec::new();
         if project.can_manage_settings() {
             let parent = Parent {
-                project: project.id.clone(),
+                home: crate::search::Home::Project(project.id.clone()),
                 id: page.page.id.clone(),
                 title: page.page.title.clone(),
             };
