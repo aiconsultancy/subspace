@@ -29,7 +29,7 @@ export function DocumentPage() {
     return (
       <DocumentPending
         kind="issue"
-        reference={reference}
+        reference={page.document.data?.reference ?? reference}
         search={search}
         error={page.document.error}
         onRetry={page.handleRetry}
