@@ -31,8 +31,14 @@ export interface FleetRequest {
 /** The fleets the person operates, with their channels, and their statuses read every `intervalMs`. */
 export function useOperatedChannels(intervalMs: number) {
   const { api } = useServices();
-  const directory = useQuery(fleetDirectoryQuery(api));
   const operated = useQuery(operatedFleetsQuery(api));
+
+  const directory = useQuery({
+    ...fleetDirectoryQuery(api),
+    // Most people operate no fleet, and need no names.
+    enabled: (operated.data?.length ?? 0) > 0,
+  });
+
   const statuses = useChannelStatuses(operated.data ?? [], intervalMs);
 
   // Undefined until both the roles and the directory are known.

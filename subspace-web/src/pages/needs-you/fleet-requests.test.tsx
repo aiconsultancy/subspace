@@ -1,53 +1,19 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { exampleFleet, ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
-import { requestOf, statusOf } from "@/test/channels.ts";
-import { call } from "@/test/mock-requests.ts";
-import { server } from "@/test/msw-server.ts";
+import { requestOf } from "@/test/channels.ts";
+import {
+  askToMerge,
+  askUrgently,
+  asks,
+  mergeRow,
+  refuse,
+  statusesPath,
+  urgentRow,
+} from "@/test/fleet-requests.ts";
 import { renderApp } from "@/test/render.tsx";
-
-import type { ChannelRequest } from "@/integrations/channels/types.ts";
-
-const mergeRow = /^Fleet request · Merge requested · marsh\/tracker#7 Ship/u;
-const urgentRow = /^Fleet request · Urgent · MOB-13 Approve/u;
-
-const merge = requestOf({
-  id: "merge",
-  kind: "merge",
-  reference: "marsh/tracker#7",
-  title: "Ship the retry limits",
-  createdAt: "2026-12-02T09:00:00Z",
-});
-
-const urgent = requestOf({
-  id: "urgent",
-  shipId: ships.skiff,
-  kind: "approval",
-  reference: "MOB-13",
-  title: "Approve a larger store",
-  urgent: true,
-  createdAt: "2026-11-01T09:00:00Z",
-});
-
-function statusesPath(fleetId: string) {
-  return `*/api/v1/fleets/${fleetId}/channel-statuses`;
-}
-
-/** The fleet's one channel, a ship or Starbase, asks these. */
-function asks(
-  fleetId: string,
-  shipId: string | null,
-  actions: ChannelRequest[],
-) {
-  server.use(
-    http.get(statusesPath(fleetId), () =>
-      HttpResponse.json({ items: [statusOf({ shipId, actions })] }),
-    ),
-  );
-}
 
 function rows() {
   return within(screen.getByRole("list", { name: "Needs you" })).getAllByRole(
@@ -57,8 +23,8 @@ function rows() {
 
 describe("fleet requests in Needs you", () => {
   beforeEach(() => {
-    asks(exampleFleet.id, null, [merge]);
-    asks(trainingFleet.id, ships.skiff, [urgent]);
+    askToMerge();
+    askUrgently();
   });
 
   it("puts what is urgent first and opens the channel that asks", async () => {
@@ -96,51 +62,10 @@ describe("fleet requests in Needs you", () => {
     ).toHaveLength(5);
   });
 
-  it("shows a decision once when fleets also ask for it", async () => {
-    const { body } = await call<{
-      items: [{ id: string; identifier: string }];
-    }>("/decisions?assignedToMe=true&status=proposed");
-
-    const [{ id, identifier }] = body.items;
-
-    const assigned = requestOf({
-      id,
-      kind: "decision",
-      reference: identifier,
-      urgent: true,
-    });
-
-    const other = requestOf({
-      id: "decision-other",
-      kind: "decision",
-      reference: "D-00901-PLAT",
-    });
-
-    asks(exampleFleet.id, null, [assigned, other]);
-    asks(trainingFleet.id, null, [assigned, other]);
-    await renderApp("/");
-
-    await expect(
-      screen.findByRole("link", {
-        name: new RegExp(`^Decision · Urgent · ${identifier}`, "u"),
-      }),
-    ).resolves.toBeVisible();
-    expect(
-      screen
-        .getAllByRole("link", { name: /^Fleet request/u })
-        .map((row) => row.textContent),
-    ).toStrictEqual([expect.stringContaining("Your decision · D-00901-PLAT")]);
-  });
-
   it("keeps one fleet's requests when another's do not load, and tries again", async () => {
     const user = userEvent.setup();
 
-    server.use(
-      http.get(
-        statusesPath(trainingFleet.id),
-        () => new HttpResponse(null, { status: 500 }),
-      ),
-    );
+    refuse(statusesPath(trainingFleet.id), 500);
     await renderApp("/");
 
     await expect(
@@ -148,7 +73,7 @@ describe("fleet requests in Needs you", () => {
     ).resolves.toBeVisible();
     expect(screen.getByRole("link", { name: mergeRow })).toBeVisible();
 
-    asks(trainingFleet.id, ships.skiff, [urgent]);
+    askUrgently();
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
     await expect(

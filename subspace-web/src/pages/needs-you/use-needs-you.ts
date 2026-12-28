@@ -19,18 +19,16 @@ export function useNeedsYou() {
   const pending = usePendingAccess(identity);
   const { dismissed } = useDismissedAccess();
 
-  const assigned = decisions.data?.pages.flatMap(({ items }) => items) ?? [];
-  const assignedIds = new Set(assigned.map(({ id }) => id));
-  const asked = new Map(requests.map(({ request }) => [request.id, request]));
+  const assignedIds = new Set(decisions.items.map(({ id }) => id));
 
   const sources: NeedSource[] = [
     {
       kind: "decision",
-      needs: assigned.map((item) =>
-        decisionNeed(item, asked.get(item.id)?.urgent ?? false),
+      needs: decisions.items.map((item) =>
+        decisionNeed(item, requests.get(item.id)?.request.urgent ?? false),
       ),
-      more: decisions.hasNextPage,
-      read: decisions,
+      more: decisions.list.hasNextPage,
+      read: decisions.list,
     },
   ];
 
@@ -49,9 +47,9 @@ export function useNeedsYou() {
     sources.push({
       kind: "request",
       // A decision assigned to the person is already in the list.
-      needs: requests.flatMap((item) =>
-        assignedIds.has(item.request.id) ? [] : [requestNeed(item)],
-      ),
+      needs: Array.from(requests.values())
+        .filter(({ request }) => !assignedIds.has(request.id))
+        .map((asked) => requestNeed(asked)),
       more: false,
       read,
     });

@@ -15,6 +15,7 @@ const filters = readFilters({ assignedToMe: true });
 export function useAssignedDecisions() {
   const { queryClient } = useServices();
   const list = useDecisionList(filters);
+  const items = list.data?.pages.flatMap((page) => page.items) ?? [];
 
   useWatchAllProjects();
   useActivityRefresh(decisionKeys.lists);
@@ -24,5 +25,5 @@ export function useAssignedDecisions() {
     void queryClient.resetQueries({ queryKey: decisionKeys.lists });
   });
 
-  return list;
+  return { list, items };
 }

@@ -35,13 +35,14 @@ function channelStatusesQuery(api: ApiClient, fleetId: string) {
 }
 
 /** A fleet's statuses as last read. */
-export interface FleetStatuses {
+export interface FleetStatuses extends Pick<
+  UseQueryResult,
+  "isFetched" | "isPending"
+> {
   /** Undefined while loading, after a refusal, and once they are too old. */
   readonly items: readonly ChannelStatus[] | undefined;
   /** Why the last read failed; the items are then from an earlier one. */
   readonly error: Error | null;
-  /** Whether a read has ended, well or not. */
-  readonly isFetched: boolean;
   readonly refetch: () => unknown;
 }
 
@@ -60,6 +61,7 @@ function fleetStatuses({
   error,
   errorUpdatedAt,
   isFetched,
+  isPending,
   refetch,
 }: UseQueryResult<ChannelStatus[]>): FleetStatuses {
   const kept =
@@ -70,6 +72,7 @@ function fleetStatuses({
     items: kept ? data : undefined,
     error,
     isFetched,
+    isPending,
     refetch,
   };
 }

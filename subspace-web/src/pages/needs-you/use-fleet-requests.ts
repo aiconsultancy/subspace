@@ -1,45 +1,70 @@
 import { useServices } from "@/app/services-context.ts";
+import { channelKeys } from "@/integrations/channels/keys.ts";
 import { operatedFleetsQuery } from "@/integrations/fleets/queries.ts";
 import {
   fleetRequests,
   useOperatedChannels,
 } from "@/pages/channels/use-channels.ts";
 
-import { useReadRefused } from "./use-read-refused.ts";
+import { useReadRefused, useRefusedReads } from "./use-read-refused.ts";
+
+import type { FleetRequest } from "@/pages/channels/use-channels.ts";
 
 /** As often as the menu reads the fleets' statuses for its count. */
 const refreshMs = 60_000;
 
-/** What the person's fleets ask; a decision that several fleets ask for shows once. */
+/**
+ * What the person's fleets ask, by the request's ID: a decision that several
+ * fleets ask for shows once.
+ */
 export function useFleetRequests() {
   const { api } = useServices();
 
-  const { directory, operated, fleets, statuses } =
-    useOperatedChannels(refreshMs);
+  const {
+    directory,
+    operated,
+    fleets = [],
+    statuses,
+  } = useOperatedChannels(refreshMs);
 
-  const refused = useReadRefused(operatedFleetsQuery(api).queryKey, operated);
-  const all = fleetRequests(fleets ?? [], statuses);
-
-  const requests = all.filter(
-    ({ request: { id, kind } }, index) =>
-      kind !== "decision" ||
-      all.findIndex(({ request }) => request.id === id) === index,
+  const rolesRefused = useReadRefused(
+    operatedFleetsQuery(api).queryKey,
+    operated,
   );
 
-  const reads = [
-    operated,
-    directory,
-    ...Array.from(statuses.values(), ({ items, ...read }) => ({
-      ...read,
-      data: items,
-    })),
-  ];
+  // The API can refuse the statuses of a fleet the person operates, for good,
+  // when they can read none of its projects.
+  const refused = useRefusedReads(
+    new Map(
+      Array.from(statuses, ([id, { error, isPending }]) => [
+        id,
+        { error, isPending, queryKey: channelKeys.statuses(id) },
+      ]),
+    ),
+  );
+
+  const requests = new Map<string, FleetRequest>();
+
+  for (const asked of fleetRequests(fleets, statuses))
+    requests.set(asked.request.id, asked);
+
+  const open = Array.from(statuses).filter(([id]) => !refused.includes(id));
+
+  // The directory and the statuses are read once the roles are known.
+  const reads =
+    operated.data === undefined
+      ? [operated]
+      : [
+          operated,
+          directory,
+          ...open.map(([, { items, ...read }]) => ({ ...read, data: items })),
+        ];
 
   const missing = reads.filter(({ data }) => data === undefined);
 
   return {
-    /** As in the menu: the person operates no fleet, or the API has no fleet roles. */
-    closed: refused || operated.data?.length === 0,
+    /** As in the menu, or because every fleet's statuses are refused. */
+    closed: rolesRefused || (operated.data !== undefined && open.length === 0),
     requests,
     /** The reads as one, which has data once every part has. */
     read: {
