@@ -100,6 +100,9 @@ describe("who sees fleet requests in Needs you", { timeout: 30_000 }, () => {
     const { live } = await renderLive("/");
 
     await screen.findByRole("link", { name: urgentRow });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
 
     refuse(statusesPath(trainingFleet.id), 404);
     server.use(

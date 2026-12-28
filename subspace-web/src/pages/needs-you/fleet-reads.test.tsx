@@ -65,21 +65,31 @@ describe("reading fleet requests in Needs you", { timeout: 30_000 }, () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps the rows and says so when a fleet's refresh fails", async () => {
-    const { live } = await renderLive("/");
+  it.each([
+    ["a fleet's", statusesPath(trainingFleet.id), "decisionChanged"],
+    ["the roles'", "*/api/v1/me/fleets", "accessChanged"],
+  ] as const)(
+    "keeps the rows and says so when %s refresh fails",
+    async (_, path, event) => {
+      const { live } = await renderLive("/");
 
-    await screen.findByRole("link", { name: urgentRow });
-    expect(screen.queryByText(staleNotice)).toBeNull();
+      await screen.findByRole("link", { name: mergeRow });
+      await screen.findByRole("link", { name: urgentRow });
+      await waitFor(() => {
+        expect(live.watched()).toContain("PLAT");
+      });
+      expect(screen.queryByText(staleNotice)).toBeNull();
 
-    refuse(statusesPath(trainingFleet.id), 503);
-    act(() => {
-      live.decisionChanged();
-    });
+      refuse(path, 503);
+      act(() => {
+        live[event]();
+      });
 
-    await expect(screen.findByText(staleNotice)).resolves.toBeVisible();
-    expect(screen.getByRole("link", { name: urgentRow })).toBeVisible();
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
+      await expect(screen.findByText(staleNotice)).resolves.toBeVisible();
+      expect(screen.getByRole("link", { name: urgentRow })).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("drops a request that was answered elsewhere", async () => {
     const { live } = await renderLive("/");

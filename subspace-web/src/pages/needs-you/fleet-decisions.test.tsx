@@ -12,18 +12,32 @@ import { renderApp } from "@/test/render.tsx";
 
 const decisionsPath = "*/api/v1/decisions";
 
-/** An open decision assigned to the person. */
-async function ownDecision() {
-  const { body } = await call<{
-    items: [{ id: string; identifier: string }];
-  }>("/decisions?assignedToMe=true&status=proposed");
+interface Decision {
+  id: string;
+  identifier: string;
+}
 
-  return body.items[0];
+/** The open decisions of `filter`, of which there are at least two without one. */
+async function openDecisions(filter = "") {
+  const { body } = await call<{ items: [Decision, Decision] }>(
+    `/decisions?status=proposed${filter}`,
+  );
+
+  return body.items;
+}
+
+/** From now on, these open decisions are assigned to the person. */
+function assign(...items: Decision[]) {
+  server.use(
+    http.get(decisionsPath, () =>
+      HttpResponse.json({ items, nextCursor: null }),
+    ),
+  );
 }
 
 describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
   it("shows a decision once when fleets also ask for it", async () => {
-    const { id, identifier } = await ownDecision();
+    const [{ id, identifier }] = await openDecisions("&assignedToMe=true");
 
     const assigned = requestOf({
       id,
@@ -55,7 +69,9 @@ describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
   });
 
   it("does not turn the person's own decision into a request when it goes, until the fleet asks again", async () => {
-    const { id, identifier: reference } = await ownDecision();
+    const [{ id, identifier: reference }] =
+      await openDecisions("&assignedToMe=true");
+
     const decisionRow = new RegExp(`^Decision · ${reference}`, "u");
     const requestRow = new RegExp(`^Fleet request · .*${reference}`, "u");
 
@@ -70,11 +86,7 @@ describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
 
     const { release } = holdReads(statusesPath(exampleFleet.id));
 
-    server.use(
-      http.get(decisionsPath, () =>
-        HttpResponse.json({ items: [], nextCursor: null }),
-      ),
-    );
+    assign();
     act(() => {
       live.decisionChanged();
     });
@@ -87,5 +99,46 @@ describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
     await expect(
       screen.findByRole("link", { name: requestRow }),
     ).resolves.toBeVisible();
+  });
+
+  it("does not turn them into requests when they go one after the other", async () => {
+    const [first, second] = await openDecisions();
+
+    assign(first, second);
+    asks(
+      exampleFleet.id,
+      null,
+      [first, second].map(({ id, identifier: reference }) =>
+        requestOf({ id, kind: "decision", reference, urgent: true }),
+      ),
+    );
+    asks(trainingFleet.id, null, []);
+    const { live } = await renderLive("/");
+
+    // Both are marked urgent once the fleet's status has been read.
+    const urgentRows = /^Decision · Urgent ·/u;
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: urgentRows })).toHaveLength(2);
+      expect(live.watched()).toContain("PLAT");
+    });
+    holdReads(statusesPath(exampleFleet.id));
+
+    assign(second);
+    act(() => {
+      live.decisionChanged();
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: urgentRows })).toHaveLength(1);
+    });
+
+    assign();
+    act(() => {
+      live.decisionChanged();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: urgentRows })).toBeNull();
+    });
+    expect(screen.queryByRole("link", { name: /^Fleet request/u })).toBeNull();
   });
 });
