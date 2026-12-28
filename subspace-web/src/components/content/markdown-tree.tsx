@@ -1,9 +1,10 @@
-import { createElement } from "react";
+import { Fragment, createElement } from "react";
 
 import { publicPath } from "@/lib/base-path.ts";
 import {
   FILE_IMAGE_SOURCE_ATTRIBUTE,
   FILE_INDEX_ATTRIBUTE,
+  MARKDOWN_CLASSES,
   REF_KEY_ATTRIBUTE,
   REF_REVISION_ATTRIBUTE,
 } from "@/lib/markdown/index.ts";
@@ -15,6 +16,7 @@ import { RefMark } from "./RefMark.tsx";
 import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
 
 import type { ReactNode } from "react";
+import type { TextRange } from "@/lib/markdown/source-positions.ts";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
 
 /**
@@ -27,6 +29,29 @@ import type { RefKind } from "@/lib/refs/ref-pattern.ts";
 export interface MarkdownTreeActions {
   /** Opens the viewer on the text's file at `index`. */
   readonly openFile: (index: number, opener: HTMLElement) => void;
+  /** Without it the text is plain text. */
+  readonly runs?: TextRuns | undefined;
+}
+
+/** A run of the shown text, by its place in the `textContent` of the HTML. */
+export interface TextRun extends TextRange {
+  /** Inside a link, which can hold no control of its own. */
+  readonly linked: boolean;
+  /** The text, or the tile that stands for it. */
+  readonly children: ReactNode;
+}
+
+/** Draws the text run by run, for a page that marks parts of it. */
+export interface TextRuns {
+  readonly draw: (run: TextRun, key: string) => ReactNode;
+  /** Goes before a link, for what its own runs can't hold. */
+  readonly beforeLink: (link: TextRange) => ReactNode;
+}
+
+interface TreeContext extends MarkdownTreeActions {
+  /** Where each text node starts in the text of the whole. */
+  readonly starts: ReadonlyMap<Node, number>;
+  readonly linked: boolean;
 }
 
 /** Elements that never have children. */
@@ -98,9 +123,49 @@ function elementProps(element: Element, key: string) {
   return props;
 }
 
+function textStarts(root: Node) {
+  const starts = new Map<Node, number>();
+  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let position = 0;
+
+  while (texts.nextNode() !== null) {
+    starts.set(texts.currentNode, position);
+    position += texts.currentNode.textContent?.length ?? 0;
+  }
+
+  return starts;
+}
+
+/** Where the text inside `node` stands; null when it holds none. */
+function textRange(node: Node, { starts }: TreeContext): TextRange | null {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const first = node.nodeType === Node.TEXT_NODE ? node : walker.nextNode();
+  const start = first === null ? undefined : starts.get(first);
+
+  return start === undefined
+    ? null
+    : { start, end: start + (node.textContent ?? "").length };
+}
+
+/** `children` as a run of text, when the text is drawn in runs. */
+function drawRun(
+  node: Node,
+  children: ReactNode,
+  context: TreeContext,
+  key: string,
+): ReactNode {
+  const { runs, linked } = context;
+  const range = runs && textRange(node, context);
+
+  // A line end between two blocks shows nothing.
+  return range && node.textContent !== "\n"
+    ? runs.draw({ ...range, linked, children }, key)
+    : children;
+}
+
 function convertChildren(
   parent: ParentNode,
-  actions: MarkdownTreeActions,
+  context: TreeContext,
   path: string,
 ): ReactNode[] {
   const nodes: ReactNode[] = [];
@@ -116,7 +181,7 @@ function convertChildren(
     )
       continue;
 
-    nodes.push(convertNode(child, actions, `${path}.${position}`));
+    nodes.push(convertNode(child, context, `${path}.${position}`));
   }
 
   return nodes;
@@ -124,7 +189,7 @@ function convertChildren(
 
 function refElement(
   element: Element,
-  actions: MarkdownTreeActions,
+  context: TreeContext,
   key: string,
 ): ReactNode {
   const kind = readRefKind(element.getAttribute(REF_KIND_ATTRIBUTE));
@@ -132,7 +197,10 @@ function refElement(
 
   if (kind === undefined || refKey === null) return element.textContent;
 
-  return (
+  // The tile stands for its text as a whole.
+  const inner = { ...context, runs: undefined };
+
+  const tile = (
     <RefMark
       key={key}
       kind={kind}
@@ -144,24 +212,26 @@ function refElement(
           ? createElement(
               "a",
               elementProps(element, key),
-              ...convertChildren(element, actions, key),
+              ...convertChildren(element, inner, key),
             )
           : undefined
       }
     />
   );
+
+  return drawRun(element, tile, context, key);
 }
 
 function convertElement(
   element: Element,
-  actions: MarkdownTreeActions,
+  context: TreeContext,
   key: string,
 ): ReactNode {
   const tag = element.localName;
   const fileIndex = readIndex(element.getAttribute(FILE_INDEX_ATTRIBUTE));
 
   if (element.hasAttribute(REF_KIND_ATTRIBUTE))
-    return refElement(element, actions, key);
+    return refElement(element, context, key);
 
   if (tag === "img" && element.hasAttribute(FILE_IMAGE_SOURCE_ATTRIBUTE)) {
     return (
@@ -171,7 +241,7 @@ function convertElement(
         alt={element.getAttribute("alt") ?? ""}
         title={element.getAttribute("title")}
         onOpen={(opener) => {
-          if (fileIndex !== null) actions.openFile(fileIndex, opener);
+          if (fileIndex !== null) context.openFile(fileIndex, opener);
         }}
       />
     );
@@ -192,7 +262,7 @@ function convertElement(
         tabIndex={0}
         data-scrolls=""
       >
-        {createElement(tag, props, ...convertChildren(element, actions, key))}
+        {createElement(tag, props, ...convertChildren(element, context, key))}
       </div>
     );
   }
@@ -223,29 +293,40 @@ function convertElement(
         aria-haspopup="dialog"
         onClick={(event) => {
           event.preventDefault();
-          actions.openFile(fileIndex, event.currentTarget);
+          context.openFile(fileIndex, event.currentTarget);
         }}
       >
-        {convertChildren(element, actions, key)}
+        {convertChildren(element, context, key)}
       </a>
     );
   }
 
   if (VOID_ELEMENTS.has(tag)) return createElement(tag, props);
 
-  return createElement(tag, props, ...convertChildren(element, actions, key));
+  return createElement(tag, props, ...convertChildren(element, context, key));
 }
 
-function convertNode(
-  node: Node,
-  actions: MarkdownTreeActions,
-  key: string,
-): ReactNode {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+function convertNode(node: Node, context: TreeContext, key: string): ReactNode {
+  if (node.nodeType === Node.TEXT_NODE)
+    return drawRun(node, node.textContent, context, key);
 
-  if (node instanceof Element) return convertElement(node, actions, key);
+  if (!(node instanceof Element)) return null;
 
-  return null;
+  // A task's tick is not in the text, and a tile makes its own link.
+  if (node.classList.contains(MARKDOWN_CLASSES.task))
+    return convertElement(node, { ...context, runs: undefined }, key);
+
+  if (node.localName !== "a" || node.hasAttribute(REF_KIND_ATTRIBUTE))
+    return convertElement(node, context, key);
+
+  const range = textRange(node, context);
+
+  return (
+    <Fragment key={key}>
+      {range && context.runs?.beforeLink(range)}
+      {convertElement(node, { ...context, linked: true }, key)}
+    </Fragment>
+  );
 }
 
 /** React elements for sanitised Markdown HTML. */
@@ -260,5 +341,13 @@ export function markdownTree(
   // Sanitised by renderMarkdown; a template's content is inert.
   template.innerHTML = html;
 
-  return convertChildren(template.content, actions, "m");
+  return convertChildren(
+    template.content,
+    {
+      ...actions,
+      starts: actions.runs ? textStarts(template.content) : new Map(),
+      linked: false,
+    },
+    "m",
+  );
 }
