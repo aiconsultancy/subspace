@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { RemoveControl } from "./RemoveControl.tsx";
 import { RoleSelect } from "./RoleSelect.tsx";
@@ -78,19 +78,53 @@ describe("a role that is saving", () => {
   });
 });
 
-describe("a removal that is saving", () => {
-  const row = (busy: boolean) => (
-    <RemoveControl name="Noor Haddad" busy={busy} onRemove={() => undefined} />
+describe("a removal", () => {
+  const row = (busy: boolean, onRemove = () => undefined) => (
+    <>
+      <RemoveControl name="Noor Haddad" busy={busy} onRemove={onRemove} />
+      <a href="/people">People</a>
+    </>
   );
 
-  it("goes back to its question when it is refused", async () => {
+  async function saving() {
     const { rerender } = render(row(false));
     await userEvent.click(screen.getByRole("button"));
     const remove = screen.getByRole("button", { name: "Remove" });
     await userEvent.click(remove);
     rerender(row(true));
     dropFocus(remove);
-    rerender(row(false));
+
+    return {
+      remove,
+      refuse: () => {
+        rerender(row(false));
+      },
+    };
+  }
+
+  it("goes back to its question when it is refused", async () => {
+    const { remove, refuse } = await saving();
+    refuse();
     expect(remove).toHaveFocus();
+  });
+
+  it("leaves focus where the person went meanwhile", async () => {
+    const { refuse } = await saving();
+    const link = screen.getByRole("link", { name: "People" });
+    link.focus();
+    refuse();
+    expect(link).toHaveFocus();
+  });
+
+  it("is not confirmed by the Enter that asked, still held down", async () => {
+    const user = userEvent.setup();
+    const onRemove = vi.fn<() => undefined>();
+    render(row(false, onRemove));
+    screen.getByRole("button", { name: "Remove Noor Haddad" }).focus();
+    await user.keyboard("{Enter>6/}");
+    expect(screen.getByText("Remove Noor Haddad?")).toBeVisible();
+    expect(onRemove).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(onRemove).toHaveBeenCalledTimes(1);
   });
 });

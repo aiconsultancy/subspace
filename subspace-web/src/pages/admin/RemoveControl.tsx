@@ -55,6 +55,10 @@ export function RemoveControl({ name, busy, onRemove }: RemoveControlProps) {
         type="button"
         size="sm"
         disabled={busy}
+        onKeyDown={(event) => {
+          // Enter still held from the first "Remove" is not an answer.
+          if (event.repeat) event.preventDefault();
+        }}
         onClick={() => {
           moveFocus.current = true;
           onRemove();
