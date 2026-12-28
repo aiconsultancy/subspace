@@ -1,6 +1,7 @@
+import { notifyManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { failNext } from "@/mocks/state.ts";
@@ -162,6 +163,10 @@ describe("a role that changes while a choice waits in a person's panel", () => {
       void opened.services.queryClient.invalidateQueries();
     });
     await started;
+    // The page is told of a read a moment after it starts.
+    const { promise: told, resolve } = Promise.withResolvers<void>();
+    notifyManager.schedule(resolve);
+    await act(async () => told);
     expect(role).toBeEnabled();
     expect(role).toHaveFocus();
     release();
@@ -187,6 +192,31 @@ describe("closing a person's panel", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
+  });
+
+  it("tells of a refusal while it slides away", async () => {
+    // As in a browser, the panel stays until its animation ends.
+    const style = document.createElement("style");
+    style.textContent =
+      "[role=dialog][data-state=closed] { animation-name: slide }";
+    document.head.append(style);
+    onTestFinished(() => {
+      style.remove();
+    });
+
+    const { started, release } = holdRefusal(membership, 403, "put");
+    const { user, drawer, role } = await openRole("Rui Barros", "Payments");
+    await user.selectOptions(role, "Viewer");
+    await user.click(drawer.getByRole("button", change));
+    await started;
+    await user.click(drawer.getByRole("button", done));
+    release();
+    await expect(
+      screen.findByText(
+        "Rui Barros’s role in Payments was not changed. Refused.",
+      ),
+    ).resolves.toBeInTheDocument();
+    expect(role).toBeInTheDocument();
   });
 
   it("tells of a refusal whose row Discard replaced", async () => {

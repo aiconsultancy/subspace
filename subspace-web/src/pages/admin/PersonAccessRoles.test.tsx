@@ -139,7 +139,9 @@ describe("an initiative role that is refused", () => {
     );
     expect(role).toHaveValue("viewer");
     // The row says why, so nothing else does.
-    expect(screen.queryByText(/was not changed\./u)).toBeNull();
+    expect(
+      screen.queryByText(/was not changed\.|could not be confirmed\./u),
+    ).toBeNull();
     await user.click(drawer.getByRole("button", { name: "Cancel" }));
     expect(drawer.queryByRole("alert")).toBeNull();
   });
