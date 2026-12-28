@@ -27,7 +27,7 @@ import type { SearchResults } from "@/integrations/search/types.ts";
 
 export const handlers = [
   http.get(
-    "/api/v1/search",
+    "*/api/v1/search",
     mockRoute(({ request }) => {
       if (accessMode() === "scoped" && waitsForAccess())
         return problem(403, "You are waiting for initiative access.");
