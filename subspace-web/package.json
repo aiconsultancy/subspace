@@ -63,6 +63,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
+    "@mswjs/interceptors": "0.41.9",
     "@oxlint/plugins": "1.94.0",
     "@playwright/test": "1.65.2",
     "@tailwindcss/vite": "4.3.5",

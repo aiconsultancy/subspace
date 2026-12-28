@@ -1,10 +1,13 @@
-/** The fleets' IRC servers in mock mode, behind a WebSocket. */
+/** The fleets' IRC servers in mock mode and the demo, behind a WebSocket. */
 import { ws } from "msw";
 
 import { fillSampleChat } from "./chat-history.ts";
 import { fleets } from "./fixtures/fleets.ts";
 import { FakeIrcServer } from "./irc-server.ts";
 import { onMockReset } from "./state.ts";
+
+import type { RefuseMessage } from "./irc-server.ts";
+import type { WebSocketClientConnectionProtocol } from "@mswjs/interceptors/WebSocket";
 
 const servers = new Map<string, FakeIrcServer>();
 
@@ -46,14 +49,14 @@ onMockReset(reset);
 /** A fleet's IRC server; undefined for a host that is none. */
 export const chatServer = (host: string) => servers.get(host);
 
-const link = ws.link(/^wss:\/\/[^/]+\.chat\.example\.test\/irc$/u);
-
-export const chatSockets = link.addEventListener("connection", ({ client }) => {
-  const connection = chatServer(new URL(client.url).hostname)?.connect(
-    (line) => {
-      client.send(line);
-    },
-  );
+/** Connects the page's end of a WebSocket to the fleet's server it names. */
+export function playChat(
+  client: WebSocketClientConnectionProtocol,
+  refuse?: RefuseMessage,
+) {
+  const connection = chatServer(client.url.hostname)?.connect((line) => {
+    client.send(line);
+  }, refuse);
 
   if (connection === undefined) {
     client.close();
@@ -65,4 +68,10 @@ export const chatSockets = link.addEventListener("connection", ({ client }) => {
     if (typeof data === "string") connection.receive(data);
   });
   client.addEventListener("close", connection.close);
+}
+
+const link = ws.link(/^wss:\/\/[^/]+\.chat\.example\.test\/irc$/u);
+
+export const chatSockets = link.addEventListener("connection", ({ client }) => {
+  playChat(client);
 });
