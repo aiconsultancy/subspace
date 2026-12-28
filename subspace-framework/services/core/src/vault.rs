@@ -122,13 +122,13 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) fn read_json<T: DeserializeOwned + Default>(
     file: Option<&Path>,
 ) -> Result<T, VaultError> {
-    let text = file.map(state::read_optional).transpose();
-    match text.map_err(|_| VaultError)?.flatten() {
-        Some(text) if !text.trim().is_empty() => {
-            serde_json::from_str(&text).map_err(|_| VaultError)
-        }
-        _ => Ok(T::default()),
-    }
+    let Some(file) = file else {
+        return Ok(T::default());
+    };
+    let Some(bytes) = state::read_content(file).map_err(|_| VaultError)? else {
+        return Ok(T::default());
+    };
+    serde_json::from_slice(&bytes).map_err(|_| VaultError)
 }
 
 /// Writes `value` to `file` atomically, readable by the owner only.
@@ -170,7 +170,12 @@ mod tests {
     fn a_vault_file_it_cannot_read_is_an_error_and_stays_as_it_is() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("secrets.json");
-        for text in ["{\"other\": \"fixture-value\"", "[]", "{\"other\": 1}"] {
+        for text in [
+            "{\"other\": \"fixture-value\"",
+            "[]",
+            "{\"other\": 1}",
+            "\x0c",
+        ] {
             std::fs::write(&path, text).unwrap();
             let vault = file(path.clone());
             assert!(vault.load("other").is_err(), "{text}");
@@ -181,7 +186,7 @@ mod tests {
             assert!(vault.delete("profile").is_err(), "{text}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
-        std::fs::write(&path, "\n").unwrap();
+        std::fs::write(&path, " \n  \n").unwrap();
         assert_eq!(file(path.clone()).load("other").unwrap(), None);
         file(path).save("profile", &Secret::new("new")).unwrap();
     }
