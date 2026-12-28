@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { replace } from "@/mocks/handlers/document-pages-store.ts";
+import { holdNextWrite } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -104,6 +105,48 @@ describe("moving a page under another", () => {
         screen.getByRole("button", { name: `Actions for ${brief}` }),
       ).toHaveFocus();
     });
+  });
+
+  it("shows it at its place in a branch that was closed", async () => {
+    const { user } = await openPages();
+    const { place, move } = await openDrawer(user, brief);
+
+    await user.selectOptions(
+      place,
+      within(place).getByRole("option", {
+        name: (name) => name.trim() === "Refunds and credit notes",
+      }),
+    );
+    await user.click(move);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: `Actions for ${brief}` }),
+      ).toHaveFocus();
+    });
+    expect(pageTitles()).toContain("Refunds and credit notes");
+  });
+
+  it("stays open until the move has an answer, and then shows it", async () => {
+    const { user } = await openPages();
+    const { dialog, place, move } = await openDrawer(user, brief);
+
+    await user.selectOptions(place, billing);
+
+    const held = holdNextWrite("*/api/v1/documents/:reference/parent", "put");
+
+    await user.click(move);
+    await expect(
+      within(dialog).findByRole("button", { name: "Moving…" }),
+    ).resolves.toBeVisible();
+    await user.keyboard("{Escape}");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(dialog).toBeInTheDocument();
+    held.release();
+    await expect(
+      screen.findByText(`“${brief}” moved under “${billing}”.`),
+    ).resolves.toBeInTheDocument();
+    expect(dialog).not.toBeInTheDocument();
   });
 
   it("takes a page back to the top level, at the end", async () => {

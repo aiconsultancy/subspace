@@ -15,7 +15,7 @@ export type MovePage = ReturnType<typeof useMovePage>;
 
 /** Choosing a page's new parent: the places, whether the chosen one fits, and the move itself. */
 export function useMovePage(
-  { pages, handleDone }: PageTreeState,
+  { pages, handleClose, handleDone }: PageTreeState,
   page: DocumentListItem,
 ) {
   const { catalogueTrail } = useServices();
@@ -37,6 +37,10 @@ export function useMovePage(
     ready: chosen && problem === null && !move.isPending,
     moving: move.isPending,
     error: move.error,
+    /** Closes the drawer, unless a move is on its way: that shows how it went. */
+    handleClose: () => {
+      if (!move.isPending) handleClose();
+    },
     handleChoose: (next: string) => {
       move.reset();
       setChoice(next);
@@ -45,8 +49,9 @@ export function useMovePage(
       move.mutate(
         { document: page, parentId: target?.page.id ?? null },
         {
-          onSuccess: () => {
-            if (target) catalogueTrail.setOpen(target.page.id, true);
+          onSuccess: ({ document }) => {
+            for (const { id } of document.path)
+              catalogueTrail.setOpen(id, true);
 
             handleDone(
               target

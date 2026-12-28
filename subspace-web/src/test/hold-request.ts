@@ -3,16 +3,16 @@ import { http } from "msw";
 import { server } from "./msw-server.ts";
 
 /**
- * Holds the next POST to `path` (a URL pattern such as
- * `"*\/api/v1/issues/PLAT-31/comments"`) until `release` is called, then
+ * Holds the next POST, or a request by another `method`, to `path` (a URL
+ * pattern such as `"*\/api/v1/issues/PLAT-31/comments"`) until `release` is called, then
  * lets it through to the mock API, to test what happens while it is
  * pending.
  */
-export function holdNextPost(path: string) {
+export function holdNextWrite(path: string, method: "post" | "put" = "post") {
   const { promise, resolve } = Promise.withResolvers<undefined>();
 
   server.use(
-    http.post(
+    http[method](
       path,
       async () => {
         await promise;

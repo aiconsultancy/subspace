@@ -24,7 +24,7 @@ export function MovePageDrawer({ tree, page }: MovePageDrawerProps) {
       title={`Move “${page.title}”`}
       caption={tree.project.name}
       onOpenChange={(next) => {
-        if (!next) tree.handleClose();
+        if (!next) move.handleClose();
       }}
       onCloseAutoFocus={tree.handleClosed}
       footer={
@@ -33,7 +33,7 @@ export function MovePageDrawer({ tree, page }: MovePageDrawerProps) {
             type="button"
             size="sm"
             variant="ghost"
-            onClick={tree.handleClose}
+            onClick={move.handleClose}
           >
             Cancel
           </Button>

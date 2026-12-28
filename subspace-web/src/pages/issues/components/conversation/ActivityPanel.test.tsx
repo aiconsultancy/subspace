@@ -7,7 +7,7 @@ import { commentId } from "@/mocks/fixtures/issues-conversation.ts";
 import { failNext } from "@/mocks/state.ts";
 import { send } from "@/test/mock-requests.ts";
 import { activity, article, formOf } from "@/test/conversation.ts";
-import { holdNextPost } from "@/test/hold-request.ts";
+import { holdNextWrite } from "@/test/hold-request.ts";
 import { renderApp } from "@/test/render.tsx";
 
 /** The comment a field belongs to. */
@@ -134,7 +134,7 @@ describe("the conversation", () => {
 
   it("keeps an edit's draft when a reply sent before it lands", async () => {
     const { user, panel } = await activity();
-    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+    const held = holdNextWrite("*/api/v1/issues/PLAT-31/comments");
 
     await user.click(
       within(article(panel, "Should the stream share")).getByRole("button", {
@@ -220,7 +220,7 @@ describe("the conversation", () => {
   it("keeps a follow-up written while the last comment was being posted", async () => {
     const { user, panel } = await activity();
     const box = within(panel).getByRole("textbox", { name: "Add a comment" });
-    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+    const held = holdNextWrite("*/api/v1/issues/PLAT-31/comments");
 
     await user.type(box, "First.");
     await user.click(within(panel).getByRole("button", { name: "Comment" }));

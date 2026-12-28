@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
+import { holdNextWrite } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -134,6 +135,26 @@ describe("a new document", () => {
         "Use 1 to 200 characters on one line.",
       );
     });
+  });
+
+  it("stays open while it is created, and then opens the document", async () => {
+    const { user } = await openPages();
+    const dialog = await openDrawer(user);
+
+    await user.type(within(dialog).getByLabelText("Title"), "Late fees");
+
+    const held = holdNextWrite("*/api/v1/documents");
+
+    await user.click(create(dialog));
+    await within(dialog).findByRole("button", { name: "Creating…" });
+    await user.keyboard("{Escape}");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(dialog).toBeInTheDocument();
+    held.release();
+    await expect(
+      screen.findByRole("textbox", { name: "Markdown content" }),
+    ).resolves.toBeVisible();
   });
 
   it("keeps what was typed when it can't be created, and asks before it is lost", async () => {

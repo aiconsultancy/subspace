@@ -15,7 +15,7 @@ interface NewDocumentDrawerProps {
 
 const formId = "new-document-form";
 
-/** Creates an empty document and opens it, ready to write. */
+/** Creates an empty document and opens it, ready to write. It stays open until the API has answered. */
 export function NewDocumentDrawer({
   target,
   onClose,
@@ -26,7 +26,9 @@ export function NewDocumentDrawer({
 
   const guard = useDiscardGuard({
     dirty: form.dirty && !form.saving,
-    onClose,
+    onClose: () => {
+      if (!form.saving) onClose();
+    },
   });
 
   return (
