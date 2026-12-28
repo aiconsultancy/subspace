@@ -340,6 +340,10 @@ request, run the `doctor` preflight in
 - Capture from an isolated dev build of the branch, using fixture data. Do not
   use your installed apps, real configurations, real hostnames, real people's
   names or credentials.
+- Show the shared [sample data](../subspace-web/docs/sample-data.md): pass
+  `CAPTURE_SAMPLE_DATA=1` to `make capture`. Leave it out only for a state the
+  shared data cannot hold, such as a `CAPTURE_DECISION_SCENARIO`, a failure or
+  an empty account, and say so in the caption.
 - Capture only with `make capture OUT=<dir> STEPS='<steps>'`
   (`scripts/capture.sh`). Never launch a capture build yourself or write your
   own capture script: `open` passes your environment to the app, and

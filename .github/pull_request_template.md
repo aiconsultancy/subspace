@@ -34,5 +34,5 @@ Leave the checkbox unticked and enter `N/A (documentation only)` if the full dif
 
 ## Screenshots
 
-<!-- Fixture captures only. Add these same cards to the linked issue as its one evidence entry for this pull request, not as attachments or in a comment, and update that entry when the head moves. See the subspace-evidence skill. -->
+<!-- Fixture captures only, showing the shared sample data (subspace-web/docs/sample-data.md). Add these same cards to the linked issue as its one evidence entry for this pull request, not as attachments or in a comment, and update that entry when the head moves. See the subspace-evidence skill. -->
 <!-- ![caption](https://github.com/aiconsultancy/subspace/blob/<commit-sha>/subspace-desktop/docs/changes/<slug>/evidence/<file>.png?raw=true) -->

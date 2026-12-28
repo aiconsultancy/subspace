@@ -96,6 +96,10 @@ mise run e2e        # when routes, the shell or the theme change
   request, embedded with commit-pinned URLs. Capture from mock mode
   (`mise run dev:mock`) only, in both themes, and keep the captures under
   `docs/changes/<slug>/`. Nothing checks image content for private terms.
+- Mock mode's data is the shared [sample data](docs/sample-data.md): the
+  public demo, the website and the desktop app's captures show it too. Show it
+  as it is. When a feature needs data it lacks, add it to `src/mocks/fixtures/`
+  in the same pull request, so that the demo shows the feature as well.
 - Capture needs Node 22 or later, Git, uv (for Capn) and Playwright's
   Chromium. Check them first with
   `node ~/.subspace/bin/subspace_evidence.mjs doctor --capture web` (the
@@ -195,6 +199,10 @@ mise run e2e        # when routes, the shell or the theme change
   through `src/test/mock-requests.ts`.
 - Call `emitLive({ event, data })` after a write so open pages see the live
   event, as the API would send it.
+- The fixtures are the shared [sample data](docs/sample-data.md), which the
+  public demo and the captures show. Give a new feature good examples there:
+  each state it can show, with text a real team might write, that agrees with
+  the records it links to.
 - Fixtures are neutral and use `@example.test` addresses. Use the API's key
   formats: issues `PLAT-4`, decisions `D-00042-PLAT`, documents
   `PLAT-DOC-4`.
