@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { projectFiles } from "./conventions/shared.ts";
 import {
   generalExclusions,
   lintRoots,
@@ -35,19 +36,12 @@ const toolRules = [
 ];
 
 function treeDigest() {
-  const files = execFileSync(
-    "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "."],
-    { cwd: projectRoot, encoding: "utf8" },
-  ).split("\0");
-
   const digest = createHash("sha256");
 
-  for (const path of new Set(files)) {
+  for (const path of new Set(projectFiles())) {
     const full = join(projectRoot, path);
 
-    if (!path || !lstatSync(full, { throwIfNoEntry: false })?.isFile())
-      continue;
+    if (!lstatSync(full, { throwIfNoEntry: false })?.isFile()) continue;
     digest
       .update(`${path}\0`)
       .update(createHash("sha256").update(readFileSync(full)).digest());
