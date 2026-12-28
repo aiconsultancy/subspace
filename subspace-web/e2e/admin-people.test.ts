@@ -122,10 +122,15 @@ test.describe("People by keyboard", () => {
     await role.evaluate((list) => {
       list.scrollIntoView({ block: "end" });
     });
-    // Each arrow key changes a closed list; none of them may write.
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowUp");
+    // Each letter changes a closed list, and on some systems an arrow key
+    // does too; none of them may write.
+    await page.keyboard.press("c");
+    await expect(role).toHaveValue("contributor");
+    // Within a second of another letter, the list looks for both together.
+    await expect(async () => {
+      await page.keyboard.press("v");
+      await expect(role).toHaveValue("viewer", { timeout: 1100 });
+    }).toPass();
     await expect(
       drawer.getByText(
         "Change Rui Barros’s role in Research from “No access” to “Viewer”?",

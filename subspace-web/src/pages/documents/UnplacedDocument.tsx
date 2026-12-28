@@ -1,4 +1,3 @@
-import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
@@ -7,8 +6,8 @@ import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
 
 import { ChildPages } from "./ChildPages.tsx";
+import { DocumentPath } from "./DocumentPath.tsx";
 import { UnarchiveButton } from "./UnarchiveButton.tsx";
-import { useDocumentPath } from "./use-document-path.ts";
 
 import type { ChildPagesProps } from "./ChildPages.tsx";
 
@@ -32,7 +31,6 @@ export function UnplacedDocument({
   refreshFailed,
 }: UnplacedDocumentProps) {
   const { title, revisionNumber: revision } = document;
-  const path = useDocumentPath(document, search);
 
   return (
     <>
@@ -44,7 +42,7 @@ export function UnplacedDocument({
         )}
         actions={<UnarchiveButton document={document} />}
       />
-      <Breadcrumbs items={path} />
+      <DocumentPath document={document} search={search} />
       {document.archivedAt === null ? null : (
         <Callout tone="info" className="mb-4">
           This document is archived.
@@ -60,6 +58,7 @@ export function UnplacedDocument({
       <DocumentColumns
         document={document}
         shown={document}
+        latest
         below={<ChildPages document={document} search={search} />}
       >
         <ProjectRevisionLine

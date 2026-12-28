@@ -1,29 +1,37 @@
-import { NeedsAttentionBadge } from "@/components/patterns/NeedsAttentionBadge.tsx";
 import { Markdown } from "@/components/content/index.ts";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { useCommentAnchor } from "@/lib/hooks/use-comment-anchor.ts";
 import { formatDate } from "@/lib/format/dates.ts";
+import { useCommentAnchor } from "@/lib/hooks/use-comment-anchor.ts";
 
-import type { DecisionComment } from "@/integrations/decisions/comments.ts";
+import type { ReactNode } from "react";
+import type { ChipPerson } from "@/components/patterns/PersonChip.tsx";
 
-interface DecisionCommentRowProps {
-  readonly comment: DecisionComment;
-  readonly canEdit: boolean;
-  readonly canRemove: boolean;
-  readonly onEdit: () => void;
-  readonly onRemove: () => void;
+export interface CommentRowProps {
+  readonly comment: {
+    readonly id: string;
+    readonly body: string;
+    readonly createdAt: string;
+    readonly editedAt: string | null;
+    readonly deletedAt: string | null;
+  };
+  readonly author: ChipPerson;
+  readonly badge?: ReactNode;
+  /** Pass null when the person may not. */
+  readonly onEdit: (() => void) | null;
+  readonly onRemove: (() => void) | null;
 }
 
-export function DecisionCommentRow({
+/** One comment or reply: who wrote it and when, what they may do, its text. */
+export function CommentRow({
   comment,
-  canEdit,
-  canRemove,
+  author,
+  badge,
   onEdit,
   onRemove,
-}: DecisionCommentRowProps) {
+}: CommentRowProps) {
   const { id, tabIndex, ref } = useCommentAnchor(comment.id);
-  const { author, body, createdAt, editedAt, deletedAt } = comment;
+  const { body, createdAt, editedAt, deletedAt } = comment;
 
   return (
     <article
@@ -34,11 +42,7 @@ export function DecisionCommentRow({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <PersonChip
-          person={{
-            name: author.displayName,
-            kind: author.kind,
-            former: !author.available,
-          }}
+          person={author}
           details={
             <time dateTime={createdAt}>
               {formatDate(createdAt, "datetime")}
@@ -46,17 +50,15 @@ export function DecisionCommentRow({
             </time>
           }
         />
-        {comment.needsAttention && deletedAt === null ? (
-          <NeedsAttentionBadge />
-        ) : null}
+        {deletedAt === null ? badge : null}
         {deletedAt === null ? (
           <div className="flex items-center gap-1">
-            {canEdit ? (
+            {onEdit ? (
               <Button type="button" variant="ghost" size="xs" onClick={onEdit}>
                 Edit
               </Button>
             ) : null}
-            {canRemove ? (
+            {onRemove ? (
               <Button
                 type="button"
                 variant="ghost"

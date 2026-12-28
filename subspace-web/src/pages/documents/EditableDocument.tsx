@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { useDocumentDraft } from "./use-document-draft.ts";
 
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   DraftState,
   DraftTarget,
@@ -38,11 +38,15 @@ interface EditableDocumentProps {
   readonly archived: boolean;
   /** Its source takes changes and the revision on screen exists; undefined while that is read. */
   readonly available: boolean | undefined;
+  /** The page can't tell, because a read failed. `onRefresh` reads again. */
+  readonly failed?: boolean;
   readonly ready: boolean;
   /** Opens in the editor: the document was only just created. */
   readonly startEditing?: boolean;
   /** The header's button when the document can't be edited. */
   readonly action?: ReactNode;
+  /** Puts something beside the open editor, such as comments. */
+  readonly renderEditor?: (editor: ReactElement) => ReactElement;
   readonly onRefresh: () => void;
   readonly onPublished: () => void;
   readonly children: ReactNode;
@@ -61,9 +65,11 @@ export function EditableDocument({
   older,
   archived,
   available,
+  failed = false,
   ready,
   startEditing = false,
   action,
+  renderEditor,
   onRefresh,
   onPublished,
   children,
@@ -91,8 +97,8 @@ export function EditableDocument({
     ? "This document was archived."
     : "You can no longer edit this document.";
 
-  if (editing && shown)
-    return (
+  if (editing && shown) {
+    const editor = (
       <Suspense fallback={<p>Loading draft…</p>}>
         <DraftEditor
           hidden={hidden}
@@ -104,12 +110,14 @@ export function EditableDocument({
           refreshing={
             hidden ||
             query.isFetching ||
-            (state === undefined && !query.isError)
+            (state === undefined && !failed && !query.isError)
           }
-          failed={query.isError}
+          failed={failed || query.isError}
           onRetry={() => {
             onRefresh();
-            void query.refetch();
+
+            // Before the page can tell, there is no draft to ask for.
+            if (enabled) void query.refetch();
           }}
           write={write}
           onClose={() => {
@@ -123,6 +131,9 @@ export function EditableDocument({
         />
       </Suspense>
     );
+
+    return renderEditor ? renderEditor(editor) : editor;
+  }
 
   if (hidden) return null;
 

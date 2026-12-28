@@ -1,5 +1,9 @@
 /** Who may create and archive the pages of a home, as the API decides it. */
-import { canEditWorkIn } from "@/integrations/issues/access.ts";
+import { accessFor } from "@/integrations/identity/identity.ts";
+import {
+  accessForProject,
+  canEditWorkIn,
+} from "@/integrations/issues/access.ts";
 
 import { maxDocumentLevels } from "./types.ts";
 
@@ -19,15 +23,24 @@ export function canManageProjectPages(
 }
 
 /**
- * The initiative's owner or an administrator. In scoped mode the person's
- * list holds every active initiative they can open, so one that is not in it
- * is archived. In organisation mode it holds only their memberships.
+ * Whether an initiative that the person can open is archived, as far as their
+ * list tells. In scoped mode it holds every active one, and in organisation
+ * mode only their memberships.
  */
-function managesInitiative({ me, initiatives }: Identity, id: string) {
-  const listed = initiatives.find((initiative) => initiative.id === id);
+function isArchivedInitiative({ me, initiatives }: Identity, id: string) {
+  return (
+    me.initiativeAccessMode !== "organisation" &&
+    !initiatives.some((initiative) => initiative.id === id)
+  );
+}
 
-  if (me.isAdmin)
-    return listed !== undefined || me.initiativeAccessMode === "organisation";
+/** The initiative's owner or an administrator. */
+function managesInitiative(identity: Identity, id: string) {
+  const { me, initiatives } = identity;
+
+  if (me.isAdmin) return !isArchivedInitiative(identity, id);
+
+  const listed = initiatives.find((initiative) => initiative.id === id);
 
   return (
     listed?.access?.role === "owner" ||
@@ -75,6 +88,35 @@ export function canAddChildPage(
     path.length + 1 < maxDocumentLevels &&
     canManageProjectPages(identity, homeProject)
   );
+}
+
+/**
+ * Why the person can't comment on a document; null when they may, and while
+ * only the API knows. It takes the right to change work in the home.
+ */
+export function commentsReadOnly(
+  identity: Identity,
+  { home, archivedAt }: Pick<ProjectDocument, "home" | "archivedAt">,
+  homeProject: Project | undefined,
+) {
+  if (archivedAt !== null)
+    return "Comments are read-only while the document is archived.";
+
+  if (homeProject?.archived === true)
+    return "Comments are read-only while the project is archived.";
+
+  const initiative = home?.kind === "initiative" ? home.id : null;
+
+  if (initiative !== null && isArchivedInitiative(identity, initiative))
+    return "Comments are read-only while the initiative is archived.";
+
+  const access = homeProject
+    ? accessForProject(identity, homeProject)
+    : accessFor(identity, initiative);
+
+  return access?.canEditWork === false
+    ? "Viewers can read comments but not add them."
+    : null;
 }
 
 export function canUnarchive(

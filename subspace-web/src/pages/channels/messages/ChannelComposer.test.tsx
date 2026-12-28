@@ -215,25 +215,27 @@ describe("the message box", () => {
   it("brings a suggestion into view once an arrow key gets to it", async () => {
     const { user } = await showComposer();
 
-    // Each 30 px high, in a list of 45 px; jsdom lays nothing out.
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(45);
-    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
-      function offsetTop(this: HTMLElement) {
-        return screen.getAllByRole("option").indexOf(this) * 30;
-      },
-    );
+    const brought: Element[] = [];
 
-    await user.type(box(), "@example{ArrowUp}");
+    // Jsdom has none.
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      brought.push(this);
+    };
 
-    const list = screen.getByRole("listbox");
+    await user.type(box(), "@example");
+
     const options = screen.getAllByRole("option");
 
+    // All of the list, and then the first choice.
+    expect(brought.slice(-2)).toStrictEqual([
+      screen.getByRole("listbox"),
+      options[0],
+    ]);
+    await user.keyboard("{ArrowUp}");
     expect(options.at(-1)).toHaveAttribute("aria-selected", "true");
-    expect(list.scrollTop).toBe(options.length * 30 - 45);
-
-    await user.type(box(), "{ArrowDown}");
-    expect(list.scrollTop).toBe(0);
+    expect(brought.at(-1)).toBe(options.at(-1));
+    await user.keyboard("{ArrowDown}");
+    expect(brought.at(-1)).toBe(options[0]);
   });
 
   it("shows the suggestions from the first one again once more is typed", async () => {

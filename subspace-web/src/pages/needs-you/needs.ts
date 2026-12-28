@@ -59,7 +59,7 @@ function requestLink({ fleet, channel }: FleetRequest) {
 type NeedLink =
   | (typeof needKinds)[NeedKind]["all"]
   | ReturnType<typeof requestLink>
-  | NonNullable<ReturnType<typeof notificationLink>>;
+  | ReturnType<typeof notificationLink>;
 
 /** One thing that waits for the person, as a row shows it. */
 export interface Need {
@@ -98,7 +98,6 @@ export function decisionNeed(decision: Decision, urgent: boolean): Need {
   };
 }
 
-/** A document's mention leads to the Inbox, because the app has no page for its comments. */
 export function mentionNeed(item: NotificationItem, key?: string): Need {
   return {
     key: item.id,
@@ -107,7 +106,7 @@ export function mentionNeed(item: NotificationItem, key?: string): Need {
     title: item.title,
     detail: item.body,
     at: item.createdAt,
-    link: notificationLink(item, key) ?? needKinds.mention.all,
+    link: notificationLink(item, key),
     notification: item,
   };
 }

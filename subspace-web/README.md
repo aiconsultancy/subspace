@@ -28,7 +28,8 @@ until you unarchive them too.
 Open a document to read it, then use Back to
 return to the same project, tab, search and page. Document links open the
 revision listed in the result. Use **Revisions** to compare earlier versions
-and return to the latest. Human approval history belongs to the revision
+and return to the latest. For a project's document they are under
+**Details**. Human approval history belongs to the revision
 you are reading. Check the [current approval rule](docs/changes/approval-status/README.md)
 separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
@@ -43,6 +44,12 @@ document linked to the project that you can read, including one that belongs
 to another project or to an initiative. **Details**, beside the document,
 names its home project or initiative and lists the projects and issues that
 [link to it](docs/changes/linked-documents/README.md).
+
+Select text in a project's or an initiative's document and choose **Comment**
+to [comment on that passage](docs/changes/document-comments/README.md), or use
+**Add a comment** for the whole document. Threads are in **Comments**, beside
+the text. **Follow** in **Details** sends new comments and revisions to your
+inbox.
 
 Use [**Previous page**](docs/changes/catalogue-navigation/README.md) to
 step back through pages you visited in this tab for the same project,

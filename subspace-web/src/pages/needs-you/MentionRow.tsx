@@ -28,8 +28,7 @@ export function MentionRow({
   return (
     <NeedRow
       need={mentionNeed(item, key)}
-      // A document's mention is read in the Inbox, where its row leads.
-      clicks={(item.decisionId ?? item.issueId) ? clicks : undefined}
+      clicks={clicks}
       busy={opening.isPending}
       problem={opening.problem}
     />

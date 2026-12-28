@@ -57,6 +57,7 @@ export function DocumentPage() {
           older={page.selected}
           archived={document.archived}
           available={available}
+          failed={available === undefined && page.issue.isError}
           ready={page.older === null || page.selected?.number === page.older}
           onRefresh={page.handleRetry}
           onPublished={() => {

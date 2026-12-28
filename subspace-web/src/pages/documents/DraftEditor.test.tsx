@@ -108,6 +108,7 @@ describe("private document editing", () => {
         "The revised architecture.",
       );
     });
+    await click("Details");
     await expect(
       screen.findByRole("link", { name: "Revision 4" }),
     ).resolves.toHaveAttribute("aria-current", "page");

@@ -8,6 +8,7 @@ import {
 } from "./markdown-parser.ts";
 import { MENTION_MEMBER_ATTRIBUTE } from "./mentions.ts";
 import { safeHref } from "./safe-href.ts";
+import { LEAF_ATTRIBUTE } from "./source-positions.ts";
 
 import type { Config } from "dompurify";
 
@@ -54,6 +55,7 @@ const CONFIG: Config = {
     FILE_IMAGE_SOURCE_ATTRIBUTE,
     FILE_NAME_ATTRIBUTE,
     "href",
+    LEAF_ATTRIBUTE,
     MENTION_MEMBER_ATTRIBUTE,
     "rel",
     "role",

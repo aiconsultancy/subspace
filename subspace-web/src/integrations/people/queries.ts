@@ -68,6 +68,20 @@ export function useAssignable(projectKey: string | null, enabled = true) {
   });
 }
 
+/**
+ * The people a comment can mention: those of its project, or with null, for
+ * a text in no project, everyone the person can see.
+ */
+export function useMentionable(project: string | null, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, project === null ? {} : { project }),
+    enabled,
+    staleTime: 5 * 60_000,
+  });
+}
+
 /** The people who may be assigned a proposal in a project, while `enabled`. */
 export function useDecisionAssignees(projectKey: string, enabled: boolean) {
   const { api } = useServices();

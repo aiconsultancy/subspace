@@ -9,6 +9,7 @@ import { personOf } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
+import { subscriptionTo } from "./document-comments-store.ts";
 import {
   activeChildren,
   ancestorsOf,
@@ -142,6 +143,7 @@ export function savedDocumentDetail(
   return {
     ...body,
     home: found.home,
+    subscription: subscriptionTo(documentId),
     childCount: activeChildren(documentId).length,
     path: ancestorsOf(body).map(({ id, title }) => ({ id, title })),
   };

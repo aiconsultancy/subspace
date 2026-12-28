@@ -80,14 +80,11 @@ export function useDocument(reference: string) {
 }
 
 /**
- * Where to read the document with this ID; pass `byId: false` for a key. An
- * issue's document is handed to its own page's read, which refreshes it from
+ * Where to read the document with this ID. An issue's document is handed to its own page's read, which refreshes it from
  * then on, so that it is not read twice.
  */
-export function useDocumentPlace(id: string, byId: boolean) {
-  const { api } = useServices();
-
-  return useQuery({
+export function documentPlaceQuery(api: ApiClient, id: string) {
+  return queryOptions({
     queryKey: documentKeys.place(id),
     queryFn: async ({ client, signal }) => {
       const place = await fetchDocumentPlace(api, id);
@@ -98,6 +95,15 @@ export function useDocumentPlace(id: string, byId: boolean) {
 
       return place;
     },
+  });
+}
+
+/** Where to read this document; pass `byId: false` for a key. */
+export function useDocumentPlace(id: string, byId: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...documentPlaceQuery(api, id),
     refetchInterval: treeRefreshMs,
     enabled: ({ state }) => byId && state.data?.kind !== "issue",
   });

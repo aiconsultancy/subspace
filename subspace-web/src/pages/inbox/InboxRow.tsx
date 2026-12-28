@@ -69,26 +69,17 @@ export function InboxRow({
             <span className="font-semibold text-primary">Unread</span>
           )}
         </div>
-        {target ? (
-          <Link
-            to={target.to}
-            params={target.params}
-            hash={target.hash}
-            onClick={clicks.handleClick}
-            onAuxClick={clicks.handleAuxClick}
-            preload={false}
-            className="max-w-full rounded-sm text-left font-semibold wrap-anywhere text-strong underline underline-offset-2 hover:text-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-          >
-            {item.title}
-          </Link>
-        ) : (
-          <span
-            tabIndex={-1}
-            className="focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-          >
-            {item.title}
-          </span>
-        )}
+        <Link
+          to={target.to}
+          params={target.params}
+          hash={target.hash}
+          onClick={clicks.handleClick}
+          onAuxClick={clicks.handleAuxClick}
+          preload={false}
+          className="max-w-full rounded-sm text-left font-semibold wrap-anywhere text-strong underline underline-offset-2 hover:text-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+        >
+          {item.title}
+        </Link>
         <p className="text-sm wrap-anywhere text-muted-foreground">
           {item.body}
         </p>

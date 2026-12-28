@@ -1,9 +1,9 @@
-import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 import { ChildPages } from "@/pages/documents/ChildPages.tsx";
-import { useDocumentPath } from "@/pages/documents/use-document-path.ts";
+import { DocumentPath } from "@/pages/documents/DocumentPath.tsx";
+import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
 
 import { ProjectRevisionReader } from "./ProjectRevisionReader.tsx";
 
@@ -26,7 +26,6 @@ export function ProjectDocumentContent({
   search,
 }: ProjectDocumentContentProps) {
   const { project, readOnly } = page;
-  const path = useDocumentPath(document, search, projectKey);
 
   const refreshFailed =
     page.document.isRefetchError ||
@@ -34,7 +33,8 @@ export function ProjectDocumentContent({
 
   return (
     <>
-      <Breadcrumbs items={path} />
+      <CatalogueReturn search={search} />
+      <DocumentPath document={document} search={search} openedIn={projectKey} />
       {readOnly && project ? (
         <ReadOnlyNotice initiative={project.name} />
       ) : null}

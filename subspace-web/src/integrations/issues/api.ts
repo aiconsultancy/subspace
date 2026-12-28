@@ -1,5 +1,9 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
+import {
+  MAX_THREAD_REPLY_CONCURRENCY,
+  mapWithConcurrency,
+} from "@/lib/map-with-concurrency.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 import { progressFetch } from "@/lib/api/progress-fetch.ts";
 
@@ -365,58 +369,6 @@ export async function fetchActivity(
 export type { Thread } from "./types.ts";
 
 export type ThreadPage = Awaited<ReturnType<typeof fetchThreads>>;
-
-/** Maximum simultaneous reply-thread requests in flight per issue. */
-export const MAX_THREAD_REPLY_CONCURRENCY = 4;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  mapper: (item: T, signal: AbortSignal) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-
-  const results: R[] = Array.from({ length: items.length });
-  const controller = new AbortController();
-
-  const state: { nextIndex: number; failure: { error: unknown } | null } = {
-    nextIndex: 0,
-    failure: null,
-  };
-
-  async function worker(): Promise<void> {
-    if (state.failure !== null) return;
-
-    const current = state.nextIndex;
-
-    if (current >= items.length) return;
-
-    state.nextIndex += 1;
-
-    const item = items[current];
-
-    if (item !== undefined) {
-      try {
-        results[current] = await mapper(item, controller.signal);
-      } catch (error) {
-        state.failure ??= { error };
-        controller.abort();
-
-        return;
-      }
-    }
-
-    await worker();
-  }
-
-  const workers = Math.min(limit, items.length);
-
-  await Promise.all(Array.from({ length: workers }, async () => worker()));
-
-  if (state.failure !== null) throw state.failure.error;
-
-  return results;
-}
 
 export async function fetchReplies(
   api: ApiClient,

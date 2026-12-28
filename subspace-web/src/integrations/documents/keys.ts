@@ -37,6 +37,8 @@ export const documentKeys = {
   allSearches: [...documentReads, "search"] as const,
   /** The documents the person can read, by the text searched for. */
   search: (q: string) => [...documentKeys.allSearches, q] as const,
+  comments: (documentId: string) =>
+    [...documentReads, documentId, "comments"] as const,
   allUses: [...documentReads, "uses"] as const,
   uses: (documentId: string) => [...documentKeys.allUses, documentId] as const,
   document: (reference: string) =>

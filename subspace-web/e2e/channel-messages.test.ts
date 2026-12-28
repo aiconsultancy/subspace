@@ -38,6 +38,14 @@ test("sends a message to an officer, and replies in its thread", async ({
 
   const box = page.getByRole("textbox", { name: /^Message #/u });
 
+  // The names open above the box, and nothing else moves.
+  const place = await box.boundingBox();
+
+  await box.pressSequentially("@");
+  await box.press("ArrowUp");
+  await expect(page.getByRole("option").last()).toBeInViewport({ ratio: 0.99 });
+  expect(await box.boundingBox()).toStrictEqual(place);
+
   await box.fill("@row");
   await page.getByRole("option", { name: /Rowan/u }).click();
   await box.pressSequentially("what is next?");

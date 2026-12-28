@@ -128,7 +128,7 @@ describe("Inbox triage", () => {
     const { router } = await renderApp("/inbox", { persona: "contributor" });
     const user = userEvent.setup();
     await screen.findByRole("button", { name: /^Agents\s*5$/u });
-    await user.click(button(/^Important\s*6$/u));
+    await user.click(button(/^Important\s*7$/u));
     await screen.findByRole("button", { name: /^Agents\s*1$/u });
     await act(async () =>
       router.navigate({
@@ -142,7 +142,7 @@ describe("Inbox triage", () => {
     expect(router.state.location.search).toMatchObject({ important: false });
     await act(async () => router.navigate({ to: "/inbox", search }));
     await screen.findByRole("button", {
-      name: /^Important\s*6$/u,
+      name: /^Important\s*7$/u,
       pressed: true,
     });
   });

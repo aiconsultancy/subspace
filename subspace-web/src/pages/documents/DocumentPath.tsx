@@ -1,3 +1,4 @@
+import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { revisionSearch } from "@/lib/document-search.ts";
 
 import { pageAddress, useDocumentHome } from "./use-document-home.ts";
@@ -46,16 +47,22 @@ function documentPath(
   ];
 }
 
+interface DocumentPathProps {
+  readonly document: ProjectDocument;
+  readonly search: DocumentSearch;
+  /** The key of the project it was opened in. */
+  readonly openedIn?: string;
+}
+
 /** The path above a document's title: its home, each page above it, then the document. */
-export function useDocumentPath(
-  document: ProjectDocument,
-  search: DocumentSearch,
-  openedIn?: string,
-) {
-  return documentPath(
-    document,
-    useDocumentHome(document.home),
-    search,
-    openedIn,
+export function DocumentPath({
+  document,
+  search,
+  openedIn,
+}: DocumentPathProps) {
+  const named = useDocumentHome(document.home);
+
+  return (
+    <Breadcrumbs items={documentPath(document, named, search, openedIn)} />
   );
 }

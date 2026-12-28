@@ -1,0 +1,314 @@
+import { expect, test } from "@playwright/test";
+
+import {
+  expectBelowTopBar,
+  expectNoViolations,
+  expectTheme,
+  sideways,
+} from "./helpers.ts";
+
+import type { Locator, Page } from "@playwright/test";
+
+const brief = "/projects/WEB/documents/00000000-0000-4000-8000-000000046101";
+const asContributor = "as=contributor&latency=0";
+
+const thread = (page: Page, text: string) =>
+  page
+    .getByRole("region", { name: "Comments" })
+    .locator('li[id^="thread-"]')
+    .filter({ hasText: text });
+
+const offer = (page: Page) =>
+  page.getByRole("button", { name: "Comment on the selected text" });
+
+/** Selects "The", the first word of a paragraph. */
+const selectWord = async (page: Page) =>
+  page
+    .getByText("The portal shows customers")
+    .dblclick({ position: { x: 5, y: 8 } });
+
+test("comments on a passage, replies, resolves, and opens a comment from the inbox", async ({
+  page,
+}) => {
+  await page.goto(`${brief}?${asContributor}`);
+
+  const text = page.getByRole("article", { name: "Customer portal brief" });
+
+  // Three clicks select the paragraph, as anywhere.
+  await text.getByText("The portal shows customers").click({ clickCount: 3 });
+  await offer(page).click();
+
+  const box = page.getByRole("textbox", { name: "Add a comment" });
+
+  await expect(box).toBeFocused();
+  await expectBelowTopBar(box);
+  await page.keyboard.type("Is this all of them?");
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+
+  const mine = thread(page, "Is this all of them?");
+
+  await expect(mine).toContainText("“The portal shows customers");
+  await expect(box).toHaveValue("");
+
+  await mine.getByRole("button", { name: "Reply" }).click();
+  await page.keyboard.type("Yes, it is.");
+  await mine.getByRole("button", { name: "Reply" }).click();
+  await expect(mine.getByRole("article")).toHaveCount(2);
+
+  // A press on the mark leads to the thread, and the quote leads back.
+  const mark = text.locator("mark").filter({ hasText: "The portal shows" });
+
+  await mark.click();
+  await expect(mine).toBeFocused();
+  await expectBelowTopBar(mine);
+  await mine.getByRole("button", { name: /^Show in the text/u }).click();
+  await expect(
+    text.getByRole("button", {
+      name: /^Comment by Rui Barros on “The portal/u,
+    }),
+  ).toBeFocused();
+  await expectBelowTopBar(mark);
+
+  await mine.getByRole("button", { name: "Resolve thread" }).click();
+  await expect(mine).toContainText("Resolved by Rui Barros");
+  await expect(mark).toHaveCount(0);
+
+  await page.getByRole("link", { name: /^Inbox/u }).click();
+  await page
+    .getByRole("link", { name: "Customer portal brief" })
+    .first()
+    .click();
+
+  const linked = thread(page, "Is it a goal or a hope?").getByRole("article");
+
+  await expect(linked.first()).toBeFocused();
+  await expectBelowTopBar(linked.first());
+});
+
+test("comments on a passage by keyboard", async ({ page }) => {
+  await page.goto(`${brief}?${asContributor}`);
+
+  // Without caret browsing, the keys only change what is selected already.
+  await selectWord(page);
+
+  for (const _ of " portal") await page.keyboard.press("Shift+ArrowRight");
+
+  await expect(offer(page)).toBeVisible();
+  // After the project in the path above the text, before every mark.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(offer(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("textbox", { name: "Add a comment" }),
+  ).toBeFocused();
+  await expect(page.getByText("“The portal”")).toBeVisible();
+});
+
+for (const theme of ["dark", "light"] as const)
+  test(`the comments have no accessibility violations in the ${theme} theme`, async ({
+    page,
+  }) => {
+    await page.addInitScript((stored) => {
+      globalThis.localStorage.setItem("subspace.theme", stored);
+    }, theme);
+    await page.goto(`${brief}?${asContributor}`);
+    await expect(thread(page, "Is it a goal or a hope?")).toBeVisible();
+    await expectTheme(page, theme);
+    await selectWord(page);
+    await expect(offer(page)).toBeVisible();
+    await expectNoViolations(page);
+  });
+
+test("the editor shows when it opens over a link to a comment under it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 720 });
+  await page.goto(
+    `${brief}?${asContributor}#comment-00000000-0000-4000-8000-000000009304`,
+  );
+  await expect(
+    thread(page, "I send this page to everyone").getByRole("article"),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "Edit document" }).click();
+  await expectBelowTopBar(page.getByRole("textbox", { name: "Title" }));
+});
+
+test.describe("beside the text", () => {
+  // Both the text and its comments are longer than this window.
+  test.use({ viewport: { width: 1100, height: 560 } });
+
+  const goal = "Is it a goal or a hope?";
+
+  const column = (page: Page) =>
+    page.getByRole("group", { name: "Side column" }).locator("..");
+
+  /** How far the page and the column have scrolled. */
+  const scrolled = async (page: Page) =>
+    Promise.all(
+      [page.locator("html"), column(page)].map(async (part) =>
+        part.evaluate((element) => Math.round(element.scrollTop)),
+      ),
+    );
+
+  /** All of it shows, but for a part of a pixel. */
+  const expectWhole = async (target: Locator) =>
+    expect(target).toBeInViewport({ ratio: 0.99 });
+
+  test("a new comment leaves its passage where it is", async ({ page }) => {
+    await page.goto(`${brief}?${asContributor}`);
+    await expect(thread(page, goal)).toBeVisible();
+    await page.mouse.wheel(0, 60);
+    await expect.poll(async () => scrolled(page)).toStrictEqual([60, 0]);
+    await selectWord(page);
+    await offer(page).click();
+
+    const box = page.getByRole("textbox", { name: "Add a comment" });
+
+    await expect(box).toBeFocused();
+    await expectWhole(box);
+    // The column would cut the list, which opens under its last text box.
+    await page.keyboard.type("Who are they, @J");
+    await expectWhole(page.getByRole("listbox"));
+    expect((await scrolled(page))[0]).toBe(60);
+    await expectWhole(page.getByText("The portal shows customers"));
+    await expect(column(page)).toHaveJSProperty("scrollLeft", 0);
+    expect(
+      await column(page).evaluate(
+        ({ scrollWidth, clientWidth }) => scrollWidth - clientWidth,
+      ),
+    ).toBe(0);
+    expect(await sideways(page)).toBe(0);
+  });
+
+  test("a mark moves the comments, and a quote moves the text", async ({
+    page,
+  }) => {
+    await page.goto(`${brief}?${asContributor}`);
+
+    const text = page.getByRole("article", { name: "Customer portal brief" });
+    const mark = text.locator("mark").filter({ hasText: "under 8" });
+
+    await expect(thread(page, goal)).not.toBeInViewport();
+    await mark.scrollIntoViewIfNeeded();
+
+    const [reading] = await scrolled(page);
+
+    await mark.click();
+    await expect(thread(page, goal)).toBeFocused();
+    await expectWhole(thread(page, goal));
+    expect((await scrolled(page))[0]).toBe(reading);
+
+    await page.mouse.move(500, 300);
+    await page.mouse.wheel(0, -2000);
+    await expect(mark).not.toBeInViewport();
+
+    const [, discussing] = await scrolled(page);
+
+    await thread(page, goal)
+      .getByRole("button", { name: /^Show in the text/u })
+      .click();
+    await expectWhole(mark);
+    expect((await scrolled(page))[1]).toBe(discussing);
+  });
+
+  test("a comment that a link names shows with its passage", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${brief}?${asContributor}#comment-00000000-0000-4000-8000-000000009308`,
+    );
+
+    const linked = thread(page, goal).getByRole("article").first();
+
+    await expect(linked).toBeFocused();
+    await expectWhole(linked);
+    await expectWhole(page.locator("mark").filter({ hasText: "under 8" }));
+
+    const shown = await scrolled(page);
+
+    // The document is there at once this time.
+    await page.getByRole("link", { name: /^Inbox/u }).click();
+    await page
+      .getByRole("link", { name: "Customer portal brief" })
+      .first()
+      .click();
+    await expect(linked).toBeFocused();
+    // The same place, but for a pixel that rounding may add.
+    await expect
+      .poll(async () => scrolled(page))
+      .toStrictEqual(shown.map((top) => expect.closeTo(top, -1)));
+  });
+
+  test("a comment without a mark shows from the top of the text", async ({
+    page,
+  }) => {
+    await page.goto(`${brief}?${asContributor}`);
+
+    const card = thread(page, goal);
+
+    // A resolved thread has no mark.
+    await card.getByRole("button", { name: "Resolve thread" }).click();
+    await expect(card).toContainText("Resolved by Rui Barros");
+    await page.getByRole("link", { name: /^Inbox/u }).click();
+
+    const link = page.getByRole("link", { name: "Customer portal brief" });
+
+    await expect(link.first()).toBeVisible();
+    await page.mouse.move(500, 300);
+    await page.mouse.wheel(0, 100);
+    await expect(page.locator("html")).not.toHaveJSProperty("scrollTop", 0);
+    await link.first().click();
+    await expect(card.getByRole("article").first()).toBeFocused();
+    await expectWhole(card.getByRole("article").first());
+    await expect(page.locator("html")).toHaveJSProperty("scrollTop", 0);
+
+    // Its mark comes back later, and moves nothing.
+    const shown = await scrolled(page);
+
+    await card.getByRole("button", { name: "Reopen thread" }).click();
+    await expect(
+      page.locator("mark").filter({ hasText: "under 8" }),
+    ).toHaveCount(1);
+    expect(await scrolled(page)).toStrictEqual(shown);
+  });
+
+  test("the comments scroll by keyboard", async ({ page }) => {
+    await page.goto(`${brief}?${asContributor}`);
+    await expect(thread(page, goal)).toBeVisible();
+    await page.getByRole("button", { name: /^Comments/u }).focus();
+    await page.keyboard.press("End");
+    await expectWhole(page.getByRole("textbox", { name: "Add a comment" }));
+    expect((await scrolled(page))[0]).toBe(0);
+  });
+});
+
+test.describe("on the narrowest phone", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 320, height: 640 },
+  });
+
+  test("the comments fit, and take one by touch", async ({ page }) => {
+    await page.goto(`${brief}?${asContributor}`);
+    await expect(thread(page, "Is it a goal or a hope?")).toBeVisible();
+    expect(await sideways(page)).toBe(0);
+
+    await selectWord(page);
+    await offer(page).tap();
+
+    const box = page.getByRole("textbox", { name: "Add a comment" });
+
+    await expect(box).toBeFocused();
+    await expectBelowTopBar(box);
+    await box.fill("Which one? ".repeat(20) + "x".repeat(200));
+    await page.getByRole("button", { name: "Comment", exact: true }).tap();
+    await expect(thread(page, "Which one?")).toContainText("“The”");
+    expect(await sideways(page)).toBe(0);
+
+    await page.getByRole("button", { name: "Edit document" }).tap();
+    await expectBelowTopBar(page.getByRole("textbox", { name: "Title" }));
+    expect(await sideways(page)).toBe(0);
+  });
+});

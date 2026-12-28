@@ -1,4 +1,9 @@
-import { DocumentDetails } from "./DocumentDetails.tsx";
+import { Markdown } from "@/components/content/index.ts";
+import { BesideText } from "@/pages/documents/BesideText.tsx";
+import { SideColumn } from "@/pages/documents/SideColumn.tsx";
+import { CommentedText } from "@/pages/documents/comments/CommentedText.tsx";
+import { useDocumentComments } from "@/pages/documents/comments/use-document-comments.ts";
+
 import { ProjectDocumentText } from "./ProjectDocumentText.tsx";
 
 import type { ReactNode } from "react";
@@ -8,6 +13,8 @@ export interface DocumentColumnsProps {
   readonly document: ProjectDocument;
   /** The revision to read. */
   readonly shown: Pick<ProjectDocument, "content" | "title">;
+  /** Whether that is the latest, whose text has marks and takes comments. */
+  readonly latest: boolean;
   /** What stands above the text. */
   readonly children: ReactNode;
   /** What stands below the text. */
@@ -15,25 +22,39 @@ export interface DocumentColumnsProps {
   readonly revisions?: ReactNode;
 }
 
-/** A document's text with its details and revisions beside it, or under it on a phone. */
+/** A document's text with its comments or details beside it, or under it on a phone. */
 export function DocumentColumns({
   document,
   shown,
+  latest,
   children,
   below,
   revisions,
 }: DocumentColumnsProps) {
+  const comments = useDocumentComments(document, latest);
+
   return (
-    <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
-      <div className="flex min-w-0 flex-col gap-4">
-        {children}
-        <ProjectDocumentText title={shown.title} content={shown.content} />
-        {below}
-      </div>
-      <div className="flex min-w-0 flex-col gap-4 self-stretch">
-        <DocumentDetails document={document} />
-        {revisions}
-      </div>
-    </div>
+    <BesideText
+      side={
+        <SideColumn
+          document={document}
+          comments={comments}
+          revisions={revisions}
+        />
+      }
+    >
+      {children}
+      <ProjectDocumentText
+        title={shown.title}
+        empty={shown.content.trim() === ""}
+      >
+        {comments.rendered ? (
+          <CommentedText rendered={comments.rendered} comments={comments} />
+        ) : (
+          <Markdown source={shown.content} />
+        )}
+      </ProjectDocumentText>
+      {below}
+    </BesideText>
   );
 }

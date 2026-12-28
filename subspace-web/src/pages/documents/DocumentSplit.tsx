@@ -1,6 +1,7 @@
 import { panelClass } from "@/components/patterns/classes.ts";
 import { Markdown } from "@/components/content/index.ts";
 
+import { BesideText } from "./BesideText.tsx";
 import { DocumentTitle } from "./components/DocumentTitle.tsx";
 import { OlderRevisionNotice } from "./components/OlderRevisionNotice.tsx";
 import { ReviewPanel } from "./components/ReviewPanel.tsx";
@@ -32,40 +33,41 @@ export function DocumentSplit({
   const content = shown.content.trim();
 
   return (
-    <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
-      <div className="flex min-w-0 flex-col gap-4">
-        <DocumentTitle document={document} shown={shown} issue={issue} />
-        {shown.number === document.revision ? null : (
-          <OlderRevisionNotice
-            reference={reference}
-            shown={shown.number}
-            latest={document.revision}
-          />
-        )}
-        <ReviewPanel
+    <BesideText
+      side={
+        <RevisionsAside
+          reference={reference}
           shown={shown.number}
-          review={page.review}
-          approvals={page.approvals}
-          history={page.history}
-          projectKey={issue?.projectKey ?? null}
+          latest={document.revision}
+          revisions={page.revisions}
+          issue={issue}
         />
-        <article aria-label={shown.title} className={panelClass}>
-          {content === "" ? (
-            <p className="text-muted-foreground">
-              Revision {shown.number} is empty.
-            </p>
-          ) : (
-            <Markdown source={shown.content} />
-          )}
-        </article>
-      </div>
-      <RevisionsAside
-        reference={reference}
+      }
+    >
+      <DocumentTitle document={document} shown={shown} issue={issue} />
+      {shown.number === document.revision ? null : (
+        <OlderRevisionNotice
+          reference={reference}
+          shown={shown.number}
+          latest={document.revision}
+        />
+      )}
+      <ReviewPanel
         shown={shown.number}
-        latest={document.revision}
-        revisions={page.revisions}
-        issue={issue}
+        review={page.review}
+        approvals={page.approvals}
+        history={page.history}
+        projectKey={issue?.projectKey ?? null}
       />
-    </div>
+      <article aria-label={shown.title} className={panelClass}>
+        {content === "" ? (
+          <p className="text-muted-foreground">
+            Revision {shown.number} is empty.
+          </p>
+        ) : (
+          <Markdown source={shown.content} />
+        )}
+      </article>
+    </BesideText>
   );
 }

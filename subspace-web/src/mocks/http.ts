@@ -4,6 +4,8 @@
  */
 import { HttpResponse, delay } from "msw";
 
+import { isRecord } from "@/lib/is-record.ts";
+
 import { refusesDeviceToken } from "./pairing-state.ts";
 import { mockState, takeFailure } from "./state.ts";
 
@@ -145,6 +147,26 @@ const uuid =
  */
 export function isUuid(value: string) {
   return uuid.test(value);
+}
+
+/** The JSON object that a request carries; an empty one for anything else. */
+export async function readObject(request: Request) {
+  const body: unknown = await request.json().catch(() => null);
+
+  return isRecord(body) ? body : {};
+}
+
+interface Made {
+  readonly id: string;
+  readonly createdAt: string;
+}
+
+/** Sorts records as the API lists them: oldest first, and by ID at the same time. */
+export function inOrderMade(left: Made, right: Made) {
+  return (
+    left.createdAt.localeCompare(right.createdAt) ||
+    left.id.localeCompare(right.id)
+  );
 }
 
 export interface PageLimits {

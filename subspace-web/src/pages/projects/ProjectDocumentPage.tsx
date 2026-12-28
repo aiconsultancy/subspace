@@ -3,8 +3,8 @@ import { getRouteApi, useLocation } from "@tanstack/react-router";
 import { revisionSearch } from "@/lib/document-search.ts";
 import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
 import { UnarchiveButton } from "@/pages/documents/UnarchiveButton.tsx";
+import { BesideDraft } from "@/pages/documents/BesideDraft.tsx";
 import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
-import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
 import { projectDocumentDescription } from "./project-documents.ts";
@@ -63,6 +63,11 @@ export function ProjectDocumentPage() {
           available={page.requested.kind !== "invalid"}
           ready={page.older === null || page.snapshot?.number === page.older}
           action={<UnarchiveButton document={document} />}
+          renderEditor={(editor) => (
+            <BesideDraft document={document} hidden={hidden}>
+              {editor}
+            </BesideDraft>
+          )}
           onRefresh={page.handleRetry}
           onPublished={() => {
             void navigate({ search: revisionSearch(search), replace: true });
@@ -73,7 +78,6 @@ export function ProjectDocumentPage() {
             document,
           )}
         >
-          <CatalogueReturn search={search} />
           <ProjectDocumentContent
             projectKey={key}
             page={page}

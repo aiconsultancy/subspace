@@ -32,3 +32,18 @@ export function holdNextRequest(
     },
   };
 }
+
+/** Holds every GET of `path` until the returned function is called. */
+export function holdReads(path: string) {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+
+  server.use(
+    http.get(path, async () => {
+      await promise;
+    }),
+  );
+
+  return () => {
+    resolve(undefined);
+  };
+}
