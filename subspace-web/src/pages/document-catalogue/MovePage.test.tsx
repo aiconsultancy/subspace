@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { replace } from "@/mocks/handlers/documents-store.ts";
-import { holdNextWrite } from "@/test/hold-request.ts";
+import { holdNextRequest } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -132,7 +132,7 @@ describe("moving a page under another", () => {
 
     await user.selectOptions(place, billing);
 
-    const held = holdNextWrite("*/api/v1/documents/:reference/parent", "put");
+    const held = holdNextRequest("*/api/v1/documents/:reference/parent", "put");
 
     await user.click(move);
     await expect(

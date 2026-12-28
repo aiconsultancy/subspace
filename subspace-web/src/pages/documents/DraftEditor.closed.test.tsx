@@ -1,5 +1,4 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { delay, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -7,45 +6,18 @@ import { describe, expect, it } from "vitest";
 import { architectureId } from "@/mocks/fixtures/documents.ts";
 import { replace } from "@/mocks/handlers/documents-store.ts";
 import { failNext } from "@/mocks/state.ts";
+import {
+  archiveElsewhere,
+  click,
+  draftCalls,
+  field,
+  openEditor,
+  write,
+} from "@/test/draft-editor.ts";
+import { holdNextRequest } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
-import { renderApp } from "@/test/render.tsx";
 
 const text = "Not saved yet";
-
-const field = () => screen.getByRole("textbox", { name: "Markdown content" });
-
-async function click(name: string) {
-  await userEvent.click(await screen.findByRole("button", { name }));
-}
-
-/** Opens the editor and counts the saves that it sends. */
-async function openEditor() {
-  const saves: string[] = [];
-
-  server.use(
-    http.put("*/document-drafts/project/*", ({ request }) => {
-      saves.push(request.url);
-    }),
-  );
-
-  const app = await renderApp(`/projects/PLAT/documents/${architectureId}`);
-
-  await click("Edit document");
-  await screen.findByRole("textbox", { name: "Markdown content" });
-
-  return { ...app, saves };
-}
-
-/** Someone else archives the document or brings it back, and the page reads everything again. */
-async function archiveElsewhere(
-  { services }: Awaited<ReturnType<typeof renderApp>>,
-  archivedAt: string | null,
-) {
-  replace(architectureId, { archivedAt });
-  await act(async () => {
-    await services.queryClient.invalidateQueries();
-  });
-}
 
 describe("an editor that is open when editing ends", () => {
   it("keeps the text to copy, and saves nothing, once someone archives the document", async () => {
@@ -105,15 +77,73 @@ describe("an editor that is open when editing ends", () => {
     expect(app.saves).toHaveLength(1);
   });
 
+  it("saves again when the document comes back after a save was refused", async () => {
+    const app = await openEditor();
+
+    await write("The first line");
+    await screen.findByText("Saved privately");
+    replace(architectureId, { archivedAt: "2026-12-01T09:00:00Z" });
+    await write(text);
+    await screen.findByText("This document was archived.");
+
+    const read = holdNextRequest("*/document-drafts/project/*", "get");
+    const calls = draftCalls();
+
+    await archiveElsewhere(app, null, false);
+    await waitFor(() => {
+      expect(calls).toStrictEqual(["GET"]);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    read.release();
+    await screen.findByText("Saved privately");
+    expect(field()).toHaveValue(text);
+    expect(calls).toStrictEqual(["GET", "PUT"]);
+  });
+
+  it("says so once when the person may not edit the document that came back", async () => {
+    const app = await openEditor();
+
+    replace(architectureId, { archivedAt: "2026-12-01T09:00:00Z" });
+    await write(text);
+    await screen.findByText("This document was archived.");
+
+    const calls = draftCalls();
+
+    failNext({ method: "GET", path: "document-drafts", status: 403 });
+    await archiveElsewhere(app, null, false);
+    await screen.findByText("You can no longer edit this document.");
+    // Reading the page again, as it does every minute, asks no more.
+    await archiveElsewhere(app, null, false);
+    expect(field()).toHaveValue(text);
+    expect(calls).toStrictEqual(["GET"]);
+  });
+
+  it("does not try a refused save again by itself", async () => {
+    await openEditor();
+
+    const calls = draftCalls();
+
+    failNext({ method: "PUT", path: "document-drafts", status: 403 });
+    await write(text);
+    await screen.findByText("Autosave paused");
+    await waitFor(() => {
+      expect(calls).toStrictEqual(["PUT", "GET"]);
+    });
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    expect(calls).toStrictEqual(["PUT", "GET", "PUT"]);
+  });
+
   it("keeps the text when a save is refused because the right to edit has gone", async () => {
     await openEditor();
     fireEvent.change(field(), { target: { value: text } });
     failNext({ method: "PUT", path: "document-drafts", status: 403 });
+    failNext({ method: "GET", path: "document-drafts", status: 403 });
     await click("Save draft");
     await screen.findByText("You can no longer edit this document.");
     expect(field()).toHaveValue(text);
     expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
-    failNext({ method: "GET", path: "document-drafts", status: 403 });
     await click("Close editor");
     await click("Leave");
     await screen.findByText(/Editing is unavailable/u);

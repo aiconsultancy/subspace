@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { holdNextWrite } from "@/test/hold-request.ts";
+import { holdNextRequest } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import {
   openPages,
@@ -143,7 +143,7 @@ describe("a new document", () => {
 
     await user.type(within(dialog).getByLabelText("Title"), "Late fees");
 
-    const held = holdNextWrite("*/api/v1/documents");
+    const held = holdNextRequest("*/api/v1/documents");
 
     await user.click(create(dialog));
     await within(dialog).findByRole("button", { name: "Creating…" });

@@ -8,7 +8,10 @@ import { server } from "./msw-server.ts";
  * lets it through to the mock API, to test what happens while it is
  * pending.
  */
-export function holdNextWrite(path: string, method: "post" | "put" = "post") {
+export function holdNextRequest(
+  path: string,
+  method: "get" | "post" | "put" = "post",
+) {
   const { promise, resolve } = Promise.withResolvers<undefined>();
 
   server.use(

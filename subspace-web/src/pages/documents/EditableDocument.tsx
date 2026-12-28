@@ -92,11 +92,11 @@ export function EditableDocument({
       <Suspense fallback={<p>Loading draft…</p>}>
         <DraftEditor
           state={shown}
-          ended={state ? undefined : ended}
+          ended={enabled && !denied ? undefined : ended}
           latest={latest}
           revision={revision}
           restore={older}
-          refreshing={query.isFetching}
+          refreshing={query.isFetching || state === undefined}
           failed={query.isError}
           onRetry={() => {
             onRefresh();
@@ -106,9 +106,6 @@ export function EditableDocument({
           onClose={() => {
             setEditing(false);
             write.reset();
-
-            // Ask again whether the person may edit.
-            if (enabled && !state) void query.refetch();
           }}
           onPublished={() => {
             setEditing(false);

@@ -42,13 +42,13 @@ export function useDraftWrite(path: DraftTarget) {
         current.setState({ data: undefined, dataUpdatedAt: 0 });
       }
 
-      const conflict = toApiError(error).status === 409;
+      // A refusal can mean that the document was archived.
+      if (toApiError(error).status !== 409 && !draftDenied(error)) return;
 
-      if (conflict && path.kind === "project")
+      if (path.kind === "project")
         void queryClient.invalidateQueries({ queryKey });
 
-      // A refusal can mean that the document was archived.
-      if (conflict || draftDenied(error)) refresh();
+      refresh();
     },
     onSuccess: (state, write, previous) => {
       // A late response must never recreate private data after an access reset.
