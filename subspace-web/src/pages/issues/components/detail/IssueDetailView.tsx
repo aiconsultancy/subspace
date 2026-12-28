@@ -1,7 +1,9 @@
 import { useState } from "react";
 
+import { RecordLayout } from "@/components/patterns/RecordLayout.tsx";
 import { PropertiesPanel } from "@/pages/issues/components/properties/PropertiesPanel.tsx";
 
+import { IssueHeading } from "./IssueHeading.tsx";
 import { IssueMain } from "./IssueMain.tsx";
 import { IssueNotices } from "./IssueNotices.tsx";
 import { useIssueEvidenceState } from "./use-issue-evidence-state.ts";
@@ -24,7 +26,7 @@ export interface IssueDetailViewProps {
   readonly onAddDescription: () => void;
 }
 
-/** The loaded issue: breadcrumbs and notices, the main column and the Properties panel. */
+/** The loaded issue: notices, the title, the main column and the Properties panel. */
 export function IssueDetailView({
   issue,
   issueKey,
@@ -55,29 +57,34 @@ export function IssueDetailView({
         viewer={viewer}
         notice={notice}
       />
-      <div className="grid grid-cols-[minmax(0,1fr)_300px] items-start gap-6 max-[980px]:grid-cols-1">
-        <IssueMain
-          issueKey={issueKey}
-          issue={issue}
-          states={states}
-          canEdit={canEdit}
-          userId={userId}
-          evidence={evidence}
-          onAddDescription={onAddDescription}
-        />
-        <PropertiesPanel
-          issueKey={issueKey}
-          issue={issue}
-          project={project}
-          states={states}
-          canEdit={canEdit}
-          onDirtyChange={onPropertyDirtyChange}
-          onNotice={setNotice}
-          evidenceCount={
-            evidence.status === "ready" ? evidence.entries.length : undefined
-          }
-        />
-      </div>
+      <RecordLayout
+        top={<IssueHeading issue={issue} states={states} />}
+        text={
+          <IssueMain
+            issueKey={issueKey}
+            issue={issue}
+            states={states}
+            canEdit={canEdit}
+            userId={userId}
+            evidence={evidence}
+            onAddDescription={onAddDescription}
+          />
+        }
+        properties={
+          <PropertiesPanel
+            issueKey={issueKey}
+            issue={issue}
+            project={project}
+            states={states}
+            canEdit={canEdit}
+            onDirtyChange={onPropertyDirtyChange}
+            onNotice={setNotice}
+            evidenceCount={
+              evidence.status === "ready" ? evidence.entries.length : undefined
+            }
+          />
+        }
+      />
     </div>
   );
 }

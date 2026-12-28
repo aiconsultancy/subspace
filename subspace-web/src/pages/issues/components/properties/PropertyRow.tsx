@@ -45,7 +45,7 @@ export function PropertyRow({
   return (
     <div
       className={cn(
-        "group grid grid-cols-[110px_minmax(0,1fr)] items-start gap-2 rounded-md px-1.5 py-1",
+        "group grid grid-cols-[110px_minmax(0,1fr)] items-start gap-2 rounded-md px-1.5 py-1 pointer-coarse:items-center",
         field !== null && !busy && "hover:bg-hair",
       )}
     >
@@ -76,7 +76,7 @@ export function PropertyRow({
             choices={choices}
           />
         ) : (
-          <div className="flex min-h-7 items-start gap-1.5">
+          <div className="flex min-h-7 items-start gap-1.5 pointer-coarse:items-center">
             <div className="min-w-0 flex-1 pt-1">
               <PropertyValue
                 row={row}

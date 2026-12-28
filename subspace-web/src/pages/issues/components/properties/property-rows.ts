@@ -1,4 +1,5 @@
 /** Which rows the Properties panel shows for an issue, in order, and their labels. */
+import { priorityLabel } from "@/lib/format/statuses.ts";
 import { properties } from "@/pages/issues/properties.ts";
 
 import type { PropertyField } from "@/pages/issues/properties.ts";
@@ -80,4 +81,9 @@ export function rowsFor(
   ];
 
   return rows.filter((row) => row !== false);
+}
+
+/** The panel in one line, while it is folded. */
+export function summaryOf({ priority, assignee }: IssueDetail) {
+  return `${priorityLabel(priority)} · ${assignee?.displayName ?? "Unassigned"}`;
 }
