@@ -37,7 +37,7 @@ function channelStatusesQuery(api: ApiClient, fleetId: string) {
 /** A fleet's statuses as last read. */
 export interface FleetStatuses extends Pick<
   UseQueryResult,
-  "isFetched" | "isPending"
+  "dataUpdatedAt" | "isFetched" | "isPending"
 > {
   /** Undefined while loading, after a refusal, and once they are too old. */
   readonly items: readonly ChannelStatus[] | undefined;
@@ -70,6 +70,7 @@ function fleetStatuses({
 
   return {
     items: kept ? data : undefined,
+    dataUpdatedAt,
     error,
     isFetched,
     isPending,

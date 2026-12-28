@@ -15,7 +15,7 @@ export function useNeedsYou() {
   const identity = useIdentity();
   const decisions = useAssignedDecisions();
   const mentions = useUnreadMentions();
-  const { closed, requests, read } = useFleetRequests();
+  const { closed, requests, read } = useFleetRequests(decisions.leftAt);
   const pending = usePendingAccess(identity);
   const { dismissed } = useDismissedAccess();
 

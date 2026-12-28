@@ -15,9 +15,10 @@ const refreshMs = 60_000;
 
 /**
  * What the person's fleets ask, by the request's ID: a decision that several
- * fleets ask for shows once.
+ * fleets ask for shows once. One that left the person's own list, at the time
+ * in `leftAt`, may be answered, so it waits for a later status.
  */
-export function useFleetRequests() {
+export function useFleetRequests(leftAt: ReadonlyMap<string, number>) {
   const { api } = useServices();
 
   const {
@@ -45,8 +46,12 @@ export function useFleetRequests() {
 
   const requests = new Map<string, FleetRequest>();
 
-  for (const asked of fleetRequests(fleets, statuses))
-    requests.set(asked.request.id, asked);
+  for (const asked of fleetRequests(fleets, statuses)) {
+    const { id } = asked.request;
+    const readAt = statuses.get(asked.fleet.id)?.dataUpdatedAt ?? 0;
+
+    if (readAt > (leftAt.get(id) ?? 0)) requests.set(id, asked);
+  }
 
   const open = Array.from(statuses).filter(([id]) => !refused.includes(id));
 
