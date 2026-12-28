@@ -14,8 +14,9 @@ therefore said it was decided on the day it was proposed, beside an
 - **An open proposal** in Decisions still says when it was proposed.
 
 The day comes from `answeredAt`, which the API works out and sends with list
-items and details. Without it, from NETT or an older Subspace API, the date is
-`decidedOn` as before. `DecisionListItem::decided_on` holds the rule, so both
+items and details. Without it, the date is `decidedOn` as before. That is so
+for NETT, an older Subspace API, and
+[some older answers](../../../../subspace-api/README.md#decisions). `DecisionListItem::decision_day` holds the rule, so both
 Spaces share it. The web app has
 [the same change](../../../../subspace-web/docs/changes/decision-answer-dates/README.md).
 

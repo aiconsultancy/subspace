@@ -38,7 +38,7 @@ pub(crate) fn status_badge(
 }
 
 pub(crate) fn date(item: &DecisionListItem, spoken: bool) -> String {
-    match (item.decided_on(), spoken) {
+    match (item.decision_day(), spoken) {
         (Some(date), true) => date.format("decided %-d %B %Y").to_string(),
         (Some(date), false) => date.format("Decided %-d %b %Y").to_string(),
         (None, true) => "no decided-on date".into(),
