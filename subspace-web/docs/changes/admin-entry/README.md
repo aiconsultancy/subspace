@@ -25,7 +25,9 @@ The main menu listed up to four administration pages. It now has one link,
   [a project's tabs](../project-hub/README.md) are. Fleet activity gains a
   line under its title, as the other administration pages have, so the tabs do
   not move from page to page. `e2e/admin-tabs.test.ts` checks both. The
-  captures are from before the row moved out of the page.
+  captures here are from before the row moved out of the page. The cards of
+  Fleet activity ([dark](../project-hub/evidence/card-admin-dark.png),
+  [light](../project-hub/evidence/card-admin-light.png)) show where it is now.
 - **One list.** `src/pages/admin/admin-pages.ts` says which pages to offer a
   person. The main menu and the tabs both read it.
 

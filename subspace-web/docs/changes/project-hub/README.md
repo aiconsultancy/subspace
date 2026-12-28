@@ -24,7 +24,10 @@ A project's pages now share one row of tabs under the top bar: **Overview**,
   when that finds none. A decision's row goes by the width of its list, so the
   title has most of the row here too, beside the project's properties.
 - **One project's decisions.** An empty **Decisions** tab names the project,
-  and clearing the filters keeps it.
+  and clearing the filters keeps it. An address with a project the person
+  cannot open says that the project was not found and offers **Show all
+  projects**. While the list of projects does not load, the page shows the
+  project's key and the same button.
 - **Repositories** are only in **Settings**. The overview had a second copy of
   the same controls. People who cannot change them see a read-only list
   there. In **Admin**, the projects listed beside a linked repository open
@@ -32,6 +35,9 @@ A project's pages now share one row of tabs under the top bar: **Overview**,
 - **Header buttons.** The tabs replace the buttons in the top bar on the
   overview and in settings. **Initiative access** and **Project access** are
   now beside **Your access** in settings.
+
+- **Panels.** The overview's panels use the same component as the other pages.
+  Its headings had shrunk to 14 px and are 16 px again wherever it is used.
 
 On a phone the row wraps, so no tab is out of sight.
 `e2e/project-hub.test.ts` checks the tabs by keyboard in both themes, at
@@ -42,6 +48,8 @@ cards compare the project overview
 ([dark](evidence/card-overview-dark.png),
 [light](evidence/card-overview-light.png)), project settings
 ([dark](evidence/card-settings-dark.png),
-[light](evidence/card-settings-light.png)) and the overview on a phone
+[light](evidence/card-settings-light.png)), the overview on a phone
 ([dark](evidence/card-phone-dark.png),
-[light](evidence/card-phone-light.png)).
+[light](evidence/card-phone-light.png)) and Fleet activity, where **Admin** has
+its two rows ([dark](evidence/card-admin-dark.png),
+[light](evidence/card-admin-light.png)).

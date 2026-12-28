@@ -1,10 +1,11 @@
 # Retry a project overview section
 
-If the timeline or trackers fail to load, choose **Retry milestones** or
-**Retry trackers**. The rest of the overview stays open. When a refresh
-fails, the section keeps its last results.
+If the timeline, open decisions or trackers fail to load, choose **Retry
+milestones**, **Retry decisions** or **Retry trackers**. The rest of the
+overview stays open. When a refresh fails, the section keeps its last results.
 Retry moves keyboard focus to the section heading while the results load.
-If a retry finds no trackers, the section says so and keeps the heading.
+If a retry finds no milestones, open decisions or trackers, the section says so
+and keeps the heading.
 
 ## Mock example
 
