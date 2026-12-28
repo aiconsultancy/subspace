@@ -208,7 +208,9 @@ export function Rail({
             to={adminPage.to}
             label="Admin"
             icon="access"
-            active={active === "admin"}
+            active={adminPages.some(({ to }) =>
+              location.pathname.startsWith(to),
+            )}
             badge={badge}
           />
         </ul>

@@ -48,7 +48,7 @@ export function IssueEvidenceAndAttachments({
   return (
     <>
       {panelVisible ? (
-        <div ref={evidencePanel} id="issue-evidence" className="scroll-mt-24">
+        <div ref={evidencePanel} id="issue-evidence">
           <IssueEvidencePanel
             issue={issue}
             evidence={evidence}

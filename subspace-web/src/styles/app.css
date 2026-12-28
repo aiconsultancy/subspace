@@ -126,6 +126,18 @@
     font-size: var(--text-body);
   }
 
+  /* The top bar stays in place while the page scrolls under it. What a person
+     tabs to, or a link leads to, stops below it. A wide bar has one row, about
+     60px. A narrower one can have two rows and a description, or three rows:
+     up to 120px. */
+  #main * {
+    scroll-margin-top: 6rem;
+
+    @media (width < 64rem) {
+      scroll-margin-top: 9rem;
+    }
+  }
+
   code,
   kbd,
   pre,

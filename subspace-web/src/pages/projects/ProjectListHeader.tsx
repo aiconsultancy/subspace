@@ -1,4 +1,9 @@
-import { Link, Navigate, useLocation } from "@tanstack/react-router";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+} from "@tanstack/react-router";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
@@ -19,12 +24,13 @@ export function ProjectListHeader({
   readonly archived: readonly Project[];
 }) {
   const [showArchived, setShowArchived] = useState(false);
+  const navigate = useNavigate();
 
-  const linked = useLocation({
+  // The address says whether the types are open, so a link can open them.
+  const showTypes = useLocation({
     select: ({ hash }) => hash === "document-types",
   });
 
-  const [showTypes, setShowTypes] = useState(linked);
   // Administrators manage the types under Admin; everyone else reads them here.
   const { isAdmin } = useIdentity().me;
   const hasArchived = archived.length > 0;
@@ -43,7 +49,12 @@ export function ProjectListHeader({
                 size="sm"
                 aria-expanded={showTypes}
                 onClick={() => {
-                  setShowTypes(!showTypes);
+                  void navigate({
+                    to: "/projects",
+                    hash: showTypes ? "" : "document-types",
+                    replace: true,
+                    resetScroll: false,
+                  });
                 }}
               >
                 Document types
@@ -67,7 +78,7 @@ export function ProjectListHeader({
           </>
         }
       />
-      {linked && isAdmin ? (
+      {showTypes && isAdmin ? (
         <Navigate to="/admin/document-types" replace />
       ) : null}
       {showTypes && !isAdmin ? <DocumentTypes /> : null}

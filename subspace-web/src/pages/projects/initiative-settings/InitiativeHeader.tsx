@@ -64,7 +64,7 @@ export function InitiativeHeader({
         <div
           id="initiative-settings"
           hidden={!settings}
-          className="mb-4 scroll-mt-24 space-y-3"
+          className="mb-4 space-y-3"
         >
           {editable ? (
             <InitiativePeople initiative={initiative} scoped={scoped} />
