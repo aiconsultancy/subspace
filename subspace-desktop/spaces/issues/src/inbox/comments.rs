@@ -29,10 +29,11 @@ impl Source {
                 if item.id != self.id || item.issue_id != *id || item.deleted_at.is_some() {
                     return Err(Error::NotFound);
                 }
+                let fields = item.fields;
                 (
-                    item.body,
-                    item.parent_comment_id.unwrap_or(item.id),
-                    item.resolved,
+                    fields.body,
+                    fields.parent_comment_id.unwrap_or(fields.id),
+                    fields.resolved,
                 )
             }
             Target::Decision(id) => {

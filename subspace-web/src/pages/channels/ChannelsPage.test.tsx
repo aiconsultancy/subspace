@@ -5,8 +5,10 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { exampleFleet, ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
+import { problem } from "@/mocks/http.ts";
 import {
   channelPath,
+  failReads,
   findHeadline,
   main,
   openChannels,
@@ -73,6 +75,65 @@ describe("Channels", () => {
     expect(
       main().queryByRole("link", { name: /Rotate agent API tokens/u }),
     ).toBeNull();
+  });
+
+  it("reads every fleet's requests again after they all failed", async () => {
+    failReads("channel-statuses");
+    const user = userEvent.setup();
+    await openChannels("/channels/comms");
+    await main().findByRole("heading", {
+      name: "This list of requests did not load",
+    });
+
+    server.resetHandlers();
+    await user.click(main().getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(
+        within(main().getByRole("list", { name: "Requests" })).getAllByRole(
+          "listitem",
+        ),
+      ).toHaveLength(7);
+    });
+    expect(main().queryByRole("alert")).toBeNull();
+  });
+
+  it("offers another try when only some of the fleets that failed can be read again", async () => {
+    failReads("channel-statuses");
+    server.use(
+      http.get(`*/api/v1/fleets/${exampleFleet.id}/channel-statuses`, () =>
+        problem(404, "Channel unavailable."),
+      ),
+    );
+    const user = userEvent.setup();
+    await openChannels("/channels/comms");
+    await main().findByRole("heading", {
+      name: "This list of requests did not load",
+    });
+
+    server.resetHandlers();
+    await user.click(main().getByRole("button", { name: "Try again" }));
+
+    await main().findByRole("link", { name: /Rotate agent API tokens/u });
+    expect(main().queryByRole("alert")).toBeNull();
+  });
+
+  it("offers another try when the fleets did not load", async () => {
+    server.use(
+      http.get("*/api/v1/me/fleets", () => problem(503, "Try again later.")),
+    );
+    const user = userEvent.setup();
+    await openChannels(channelPath("starbase"));
+    await main().findByRole("heading", {
+      name: "This channel list did not load",
+    });
+
+    server.resetHandlers();
+    await user.click(main().getByRole("button", { name: "Try again" }));
+
+    await expect(
+      findHeadline("Back off before reconnecting the update stream"),
+    ).resolves.toBeVisible();
   });
 
   it("lists requests urgent first in Comms and opens the channel that asks", async () => {

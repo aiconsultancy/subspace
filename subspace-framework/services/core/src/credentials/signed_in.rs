@@ -45,11 +45,26 @@ enum List {
 }
 
 impl List {
-    fn read(&self) -> Vec<SignedInAccount> {
+    fn read(&self) -> Result<Vec<SignedInAccount>, StoreError> {
         match self {
-            Self::File(file) => read_json(file.as_deref()),
-            Self::Memory(accounts) => lock(accounts).clone(),
+            Self::File(file) => Ok(read_json(file.as_deref())?),
+            Self::Memory(accounts) => Ok(lock(accounts).clone()),
         }
+    }
+
+    /// The list, about to be replaced. A damaged one is copied aside and
+    /// counts as empty, so that people can sign in again.
+    fn read_to_replace(&self) -> Result<Vec<SignedInAccount>, StoreError> {
+        let Self::File(Some(file)) = self else {
+            return self.read();
+        };
+        let Some(bytes) = state::read_content(file).map_err(|_| StoreError)? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_slice(&bytes).or_else(|_| {
+            state::keep_invalid_file(file, &bytes).map_err(|_| StoreError)?;
+            Ok(Vec::new())
+        })
     }
 
     fn write(&self, accounts: Vec<SignedInAccount>) -> Result<(), StoreError> {
@@ -113,8 +128,9 @@ impl SignedInAccounts {
         }
     }
 
+    /// The accounts; none when the list cannot be read.
     pub fn accounts(&self) -> Vec<SignedInAccount> {
-        self.list.read()
+        self.list.read().unwrap_or_default()
     }
 
     /// The signed-in account `login`, whatever its case.
@@ -137,25 +153,33 @@ impl SignedInAccounts {
         if !is_login(login) {
             return Err(StoreError);
         }
-        self.vault.save(&key(login), token)?;
-        self.update(|accounts| signed_in(accounts, login))
+        self.update(|accounts| {
+            self.vault.save(&key(login), token)?;
+            signed_in(accounts, login);
+            Ok(())
+        })
     }
 
     /// Forgets `login` and gives back its token, so it can be revoked.
     pub fn remove(&self, login: &str) -> Result<Option<Secret>, StoreError> {
-        let token = self.vault.load(&key(login))?;
-        self.vault.delete(&key(login))?;
-        self.update(|accounts| accounts.retain(|account| !same(&account.login, login)))?;
-        Ok(token)
+        self.update(|accounts| {
+            let key = key(login);
+            let token = self.vault.load(&key)?;
+            self.vault.delete(&key)?;
+            accounts.retain(|account| !same(&account.login, login));
+            Ok(token)
+        })
     }
 
     /// GitHub rejected `rejected`: marks `login` as needing sign-in again,
     /// unless it has signed in again since, with another token.
     pub fn reject(&self, login: &str, rejected: &Secret) -> Result<(), StoreError> {
-        if self.vault.load(&key(login))?.as_ref() != Some(rejected) {
-            return Ok(());
-        }
-        self.update(|accounts| expire(accounts, login))
+        self.update(|accounts| {
+            if self.vault.load(&key(login))?.as_ref() == Some(rejected) {
+                expire(accounts, login);
+            }
+            Ok(())
+        })
     }
 
     /// `saved` when it is a usable signed-in account, else the first one.
@@ -163,11 +187,15 @@ impl SignedInAccounts {
         preferred(&self.accounts(), saved)
     }
 
-    fn update(&self, change: impl FnOnce(&mut Vec<SignedInAccount>)) -> Result<(), StoreError> {
+    fn update<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<SignedInAccount>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         let _writing = lock(&WRITES);
-        let mut accounts = self.list.read();
-        change(&mut accounts);
-        self.list.write(accounts)
+        let mut accounts = self.list.read_to_replace()?;
+        let result = change(&mut accounts)?;
+        self.list.write(accounts)?;
+        Ok(result)
     }
 }
 
@@ -206,8 +234,12 @@ fn preferred(accounts: &[SignedInAccount], saved: Option<&str>) -> Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::{LIST_FILE, SignedInAccount, SignedInAccounts, StoreError, TOKEN_FILE};
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    use super::{LIST_FILE, List, SignedInAccount, SignedInAccounts, StoreError, TOKEN_FILE};
     use crate::Secret;
+    use crate::vault::{Vault, VaultError, lock};
 
     fn token(value: &str) -> Secret {
         Secret::new(value)
@@ -242,6 +274,55 @@ mod tests {
         assert!(accounts.find("octo-dev").unwrap().expired);
         assert_eq!(accounts.token("octo-dev").unwrap(), None);
         accounts.save("octo-dev", &token("again")).unwrap();
+        assert!(!accounts.find("octo-dev").unwrap().expired);
+    }
+
+    /// A vault whose `save` waits for a `load`, to put one in the middle of it.
+    struct SlowVault {
+        saved: Mutex<Option<Secret>>,
+        saving: mpsc::Sender<()>,
+        loaded: (Mutex<mpsc::Receiver<()>>, mpsc::Sender<()>),
+    }
+
+    impl Vault for SlowVault {
+        fn load(&self, _: &str) -> Result<Option<Secret>, VaultError> {
+            let saved = lock(&self.saved).clone();
+            self.loaded.1.send(()).unwrap();
+            Ok(saved)
+        }
+
+        fn save(&self, _: &str, secret: &Secret) -> Result<(), VaultError> {
+            self.saving.send(()).unwrap();
+            let _ = lock(&self.loaded.0).recv_timeout(Duration::from_millis(200));
+            *lock(&self.saved) = Some(secret.clone());
+            Ok(())
+        }
+
+        fn delete(&self, _: &str) -> Result<(), VaultError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_token_rejected_during_a_new_sign_in_does_not_expire_it() {
+        let (saving, started) = mpsc::channel();
+        let (loaded, loads) = mpsc::channel();
+        let accounts = SignedInAccounts {
+            list: List::Memory(Mutex::new(vec![SignedInAccount {
+                login: "octo-dev".into(),
+                expired: false,
+            }])),
+            vault: Box::new(SlowVault {
+                saved: Mutex::new(Some(token("old"))),
+                saving,
+                loaded: (Mutex::new(loads), loaded),
+            }),
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| accounts.save("octo-dev", &token("new")).unwrap());
+            started.recv().unwrap();
+            accounts.reject("octo-dev", &token("old")).unwrap();
+        });
         assert!(!accounts.find("octo-dev").unwrap().expired);
     }
 
@@ -290,5 +371,41 @@ mod tests {
         reopened.remove("octo-dev").unwrap();
         let tokens = std::fs::read_to_string(directory.path().join(TOKEN_FILE)).unwrap();
         assert!(!tokens.contains("fixture-value"));
+    }
+
+    #[test]
+    fn a_damaged_list_is_kept_aside_and_does_not_stop_a_sign_in() {
+        let damaged: [&[u8]; 3] = [b"[{\"login\": \"octo-dev\"", b"{}", b"[\xff]"];
+        for bytes in damaged {
+            let directory = tempfile::tempdir().unwrap();
+            let accounts = SignedInAccounts::in_directory(directory.path());
+            accounts.save("octo-dev", &token("fixture-value")).unwrap();
+            std::fs::write(directory.path().join(LIST_FILE), bytes).unwrap();
+
+            accounts.save("mona", &token("other")).unwrap();
+
+            assert_eq!(accounts.token("mona").unwrap(), Some(token("other")));
+            assert_eq!(accounts.find("octo-dev"), None);
+            assert_eq!(
+                accounts.vault.load("octo-dev").unwrap(),
+                Some(token("fixture-value"))
+            );
+            let copies: Vec<_> = std::fs::read_dir(directory.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains(".json.invalid-"))
+                .collect();
+            assert_eq!(copies.len(), 1);
+            assert_eq!(std::fs::read(&copies[0]).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_stops_a_sign_in_before_the_vault_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join(LIST_FILE)).unwrap();
+        let accounts = SignedInAccounts::in_directory(directory.path());
+        assert_eq!(accounts.save("mona", &token("value")), Err(StoreError));
+        assert_eq!(accounts.vault.load("mona").unwrap(), None);
     }
 }

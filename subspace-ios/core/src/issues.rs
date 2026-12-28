@@ -198,14 +198,15 @@ pub struct CoreIssueComment {
 }
 impl From<model::Comment> for CoreIssueComment {
     fn from(comment: model::Comment) -> Self {
+        let fields = comment.fields;
         Self {
-            id: comment.id,
+            id: fields.id,
             issue_id: comment.issue_id,
-            parent_comment_id: comment.parent_comment_id,
-            body: comment.body,
-            version: comment.version,
-            author: comment.actual_author.into(),
-            created_at: comment.created_at,
+            parent_comment_id: fields.parent_comment_id,
+            body: fields.body,
+            version: fields.version,
+            author: fields.actual_author.into(),
+            created_at: fields.created_at,
         }
     }
 }
