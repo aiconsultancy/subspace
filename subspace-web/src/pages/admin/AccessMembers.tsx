@@ -6,9 +6,12 @@ import { roleLabels, roleOptions, rosterWriteProblem } from "./roster.ts";
 import { RemoveControl } from "./RemoveControl.tsx";
 import { RoleSelect } from "./RoleSelect.tsx";
 import {
+  actionCellClass,
   cellClass,
   headCellClass,
+  lineCellClass,
   noteClass,
+  rowClass,
   scrollRegionClass,
 } from "./styles.ts";
 
@@ -39,13 +42,7 @@ export interface AccessMembersProps {
   readonly onSetHere: (member: InheritedMember) => void;
 }
 
-/** In a narrow region a row stacks: person and action, then the role. */
-const rowClass =
-  "@max-members-table:grid @max-members-table:grid-cols-[minmax(0,1fr)_auto] @max-members-table:items-center @max-members-table:gap-x-3 @max-members-table:gap-y-1.5 @max-members-table:border-t @max-members-table:border-line @max-members-table:py-2.5";
-
-const personCellClass = `${cellClass} @max-members-table:border-t-0 @max-members-table:p-0`;
-const roleCellClass = `${personCellClass} @max-members-table:col-span-full`;
-const actionCellClass = `${personCellClass} text-right @max-members-table:col-start-2 @max-members-table:row-start-1`;
+const memberRowClass = `${rowClass} stacked:py-2.5`;
 
 /**
  * One initiative's people by the access rule: owners above (contributors
@@ -77,12 +74,12 @@ export function AccessMembers({
   return (
     <ScrollRegion
       label={`Members of ${initiative}`}
-      className={scrollRegionClass}
+      className={`${scrollRegionClass} @container/members-table`}
     >
-      <table className="w-full border-collapse text-left @max-members-table:block">
-        <thead className="@max-members-table:sr-only">
+      <table className="w-full border-collapse text-left stacked:block">
+        <thead className="stacked:sr-only">
           <tr>
-            <th scope="col" className={headCellClass}>
+            <th scope="col" className={`${headCellClass} min-w-48`}>
               Person
             </th>
             <th scope="col" className={headCellClass}>
@@ -93,13 +90,13 @@ export function AccessMembers({
             </th>
           </tr>
         </thead>
-        <tbody className="@max-members-table:block">
+        <tbody className="stacked:block">
           {rows.owners.map((row) => (
-            <tr key={`owner-${row.userId}`} className={rowClass}>
-              <td className={personCellClass}>
+            <tr key={`owner-${row.userId}`} className={memberRowClass}>
+              <td className={cellClass}>
                 <PersonChip person={{ name: nameOf(row.userId) }} />
               </td>
-              <td className={roleCellClass}>
+              <td className={lineCellClass}>
                 Contributor{" "}
                 <span className={noteClass}>
                   ·{" "}
@@ -126,17 +123,17 @@ export function AccessMembers({
             const noteId = `replaces-${member.userId}`;
 
             return (
-              <tr key={`member-${member.userId}`} className={rowClass}>
-                <td className={personCellClass}>
+              <tr key={`member-${member.userId}`} className={memberRowClass}>
+                <td className={cellClass}>
                   <PersonChip person={{ name: member.displayName }} />
                 </td>
-                <td className={roleCellClass}>
+                <td className={lineCellClass}>
                   <label htmlFor={selectId} className="sr-only">
                     Role for {member.displayName}
                   </label>
                   <RoleSelect
                     id={selectId}
-                    className="min-[521px]:min-w-[150px]"
+                    className="min-w-[150px]"
                     subject={`${member.displayName}’s role in ${initiative}`}
                     value={member.role}
                     disabled={busy === member.userId}
@@ -158,11 +155,11 @@ export function AccessMembers({
             );
           })}
           {rows.inherited.map((member) => (
-            <tr key={`inherited-${member.userId}`} className={rowClass}>
-              <td className={personCellClass}>
+            <tr key={`inherited-${member.userId}`} className={memberRowClass}>
+              <td className={cellClass}>
                 <PersonChip person={{ name: member.displayName }} />
               </td>
-              <td className={roleCellClass}>
+              <td className={lineCellClass}>
                 {roleLabels[member.role]}{" "}
                 <span className={noteClass}>· from {member.from.name}</span>
               </td>

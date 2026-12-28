@@ -42,6 +42,8 @@ export type FleetWriteStore = {
     version: number,
     changes: FleetChanges,
   ) => Query<FleetRow | null>;
+  /** Tells open update streams, after the commit, that people's fleet lists changed. */
+  readonly accessChanged: (organisationId: string) => Query<void>;
   readonly loadFleets: (
     organisationId: string,
     rows: readonly FleetRow[],

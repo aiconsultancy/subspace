@@ -161,7 +161,7 @@ export const getFleet = (member: Member, reference: string) =>
 const fleetWrite = <A, E, R>(write: (transact: FleetWriteTransaction) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => write(runFleetWritesPostgres(db)),
-    sqlite: ({ db }) => write(runFleetWritesSqlite(db)),
+    sqlite: ({ db, publishAccessChanged }) => write(runFleetWritesSqlite(db, publishAccessChanged)),
   });
 
 export const createFleet = (member: Member, payload: typeof CreateFleet.Type) =>
