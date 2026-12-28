@@ -14,6 +14,17 @@ import { mayHaveSaved } from "@/lib/api/errors.ts";
 
 import type { ApiError } from "@/lib/api/errors.ts";
 
+/** A failed change in full, for where its row does not say what it was. */
+export function describeRefusal(
+  subject: string,
+  error: ApiError,
+  reason: string,
+) {
+  return mayHaveSaved(error)
+    ? `The change to ${subject} could not be confirmed. ${reason}`
+    : `${subject} was not changed. ${reason}`;
+}
+
 /** The panel a change is in, which may close before it is saved. */
 export interface WaitingPanel {
   /** Counts the changes that wait, where closing asks about them first. */
@@ -123,9 +134,7 @@ export function useWaitingChange<Value>(
 
     const reason = explain(error);
 
-    const message = mayHaveSaved(error)
-      ? `The change to ${subject} could not be confirmed. ${reason}`
-      : `${subject} was not changed. ${reason}`;
+    const message = describeRefusal(subject, error, reason);
 
     setProblem(reason);
     refusal.current = message;

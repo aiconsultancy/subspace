@@ -73,6 +73,9 @@ export function useAccessPage() {
         .toSorted(compareNames)
         .join(", "),
     handleSelect: (id: string) => {
+      // It is open, though the address need not say so.
+      if (id === selected?.id) return;
+
       writes.setNotice(null);
       void navigate({
         to: "/admin/access",
