@@ -287,8 +287,9 @@ impl Projects {
                 }
                 this.documents.task = None;
                 cx.notify();
-                // An open form holds every move, so it must not open out of sight.
-                if !this.shows_documents_list() {
+                // An open form holds every move and takes the keyboard, so it
+                // must not open out of sight or over another Space.
+                if !this.active || !this.shows_documents_list() {
                     return;
                 }
                 let choices = match &types {
