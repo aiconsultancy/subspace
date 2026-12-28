@@ -492,6 +492,40 @@ describe("evidence removal", { timeout: 30_000 }, () => {
     ).not.toBeInTheDocument();
   });
 
+  it("says why the last entry was not removed, though its section goes", async () => {
+    const issue = await openIssue();
+
+    server.use(
+      http.get(listRoute, () => evidenceList()),
+      http.post(`${entryRoute}/remove`, () =>
+        HttpResponse.json(
+          { type: "urn:subspace:problem:evidence-not-found", title: "Gone" },
+          { status: 404 },
+        ),
+      ),
+    );
+    await remove(issue, "entry");
+
+    const row = await screen.findByRole("group", { name: "Add to this issue" });
+
+    const reason = await screen.findByText(
+      /^This evidence entry is no longer/u,
+    );
+
+    expect(reason).toBeVisible();
+
+    // The next entry's form does not start with it.
+    const add = within(row).getByRole("button", { name: "Add evidence" });
+
+    await waitFor(() => {
+      expect(add).toHaveFocus();
+    });
+    await issue.user.click(add);
+    expect(
+      screen.getByRole("region", { name: /^Evidence/u }),
+    ).not.toHaveTextContent("no longer available");
+  });
+
   it.each([
     {
       kind: "edit",

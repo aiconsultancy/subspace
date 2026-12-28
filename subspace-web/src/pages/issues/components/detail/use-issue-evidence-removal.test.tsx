@@ -90,7 +90,6 @@ describe("evidence removal focus", () => {
     });
 
     expect(result.current.busy).toBe(false);
-    expect(result.current.problem).toBeNull();
   });
 
   it("leaves a newer removal busy when an earlier attempt settles", async () => {

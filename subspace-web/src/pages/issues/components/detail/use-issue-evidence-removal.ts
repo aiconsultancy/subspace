@@ -26,7 +26,6 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 }: RemovalOptions<T>) {
   const { sessionResets } = useServices();
   const [selection, setSelection] = useState<T | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const focus = useRef<RemovalFocus>(null);
   const pending = useRef<{ dismissed: boolean }>(null);
@@ -46,7 +45,6 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
     const attempt = { dismissed: false };
 
     pending.current = attempt;
-    setProblem(null);
     setBusy(true);
 
     let message: string | null = null;
@@ -71,16 +69,15 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 
     if (!scope.current) return;
 
-    setProblem(message);
-
-    if (message === null && attempt.dismissed) toast.success(successMessage);
+    // A toast, as the entry and its section can go with a failed removal.
+    if (message !== null) toast.error(message);
+    else if (attempt.dismissed) toast.success(successMessage);
   }
 
   return {
     selection,
     open,
     busy,
-    problem,
     remove,
     handleDismiss: () => {
       if (pending.current !== null) pending.current.dismissed = true;

@@ -119,11 +119,6 @@ export function IssueEvidenceGallery({
         onDismiss={uploads.handleDismiss}
         onRetry={canEdit ? uploads.handleRetry : undefined}
       />
-      {removal.problem ? (
-        <p role="alert" className="text-[13px] text-danger">
-          {removal.problem}
-        </p>
-      ) : null}
     </>
   );
 }
