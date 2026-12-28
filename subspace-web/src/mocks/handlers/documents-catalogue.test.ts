@@ -68,4 +68,25 @@ describe("mock document catalogue", () => {
     expect((await call("/document-references/project/MOB")).status).toBe(404);
     expect((await call("/projects/MOB/issue-documents")).status).toBe(404);
   });
+
+  it("has an initiative's document, which no project uses, for people in the initiative", async () => {
+    const path = "/documents/00000000-0000-4000-8000-000000000905";
+
+    await expect(call(path)).resolves.toMatchObject({
+      body: {
+        title: "Launch principles",
+        home: { kind: "initiative", name: "Platform launch" },
+      },
+    });
+    await expect(call(`${path}/references`)).resolves.toMatchObject({
+      body: { items: [], nextCursor: null, totalCount: 0 },
+    });
+    await expect(call(`${path}/revisions`)).resolves.toMatchObject({
+      body: { items: [{ number: 1, isCurrent: true }] },
+    });
+    setPersona("one-project");
+    await expect(call(path)).resolves.toMatchObject({
+      status: 404,
+    });
+  });
 });

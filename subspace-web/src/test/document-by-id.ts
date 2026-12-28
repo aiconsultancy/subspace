@@ -1,7 +1,6 @@
 import { HttpResponse, http } from "msw";
 
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
-import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
 
 import { countRequests } from "./live-transport.ts";
@@ -15,6 +14,9 @@ import type {
 
 /** "Release checklist", whose home is PLAT. */
 export const checklistId = "00000000-0000-4000-8000-000000000902";
+
+/** "Launch principles", which an initiative holds and no project links to. */
+export const principlesId = "00000000-0000-4000-8000-000000000905";
 
 export function projectIdOf(key: string) {
   return projects.find((project) => project.key === key)?.id;
@@ -78,22 +80,12 @@ export function countReads(id: string) {
   return () => counts.reduce((total, count) => total + count(), 0);
 }
 
-/** The checklist as one an initiative holds, with these links to it. */
-export async function holdInInitiative(
+/** Makes these the projects and issues that link to "Launch principles". */
+export function linkPrinciples(
   links: readonly ReturnType<typeof issueLink | typeof projectLink>[],
-  changes: Partial<ProjectDocument> = {},
 ) {
-  const body = await checklist();
-
-  const home = {
-    kind: "initiative",
-    id: initiativeIds.platform,
-    name: "Platform launch",
-  } as const;
-
-  answerDocument(checklistId, { ...body, home, ...changes });
   server.use(
-    http.get(`*/api/v1/documents/${checklistId}/references`, () =>
+    http.get(`*/api/v1/documents/${principlesId}/references`, () =>
       HttpResponse.json({
         items: links,
         nextCursor: null,

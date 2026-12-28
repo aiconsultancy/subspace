@@ -10,6 +10,7 @@ const sideways = { width: 667, height: 375 };
 const asAdmin = "as=admin&latency=0";
 const initiative = "00000000-0000-4000-8000-000000000101";
 const document = "00000000-0000-4000-8000-000000000901";
+const principles = "00000000-0000-4000-8000-000000000905";
 const fleet = "00000000-0000-4000-8000-000000000040";
 const channel = "00000000-0000-4000-8000-000000070001";
 
@@ -47,6 +48,10 @@ const pages: readonly (readonly [
   ],
   [`/documents?project=PLAT&${asAdmin}`, "Documents"],
   [`/documents/PLAT-DOC-4?${asAdmin}`, "PLAT-DOC-4"],
+  [
+    `/documents/${principles}?revision=${"x".repeat(120)}&${asAdmin}`,
+    "Launch principles",
+  ],
   [`/project-evidence?project=PLAT&${asAdmin}`, "Project evidence"],
   [`/admin/people?${asAdmin}`, "People", "People table"],
   [
@@ -125,27 +130,6 @@ async function expectNoZoomingFields(page: Page) {
   );
 }
 
-/** Makes PLAT's release checklist a document that no project has. */
-async function takeOutOfProjects(page: Page, id: string) {
-  await page.addInitScript((path) => {
-    const send = globalThis.fetch;
-
-    globalThis.fetch = async (...request) => {
-      const response = await send(...request);
-      const { pathname } = new URL(response.url);
-
-      if (pathname === `${path}/references`)
-        return Response.json({ items: [], nextCursor: null, totalCount: 0 });
-
-      if (pathname !== path) return response;
-
-      const document = (await response.json()) as object;
-
-      return Response.json({ ...document, home: null });
-    };
-  }, `/api/v1/documents/${id}`);
-}
-
 /** Opens a page and waits for its title; the first load can be slow. */
 async function open(page: Page, path: string, title: string) {
   await page.goto(path);
@@ -182,22 +166,6 @@ test.describe("on the narrowest phone", () => {
       await expectNoZoomingFields(page);
     });
   }
-
-  test("a document in no project fits the screen, whatever revision is asked for", async ({
-    page,
-  }) => {
-    const id = "00000000-0000-4000-8000-000000000902";
-    const revision = "x".repeat(120);
-
-    await takeOutOfProjects(page, id);
-    await open(
-      page,
-      `/documents/${id}?revision=${revision}&${asAdmin}`,
-      "Release checklist",
-    );
-    await expect(page.getByText(`Revision ${revision}`)).toBeVisible();
-    await expectPageWidth(page, width);
-  });
 
   for (const [path, title] of [
     [`/projects?${asAdmin}`, "Projects"],

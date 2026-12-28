@@ -13,21 +13,24 @@ import { documentKeys } from "@/integrations/documents/keys.ts";
 import {
   answerDocument,
   checklistId as id,
-  holdInInitiative,
   issueDocument,
   issueLink,
+  linkPrinciples,
+  principlesId,
   projectLink,
 } from "@/test/document-by-id.ts";
 import { call } from "@/test/mock-requests.ts";
-import { server } from "@/test/msw-server.ts";
+import { changeAnswer, server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Services } from "@/app/services.ts";
 
-/** Reads the place of the document again, as returning to the tab does. */
+/** Reads the principles again, as returning to the tab does. */
 async function refresh({ queryClient }: Services) {
   await act(async () =>
-    queryClient.invalidateQueries({ queryKey: documentKeys.place(id) }),
+    queryClient.invalidateQueries({
+      queryKey: documentKeys.place(principlesId),
+    }),
   );
 }
 
@@ -44,32 +47,32 @@ describe("a document opened by its ID", () => {
   });
 
   it("opens an initiative's document in a project that links to it", async () => {
-    await holdInInitiative([
+    linkPrinciples([
       issueLink("PLAT-12"),
       projectLink("LEG", true),
       projectLink("MOB"),
     ]);
 
-    const { router } = await renderApp(`/documents/${id}`);
+    const { router } = await renderApp(`/documents/${principlesId}`);
 
     await expect(
-      screen.findByRole("article", { name: "Release checklist" }),
+      screen.findByRole("article", { name: "Launch principles" }),
     ).resolves.toBeVisible();
     expect(router.state.location.pathname).toBe(
-      `/projects/MOB/documents/${id}`,
+      `/projects/MOB/documents/${principlesId}`,
     );
   });
 
   it("opens in an archived project when no other links to it", async () => {
-    await holdInInitiative([projectLink("LEG", true)]);
+    linkPrinciples([projectLink("LEG", true)]);
 
-    const { router } = await renderApp(`/documents/${id}`);
+    const { router } = await renderApp(`/documents/${principlesId}`);
 
     await expect(
-      screen.findByRole("article", { name: "Release checklist" }),
+      screen.findByRole("article", { name: "Launch principles" }),
     ).resolves.toBeVisible();
     expect(router.state.location.pathname).toBe(
-      `/projects/LEG/documents/${id}`,
+      `/projects/LEG/documents/${principlesId}`,
     );
   });
 
@@ -91,40 +94,41 @@ describe("a document opened by its ID", () => {
   });
 
   it("reads a document that no project links to where it is", async () => {
-    await holdInInitiative([]);
-
-    const { router } = await renderApp(`/documents/${id}`);
+    const { router } = await renderApp(`/documents/${principlesId}`);
 
     const text = await screen.findByRole("article", {
-      name: "Release checklist",
+      name: "Launch principles",
     });
 
-    expect(within(text).getByText(/Agree the support rota/u)).toBeVisible();
     expect(
-      screen.getByRole("heading", { level: 1, name: "Release checklist" }),
+      within(text).getByText(/We can turn off anything new/u),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Launch principles" }),
     ).toBeVisible();
     expect(screen.getByText("Platform launch · Revision 1")).toBeVisible();
     expect(screen.getByText(/^Revision 1, the latest/u)).toBeVisible();
-    expect(router.state.location.pathname).toBe(`/documents/${id}`);
+    expect(router.state.location.pathname).toBe(`/documents/${principlesId}`);
   });
 
   it("names the tab after a document read where it is, and says it is archived", async () => {
-    await holdInInitiative([], { archivedAt: "2026-11-02T09:00:00.000Z" });
-    await renderApp(`/documents/${id}`);
+    await changeAnswer(`/documents/${principlesId}`, () => ({
+      archivedAt: "2026-11-02T09:00:00.000Z",
+    }));
+    await renderApp(`/documents/${principlesId}`);
 
     await expect(
       screen.findByText("This document is archived."),
     ).resolves.toBeVisible();
     await waitFor(() => {
-      expect(document.title).toBe("Release checklist · Subspace");
+      expect(document.title).toBe("Launch principles · Subspace");
     });
   });
 
   it.each(["7", "latest"])(
     "says when ?revision=%s is not the one shown",
     async (asked) => {
-      await holdInInitiative([]);
-      await renderApp(`/documents/${id}?revision=${asked}`);
+      await renderApp(`/documents/${principlesId}?revision=${asked}`);
 
       await expect(
         screen.findByText(
@@ -135,23 +139,22 @@ describe("a document opened by its ID", () => {
   );
 
   it.each(["1", ""])("shows ?revision=%s with no notice", async (asked) => {
-    await holdInInitiative([]);
-    await renderApp(`/documents/${id}?revision=${asked}`);
-    await screen.findByRole("article", { name: "Release checklist" });
+    await renderApp(`/documents/${principlesId}?revision=${asked}`);
+    await screen.findByRole("article", { name: "Launch principles" });
     expect(screen.queryByText(/isn’t available here/u)).not.toBeInTheDocument();
   });
 
   it("offers to try again when the projects do not load", async () => {
     const found = await call<object>("/projects?includeArchived=true");
 
-    await holdInInitiative([projectLink("MOB")]);
+    linkPrinciples([projectLink("MOB")]);
     server.use(
       http.get("*/api/v1/projects", () =>
         HttpResponse.json({}, { status: 503 }),
       ),
     );
 
-    const { router } = await renderApp(`/documents/${id}`);
+    const { router } = await renderApp(`/documents/${principlesId}`);
     const retry = await screen.findByRole("button", { name: "Try again" });
 
     expect(screen.queryByText(/No project/u)).not.toBeInTheDocument();
@@ -161,7 +164,7 @@ describe("a document opened by its ID", () => {
     fireEvent.click(retry);
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(
-        `/projects/MOB/documents/${id}`,
+        `/projects/MOB/documents/${principlesId}`,
       );
     });
   });
@@ -182,14 +185,12 @@ describe("a document opened by its ID", () => {
   });
 
   it("closes a document read where it is once it is gone, tab included", async () => {
-    await holdInInitiative([]);
-
-    const { services } = await renderApp(`/documents/${id}`);
+    const { services } = await renderApp(`/documents/${principlesId}`);
 
     await waitFor(() => {
-      expect(document.title).toBe("Release checklist · Subspace");
+      expect(document.title).toBe("Launch principles · Subspace");
     });
-    answerDocument(id, {}, { status: 404 });
+    answerDocument(principlesId, {}, { status: 404 });
     await refresh(services);
     await expect(
       screen.findByRole("heading", { name: "Document not found" }),
@@ -200,27 +201,23 @@ describe("a document opened by its ID", () => {
   });
 
   it("keeps a document read where it is when a refresh fails, and says so", async () => {
-    await holdInInitiative([]);
+    const { services } = await renderApp(`/documents/${principlesId}`);
 
-    const { services } = await renderApp(`/documents/${id}`);
-
-    await screen.findByRole("article", { name: "Release checklist" });
-    answerDocument(id, {}, { status: 503 });
+    await screen.findByRole("article", { name: "Launch principles" });
+    answerDocument(principlesId, {}, { status: 503 });
     await refresh(services);
     await expect(
       screen.findByText(/the latest could not be read/u),
     ).resolves.toBeVisible();
     expect(
-      screen.getByRole("article", { name: "Release checklist" }),
+      screen.getByRole("article", { name: "Launch principles" }),
     ).toBeVisible();
   });
 
   it("has no accessibility violations where it is read alone", async () => {
-    await holdInInitiative([]);
+    const { container } = await renderApp(`/documents/${principlesId}`);
 
-    const { container } = await renderApp(`/documents/${id}`);
-
-    await screen.findByRole("article", { name: "Release checklist" });
+    await screen.findByRole("article", { name: "Launch principles" });
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
