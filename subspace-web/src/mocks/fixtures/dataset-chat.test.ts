@@ -7,6 +7,7 @@ import { sampleChat } from "./chat.ts";
 import { decisions } from "./decisions.ts";
 import { fleets } from "./fleets.ts";
 import { issueSeeds } from "./issues.ts";
+import { people, personOf } from "./people.ts";
 import { projects } from "./projects.ts";
 
 const ships = fleets.flatMap((fleet) =>
@@ -145,5 +146,26 @@ describe("the sample channels", () => {
       expect(issueSeeds.some(({ parent }) => parent === key)).toBe(true);
       expect(trackerStates(String(key))).toStrictEqual(["done"]);
     }
+  });
+});
+
+describe("the officers who are sample people", () => {
+  const officers = fleets.flatMap(({ name, agents }) =>
+    agents.map(({ userId, rank }) => ({ userId, rank, fleet: name })),
+  );
+
+  it.each(
+    Object.values(people).flatMap((person) =>
+      officers
+        .filter(({ userId }) => userId === person.id)
+        .map(({ rank, fleet }) => ({
+          name: person.displayName,
+          person,
+          rank,
+          fleet,
+        })),
+    ),
+  )("show $name as $rank of the $fleet", ({ person, rank, fleet }) => {
+    expect(personOf(person).agent).toMatchObject({ rank, fleet });
   });
 });

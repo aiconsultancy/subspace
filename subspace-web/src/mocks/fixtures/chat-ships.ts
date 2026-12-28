@@ -245,7 +245,7 @@ const skiff: SampleChannel = {
     {
       nick: finch,
       at: "2026-12-02T08:10:00Z",
-      text: "Your MOB-3 keeps a comment and sends it later. When the signal drops twice, two comments can change places. May I send them oldest first?",
+      text: "MOB-3, which I work on with you, keeps a comment and sends it later. When the signal drops twice, two comments can change places. May I send them oldest first?",
     },
     {
       nick: finch,

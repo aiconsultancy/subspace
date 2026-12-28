@@ -190,14 +190,20 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
   "many-projects": `${people.tom.displayName}, several projects`,
 };
 
-/** The agents' ranks in their fleet. */
-const agentRanks: Readonly<
-  Record<string, NonNullable<Person["agent"]>["rank"]>
-> = {
-  [people.rowan.id]: "rearAdmiral",
-  [people.perseus.id]: "captain",
-  [people.moss.id]: "captain",
-  [people.lynx.id]: "crew",
+type Posting = Pick<NonNullable<Person["agent"]>, "rank" | "fleet">;
+
+const example = (rank: Posting["rank"]): Posting => ({
+  rank,
+  fleet: "Example fleet",
+});
+
+/** The agents' ranks, and their fleets. */
+const postings: Readonly<Record<string, Posting>> = {
+  [people.rowan.id]: example("rearAdmiral"),
+  [people.perseus.id]: example("captain"),
+  [people.moss.id]: example("captain"),
+  [people.sable.id]: example("captain"),
+  [people.finch.id]: { rank: "captain", fleet: "Training fleet" },
 };
 
 /** A fixture person as the API's `Person`, the shape issues, documents and milestones embed. */
@@ -211,8 +217,7 @@ export function personOf(person: FixturePerson): Person {
     agent:
       person.kind === "agent"
         ? {
-            rank: agentRanks[person.id] ?? "crew",
-            fleet: "Example fleet",
+            ...(postings[person.id] ?? example("crew")),
             ship: null,
             fleetId: null,
             shipId: null,
