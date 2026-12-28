@@ -109,8 +109,12 @@ cat > dist/irc.json <<'JSON'
   "nickname": "ada", "channels": ["#example-starbase", "#example-beacon"]}]}
 JSON
 make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_IRC_PORT=16701 CAPTURE_IRC_CONFIG=dist/irc.json \
-  OUT=dist/capture STEPS='wait:14000;shot:channels'
+  OUT=dist/capture STEPS='wait:14000;click:75,385;wait:2500;click:384,121;wait:3500;shot:channels'
 ```
+
+The clicks open Beacon's channel and its **Messages** tab. Without them the
+picture shows the server's welcome text. Capture once the fixture has printed
+`played 2 threads in #example-beacon`.
 
 ## Isolation and options
 
