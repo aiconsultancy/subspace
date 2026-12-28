@@ -11,7 +11,13 @@ import { useRailLayout } from "./use-rail-layout.ts";
 import { useShellSync } from "./use-shell-sync.ts";
 import { useSignOut } from "./use-sign-out.ts";
 
-const padded = "px-4 pt-4 pb-8 sm:px-6";
+/**
+ * The page scrolls under the top bar, which stays in place. What a person
+ * tabs to, or a link leads to, stops below it. A wide bar has one row, about
+ * 60px. A narrower one can have two rows and a description, or three rows:
+ * up to 120px.
+ */
+const padded = "px-4 pt-4 pb-8 sm:px-6 **:scroll-mt-24 max-lg:**:scroll-mt-36";
 
 const widths = {
   wide: `max-w-(--page-wide) ${padded}`,
@@ -29,7 +35,7 @@ export function AppShell() {
   useShellSync();
 
   const signOut = useSignOut();
-  const { chrome, context, setActionsSlot } = usePageChrome();
+  const { chrome, context, setActionsSlot, setTabsSlot } = usePageChrome();
 
   const {
     phone,
@@ -92,6 +98,10 @@ export function AppShell() {
             menuRef={menuRef}
             actionsRef={setActionsSlot}
             onSignOut={onSignOut}
+          />
+          <div
+            ref={setTabsSlot}
+            className="border-b border-line px-4 py-2 empty:hidden sm:px-6"
           />
           <main
             id="main"

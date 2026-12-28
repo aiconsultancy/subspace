@@ -47,7 +47,7 @@ export function ChannelsPage() {
           ) : (
             <ProblemState
               error={toApiError(failure)}
-              what="channels"
+              what="channel list"
               onRetry={() => {
                 void retry();
               }}

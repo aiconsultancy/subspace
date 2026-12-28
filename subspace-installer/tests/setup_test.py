@@ -2966,12 +2966,12 @@ class TrackerOwnershipTests(unittest.TestCase):
                 "not checking which fleet owns this fleet's tracker projects: this VM's API has no agent listener",
                 f"WARNING: setup cannot assign the initiative given with --initiative ({initiative}) to this fleet, as "
                 "this VM's API no longer offers development sign-in, through which setup acts as its administrator. "
-                "Ask an administrator to add fleet example-fleet in Subspace under Initiatives and access."])
+                "Ask an administrator to add fleet example-fleet in Subspace under Admin > Initiatives."])
             # A hosted API's officers that have not enrolled yet.
             with patch.object(runtime, "AGENT_SOCKETS", inputs / "agents"), \
                     patch.object(fleet_setup, "installed_features", return_value=runtime.stargate_features(inputs / "stargate")):
                 self.assertIn("as a hosted API's administrators keep its records. Ask an administrator to add fleet "
-                              "example-fleet in Subspace under Initiatives and access.",
+                              "example-fleet in Subspace under Admin > Initiatives.",
                               check({"api": False, "apiUrl": "https://subspace.example.com"})[-1])
             # Without --initiative on this run, or with development sign-in, which setup assigns through, none.
             self.assertEqual(len(check({"api": True}, adopt=False)), 1)

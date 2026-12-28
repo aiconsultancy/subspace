@@ -1,10 +1,7 @@
-import {
-  panelClass,
-  panelHeadingClass,
-} from "@/components/patterns/classes.ts";
 import { useMemo } from "react";
 
 import { DocumentTiles } from "@/components/content/index.ts";
+import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
 import type { DocumentItem } from "@/components/content/index.ts";
@@ -52,18 +49,11 @@ export function DocumentsPanel({
   if (shown.length === 0 && !failed) return null;
 
   return (
-    <section
-      aria-labelledby="documents-heading"
-      className={`${panelClass} mb-4`}
+    <Panel
+      title="Documents"
+      count={failed ? undefined : shown.length}
+      className="mb-4"
     >
-      <h3 id="documents-heading" className={`${panelHeadingClass} mb-3`}>
-        Documents{" "}
-        {failed ? null : (
-          <span className="font-normal text-muted-foreground">
-            {shown.length}
-          </span>
-        )}
-      </h3>
       {failed ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="text-[13px] text-muted-foreground">
@@ -76,6 +66,6 @@ export function DocumentsPanel({
       ) : (
         <DocumentTiles documents={shown} label="Documents" />
       )}
-    </section>
+    </Panel>
   );
 }

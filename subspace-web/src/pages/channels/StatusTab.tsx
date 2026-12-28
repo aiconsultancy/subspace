@@ -1,4 +1,5 @@
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -42,11 +43,14 @@ export function StatusTab({ fleet, channel, tab }: StatusTabProps) {
       revision={status.current?.revision ?? null}
     />
   ) : (
-    <StatusSheet
-      fleet={fleet}
-      channel={channel}
-      status={status}
-      read={statuses.error === null}
-    />
+    <div className="flex flex-col gap-5">
+      <RefreshNotice failed={statuses.error !== null} />
+      <StatusSheet
+        fleet={fleet}
+        channel={channel}
+        status={status}
+        read={statuses.error === null}
+      />
+    </div>
   );
 }

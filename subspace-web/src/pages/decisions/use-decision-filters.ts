@@ -34,16 +34,11 @@ export function useDecisionFilters() {
     handleStatusChange: (status: DecisionFilters["status"]) => {
       change({ status }, { replace: false });
     },
+    /** Keeps the project: with one chosen, this is that project's page. */
     handleClearFilters: () => {
       search.clear();
       change(
-        {
-          project: null,
-          maker: null,
-          assignedToMe: false,
-          assigneeId: null,
-          q: "",
-        },
+        { maker: null, assignedToMe: false, assigneeId: null, q: "" },
         { replace: false },
       );
     },
