@@ -104,7 +104,7 @@ impl OpenDocument {
 
     /// Shows the published text again. A read still running is older than what
     /// became of the draft.
-    pub(super) fn leave_draft(&mut self) {
+    pub(super) fn end_draft(&mut self) {
         self.task = None;
         self.draft = Draft::None;
         self.show_from_top();
@@ -194,7 +194,7 @@ impl OpenDocuments {
     }
 
     /// Closes what the service refuses to show. A draft that is open stays.
-    pub(super) fn keep_drafts(&mut self) {
+    pub(super) fn close_refused(&mut self) {
         self.tabs.retain(|tab| tab.editing().is_some());
         if self.active().is_none() {
             self.leave();

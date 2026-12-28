@@ -59,22 +59,22 @@ pub(super) struct Editing {
 /// Drafts whose last text could not be put on disk before the account went.
 /// It is, once the person signs in again and opens the document.
 #[derive(Default)]
-pub(crate) struct LeftDrafts(Vec<Arc<Keeper>>);
+pub(crate) struct UnkeptDrafts(Vec<Arc<Keeper>>);
 
 /// Puts what was typed last on disk when the app or its window closes.
 pub(crate) fn keep_on_closing(cx: &Context<Projects>) -> [Subscription; 2] {
     [
         cx.on_app_quit(|this, cx| {
-            this.leave_drafts(cx);
+            this.keep_typed_text(cx);
             async {}
         }),
-        cx.on_release(|this, cx| this.leave_drafts(cx)),
+        cx.on_release(|this, cx| this.keep_typed_text(cx)),
     ]
 }
 
 impl Draft {
     /// One that is ready, if there is text of the person's in it.
-    fn left(keeper: Arc<Keeper>) -> Self {
+    fn found(keeper: Arc<Keeper>) -> Self {
         if keeper.draft().is_stored() {
             Self::Left(keeper)
         } else {
@@ -172,7 +172,7 @@ impl Projects {
     {
         let tab = self.documents.open.iter().find(|tab| tab.row.id == id)?;
         let document = tab.record()?.clone();
-        let left = self.left_drafts.0.clone();
+        let left = self.unkept_drafts.0.clone();
         Some(move |client: Client, project: String| {
             Keeper::open(&client, &document, &project, &left)
         })
@@ -212,7 +212,7 @@ impl Projects {
                 if let Some(tab) = this.documents.open.get_mut(&document) {
                     tab.draft_search = None;
                     if let Ok(keeper) = found {
-                        tab.draft = Draft::left(keeper);
+                        tab.draft = Draft::found(keeper);
                     }
                 }
                 cx.notify();
@@ -226,7 +226,7 @@ impl Projects {
 
     /// Text that was left behind is in the draft that has opened.
     fn found_left_text(&mut self, opened: &Keeper) {
-        self.left_drafts.0.retain(|left| !left.same_draft(opened));
+        self.unkept_drafts.0.retain(|left| !left.same_draft(opened));
     }
 
     /// The types are only for the picker, so the editor does not wait for them.
@@ -312,7 +312,7 @@ impl Projects {
         };
         match opened {
             Ok(keeper) if looking => self.start_editing(id, keeper, window, cx),
-            Ok(keeper) => tab.draft = Draft::left(keeper),
+            Ok(keeper) => tab.draft = Draft::found(keeper),
             Err(error) => {
                 tab.draft = Draft::None;
                 tab.error = Some(error.to_string());
@@ -388,7 +388,7 @@ impl Projects {
         let Some(tab) = self.documents.open.get_mut(id) else {
             return;
         };
-        tab.leave_draft();
+        tab.end_draft();
         match ended {
             Ok(said) => cx.emit(DashboardEvent::Toast(Toast::info(said))),
             Err(error) => tab.error = Some(error),
@@ -457,7 +457,7 @@ impl Projects {
             .flat_map(OpenDocuments::iter)
             .filter_map(OpenDocument::editing)
             .map(|editing| &editing.editor.read(cx).keeper)
-            .chain(&self.left_drafts.0)
+            .chain(&self.unkept_drafts.0)
     }
 
     /// Whether text would go with the app because it cannot be put on disk.
@@ -467,9 +467,9 @@ impl Projects {
 
     /// Puts what was typed on disk before the drafts go with their project,
     /// their account, their window or the app.
-    pub(crate) fn leave_drafts(&mut self, cx: &App) {
+    pub(crate) fn keep_typed_text(&mut self, cx: &App) {
         let drafts = self.drafts(cx);
         let left = drafts.filter(|keeper| keeper.keep_now().is_err());
-        self.left_drafts = LeftDrafts(left.cloned().collect());
+        self.unkept_drafts = UnkeptDrafts(left.cloned().collect());
     }
 }

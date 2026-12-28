@@ -57,8 +57,8 @@ it goes when the draft is published or discarded.
 A newer published revision returns the current document so the editor can
 rebase while keeping its text. `rebase`, `keep_local` and `use_other` only
 write to disk, and `read` then delivers. They wait for a delivery in progress,
-so call them off the UI thread, like every call except `retained_draft`
-and `retain`. If the rebase needs a new server draft, the replacement
+so call them off the UI thread, like every call except `retained_draft`,
+`follow` and `retain`. If the rebase needs a new server draft, the replacement
 can resume from disk after an interruption. Lock the editor while publishing.
 Publication first retains the supplied text, updates the caller's draft to that
 copy, and can recover a lost reply when the current revision contains that

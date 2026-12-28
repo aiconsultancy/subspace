@@ -3,15 +3,12 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{AppContext as _, Context, Entity};
+use gpui_kit::{App, AppContext as _, Entity};
 use subspace_api_client::documents::{
     CoreDocument, DocumentDraft, DocumentDraftSession, DraftText, ServerDocumentDraft,
 };
 
-use super::{
-    editor::DraftEditor,
-    keeper::{DraftResult, replace_text},
-};
+use super::keeper::{DraftResult, replace_text};
 use crate::documents::compare::view::{Comparison, Named};
 
 pub(super) struct Clash {
@@ -35,7 +32,7 @@ pub(super) struct Question {
 }
 
 impl Clash {
-    pub(super) fn new(other: Other, own: DraftText, cx: &mut Context<DraftEditor>) -> Self {
+    pub(super) fn new(other: Other, own: DraftText, cx: &mut App) -> Self {
         let (theirs, ours) = match &other {
             Other::Revision(document) => (
                 format!("revision {}", document.revision_number),

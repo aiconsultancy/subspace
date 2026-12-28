@@ -108,6 +108,9 @@ fn what_became_of_a_draft_elsewhere_shows_once_it_opens(cx: &mut TestAppContext)
         .record()
         .publish("Runbook", "Rewritten meanwhile.", "Mira Fenwick");
     click("document-draft-resume", view);
+    board.update(view, |board, cx| board.read_open_document(cx));
+    settle(view);
+    assert!(shows("document-draft-clash", view));
     // The phone's draft is what the newer revision is compared with.
     let compared = editor(&board, view).read_with(view, |editor, _| editor.draft.text());
     assert_eq!(compared.content, "From the phone.");

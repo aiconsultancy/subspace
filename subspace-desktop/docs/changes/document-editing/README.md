@@ -45,10 +45,12 @@ and the [editing client](../document-editing-client/README.md).
   The status bar says whether the draft is saved privately or kept on this
   computer only, and when.
 - **Every change goes to disk at once**, in the background, and a key never
-  waits for it. The open editor alone delivers the draft: when typing rests for
-  a second, so typing without a pause sends nothing, and again every ten
-  seconds until it gets through. An editor that goes with a draft yet to be
-  delivered hands it to the client, which goes on in the background.
+  waits for it. The open editor delivers the draft: when typing rests for a
+  second, so typing without a pause sends nothing, and again every ten seconds
+  until it gets through. An editor that goes with a draft yet to be delivered
+  hands it to the client, which goes on in the background until the draft gets
+  through, is refused or changes. After the app has quit, the draft goes when
+  its document is next opened.
 - **The editor owns the draft.** No read, refusal or change of access takes its
   text away. Closing a tab, the window or the app first puts the last text on
   disk. If it cannot be written, the tab stays open and says so, and the app

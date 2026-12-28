@@ -47,7 +47,9 @@ pub(in crate::documents) struct DraftEditor {
     undelivered: bool,
     /// What is being done with the draft as a whole, which locks the editor.
     action: Option<Task<()>>,
-    /// While the editor is open, nothing else delivers the draft.
+    /// Delivers the draft while the editor is open. What an earlier editor left
+    /// to the background may still be at the same text. They take turns, and a
+    /// change ends it.
     delivery: Option<Task<()>>,
     _typed: [Subscription; 2],
     _gone: Subscription,

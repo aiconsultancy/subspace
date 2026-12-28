@@ -75,7 +75,7 @@ impl Documents {
             _ if candidates => self.candidates = None,
             Error::Forbidden | Error::NotFound => {
                 self.close_page();
-                self.open.keep_drafts();
+                self.open.close_refused();
                 self.list = None;
                 self.recent = Recent::default();
             }

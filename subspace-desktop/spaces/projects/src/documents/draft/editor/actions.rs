@@ -31,7 +31,10 @@ impl DraftEditor {
                 this.action = None;
                 this.draft = this.keeper.draft();
                 match result {
-                    Ok(value) => done(this, value, window, cx),
+                    Ok(value) => {
+                        this.kept_at = Some(Local::now());
+                        done(this, value, window, cx);
+                    }
                     Err(error) => {
                         this.refused(error, window, cx);
                         if this.clash.is_none() {
@@ -135,7 +138,6 @@ impl DraftEditor {
             |this, sent, window, cx| {
                 this.clash = None;
                 this.show(window, cx);
-                this.kept_at = Some(Local::now());
                 if this.delivered(sent, window, cx) {
                     this.deliver(window, cx);
                 }

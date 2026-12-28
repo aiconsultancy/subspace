@@ -120,7 +120,9 @@ impl Keeper {
         stored
     }
 
-    /// Whether the newest text is on disk, or can still get there.
+    /// Tries once more to put the newest text on disk, and says whether it is
+    /// safe. Text that another window has overtaken is: it is set aside on
+    /// closing.
     pub(super) fn is_kept(&self) -> bool {
         matches!(self.keep(), Ok(_) | Err(DocumentWriteError::DraftChanged))
     }

@@ -50,7 +50,7 @@ impl Projects {
         if account == self.account && revision == self.access_revision {
             return;
         }
-        self.leave_drafts(cx);
+        self.keep_typed_text(cx);
         self.account = account;
         self.access_revision = revision;
         self.directory_task = None;
@@ -117,7 +117,7 @@ impl Projects {
         let left = std::mem::replace(&mut self.selected, next);
         let left = left.filter(|left| self.directory_projects().any(|row| row.id == *left));
         if left.is_none() {
-            self.leave_drafts(cx);
+            self.keep_typed_text(cx);
         }
         let documents = std::mem::take(&mut self.documents).open;
         if let Some(left) = left {

@@ -98,7 +98,7 @@ fn a_change_of_access_closes_the_tab_and_offers_the_draft_again(cx: &mut TestApp
         board.access_revision = board.access_revision.wrapping_add(1);
         board.follow_account(cx);
         assert_eq!(board.documents.open.iter().count(), 0);
-        assert!(board.left_drafts.0.is_empty(), "all of it is on disk");
+        assert!(board.unkept_drafts.0.is_empty(), "all of it is on disk");
     });
     assert!(resume(&board, view).contains("Rest first. "));
 }
@@ -148,7 +148,7 @@ fn text_stays_when_its_project_goes(cx: &mut TestAppContext) {
         board.reconcile_selection(cx);
         assert_eq!(board.selected, None);
         assert_eq!(board.documents.open.iter().count(), 0);
-        assert!(!board.left_drafts.0.is_empty());
+        assert!(!board.unkept_drafts.0.is_empty());
     });
     assert!(warns(&board, view));
 }
@@ -169,11 +169,11 @@ fn text_that_cannot_be_stored_holds_its_tab_and_waits_for_the_account(cx: &mut T
     board.update(view, |board, cx| {
         board.access_revision = board.access_revision.wrapping_add(1);
         board.follow_account(cx);
-        assert!(!board.left_drafts.0.is_empty());
+        assert!(!board.unkept_drafts.0.is_empty());
     });
     std::fs::remove_file(&blocker).unwrap();
     assert!(resume(&board, view).contains("Rest first. "));
-    board.read_with(view, |board, _| assert!(board.left_drafts.0.is_empty()));
+    board.read_with(view, |board, _| assert!(board.unkept_drafts.0.is_empty()));
 }
 
 #[gpui_kit::test]

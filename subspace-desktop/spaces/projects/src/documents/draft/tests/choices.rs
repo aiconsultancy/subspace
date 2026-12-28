@@ -5,7 +5,7 @@ use subspace_api_client::documents::DraftText;
 
 use super::{
     Board, Kind, SHARED, Service, VisualTestContext, click, document, editing, editor, elsewhere,
-    open_served, published, rest, settle, shows, text, toasts, write,
+    open_served, published, rest, settle, shows, status, text, toasts, write,
 };
 use crate::documents::tests::service::DOCUMENT;
 
@@ -70,6 +70,20 @@ fn a_newer_revision_can_be_used_and_the_edits_brought_back(cx: &mut TestAppConte
         click("document-draft-publish", view);
         assert!(published(&service).contains("Rest first. "));
     }
+}
+
+#[gpui_kit::test]
+fn the_status_has_the_time_of_going_back_to_other_text(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Nett);
+    let (board, view) = overtaken(&service, cx);
+    click("document-draft-take", view);
+    board.update(view, |board, cx| board.close_document(DOCUMENT, cx));
+    open_served(&board, view);
+    click("document-draft-resume", view);
+    let kept = "Draft kept on this computer only";
+    assert!(status(&board, view).ends_with(kept), "not since it opened");
+    click("document-draft-back", view);
+    assert!(status(&board, view).contains(&format!("{kept}, ")));
 }
 
 #[gpui_kit::test]
