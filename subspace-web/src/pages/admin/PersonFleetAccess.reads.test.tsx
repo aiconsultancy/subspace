@@ -6,34 +6,36 @@ import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { get, json } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
+import { openPersonAccess } from "@/test/person-access.ts";
 import {
   changeFleetAccess,
   failReads,
   openFleetRole,
-  openPersonAccess,
 } from "@/test/person-fleets.ts";
 import { renderApp } from "@/test/render.tsx";
-
-import type { Me } from "@/integrations/identity/types.ts";
 
 const training = { name: "Training fleet" };
 const example = { name: "Example fleet" };
 const research = { name: "Research" };
 const section = { name: "Fleet access" };
 const again = { name: "Try again" };
+const lastRead = /^Showing what was last read/u;
+const fleetAccessKey = ["fleets", exampleFleet.id, "access"];
 const trainingAccess = `/fleets/${trainingFleet.id}/access`;
 
 describe("the fleets in a person's panel", () => {
   it("keeps the other roles working when one fleet does not load", async () => {
     const reads = failReads(trainingAccess);
-    const { user, drawer, role } = await openFleetRole("Rui Barros");
+    const opened = await openFleetRole("Rui Barros");
+    const { user, drawer, role, row, confirm } = opened;
     await expect(drawer.findByRole("alert")).resolves.toHaveTextContent(
       "Subspace is briefly unavailable.",
     );
     expect(drawer.queryByRole("combobox", training)).toBeNull();
     expect(drawer.getByRole("combobox", research)).toBeEnabled();
     await user.selectOptions(role, "Observer");
-    await drawer.findByText("Rui Barros is now Observer on Example fleet.");
+    await confirm();
+    await row.findByText("Saved as “Observer”.");
     reads.recover();
     await user.click(drawer.getByRole("button", again));
     await expect(
@@ -53,28 +55,45 @@ describe("the fleets in a person's panel", () => {
         await promise;
       }),
     );
-    const { user, drawer, role } = await openFleetRole("Rui Barros");
+    const opened = await openFleetRole("Rui Barros");
+    const { user, drawer, role, row, confirm } = opened;
     expect(drawer.getByText("Loading fleet")).toBeInTheDocument();
     await user.selectOptions(role, "Observer");
-    await drawer.findByText("Rui Barros is now Observer on Example fleet.");
+    await confirm();
+    await row.findByText("Saved as “Observer”.");
     resolve();
     await expect(
       drawer.findByRole("combobox", training),
     ).resolves.toBeEnabled();
   });
 
-  it("does not save against a fleet that could not be read again", async () => {
-    const { user, services, drawer, role } = await openFleetRole("Rui Barros");
+  it("keeps a fleet that could not be read again, with its controls off", async () => {
+    const opened = await openFleetRole("Rui Barros");
+    const { user, services, role, row } = opened;
+    const refresh = { queryKey: fleetAccessKey };
+    await user.selectOptions(role, "Observer");
     const reads = failReads(`/fleets/${exampleFleet.id}/access`);
-    void services.queryClient.invalidateQueries({ queryKey: ["fleets"] });
-    const retry = await drawer.findByRole("button", again);
-    expect(role).toHaveValue("fleetAdmin");
+    void services.queryClient.invalidateQueries(refresh);
+    await row.findByText(lastRead);
+    expect(role).toHaveValue("observer");
     expect(role).toBeDisabled();
+    expect(row.getByRole("button", { name: "Change" })).toBeDisabled();
+    expect(row.queryByRole("alert")).toBeNull();
     reads.recover();
-    await user.click(retry);
+    void services.queryClient.invalidateQueries(refresh);
     await waitFor(() => {
-      expect(role).toBeEnabled();
+      expect(row.getByRole("button", { name: "Change" })).toBeEnabled();
     });
+  });
+
+  it("says when the list of fleets could not be read again", async () => {
+    const { services, drawer, role } = await openFleetRole("Rui Barros");
+    failReads("/fleets");
+    void services.queryClient.invalidateQueries({
+      queryKey: ["fleets", "directory"],
+    });
+    await expect(drawer.findByText(lastRead)).resolves.toBeVisible();
+    expect(role).toBeEnabled();
   });
 
   it("shows the other roles when the fleets do not load", async () => {
@@ -96,7 +115,7 @@ describe("the fleets in a person's panel", () => {
   });
 
   it("asks nothing of an API without fleets, and shows nothing", async () => {
-    const me = await json<Me>(await get("/me"));
+    const me = await json<{ features: string[] }>(await get("/me"));
     const features = me.features.filter((name) => name !== "fleetAccess");
     const reads = countRequests(server.events, "/api/v1/fleets");
     server.use(

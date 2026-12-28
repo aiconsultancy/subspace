@@ -409,9 +409,7 @@ describe("the People page", () => {
     await user.click(within(drawer).getByRole("button", { name: "Change" }));
 
     await expect(
-      within(drawer).findByText(
-        "Noor Haddad is now a contributor in Platform launch.",
-      ),
+      within(drawer).findByText("Saved as “Contributor”."),
     ).resolves.toBeVisible();
     await user.click(within(drawer).getByRole("button", { name: "Done" }));
     await waitFor(() => {

@@ -84,6 +84,21 @@ export function grantLimit(
   };
 }
 
+/** What a change takes away besides the role, as a sentence. */
+export function grantLoss(saved: GrantDraft, draft: GrantDraft) {
+  const pairing = saved.pairing && !draft.pairing;
+
+  const lost = [
+    saved.officerCode && !draft.officerCode && "OfficerCode",
+    pairing && "pairing",
+    saved.providers && !draft.providers && "provider management",
+  ].filter((item) => item !== false);
+
+  if (lost.length === 0) return "";
+
+  return `This takes away ${new Intl.ListFormat("en-GB").format(lost)}${pairing ? ", and deletes existing pairings" : ""}.`;
+}
+
 /** The reader may no longer read the fleet's access. */
 export function fleetAccessLost(error: Error | null) {
   return isApiError(error, "forbidden") || isApiError(error, "notFound");

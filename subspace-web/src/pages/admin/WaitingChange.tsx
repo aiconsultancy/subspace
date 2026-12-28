@@ -1,3 +1,4 @@
+import { Icon } from "@/components/patterns/Icon.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
@@ -8,26 +9,30 @@ interface WaitingChangeProps<Value> {
   /** The value as it is saved. */
   readonly value: Value;
   readonly nameOf: (value: Value) => string | undefined;
+  /** What else the change takes away, as a sentence. */
+  readonly loss?: string;
   readonly disabled: boolean;
   /** The latest could not be read, so the saved value may be another. */
   readonly stale: boolean;
 }
 
-/** Below the fold, the question or the reason would go unnoticed. */
+/** Below the fold, the question or what came of it would go unnoticed. */
 function showInView(element: HTMLElement | null) {
   if (element && "scrollIntoView" in element)
     element.scrollIntoView({ block: "nearest" });
 }
 
-/** The question a change waits for below its list, and why it was refused. */
+/** The question a change waits for below its list, then what came of it. */
 export function WaitingChange<Value>({
   change,
   value,
   nameOf,
+  loss = "",
   disabled,
   stale,
 }: WaitingChangeProps<Value>) {
-  const { subject, question, draft, saving, problem, cancel, save } = change;
+  const { subject, question, draft, saving, problem, done, cancel, save } =
+    change;
 
   return (
     <>
@@ -37,8 +42,14 @@ export function WaitingChange<Value>({
         className="col-span-full block pt-1 wrap-anywhere empty:hidden"
       >
         {draft === null
-          ? ""
-          : `Change ${subject} from “${nameOf(value)}” to “${nameOf(draft)}”?`}
+          ? null
+          : `Change ${subject} from “${nameOf(value)}” to “${nameOf(draft)}”? ${loss}`.trimEnd()}
+        {done === null ? null : (
+          <span ref={showInView} className="flex gap-1.5 text-xs">
+            <Icon name="check" className="shrink-0 text-success" />
+            <span className="min-w-0">Saved as “{nameOf(done)}”.</span>
+          </span>
+        )}
       </output>
       {draft === null ? null : (
         <fieldset

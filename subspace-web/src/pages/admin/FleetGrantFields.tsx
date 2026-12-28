@@ -12,6 +12,7 @@ import {
 } from "./fleet-access.ts";
 
 import type { GrantDraft } from "./fleet-access.ts";
+import type { Ref } from "react";
 
 const options = [
   { key: "officerCode", label: "Allow OfficerCode" },
@@ -20,6 +21,8 @@ const options = [
 ] as const;
 
 interface FleetGrantFieldsProps {
+  /** The role list. */
+  readonly ref?: Ref<HTMLSelectElement>;
   readonly roleLabel?: string;
   /** What having no grant reads as, where choosing it takes the grant away. */
   readonly none?: string;
@@ -34,6 +37,7 @@ interface FleetGrantFieldsProps {
 
 /** Role and optional capabilities, within what the administrator can grant. */
 export function FleetGrantFields({
+  ref,
   roleLabel = "Role",
   none,
   value,
@@ -61,6 +65,7 @@ export function FleetGrantFields({
         error={errors.role}
       >
         <NativeSelect
+          ref={ref}
           id={roleId}
           aria-invalid={invalidWith(errors.role)}
           aria-describedby={describedBy(

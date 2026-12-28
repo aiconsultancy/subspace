@@ -138,9 +138,9 @@ test.describe("People by keyboard", () => {
     await page.keyboard.press("Tab");
     await expect(drawer.getByRole("button", { name: "Change" })).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(
-      drawer.getByText("Rui Barros can now view Research."),
-    ).toBeVisible();
+    await expect(drawer.getByText("Saved as “Viewer”.")).toBeInViewport({
+      ratio: 1,
+    });
     await expect(role).toBeFocused();
     expect(writes).toStrictEqual(["PUT"]);
   });
@@ -166,16 +166,18 @@ test.describe("People by keyboard", () => {
   });
 });
 
-for (const theme of ["dark", "light"] as const) {
-  test(`changes a fleet role by keyboard on a small phone in the ${theme} theme`, async ({
-    page,
-  }) => {
+for (const [name, theme, width, height] of [
+  ["a small phone", "dark", 320, 660],
+  ["a phone", "light", 393, 852],
+  ["a phone on its side", "light", 852, 393],
+] as const) {
+  test(`changes a fleet role by keyboard on ${name}`, async ({ page }) => {
     const writes: string[] = [];
 
     page.on("request", (request) => {
       if (request.method() === "PUT") writes.push(request.postData() ?? "");
     });
-    await page.setViewportSize({ width: 320, height: 660 });
+    await page.setViewportSize({ width, height });
     await page.addInitScript((stored) => {
       globalThis.localStorage.setItem("subspace.theme", stored);
     }, theme);
@@ -193,18 +195,17 @@ for (const theme of ["dark", "light"] as const) {
     await role.press("ArrowUp");
     await expect(role).toHaveValue("observer");
     await expect(
-      drawer.getByText("Change Rui Barros to Observer on Example fleet?"),
-    ).toBeVisible();
+      drawer.getByText(/^Change Rui Barros’s access to Example fleet from /u),
+    ).toBeInViewport({ ratio: 1 });
     await expectNoViolations(page);
     expect(writes).toStrictEqual([]);
 
     await page.keyboard.press("Tab");
     await expect(drawer.getByRole("button", { name: "Change" })).toBeFocused();
     await page.keyboard.press("Enter");
-
-    await expect(
-      drawer.getByText("Rui Barros is now Observer on Example fleet."),
-    ).toBeVisible();
+    await expect(drawer.getByText("Saved as “Observer”.")).toBeInViewport({
+      ratio: 1,
+    });
     await expect(role).toBeFocused();
     expect(writes).toHaveLength(1);
     await expect

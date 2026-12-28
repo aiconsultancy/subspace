@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
@@ -15,17 +9,16 @@ import { PeopleFleetLink } from "./PeopleFleetLink.tsx";
 import { PersonAccessLines } from "./PersonAccessLines.tsx";
 import { PersonFleetAccess } from "./PersonFleetAccess.tsx";
 import { ProjectAccessEditor } from "./ProjectAccessEditor.tsx";
-import { StatusNotice } from "./StatusNotice.tsx";
 
-import type { PersonAccessLinesProps } from "./PersonAccessLines.tsx";
-import type { FleetDrafts } from "./PersonFleetAccess.tsx";
+import type { AccessPerson } from "./PersonAccessLines.tsx";
+import type { AdminInitiative } from "@/integrations/admin/types.ts";
 
 export interface PersonAccessDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly initialProjectId?: string;
-  readonly person: PersonAccessLinesProps["person"];
-  readonly initiatives: PersonAccessLinesProps["initiatives"];
+  readonly person: AccessPerson;
+  readonly initiatives: readonly AdminInitiative[];
   /** A role was saved; the sentence is for the page's notice. */
   readonly onChanged: (userId: string, message: string) => void;
   /** Where focus goes as the drawer closes (see `Drawer`). */
@@ -48,9 +41,7 @@ export function PersonAccessDrawer({
   onChanged,
   onCloseAutoFocus,
 }: PersonAccessDrawerProps) {
-  const [status, setStatus] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(0);
-  const [fleetDrafts, setFleetDrafts] = useState<FleetDrafts>({});
   const [round, setRound] = useState(0);
   const shown = useRef(open);
   const dropped = useRef(-1);
@@ -60,16 +51,12 @@ export function PersonAccessDrawer({
     shown.current = open;
   }, [open]);
 
-  const dirty =
-    waiting > 0 || Object.values(fleetDrafts).some((draft) => draft !== null);
-
   const guard = useDiscardGuard({
-    dirty,
+    dirty: waiting > 0,
     // Leaving may lead to this page again, with the panel still open.
     onDiscard: () => {
       dropped.current = round;
       setRound(round + 1);
-      setFleetDrafts({});
     },
     onClose: () => {
       onOpenChange(false);
@@ -80,17 +67,12 @@ export function PersonAccessDrawer({
 
   // Its rows were confirmed meanwhile, so there is nothing left to discard.
   useEffect(() => {
-    if (asking && !dirty) handleKeep();
-  }, [asking, dirty, handleKeep]);
+    if (asking && waiting === 0) handleKeep();
+  }, [asking, waiting, handleKeep]);
 
   const panel = {
-    // The next choice, and saving it, ends what was said of the last one.
-    onWaiting: useCallback((count: (waiting: number) => number) => {
-      setStatus(null);
-      setWaiting(count);
-    }, []),
+    onWaiting: setWaiting,
     onSaved: (message: string) => {
-      setStatus(message);
       onChanged(person.id, message);
     },
     isOpen: () => shown.current && dropped.current !== round,
@@ -121,7 +103,7 @@ export function PersonAccessDrawer({
       }
     >
       <div key={round} className="flex flex-col gap-4 wrap-anywhere">
-        <p>If a change asks first, confirm it to save it.</p>
+        <p>Confirm each change to save it.</p>
         <h3 className="font-semibold">Initiative access</h3>
         <p className="text-muted-foreground">
           The roles in an initiative: viewers read; contributors also change
@@ -129,9 +111,6 @@ export function PersonAccessDrawer({
           sub-initiatives, and the nearest one wins. An owner is a contributor
           across their initiative, whatever its memberships say.
         </p>
-        {status === null ? null : (
-          <StatusNotice notice={{ tone: "success", text: status }} />
-        )}
         <PersonAccessLines
           person={person}
           initiatives={initiatives}
@@ -143,17 +122,7 @@ export function PersonAccessDrawer({
           personName={person.displayName}
           panel={panel}
         />
-        <PersonFleetAccess
-          person={person}
-          drafts={fleetDrafts}
-          onDraft={(fleetId, draft) => {
-            setStatus(null);
-            setFleetDrafts((drafts) => ({ ...drafts, [fleetId]: draft }));
-          }}
-          onSaved={(message) => {
-            panel.onSaved(message);
-          }}
-        />
+        <PersonFleetAccess person={person} panel={panel} />
       </div>
     </Drawer>
   );

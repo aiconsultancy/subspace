@@ -21,9 +21,11 @@ async function ownRole(persona: Persona, person: AccessPerson) {
       <Suspense>
         <PersonFleetAccess
           person={person}
-          drafts={{}}
-          onDraft={vi.fn<() => void>()}
-          onSaved={vi.fn<() => void>()}
+          panel={{
+            onWaiting: vi.fn<() => void>(),
+            onSaved: vi.fn<() => void>(),
+            isOpen: () => true,
+          }}
         />
       </Suspense>
     </AppProviders>,
