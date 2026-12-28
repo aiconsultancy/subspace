@@ -12,6 +12,7 @@ import {
   openChannels,
   refreshStatuses,
 } from "@/test/channels-page.ts";
+import { forgetStatus } from "@/test/harbour-status.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
@@ -108,9 +109,10 @@ describe("Status", () => {
   });
 
   it("says when an officer has not written", async () => {
-    await openChannels(channelPath(ships.anvil));
+    await forgetStatus();
+    await openChannels(channelPath(ships.harbour));
     await findHeadline("No status yet");
-    expect(main().getByText("Moss has not posted a status.")).toBeVisible();
+    expect(main().getByText("Sable has not posted a status.")).toBeVisible();
   });
 
   it("keeps the last status unverified while refreshes fail, then drops it", async () => {

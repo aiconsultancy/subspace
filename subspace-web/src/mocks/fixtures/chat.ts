@@ -1,39 +1,18 @@
 /**
- * The sample chat of the Example fleet, up to 17:45 UTC on 3 December 2026.
+ * The sample chat of both fleets, up to 17:45 UTC on 3 December 2026.
  * Together its channels show what Messages can: two days, messages that
  * follow each other, threads, reactions, code, a link, requests that are done
- * and in progress, and unread messages for Ada Kim. Mock mode puts it on the
- * fleet's server; unit tests start with empty channels and say what they need.
+ * and in progress, and unread messages for Ada Kim. Mock mode and the demo put
+ * it on the fleets' servers; unit tests start with empty channels and say what
+ * they need.
  */
+import { projectAddress } from "./chat-seeds.ts";
+import { shipChats } from "./chat-ships.ts";
+
+import type { SampleChannel, SampleMessage } from "./chat-seeds.ts";
 
 /** Ada Kim, whose chat it is, by the account the mock API signs in. */
 export const chatReader = "ada";
-
-export interface SampleMessage {
-  /** Names the message, for one that answers it. */
-  readonly key?: string;
-  readonly nick: string;
-  readonly at: string;
-  /** A message, unless it sets the channel's topic. */
-  readonly command?: "PRIVMSG" | "TOPIC";
-  readonly text: string;
-  /** The key of the message it answers. */
-  readonly answers?: string;
-  /** Who reacted with what. */
-  readonly reactions?: readonly (readonly [nick: string, reaction: string])[];
-  /** What the officer it asks reported about it, and when. */
-  readonly progress?: {
-    readonly nick: string;
-    readonly stages: readonly (readonly [stage: string, at: string])[];
-  };
-}
-
-export interface SampleChannel {
-  readonly channel: string;
-  /** How far Ada has read. */
-  readonly readUntil: string;
-  readonly messages: readonly SampleMessage[];
-}
 
 const rowan = "example-rowan";
 const perseus = "example-perseus";
@@ -96,6 +75,17 @@ const starbase: readonly SampleMessage[] = [
   },
   {
     nick: rowan,
+    at: "2026-12-03T14:36:00Z",
+    text: `Joe’s update on the customer portal is out, and it is back on track: ${projectAddress("WEB")}`,
+  },
+  {
+    nick: rowan,
+    at: "2026-12-03T16:56:00Z",
+    text: "Anvil has completed everything on WEB-28.",
+    reactions: [["joe", "🎉"]],
+  },
+  {
+    nick: rowan,
     at: "2026-12-03T17:23:00Z",
     command: "TOPIC",
     text: "The customer portal first, until 18 December",
@@ -151,6 +141,12 @@ const portalChecks = Array.from({ length: 108 }, (_, index): SampleMessage => ({
 }));
 
 const beacon: readonly SampleMessage[] = [
+  {
+    nick: perseus,
+    at: "2026-11-09T07:30:00Z",
+    command: "TOPIC",
+    text: "Changing plan in the customer portal, WEB-3",
+  },
   ...portalChecks,
   {
     nick: perseus,
@@ -250,4 +246,5 @@ export const sampleChat: readonly SampleChannel[] = [
     readUntil: "2026-12-03T17:25:00Z",
     messages: beacon,
   },
+  ...shipChats,
 ];

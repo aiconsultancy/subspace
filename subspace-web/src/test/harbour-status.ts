@@ -74,6 +74,16 @@ export async function withdrawStatus() {
   await changeStatus({ current: null });
 }
 
+/** Harbour's captain has never posted a status. */
+export async function forgetStatus() {
+  await changeStatus({
+    enabled: false,
+    confirmed: false,
+    freshness: "empty",
+    current: null,
+  });
+}
+
 /**
  * Harbour's captain posts a status. Reads of its history then wait until
  * `ready` settles.

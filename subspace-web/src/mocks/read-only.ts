@@ -10,6 +10,7 @@ const readMethods: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
 /** The requests that read, or sign in, with another method. */
 export const readsByPost: ReadonlySet<string> = new Set([
   "POST /api/v1/auth/dev/token",
+  "POST /api/v1/me/irc-credential",
   "POST /api/v1/resolve",
 ]);
 

@@ -391,10 +391,13 @@ SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
 - **API.** The app's requests for `/api/`, `/config.json` and `/health` are
   answered in the page by the mock handlers, without a service worker. They
   never reach the host.
+- **Chat.** The fleets' IRC servers are played in the page too, with the sample
+  messages: `src/mocks/in-page-chat.ts` answers the app's WebSockets.
 - **Read-only.** Every request that is not a read is refused with one
   sentence, which the page shows where it shows any refusal.
   `src/mocks/read-only.ts` decides, before any handler, and lists the few
-  reads that use `POST`. A new endpoint is refused without a change there.
+  reads that use `POST`. A new endpoint is refused without a change there. The
+  chat refuses messages and reactions with the same sentence.
 - **Visitors.** Any address signs in as Ada Kim, an administrator. The account
   menu can switch to a contributor or a viewer. The mock parameters above do
   nothing, except `?now=real`.

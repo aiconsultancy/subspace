@@ -432,8 +432,9 @@ The desktop app has its own client in Rust. Both must show the same thing:
   about half a minute, so no hook runs it. Run it after a change to
   `src/lib/irc/` or to the image.
 
-In mock mode and in tests, `src/mocks/irc-server.ts` stands in for the server
-behind MSW's WebSocket.
+`src/mocks/irc-server.ts` stands in for the server: in mock mode and in tests
+behind MSW's WebSocket, and in the public demo inside the page
+(`src/mocks/in-page-chat.ts`).
 
 ## Sample data
 
