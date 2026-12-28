@@ -24,6 +24,12 @@ const located = {
   irc: { host: "127.0.0.1", port: ircPort, tls: false, websocketUrl: null },
 };
 
+const unlocated = {
+  name: "Training fleet",
+  ircHost: null,
+  irc: { host: null, port: null, tls: null, websocketUrl: null },
+};
+
 let server: ChildProcess;
 let origin = "";
 
@@ -75,6 +81,12 @@ describe("the served mock API", () => {
     expect(initiatives.items).toContainEqual(
       expect.objectContaining({ fleet: expect.objectContaining(located) }),
     );
+  });
+
+  it("gives no other fleet an IRC server, as the sample chat is only in the browser", async () => {
+    const { items } = await list("/fleets");
+
+    expect(items).toContainEqual(expect.objectContaining(unlocated));
   });
 
   it("refuses writes with --read-only", async () => {
