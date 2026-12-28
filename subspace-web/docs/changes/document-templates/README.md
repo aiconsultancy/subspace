@@ -46,8 +46,9 @@ keeps a document in the main menu.
 
 What follows **Work** in the menu now loads as one piece after the first
 render. It shows after **Inbox** and **Channels**, and when the favourites have
-answered or failed once. So nothing moves under the pointer when those arrive,
-and the entry bundle stays within its budget.
+answered or failed once, but after three seconds at the latest. So nothing moves
+under the pointer when those arrive, a read that never answers does not hide
+**Admin**, and the entry bundle stays within its budget.
 
 ## Evidence
 
