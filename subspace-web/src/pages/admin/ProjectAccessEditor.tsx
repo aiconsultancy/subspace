@@ -119,7 +119,7 @@ export function ProjectAccessEditor({
             explain={(error) =>
               error.kind === "versionConflict"
                 ? "Someone else changed this project’s access while you were working. Check it and try again."
-                : writeProblem(error, "change project access")
+                : writeProblem(error, "project")
             }
             panel={{
               ...panel,
