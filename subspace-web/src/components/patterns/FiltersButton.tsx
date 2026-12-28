@@ -42,7 +42,7 @@ export function FiltersButton({
       >
         Filters
         {count > 0 ? (
-          <span className="inline-flex min-w-4.5 items-center justify-center rounded-full bg-primary px-1 text-[11px] leading-4.5 text-primary-foreground tabular-nums">
+          <span className="inline-flex min-w-4.5 items-center justify-center rounded-full bg-primary px-1 text-[11px] pointer-coarse:text-xs leading-4.5 text-primary-foreground tabular-nums">
             {count}
           </span>
         ) : null}

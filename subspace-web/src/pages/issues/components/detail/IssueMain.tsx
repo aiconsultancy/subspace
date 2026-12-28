@@ -2,9 +2,7 @@ import { ActivityPanel } from "@/pages/issues/components/conversation/ActivityPa
 
 import { DescriptionPanel } from "./DescriptionPanel.tsx";
 import { IssueConnections } from "./IssueConnections.tsx";
-import { IssueHeading } from "./IssueHeading.tsx";
 import { IssueEvidenceAndAttachments } from "./IssueEvidenceAndAttachments.tsx";
-import { StateStepper } from "./StateStepper.tsx";
 import { TodosPanel } from "./TodosPanel.tsx";
 
 import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
@@ -23,7 +21,7 @@ export interface IssueMainProps {
   readonly onAddDescription: () => void;
 }
 
-/** The main column: title, state, description, the issue's parts and its activity. */
+/** Under the title: the description, the issue's parts and its activity. */
 export function IssueMain({
   issue,
   issueKey,
@@ -37,15 +35,6 @@ export function IssueMain({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <IssueHeading issue={issue} />
-      <div className="flex flex-col gap-1.5">
-        <StateStepper states={states} current={issue.state} />
-        <p className="text-xs text-muted-foreground">
-          {issue.type === "tracker"
-            ? "A tracker’s state follows its sub-issues."
-            : " "}
-        </p>
-      </div>
       <DescriptionPanel issue={issue} described={described} />
       <IssueConnections issue={issue} canEdit={canEdit} />
       <TodosPanel issue={issue} issueKey={issueKey} canEdit={canEdit} />

@@ -7,7 +7,7 @@ import { isClosedType } from "./workflow.ts";
 
 import type { IssueFilters } from "./filters.ts";
 import type { IssueQuery } from "@/integrations/issues/types.ts";
-import type { MyIssuesTab } from "./my-issues-tabs.ts";
+import type { MyIssuesTab } from "./my-issues-tab.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 /** A project's views: Active, Backlog, Done and All. */

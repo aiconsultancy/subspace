@@ -41,7 +41,7 @@ export function IssueToolbar({
   return (
     <div className="@container flex flex-wrap items-center gap-x-4 gap-y-2">
       {tabs}
-      <div className="ml-auto flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
         {before}
         <UrlSearchBox
           label={searchLabel}

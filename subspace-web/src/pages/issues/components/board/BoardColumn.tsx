@@ -64,6 +64,8 @@ export function BoardColumn({
         event.preventDefault();
         onDrop();
       }}
+      // Where a phone's row of columns stops.
+      style={{ scrollSnapAlign: "start" }}
       className={cn(
         "min-w-0 rounded-xl border border-line bg-pane p-2 transition-colors",
         // The whole column marks where a dragged card lands.

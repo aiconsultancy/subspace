@@ -37,7 +37,7 @@ export function AccountButton({
       aria-expanded={expanded}
       title={problem}
       onClick={onClick}
-      className="flex rounded-[7px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+      className="flex items-center rounded-[7px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
     >
       <Avatar
         name={name}

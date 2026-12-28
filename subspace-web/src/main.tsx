@@ -44,4 +44,5 @@ if (!relayAuthResponse(globalThis.window)) {
   );
 
   void loadAllFonts();
+  void router.options.defaultErrorComponent?.preload?.();
 }

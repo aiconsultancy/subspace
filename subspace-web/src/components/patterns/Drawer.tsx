@@ -25,7 +25,7 @@ export interface DrawerProps {
   readonly children: ReactNode;
   /** Buttons, right-aligned: "Cancel" then the primary action. */
   readonly footer?: ReactNode;
-  /** 420px (default) or 560px. */
+  /** 420px (default) or 560px; a phone gives it the whole width. */
   readonly size?: "md" | "lg";
   /**
    * Runs as the drawer closes, before focus goes back to the control that
@@ -100,14 +100,14 @@ export function Drawer({
           if (!event.defaultPrevented) returnFocus(event, element);
         }}
         className={cn(
-          "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] sm:max-w-none",
-          size === "lg" && "w-[min(100vw-48px,560px)]",
+          "w-full gap-0 border-line pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] max-sm:border-l-0 sm:w-[420px] sm:max-w-none sm:rounded-l-[20px]",
+          size === "lg" && "sm:w-[min(100vw-48px,560px)]",
         )}
       >
         <header className="flex items-start gap-3 border-b border-line px-4 pt-4 pb-4 sm:px-[22px] sm:pt-[18px]">
           <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
             {caption === undefined ? null : (
-              <p className="text-[11px] font-semibold tracking-wider wrap-anywhere text-muted-foreground uppercase">
+              <p className="text-[11px] pointer-coarse:text-xs font-semibold tracking-wider wrap-anywhere text-muted-foreground uppercase">
                 {caption}
               </p>
             )}
@@ -129,7 +129,7 @@ export function Drawer({
           {children}
         </div>
         {footer === undefined ? null : (
-          <footer className="flex flex-col gap-2.5 border-t border-line px-[22px] py-3.5 sm:flex-row sm:justify-end">
+          <footer className="flex flex-wrap justify-end gap-2.5 border-t border-line px-4 py-3.5 max-sm:*:flex-auto sm:px-[22px]">
             {footer}
           </footer>
         )}
