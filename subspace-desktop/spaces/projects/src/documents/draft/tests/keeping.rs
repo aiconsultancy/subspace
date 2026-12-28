@@ -1,5 +1,7 @@
 //! What a person typed survives whatever happens to its editor.
 
+use std::time::Duration;
+
 use gpui_kit::TestAppContext;
 use serde_json::json;
 use subspace_api_client::documents::CoreDocument;
@@ -142,6 +144,39 @@ fn a_lost_connection_keeps_the_draft_here_until_it_is_back(cx: &mut TestAppConte
         .as_ref()
         .map(|draft| draft.content.clone());
     assert!(draft.unwrap().contains("Rest first. "));
+}
+
+#[gpui_kit::test]
+fn typing_without_a_pause_sends_nothing(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    let before = service.requests();
+    for word in ["Rest ", "first, ", "then ", "go ", "on. "] {
+        write(&board, word, view);
+        view.executor().advance_clock(Duration::from_millis(900));
+        settle(view);
+    }
+    assert_eq!(service.requests(), before);
+    rest(1, view);
+    assert!(status(&board, view).contains("Draft saved privately, "));
+}
+
+#[gpui_kit::test]
+fn a_closed_tab_leaves_its_draft_to_the_background(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (board, view) = editing(cx);
+    write(&board, "Rest first. ", view);
+    assert!(service.record().draft.is_none(), "it is yet to be sent");
+    close(&board, view);
+    settle(view);
+    let sent = || service.record().draft.is_some();
+    for _ in 0..500 {
+        if sent() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(sent());
 }
 
 #[gpui_kit::test]

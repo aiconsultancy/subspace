@@ -33,7 +33,6 @@ impl DraftDirectory {
         client
             .open_document_draft_at(published, None, self.0.clone())
             .unwrap()
-            .without_retry()
     }
 }
 
@@ -222,8 +221,7 @@ fn the_opening_project_can_host_an_initiative_document() {
             let directory = DraftDirectory::new();
             let session = client
                 .open_document_draft_at(&basis, Some(PROJECT), directory.0.clone())
-                .unwrap()
-                .without_retry();
+                .unwrap();
             assert_eq!(session.read().unwrap().unwrap().content, "Linked");
         },
     );

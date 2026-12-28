@@ -1,15 +1,12 @@
 //! Private drafts with an owner-only outbox. Only draft delivery is retried.
+mod background;
 mod delivery;
 mod publish;
 mod remote;
-mod retry;
 mod server_draft;
 mod storage;
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use subspace_framework::core::state;
@@ -107,7 +104,6 @@ pub struct DocumentDraftSession {
     organisation: String,
     project: Option<String>,
     file: PathBuf,
-    retrying: Arc<AtomicBool>,
 }
 
 type DraftResult<T> = Result<T, DocumentWriteError>;
@@ -125,21 +121,8 @@ impl Client {
         self.open_document_draft_at(document, project, directory)
     }
 
-    /// A session that keeps its draft in `directory` and delivers it only when
-    /// it is read, for offline tests.
-    // qual:test_helper
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn document_draft_in(
-        &self,
-        directory: PathBuf,
-        document: &CoreDocument,
-        project: Option<&str>,
-    ) -> DraftResult<DocumentDraftSession> {
-        self.open_document_draft_at(document, project, directory)
-            .map(DocumentDraftSession::without_retry)
-    }
-
-    pub(crate) fn open_document_draft_at(
+    /// Open with the drafts of this computer in `directory`.
+    pub fn open_document_draft_at(
         &self,
         document: &CoreDocument,
         project: Option<&str>,
@@ -180,7 +163,6 @@ impl Client {
             organisation: document.org_id.clone(),
             project: project.filter(|_| subspace).map(str::to_owned),
             file,
-            retrying: Arc::default(),
         })
     }
 }
@@ -200,19 +182,15 @@ impl DocumentDraftSession {
     /// Deliver retained edits, refresh the private draft and surface a refusal.
     pub fn read(&self) -> DraftResult<Option<DocumentDraft>> {
         match self.with_delivery_lock(|| self.refresh()) {
-            Err(error) if error.retryable() => {
-                let draft = self.retained_draft()?.ok_or(error)?;
-                Ok(Some(self.queue(draft)))
-            }
+            Err(error) if error.retryable() => Ok(Some(self.retained_draft()?.ok_or(error)?)),
             result => result,
         }
     }
 
-    /// Retain the text immediately and deliver it in the background. Use
-    /// this for typing, and `read` to surface any delivery refusal.
+    /// Keep the text on this computer. Use this for typing, and `read` once it
+    /// rests to deliver the draft and surface any refusal.
     pub fn retain(&self, edit: &DocumentDraft) -> DraftResult<DocumentDraft> {
         self.stage_edit(edit, Change::Text)
-            .map(|draft| self.queue(draft))
     }
 
     /// Keep the edited text on the new base. Call `read` next to deliver it.
@@ -225,7 +203,6 @@ impl DocumentDraftSession {
             return Err(Error::NotFound.into());
         }
         self.with_delivery_lock(|| self.stage_edit(edit, Change::Rebase(current.revision_number)))
-            .map(|draft| self.queue(draft))
     }
 
     /// Keep the local edit in place of the server draft the person saw. Call
@@ -236,7 +213,6 @@ impl DocumentDraftSession {
         shown: &ServerDocumentDraft,
     ) -> DraftResult<DocumentDraft> {
         self.with_delivery_lock(|| self.stage_edit(edit, Change::Replace(shown)))
-            .map(|draft| self.queue(draft))
     }
 
     /// Keep the server draft the person saw in place of the local edit.
@@ -251,13 +227,6 @@ impl DocumentDraftSession {
                 self.store_remote(shown.clone(), None, edit.set_aside.clone())
             })
         })
-    }
-
-    fn queue(&self, draft: DocumentDraft) -> DocumentDraft {
-        if draft.location() == DocumentDraftLocation::Pending {
-            self.start_retry();
-        }
-        draft
     }
 
     /// Every stored change is a new generation, so a copy of the draft from

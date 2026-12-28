@@ -133,6 +133,11 @@ impl Service {
         self.record.lock().unwrap()
     }
 
+    /// How many requests it was sent.
+    pub(crate) fn requests(&self) -> usize {
+        self.mock.requests().len()
+    }
+
     /// The writes it was sent, such as `POST /documents/…/archive`.
     pub(crate) fn writes(&self) -> Vec<String> {
         let writes = self.mock.requests().into_iter();

@@ -1,6 +1,7 @@
 //! The editor of one private draft. It keeps what is typed on this computer,
-//! has it delivered, and asks when it meets other text. It works on while
-//! another project or Space shows.
+//! delivers it, and asks when it meets other text. It works on while another
+//! project or Space shows, and leaves a draft that is yet to be delivered to
+//! the background when it goes.
 
 mod change;
 
@@ -21,9 +22,10 @@ use super::{
     keeper::{DraftResult, Keeper},
 };
 
-/// How long typing rests before the draft is delivered.
+/// How long typing rests before the draft is delivered. Nothing is sent while
+/// it goes on.
 const SETTLE: Duration = Duration::from_secs(1);
-/// How long to wait before asking again whether it could be delivered.
+/// How long to wait before trying again.
 const RETRY: Duration = Duration::from_secs(10);
 
 pub(in crate::documents) struct DraftEditor {
@@ -40,8 +42,10 @@ pub(in crate::documents) struct DraftEditor {
     undelivered: bool,
     /// A change to the draft as a whole, which locks the editor.
     change: Option<Task<()>>,
+    /// While the editor is open, nothing else delivers the draft.
     delivery: Option<Task<()>>,
     _typed: [Subscription; 2],
+    _gone: Subscription,
 }
 
 /// What the Space has to follow.
@@ -86,6 +90,10 @@ impl DraftEditor {
             change: None,
             delivery: None,
             _typed: typed,
+            _gone: cx.on_release(|this, cx| {
+                let keeper = this.keeper.clone();
+                cx.background_spawn(async move { keeper.leave() }).detach();
+            }),
         }
     }
 

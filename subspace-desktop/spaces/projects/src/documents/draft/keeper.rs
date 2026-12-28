@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use subspace_api_client::{
     Client,
-    documents::{CoreDocument, DocumentDraft, DocumentDraftSession, DocumentWriteError, DraftText},
+    documents::{
+        CoreDocument, DocumentDraft, DocumentDraftLocation, DocumentDraftSession,
+        DocumentWriteError, DraftText,
+    },
 };
 
 use crate::requests::transient_read;
@@ -164,6 +167,14 @@ impl Keeper {
         Ok(())
     }
 
+    /// Has the draft delivered in the background, for an editor that goes. If
+    /// its last text cannot be put on disk, there is nothing new to deliver.
+    pub(super) fn leave(&self) {
+        if self.keep().is_ok() && self.draft().location() == DocumentDraftLocation::Pending {
+            self.session.deliver_in_background(self.draft());
+        }
+    }
+
     /// Sends the draft to the service and waits for the answer.
     pub(super) fn deliver(&self) -> DraftResult<()> {
         self.session.read().map(drop)
@@ -257,7 +268,7 @@ fn open_session(
     project: &str,
 ) -> DraftResult<DocumentDraftSession> {
     DIRECTORY.with_borrow(|directory| match directory.clone() {
-        Some(directory) => client.document_draft_in(directory, document, Some(project)),
+        Some(directory) => client.open_document_draft_at(document, Some(project), directory),
         None => Err(subspace_api_client::Error::Unsupported.into()),
     })
 }

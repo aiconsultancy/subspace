@@ -10,7 +10,7 @@ impl DocumentDraftSession {
     /// The screen must lock the editor until this call returns.
     pub fn publish(&self, edit: &mut DocumentDraft) -> DraftResult<u32> {
         self.with_delivery_lock(|| {
-            let draft = self.queue(self.stage_edit(edit, Change::Text)?);
+            let draft = self.stage_edit(edit, Change::Text)?;
             edit.clone_from(&draft);
             let result = once_more(|| self.publish_staged(&draft));
             match &result {
