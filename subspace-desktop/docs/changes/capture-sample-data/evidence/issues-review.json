@@ -1,0 +1,12 @@
+{
+  "title": "Issues: the fixture, then the shared sample data",
+  "description": "Without and with CAPTURE_SAMPLE_DATA=1; the second also opens Customer portal and selects WEB-17. The app is unchanged.",
+  "panels": [
+    {
+      "image": "issues-before.png"
+    },
+    {
+      "image": "issues-after.png"
+    }
+  ]
+}
