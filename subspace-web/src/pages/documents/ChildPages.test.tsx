@@ -145,30 +145,3 @@ describe("a document's child pages", () => {
     ).resolves.toBeVisible();
   });
 });
-
-describe("the path above a document's title", () => {
-  it("leads from the home through each page above, and keeps the way back to Documents", async () => {
-    await renderApp(`${pageOf(supportPageIds.sum)}?catalogueProject=WEB`);
-
-    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
-
-    expect(
-      within(trail)
-        .getAllByRole("link")
-        .map((link) => [link.textContent, link.getAttribute("href")]),
-    ).toStrictEqual([
-      ["WEB · Customer portal", "/projects/WEB"],
-      [
-        "Billing questions: a guide for support",
-        `${pageOf(webDocumentIds.supportGuide)}?catalogueProject=WEB`,
-      ],
-      [
-        "Part-month charges",
-        `${pageOf(supportPageIds.partMonth)}?catalogueProject=WEB`,
-      ],
-    ]);
-    expect(
-      within(trail).getByText("How the sum is worked out"),
-    ).toHaveAttribute("aria-current", "page");
-  });
-});

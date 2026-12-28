@@ -36,7 +36,7 @@ export function pageAddress(id: string, projectKey: string | undefined) {
     : `/projects/${projectKey}/documents/${id}`;
 }
 
-export function documentPath(
+function documentPath(
   { title, home, path }: ProjectDocument,
   named: NamedHome,
   search: DocumentSearch,
