@@ -24,7 +24,12 @@ async function attachmentsOf(key: string, persona: Persona = "admin") {
 
   await screen.findByRole("heading", { level: 1, name: key });
 
-  const panel = await screen.findByRole("region", { name: /^Attachments/u });
+  // A list that fails is tried three times before the panel says so.
+  const panel = await screen.findByRole(
+    "region",
+    { name: /^Attachments/u },
+    { timeout: 10_000 },
+  );
 
   return { user, panel, ...rendered };
 }

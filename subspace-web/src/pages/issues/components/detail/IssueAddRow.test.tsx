@@ -79,6 +79,45 @@ function holdUploads(route = attachmentsRoute) {
   );
 }
 
+const othersFile = {
+  mediaId: "00000000-0000-4000-8000-0000000a0008",
+  version: 1,
+  kind: "file",
+  fileName: "notes.md",
+  contentType: "text/markdown",
+  sizeBytes: 5,
+  sha256: "0".repeat(64),
+  url: "/api/v1/issues/attachments/00000000-0000-4000-8000-0000000a0008",
+  expiresAt: null,
+  publicFileId: "00000000-0000-4000-8000-0000000a0008",
+  removal: "available",
+};
+
+/** Opens the empty issue; `change` is what someone else leaves it with. */
+async function openWithOthers() {
+  let items: readonly unknown[] = [];
+
+  server.use(
+    http.get(attachmentsRoute, () =>
+      HttpResponse.json({ items, nextCursor: null }),
+    ),
+  );
+  const opened = await openEmptyIssue();
+
+  return {
+    ...opened,
+    change: async (files: readonly unknown[]) => {
+      items = files;
+      await act(async () =>
+        opened.services.queryClient.invalidateQueries({
+          queryKey: issueKeys.attachments(key),
+          exact: true,
+        }),
+      );
+    },
+  };
+}
+
 describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
   it("offers an editor each missing part in one row, without empty boxes", async () => {
     const { container } = await openEmptyIssue();
@@ -310,43 +349,18 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
   });
 
   it("closes a panel that a change by someone else empties, and opens it again", async () => {
-    let items: readonly unknown[] = [];
+    const { user, change } = await openWithOthers();
 
-    server.use(
-      http.get(attachmentsRoute, () =>
-        HttpResponse.json({ items, nextCursor: null }),
-      ),
+    // An earlier press of their own, which is over.
+    await user.click(row().getByRole("button", { name: "Show removed files" }));
+    await user.click(
+      screen.getByRole("button", { name: "Hide removed files" }),
     );
-    const { services } = await openEmptyIssue();
-
-    const refresh = async () =>
-      act(async () =>
-        services.queryClient.invalidateQueries({
-          queryKey: issueKeys.attachments(key),
-          exact: true,
-        }),
-      );
-
-    items = [
-      {
-        mediaId: "00000000-0000-4000-8000-0000000a0008",
-        version: 1,
-        kind: "file",
-        fileName: "notes.md",
-        contentType: "text/markdown",
-        sizeBytes: 5,
-        sha256: "0".repeat(64),
-        url: "/api/v1/issues/attachments/00000000-0000-4000-8000-0000000a0008",
-        expiresAt: null,
-        publicFileId: "00000000-0000-4000-8000-0000000a0008",
-        removal: "available",
-      },
-    ];
     row().getByRole("button", { name: "Add files" }).focus();
 
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
 
-    await refresh();
+    await change([othersFile]);
 
     const panel = await screen.findByRole("region", { name: /^Attachments/u });
 
@@ -357,12 +371,23 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
     ).toHaveFocus();
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
 
-    items = [];
-    await refresh();
+    await change([]);
     await waitFor(() => {
       expect(boxes()).toStrictEqual([]);
     });
     expect(actions()).toContain("Add files");
+  });
+
+  it("does not take the focus back to a button that the person left", async () => {
+    const { user, change } = await openWithOthers();
+
+    row().getByRole("button", { name: "Add files" }).focus();
+    await user.click(document.body);
+    expect(document.body).toHaveFocus();
+
+    await change([othersFile]);
+    await screen.findByRole("region", { name: /^Attachments/u });
+    expect(document.body).toHaveFocus();
   });
 });
 
