@@ -194,8 +194,25 @@ describe("the decisions log", () => {
       await renderApp("/decisions?status=superseded&project=MOB");
 
       await expect(
-        screen.findByRole("heading", { name: "No decisions match" }),
+        screen.findByRole("heading", { name: "No superseded decisions" }),
       ).resolves.toBeVisible();
+      await expect(
+        screen.findByText("Superseded decisions in Mobile app appear here."),
+      ).resolves.toBeVisible();
+    });
+
+    it("keeps the project when clearing the filters", async () => {
+      const user = userEvent.setup();
+
+      const { router } = await renderApp(
+        "/decisions?project=MOB&maker=agent&q=nothing-like-this",
+      );
+
+      await user.click(
+        await screen.findByRole("button", { name: "Clear filters" }),
+      );
+      await expect(rows()).resolves.not.toHaveLength(0);
+      expect(router.state.location.searchStr).toBe("?project=MOB");
     });
 
     it("shows a failed read with Try again", async () => {

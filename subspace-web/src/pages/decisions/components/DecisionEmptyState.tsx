@@ -8,9 +8,12 @@ import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 /** Explains why the current selection has no decisions. */
 export function DecisionEmptyState({
   filters,
+  projectName,
   onClearFilters,
 }: {
   readonly filters: DecisionFilters;
+  /** The one project the log shows, if it does. */
+  readonly projectName: string | undefined;
   readonly onClearFilters: () => void;
 }) {
   if (hasFilters(filters))
@@ -29,10 +32,12 @@ export function DecisionEmptyState({
       </EmptyState>
     );
 
+  const place = projectName ?? "the projects you can see";
+
   if (filters.status === null)
     return (
       <EmptyState framed icon="decisions" heading="No decisions yet">
-        Decisions logged in the projects you can see appear here.
+        Decisions logged in {place} appear here.
       </EmptyState>
     );
 
@@ -44,7 +49,7 @@ export function DecisionEmptyState({
       icon="decisions"
       heading={`No ${label.toLocaleLowerCase("en-GB")} decisions`}
     >
-      {label} decisions in the projects you can see appear here.
+      {label} decisions in {place} appear here.
     </EmptyState>
   );
 }

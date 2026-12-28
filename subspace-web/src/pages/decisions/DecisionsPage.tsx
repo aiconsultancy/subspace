@@ -80,6 +80,7 @@ export function DecisionsPage() {
       <RefreshNotice failed={list.data !== undefined && list.isRefetchError} />
       <DecisionList
         filters={filters}
+        projectName={log.project?.name}
         decisions={countsError === null ? decisions : undefined}
         error={listError ?? countsError}
         showProject={filters.project === null && log.severalProjects}

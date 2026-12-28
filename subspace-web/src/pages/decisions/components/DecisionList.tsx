@@ -14,6 +14,7 @@ import type {
 
 export interface DecisionListProps {
   readonly filters: DecisionFilters;
+  readonly projectName: string | undefined;
   readonly decisions: readonly Decision[] | undefined;
   /** The first page or the counts failed, with nothing to show. */
   readonly error: unknown;
@@ -36,6 +37,7 @@ function moreMessage(error: unknown) {
 /** The log's rows, or its skeleton, empty or problem state, and the pager. */
 export function DecisionList({
   filters,
+  projectName,
   decisions,
   error,
   showProject,
@@ -56,7 +58,11 @@ export function DecisionList({
 
   if (decisions.length === 0)
     return (
-      <DecisionEmptyState filters={filters} onClearFilters={onClearFilters} />
+      <DecisionEmptyState
+        filters={filters}
+        projectName={projectName}
+        onClearFilters={onClearFilters}
+      />
     );
 
   return (

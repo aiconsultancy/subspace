@@ -12,7 +12,7 @@ const pages = [
   {
     title: "Decisions",
     path: `/decisions?${asAdmin}`,
-    filtered: "&project=PLAT&maker=agent",
+    filtered: "&maker=agent&assignedToMe=true",
     count: 2,
     filter: ["combobox", "Project"],
     first: ["list", "Decisions"],
