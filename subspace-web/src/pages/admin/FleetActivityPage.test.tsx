@@ -113,7 +113,7 @@ describe("Fleet activity", () => {
       http.get("*/api/v1/fleets", () => HttpResponse.json({ items: [] })),
     );
     await renderApp("/admin/fleet-activity?outcome=failed");
-    await screen.findByText("No fleets are registered.");
+    await screen.findByText("No fleets are available.");
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByText(onlyFailed)).toBeNull();
   });

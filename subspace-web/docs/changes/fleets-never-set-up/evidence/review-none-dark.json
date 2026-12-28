@@ -1,0 +1,12 @@
+{
+  "title": "Channels when no fleet is set up, 390 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "none-dark-before.png"
+    },
+    {
+      "image": "none-dark-after.png"
+    }
+  ]
+}

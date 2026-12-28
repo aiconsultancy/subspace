@@ -13,6 +13,7 @@ import {
   main,
   openChannels,
 } from "@/test/channels-page.ts";
+import { addLocalFleet } from "@/test/local-fleet.ts";
 import { server } from "@/test/msw-server.ts";
 
 describe("Channels", () => {
@@ -53,6 +54,35 @@ describe("Channels", () => {
     ).toHaveAttribute("aria-current", "page");
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
+
+  it("leaves out a fleet that was never set up", async () => {
+    await addLocalFleet();
+    const { router } = await openChannels("/channels");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(channelPath("starbase"));
+    });
+
+    const list = within(screen.getByRole("navigation", { name: "Channels" }));
+
+    expect(
+      list
+        .getAllByRole("region")
+        .map((fleet) => fleet.getAttribute("aria-label")),
+    ).toStrictEqual(["Example fleet", "Training fleet"]);
+  });
+
+  it.each(["/channels", "/channels/comms"])(
+    "says at %s that none of the person's fleets is set up",
+    async (address) => {
+      await addLocalFleet({ alone: true });
+      const { container } = await openChannels(address);
+
+      await main().findByRole("heading", { name: "No channels yet" });
+      expect(screen.queryByRole("navigation", { name: "Channels" })).toBeNull();
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    },
+  );
 
   it("narrows the list and Comms to an initiative's fleets", async () => {
     const user = userEvent.setup();

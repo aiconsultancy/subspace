@@ -1,6 +1,7 @@
 import { Outlet } from "@tanstack/react-router";
 import { cn } from "cn";
 
+import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { useFleetChats } from "@/integrations/chat/use-chats.ts";
 
 import { ChannelList } from "./ChannelList.tsx";
@@ -15,12 +16,25 @@ export interface ChannelsFrameProps {
   readonly atList: boolean;
 }
 
-/** The list beside the open channel, and the fleets' chats that fill both. */
+/**
+ * The list beside the open channel, and the fleets' chats that fill both; or,
+ * for someone whose fleets are not set up, why there is no list.
+ */
 export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
   useFleetChats(
     fleets.flatMap(({ chat }) => chat ?? []),
     readAt,
   );
+
+  if (fleets.length === 0)
+    return (
+      <div className="p-4 sm:p-6">
+        <EmptyState framed heading="No channels yet">
+          None of your fleets has been set up. A fleet’s channels show here once
+          it is.
+        </EmptyState>
+      </div>
+    );
 
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] split:grid-cols-[232px_minmax(0,1fr)]">
