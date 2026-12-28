@@ -191,6 +191,26 @@ test.describe("on the narrowest phone", () => {
     });
   }
 
+  const long = "x".repeat(120);
+
+  for (const [path, title] of [
+    [
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000902",
+      "Release checklist",
+    ],
+    ["/documents/PLAT-DOC-4", "PLAT-DOC-4"],
+  ] as const) {
+    test(`${path} fits the screen, whatever revision is asked for`, async ({
+      page,
+    }) => {
+      await open(page, `${path}?revision=${long}&${asAdmin}`, title);
+      await expect(
+        page.getByRole("heading", { name: `Revision ${long}` }),
+      ).toBeVisible();
+      await expectPageWidth(page, width);
+    });
+  }
+
   for (const [path, title] of [
     [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
     [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],

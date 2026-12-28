@@ -23,7 +23,7 @@ export function RevisionUnavailable({
   return (
     // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- `output` may not hold a heading.
     <div role="status" className={panelClass}>
-      <h2 className="text-heading font-semibold text-strong">
+      <h2 className="text-heading font-semibold wrap-anywhere text-strong">
         Revision {asked} isn’t available
       </h2>
       <p className="mt-1 text-muted-foreground">

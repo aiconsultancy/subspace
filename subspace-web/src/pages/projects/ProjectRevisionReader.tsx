@@ -61,7 +61,7 @@ export function ProjectRevisionReader({
   if (missing !== null)
     return (
       <section className={panelClass}>
-        <h2 className={panelHeadingClass}>
+        <h2 className={`${panelHeadingClass} wrap-anywhere`}>
           Revision {missing} isn’t available
         </h2>
         <p className="mt-2">{latestLink}</p>
