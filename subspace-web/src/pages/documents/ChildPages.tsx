@@ -12,7 +12,7 @@ import { pageAddress, useDocumentHome } from "./use-document-home.ts";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { DocumentSearch } from "@/lib/document-search.ts";
 
-interface ChildPagesProps {
+export interface ChildPagesProps {
   /** The project that the document was opened in, unless it is read by its ID. */
   readonly projectKey?: string;
   readonly document: ProjectDocument;
