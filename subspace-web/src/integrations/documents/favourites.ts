@@ -11,11 +11,13 @@ import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
 import { documentKeys } from "./keys.ts";
-import { treeRefreshMs } from "./tree.ts";
 
 import type { Mutation } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { DocumentListItem } from "./types.ts";
+
+/** How often the menu reads the favourites again while the page is visible. */
+export const favouritesRefreshMs = 60_000;
 
 /** What the menu shows of a document. */
 export type Favourite = Pick<
@@ -104,7 +106,7 @@ export function useFavourites() {
 
   const query = useQuery({
     ...favouritesQuery(api),
-    refetchInterval: treeRefreshMs,
+    refetchInterval: favouritesRefreshMs,
   });
 
   let items = query.data ?? [];

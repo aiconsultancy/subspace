@@ -2,7 +2,7 @@ import { act, screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
-import { treeRefreshMs } from "@/integrations/documents/tree.ts";
+import { favouritesRefreshMs } from "@/integrations/documents/favourites.ts";
 import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 import { findFavourites, shownFavourites } from "@/test/favourites.ts";
 import { renderLive } from "@/test/live-transport.ts";
@@ -34,7 +34,7 @@ describe("favourites that change elsewhere", () => {
       await send("PUT", `/me/document-favourites/${webDocumentIds.brief}`, {});
       expect(shownFavourites()).not.toContain(brief);
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(treeRefreshMs);
+        await vi.advanceTimersByTimeAsync(favouritesRefreshMs);
       });
       await expect(
         screen.findByRole("link", { name: brief }),
