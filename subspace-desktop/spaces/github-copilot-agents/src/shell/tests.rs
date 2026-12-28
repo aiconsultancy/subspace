@@ -83,12 +83,10 @@ pub(crate) fn start(cx: &mut TestAppContext) {
     });
 }
 
-/// Draws until an element that left the tree has left the last frame too.
+/// Draws the current tree and runs pending tasks to completion.
 pub(crate) fn settle(cx: &mut VisualTestContext) {
-    for _ in 0..3 {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
 }
 
 /// Whether the last frame drew the element `id`.

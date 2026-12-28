@@ -14,7 +14,7 @@ use super::{ALEX, ME, open, page, quiet, root, writes};
 use crate::Decisions;
 use crate::comments::{Origin, Service, Slot, Write};
 use crate::load::{Lease, Leased, Reader};
-use crate::tests::{click, has, mount_with, press, render};
+use crate::tests::{click, has, mount_with_no_frame, press, render};
 
 /// Alex's root comment c1 and the signed-in person's c2.
 fn two_roots() -> Service {
@@ -46,7 +46,6 @@ fn write(composer: &Entity<Composer>, text: &str, cx: &mut VisualTestContext) {
         composer.update(cx, |composer, cx| composer.focus(window, cx));
     });
     cx.simulate_input(text);
-    render(cx);
 }
 
 #[gpui_kit::test]
@@ -86,7 +85,7 @@ fn a_reply_and_an_edit_stay_open_together(cx: &mut TestAppContext) {
             board.start_reply("c1", window, cx);
         });
     });
-    render(cx);
+    cx.run_until_parked();
     assert!(replying_to(&board, "c1", cx), "the first reply stays");
     assert!(replying_to(&board, "c2", cx));
     assert!(board.read_with(cx, |board, _| {
@@ -102,13 +101,11 @@ fn drafts_stay_with_their_decision_while_browsing(cx: &mut TestAppContext) {
     write(&first, "Half written", cx);
     click(cx, "decisions-comment-reply:c1");
     board.update(cx, |board, cx| board.open_decision("d2", cx));
-    render(cx);
-    render(cx);
+    cx.run_until_parked();
     let other = root_composer(&board, cx);
     assert_eq!(text(&other, cx), "", "another decision has its own draft");
     cx.update(|window, cx| board.update(cx, |board, cx| board.close_page(window, cx)));
     board.update(cx, |board, cx| board.open_decision("d1", cx));
-    render(cx);
     render(cx);
     assert_eq!(text(&root_composer(&board, cx), cx), "Half written");
     assert!(replying_to(&board, "c1", cx), "the reply comes back too");
@@ -150,10 +147,8 @@ fn send_then_leave(board: &Entity<Decisions>, cx: &mut VisualTestContext) {
             board.open_decision("d4", cx);
         });
     });
-    render(cx);
-    render(cx);
+    cx.run_until_parked();
     board.update(cx, |board, cx| board.open_decision("d1", cx));
-    render(cx);
     render(cx);
 }
 
@@ -208,10 +203,9 @@ fn an_archived_project_takes_no_comments(cx: &mut TestAppContext) {
             Leased::Read(Lease::new(|| false), Ok(detail))
         }),
     };
-    let (board, cx) = mount_with(reader, cx);
+    let (board, cx) = mount_with_no_frame(reader, cx);
     board.update(cx, |board, _| board.comment_service = two_roots());
     board.update(cx, |board, cx| board.open_decision("d1", cx));
-    render(cx);
     render(cx);
     assert!(has(cx, "decisions-comment:c2"), "the comments still show");
     for control in [

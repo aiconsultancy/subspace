@@ -11,7 +11,7 @@
 use subspace_framework::contracts::github::ResolutionState;
 
 use super::super::{References, forget_answers, mark_stale};
-use super::{Decision, decide, is_refusal, refused};
+use super::{Access, Decision, decide, refused};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -26,8 +26,7 @@ const KEY: (&str, &str) = ("octo-dev", "octo-org/api#421");
 /// `held::known` answers `Unavailable` exactly while [`refused`], and
 /// drops a held refusal answer a later success overtook.
 fn resolver_refuses(references: &References, key: &(String, String)) -> bool {
-    let held_refusal = references.answers.get(key).is_some_and(is_refusal);
-    refused(references, key) || (held_refusal && refused(references, key))
+    refused(references, key)
 }
 
 /// A read landing as the paths land it: the decision, and a refusal kept
@@ -79,16 +78,6 @@ fn outcomes() -> Vec<[Outcome; 6]> {
     all
 }
 
-/// What the invariant expects after `landed` (start positions) with
-/// `outcomes`: refused when the latest-started deciding read refused.
-fn expected(landed: &[usize], outcomes: &[Outcome; 6]) -> bool {
-    landed
-        .iter()
-        .filter(|at| outcomes[**at] != Outcome::Failure)
-        .max()
-        .is_some_and(|latest| outcomes[*latest] == Outcome::Refusal)
-}
-
 /// Between the third and fourth landings: nothing, a refresh, an
 /// unrelated account's sign-out, or both.
 fn interrupt(references: &mut References, between: u8) {
@@ -101,25 +90,47 @@ fn interrupt(references: &mut References, between: u8) {
     }
 }
 
+/// Restores the initial state of a [`References`] between interleavings so
+/// one allocation of its maps and sets serves the whole test.
+fn reset(references: &mut References) {
+    references.answers.clear();
+    references.reading.clear();
+    references.stale.clear();
+    references.read_at.clear();
+    references.access.clear();
+    references.generation = 0;
+    references.refresh_due = true;
+    references.refreshes = 0;
+}
+
 /// Lands six reads in `order` with `outcomes`, checking the invariant
 /// after each landing; how many checks passed.
-fn play(outcomes: &[Outcome; 6], order: &[usize], between: u8) -> usize {
-    let key = (KEY.0.to_owned(), KEY.1.to_owned());
-    let mut references = References {
-        refresh_due: true,
-        ..References::default()
-    };
-    let mut landed = Vec::new();
+fn play(
+    references: &mut References,
+    key: &(String, String),
+    outcomes: &[Outcome; 6],
+    order: &[usize],
+    between: u8,
+) -> usize {
+    reset(references);
+    let mut landed = [0usize; 6];
+    let mut latest = 0u64;
+    let mut expected = false;
     for (step, at) in order.iter().enumerate() {
         if step == 3 {
-            interrupt(&mut references, between);
+            interrupt(references, between);
         }
-        land(&mut references, &key, *at as u64 + 1, outcomes[*at]);
-        landed.push(*at);
+        let outcome = outcomes[*at];
+        land(references, key, *at as u64 + 1, outcome);
+        landed[step] = *at;
+        if outcome != Outcome::Failure && *at as u64 + 1 > latest {
+            latest = *at as u64 + 1;
+            expected = outcome == Outcome::Refusal;
+        }
         assert_eq!(
-            resolver_refuses(&references, &key),
-            expected(&landed, outcomes),
-            "outcomes by start {:?}, landing order {order:?}, between {between}",
+            resolver_refuses(references, key),
+            expected,
+            "outcomes by start {:?}, landing order {order:?}, between {between}, landed {landed:?}",
             outcomes.map(|outcome| outcome as u8),
         );
     }
@@ -128,11 +139,21 @@ fn play(outcomes: &[Outcome; 6], order: &[usize], between: u8) -> usize {
 
 #[test]
 fn the_latest_started_deciding_read_decides_access_on_every_interleaving() {
+    assert!(
+        !Access::default().refused(),
+        "no read has decided: access is not refused"
+    );
+    let key = (KEY.0.to_owned(), KEY.1.to_owned());
+    let mut references = References::default();
     let orders = permutations(6);
-    let checked: usize = outcomes()
-        .iter()
-        .flat_map(|outcomes| orders.iter().map(move |order| (outcomes, order)))
-        .flat_map(|(outcomes, order)| (0..4u8).map(move |between| play(outcomes, order, between)))
-        .sum();
+    let outcomes = outcomes();
+    let mut checked = 0usize;
+    for outcomes in &outcomes {
+        for order in &orders {
+            for between in 0..4u8 {
+                checked += play(&mut references, &key, outcomes, order, between);
+            }
+        }
+    }
     assert_eq!(checked, 729 * 720 * 4 * 6);
 }

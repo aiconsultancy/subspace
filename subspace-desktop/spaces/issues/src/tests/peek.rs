@@ -53,7 +53,7 @@ fn the_list_shows_shared_properties_and_reads_only_the_settled_selection(cx: &mu
     render(cx);
 
     for (id, kind) in [("issue:1", "Tracker"), ("issue:2", "Issue")] {
-        cx.update(|window, cx| window.click(lead_id(id), cx));
+        cx.update(|window, cx| crate::tests::click_id_current(window, lead_id(id), cx));
         render(cx);
         assert!(labelled(cx, &format!("Type: {kind}")));
         assert_eq!(

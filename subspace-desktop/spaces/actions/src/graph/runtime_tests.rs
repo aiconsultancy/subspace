@@ -30,10 +30,8 @@ fn clicking_a_node_emits_selection_and_fit_contains_nodes(cx: &mut TestAppContex
             events.borrow_mut().push(event.0)
         })
     });
-    for _ in 0..3 {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
     cx.update(|window, cx| window.click(("graph-job", 1_u64), cx));
     assert_eq!(&*selected.borrow(), &[1]);
     graph.read_with(cx, |graph, _| {

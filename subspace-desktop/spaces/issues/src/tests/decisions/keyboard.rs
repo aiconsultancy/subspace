@@ -36,10 +36,9 @@ fn shown(scroll: &ScrollHandle, scope: &str, cx: &mut VisualTestContext) -> bool
     })
 }
 
-/// A key, then the frame in which a newly focused control is revealed.
+/// A key and the frame in which a newly focused control is revealed.
 fn press_and_settle(cx: &mut VisualTestContext, key: &str) {
     press(cx, key);
-    render(cx);
 }
 
 fn tab_through(scroll: &ScrollHandle, scopes: &[&String], key: &str, cx: &mut VisualTestContext) {

@@ -1,4 +1,3 @@
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use serde_json::json;
 use std::sync::{
@@ -42,7 +41,7 @@ fn a_failed_pull_request_continuation_keeps_rows_and_names_the_failure(cx: &mut 
     let row = "issue-pr:retained-pr";
     let original = label(cx, row);
     assert!(original.is_some());
-    cx.update(|window, cx| window.click("issue-more-pull-requests", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-more-pull-requests", cx));
     settle_board(&board, cx, |board| {
         board
             .issue_view
@@ -111,7 +110,7 @@ fn retry_is_visible_when_legacy_detail_has_no_relations_page(cx: &mut TestAppCon
     );
 
     fail.store(false, Ordering::Relaxed);
-    cx.update(|window, cx| window.click("issue-more-relations", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-more-relations", cx));
     settle_board(&board, cx, |board| {
         board
             .issue_view

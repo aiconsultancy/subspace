@@ -4,7 +4,6 @@ use crate::tests::{
     offline::{Offline, api, offline_with, settle_board},
 };
 use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,16 +47,16 @@ fn new_subissue_on_empty_tracker_prefills_and_returns_to_the_parent(cx: &mut Tes
         Some("New sub-issue")
     );
     assert!(!has(cx, "issue-child:4"));
-    cx.update(|w, cx| w.click("issue-new-subissue", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-new-subissue", cx));
     render(cx);
     assert!(has(cx, "issue-editor-root"));
     assert!(labelled(cx, "Parent: SUB-1"));
     assert!(!cx.update(|_, cx| board.read(cx).issue_editor_dirty(cx)));
     cx.update(|w, cx| {
-        w.input("A new sub-issue", cx);
-        w.press("tab", cx);
-        w.input("Work from the tracker", cx);
-        w.press(subspace_framework::dashboard::secondary!("enter"), cx);
+        crate::tests::commit_text(w, "A new sub-issue", cx);
+        crate::tests::press_key(w, "tab", cx);
+        crate::tests::commit_text(w, "Work from the tracker", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("enter"), cx);
     });
     settle_board(&board, cx, |b| {
         use subspace_api_client::hub::IssueStatus;

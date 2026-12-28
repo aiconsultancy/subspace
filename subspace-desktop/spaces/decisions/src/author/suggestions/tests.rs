@@ -3,7 +3,7 @@ use gpui_kit::{Focusable as _, TestAppContext};
 
 use super::{Choice, Kind, Mode};
 use crate::model::ProjectChoice;
-use crate::tests::{click, has, mount, render};
+use crate::tests::{click, has, mount, send_key};
 
 #[test]
 fn list_completion_replaces_only_the_comma_separated_token_at_the_caret() {
@@ -45,7 +45,6 @@ fn tags_suggest_matches_and_let_the_keyboard_choose_or_dismiss(cx: &mut TestAppC
             .tags
             .extend(["architecture".into(), "archive".into()]);
     });
-    render(cx);
     click(cx, "decisions-new");
     click(cx, "decision-more-fields");
     let suggestions = cx.update(|window, cx| {
@@ -60,13 +59,13 @@ fn tags_suggest_matches_and_let_the_keyboard_choose_or_dismiss(cx: &mut TestAppC
     });
     cx.update(|window, cx| {
         assert_eq!(suggestions.read(cx).results.len(), 2);
-        window.press("escape", cx);
+        send_key(window, "escape", cx);
         assert!(suggestions.read(cx).results.is_empty());
         window.input("i", cx);
     });
     cx.update(|window, cx| {
-        window.press("down", cx);
-        window.press("enter", cx);
+        send_key(window, "down", cx);
+        send_key(window, "enter", cx);
         assert_eq!(suggestions.read(cx).value(None, cx), "archive, ");
     });
     assert!(has(cx, "decision-author-dialog"));
@@ -96,7 +95,6 @@ fn a_predecessor_selection_resolves_only_in_its_project(cx: &mut TestAppContext)
     board.update(cx, |board, _| {
         board.choice.project = ProjectChoice::Project("WARP".into())
     });
-    render(cx);
     click(cx, "decisions-new");
     let (predecessor, picker) = cx.update(|_, cx| {
         let Mode::Draft { draft, .. } = &board.read(cx).author.as_ref().unwrap().mode else {
@@ -139,7 +137,6 @@ fn a_pending_issue_lookup_stays_in_its_token_and_consumes_escape(cx: &mut TestAp
     board.update(cx, |board, _| {
         board.choice.project = ProjectChoice::Project("WARP".into())
     });
-    render(cx);
     click(cx, "decisions-new");
     let (suggestions, field) = cx.update(|window, cx| {
         let Mode::Draft { draft, .. } = &board.read(cx).author.as_ref().unwrap().mode else {
@@ -170,7 +167,7 @@ fn a_pending_issue_lookup_stays_in_its_token_and_consumes_escape(cx: &mut TestAp
     });
     cx.update(|window, cx| {
         assert!(suggestions.read(cx).task.is_some());
-        window.press("escape", cx);
+        send_key(window, "escape", cx);
         assert!(suggestions.read(cx).task.is_none());
     });
     assert!(has(cx, "decision-author-dialog"));

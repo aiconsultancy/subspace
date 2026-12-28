@@ -22,7 +22,7 @@ fn evidence_viewer_pages_within_the_entry_and_returns_focus(cx: &mut TestAppCont
     let fixture = media_fixture();
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
-    cx.update(|window, cx| window.click(OPEN, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, OPEN, cx));
     render(cx);
     for action in [
         "issue-evidence-add",
@@ -118,7 +118,7 @@ fn a_scope_epoch_change_clears_only_evidence_previews_and_viewer(cx: &mut TestAp
     assert_eq!(label(cx, ORDINARY).as_deref(), Some("Open Chart.png"));
 
     wait_for_evidence(&board, cx);
-    cx.update(|window, cx| window.click(OPEN, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, OPEN, cx));
     assert!(cx.update(|_, cx| board.read(cx).media.is_open()));
     settle_board(&board, cx, |_| evidence_fetches() > before);
     change_scope(&board, cx);
@@ -133,7 +133,7 @@ fn removing_the_open_screenshot_returns_focus_to_the_evidence_section(cx: &mut T
     let fixture = media_fixture_with_screenshot(screenshot.clone());
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
-    cx.update(|window, cx| window.click(OPEN, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, OPEN, cx));
     render(cx);
     assert!(has(cx, "image-viewer"));
     screenshot.store(false, Ordering::Release);

@@ -17,18 +17,20 @@ use subspace_framework::{
 };
 
 use super::{Filters, Read, complete, finish_pages, group, hold_read, page, row};
+use crate::view::tests::narrow_no_frame;
+use crate::view::tests::{click_and_draw, redraw};
 use crate::{
     ProjectSection, Projects,
     documents::tests as documents,
     view::{
         scroll_state,
-        tests::{Page, choose_view, narrow, settle},
+        tests::{Page, choose_view, settle},
     },
 };
 
 #[gpui_kit::test]
 fn issue_row_and_screenshot_open_the_issue_and_return_to_the_same_filters(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let calls = Rc::new(RefCell::new(Vec::new()));
     let scope = attach_issues(view);
     board.update(view, |board, cx| {
@@ -55,7 +57,7 @@ fn issue_row_and_screenshot_open_the_issue_and_return_to_the_same_filters(cx: &m
         "project-evidence-issue:TST-2",
         "project-evidence-image:image-2-0",
     ] {
-        view.update(|window, cx| window.click(id, cx));
+        view.update(|window, cx| click_and_draw(window, id, cx));
     }
     assert_eq!(calls.borrow().len(), 2);
     for (url, key) in calls.borrow().iter() {
@@ -80,7 +82,7 @@ fn issue_row_and_screenshot_open_the_issue_and_return_to_the_same_filters(cx: &m
 
 #[gpui_kit::test]
 fn back_waits_for_refresh_and_reveals_the_row_where_it_moved(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
         board.section = ProjectSection::Overview;
@@ -105,7 +107,7 @@ fn back_waits_for_refresh_and_reveals_the_row_where_it_moved(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn back_drops_the_target_and_stays_at_the_top_when_the_issue_is_gone(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
         board.section = ProjectSection::Overview;
@@ -135,7 +137,7 @@ fn back_drops_the_target_and_stays_at_the_top_when_the_issue_is_gone(cx: &mut Te
 
 #[gpui_kit::test]
 fn back_reloads_the_original_filters_and_waits_for_the_second_page(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
         board.filter_evidence(Filters::parse("milestone", "open").unwrap(), cx);
@@ -166,7 +168,7 @@ fn back_reloads_the_original_filters_and_waits_for_the_second_page(cx: &mut Test
 
 #[gpui_kit::test]
 fn choosing_evidence_leaves_the_open_document_and_uses_its_own_scroll(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
         open_notes(board);
         board.evidence.seed_for_test(first_page());
@@ -236,7 +238,7 @@ fn open_second_page_issue(board: &Entity<Projects>, view: &mut VisualTestContext
     });
     scroll_to_second_page_row(board, view);
     assert_second_page_row_in_view(board, view);
-    view.update(|window, cx| window.click("project-evidence-issue:TST-12", cx));
+    view.update(|window, cx| click_and_draw(window, "project-evidence-issue:TST-12", cx));
     key.take().expect("issue opened on the second page")
 }
 
@@ -252,6 +254,7 @@ fn scroll_to_second_page_row(board: &Entity<Projects>, view: &mut VisualTestCont
             cx.notify();
         });
     });
+    redraw(view);
 }
 
 fn assert_second_page_row_in_view(board: &Entity<Projects>, view: &mut VisualTestContext) {
@@ -259,7 +262,7 @@ fn assert_second_page_row_in_view(board: &Entity<Projects>, view: &mut VisualTes
     view.update(|window, cx| {
         window.simulate_next_frame(cx);
     });
-    settle(view);
+    redraw(view);
     view.update(|window, cx| {
         let row = window.find("project-evidence-row:TST-12").bounds();
         let scroll = &board.read(cx).evidence.scroll;

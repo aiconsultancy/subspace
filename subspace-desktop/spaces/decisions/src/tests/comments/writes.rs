@@ -196,7 +196,7 @@ fn a_reload_reads_the_comments_again_and_keeps_drafts(cx: &mut TestAppContext) {
         });
     });
     board.update(cx, |board, cx| board.read_page(cx));
-    render(cx);
+    cx.run_until_parked();
     assert_eq!(
         *reads.lock().unwrap(),
         2,

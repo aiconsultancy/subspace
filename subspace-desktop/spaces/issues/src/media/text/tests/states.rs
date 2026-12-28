@@ -2,7 +2,7 @@
 use super::{file, opened, requested, shows};
 use crate::media::text::Content;
 use crate::tests::{has, label, press, render};
-use gpui_kit::{TestAppContext, px, size, test::TestWindowExt as _};
+use gpui_kit::{TestAppContext, px, size};
 use std::sync::Arc;
 use subspace_api_client::media::MAX_TEXT_BYTES;
 use subspace_api_client::model::IssueMedia;
@@ -31,7 +31,7 @@ fn bytes_that_are_not_utf8_show_a_notice_without_retry(cx: &mut TestAppContext) 
     // The last card must be in the viewport before the simulated click.
     cx.simulate_resize(size(px(1440.), px(1200.)));
     render(cx);
-    cx.update(|window, cx| window.click("attachment-open:latin", cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, "attachment-open:latin", cx));
     shows(&board, cx, |content| matches!(content, Content::Unreadable));
     assert!(has(cx, "attachment-viewer"));
     assert!(!has(cx, "attachment-viewer-retry"));
@@ -42,11 +42,11 @@ fn bytes_that_are_not_utf8_show_a_notice_without_retry(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn escape_closes_an_open_menu_before_the_attachment(cx: &mut TestAppContext) {
     let (_fixture, board, cx) = opened(Arc::default(), cx);
-    cx.update(|window, cx| window.click("attachment-open:md", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-open:md", cx));
     shows(&board, cx, |content| {
         matches!(content, Content::Markdown(_))
     });
-    cx.update(|window, cx| window.click("issue-more", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-more", cx));
     render(cx);
     cx.update(|_, cx| assert!(board.read(cx).menu.is_some()));
     press(cx, "escape");

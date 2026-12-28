@@ -6,9 +6,12 @@ use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::service::{DOCUMENT, Kind, SHARED, Service, used_by_issue, used_by_project};
 use super::{click, open_served, shows};
+use crate::view::tests::click_and_draw;
+use crate::view::tests::narrow_no_frame;
+use crate::view::tests::wide_no_frame;
 use crate::{
     Projects,
-    view::tests::{Page, narrow, settle, wide},
+    view::tests::{Page, settle},
 };
 
 /// The text on show, whichever version that is.
@@ -29,7 +32,7 @@ fn the_inspector_lists_uses_and_revisions_on_both_services(cx: &mut TestAppConte
             used_by_project("project-sub", "Subspace fixture"),
             used_by_project("project-other", "Other fixture"),
         ];
-        let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+        let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
         open_served(&board, view);
         view.update(|window, _| {
             let top = |id: &str| window.find(id.to_owned()).bounds().top();
@@ -60,7 +63,7 @@ fn the_inspector_lists_uses_and_revisions_on_both_services(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn an_older_service_shows_the_text_and_no_trace_of_the_rest(cx: &mut TestAppContext) {
     let _service = Service::start(Kind::Older);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     assert!(shown_text(&board, view).starts_with("Check the build twice."));
     for id in [
@@ -78,7 +81,7 @@ fn an_older_service_shows_the_text_and_no_trace_of_the_rest(cx: &mut TestAppCont
 fn a_narrow_page_has_the_inspectors_sections_under_the_text(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
     service.record().uses = vec![used_by_issue("SUB-1", "Check the release")];
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     view.update(|window, _| {
         let page = window.find("project-document").bounds();
@@ -95,7 +98,7 @@ fn a_narrow_page_has_the_inspectors_sections_under_the_text(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn an_older_revision_has_the_properties_above_it_without_the_inspector(cx: &mut TestAppContext) {
     let _service = Service::start(Kind::Subspace);
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-revision:1", view);
     view.update(|window, _| {
@@ -109,7 +112,7 @@ fn an_older_revision_has_the_properties_above_it_without_the_inspector(cx: &mut 
 fn an_older_revision_shows_what_changed_and_can_be_restored(cx: &mut TestAppContext) {
     for kind in SHARED {
         let service = Service::start(kind);
-        let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+        let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
         open_served(&board, view);
         click("document-revision:1", view);
         view.update(|window, _| {
@@ -135,7 +138,7 @@ fn an_older_revision_shows_what_changed_and_can_be_restored(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn a_restore_that_comes_too_late_shows_what_is_new(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-revision:1", view);
     service
@@ -163,7 +166,7 @@ fn a_longer_list_of_uses_shows_the_rest_when_asked(cx: &mut TestAppContext) {
     service.record().uses = (1..=12)
         .map(|number| used_by_issue(&format!("SUB-{number}"), "Fixture issue"))
         .collect();
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     assert!(shows("document-use:SUB-10", view) && !shows("document-use:SUB-11", view));
     click("document-uses-more", view);
@@ -176,7 +179,7 @@ fn a_longer_history_reads_the_next_page_when_asked(cx: &mut TestAppContext) {
     for _ in 0..3 {
         service.record().publish("Runbook", "Again.", "Ada Kim");
     }
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     assert!(shows("document-revision:3", view) && !shows("document-revision:2", view));
     click("document-revisions-more", view);
@@ -200,7 +203,7 @@ fn a_document_read_again_keeps_the_revisions_that_show_more_brought(cx: &mut Tes
         }
     };
     publish(3);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-revisions-more", view);
     let read_again = |view: &mut VisualTestContext| {
@@ -226,9 +229,9 @@ fn a_new_revision_is_listed_while_show_more_still_reads(cx: &mut TestAppContext)
     for _ in 0..3 {
         service.record().publish("Runbook", "Again.", "Ada Kim");
     }
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
-    view.update(|window, cx| window.click("document-revisions-more", cx));
+    view.update(|window, cx| click_and_draw(window, "document-revisions-more", cx));
     service.record().publish("Runbook", "Newest.", "Ada Kim");
     board.update(view, |board, cx| {
         let tab = board.documents.open.active().unwrap();
@@ -242,7 +245,7 @@ fn a_new_revision_is_listed_while_show_more_still_reads(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn a_revision_newer_than_the_text_on_show_opens_as_the_latest(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     service
         .record()
@@ -258,7 +261,7 @@ fn a_revision_newer_than_the_text_on_show_opens_as_the_latest(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn a_reader_gets_no_way_to_change_the_document(cx: &mut TestAppContext) {
     let _service = Service::start(Kind::Subspace);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     board.update(view, |board, cx| {
         let record = board.record.as_mut().unwrap().as_mut().ok().unwrap();
