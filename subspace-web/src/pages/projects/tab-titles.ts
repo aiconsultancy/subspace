@@ -9,6 +9,7 @@ import {
 } from "@/integrations/documents/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type {
@@ -56,11 +57,20 @@ export function projectDocumentTitle(
   return document?.title ?? "Document";
 }
 
-/** The title of the document with this ID, or "Document". */
+/** What the tab calls a document opened by its ID: an issue's goes by its key. */
+export function placeTitle(place: DocumentPlace | undefined) {
+  if (place === undefined) return "Document";
+
+  return place.kind === "issue"
+    ? place.document.reference
+    : place.document.title;
+}
+
+/** `placeTitle` of the document with this ID, gone after a 403 or 404. */
 export function documentTitle(queryClient: QueryClient, documentId: string) {
-  const place = queryClient.getQueryData<DocumentPlace>(
-    documentPlaceKey(documentId.trim()),
+  const state = queryClient.getQueryState<DocumentPlace>(
+    documentPlaceKey(documentId),
   );
 
-  return place?.kind === "shared" ? place.document.title : "Document";
+  return placeTitle(unlessGone(state?.data, state?.error));
 }
