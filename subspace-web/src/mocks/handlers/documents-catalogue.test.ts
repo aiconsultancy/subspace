@@ -88,5 +88,20 @@ describe("mock document catalogue", () => {
     await expect(call(path)).resolves.toMatchObject({
       status: 404,
     });
+    expect((await call(`${path}/references`)).status).toBe(404);
+  });
+
+  it("names the project that uses a document, a page at a time", async () => {
+    const path = "/documents/00000000-0000-4000-8000-000000000902/references";
+
+    await expect(call(path)).resolves.toMatchObject({
+      status: 200,
+      body: {
+        items: [{ target: { kind: "project" }, label: "Platform API" }],
+        nextCursor: null,
+        totalCount: 1,
+      },
+    });
+    expect((await call(`${path}?limit=0`)).status).toBe(400);
   });
 });
