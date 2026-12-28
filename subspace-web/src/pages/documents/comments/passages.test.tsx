@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
@@ -194,6 +194,27 @@ describe("a comment on a passage", () => {
     await commentOn("The portal");
     selectWords(briefText(), "invoice");
     expect(screen.getByRole("button", { name: offer })).toBeVisible();
+  });
+
+  it("quotes all of what the keyboard selected when the browser is late to tell of it", async () => {
+    await openComments();
+    selectWords(briefText(), "The portal");
+
+    globalThis.addEventListener(
+      "selectionchange",
+      (event) => {
+        event.stopImmediatePropagation();
+      },
+      { capture: true, once: true },
+    );
+    selectWords(briefText(), "The portal shows");
+
+    const button = screen.getByRole("button", { name: offer });
+
+    // Focus itself would clear the selection in jsdom, as no browser does.
+    fireEvent.focusIn(button);
+    fireEvent.click(button);
+    expect(screen.getByText("“The portal shows”")).toBeVisible();
   });
 
   it("is only for the latest revision", async () => {

@@ -27,10 +27,18 @@ export function useSelectedText(
         );
     };
 
+    const isOffer = (target: EventTarget | null) =>
+      target instanceof Node && offer.current?.contains(target) === true;
+
     const handleDown = ({ target, pointerType }: PointerEvent) => {
-      if (target instanceof Node && offer.current?.contains(target) === true)
-        pressed = "offer";
+      if (isOffer(target)) pressed = "offer";
       else pressed = pointerType === "mouse" ? "text" : null;
+    };
+
+    // The browser may tell of the last keys of a selection only after the Tab
+    // that leads to the offer.
+    const handleFocus = ({ target }: FocusEvent) => {
+      if (isOffer(target)) read();
     };
 
     const handleUp = () => {
@@ -49,6 +57,7 @@ export function useSelectedText(
     const { signal } = events;
 
     document.addEventListener("selectionchange", read, { signal });
+    document.addEventListener("focusin", handleFocus, { signal });
     document.addEventListener("pointerdown", handleDown, { signal });
     document.addEventListener("pointerup", handleUp, { signal });
     document.addEventListener("pointercancel", handleEnd, { signal });
