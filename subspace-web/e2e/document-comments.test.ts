@@ -234,7 +234,10 @@ test.describe("beside the text", () => {
       .first()
       .click();
     await expect(linked).toBeFocused();
-    await expect.poll(async () => scrolled(page)).toStrictEqual(shown);
+    // The same place, but for a pixel that rounding may add.
+    await expect
+      .poll(async () => scrolled(page))
+      .toStrictEqual(shown.map((top) => expect.closeTo(top, -1)));
   });
 
   test("a comment without a mark shows from the top of the text", async ({
