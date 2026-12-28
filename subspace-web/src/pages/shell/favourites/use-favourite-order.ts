@@ -1,4 +1,3 @@
-import { notifyManager } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { useFavouriteChange } from "@/pages/documents/use-favourite-change.ts";
@@ -112,16 +111,6 @@ export function useFavouriteOrder(items: readonly Favourite[]) {
       change(move, {
         onSuccess: () => {
           setAnnouncement(`“${title}” moved ${direction}.`);
-        },
-        // The browser drops the focus of a row that moves, there or back.
-        // This runs once the rows are on screen in their order.
-        onSettled: () => {
-          notifyManager.schedule(() => {
-            if (document.activeElement === document.body)
-              section
-                ?.querySelector<HTMLElement>(`[data-actions-for="${id}"]`)
-                ?.focus();
-          });
         },
       });
     },
