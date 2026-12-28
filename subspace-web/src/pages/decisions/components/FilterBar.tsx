@@ -21,8 +21,10 @@ export interface ProjectChoice {
 export interface FilterBarProps {
   readonly filters: DecisionFilters;
   readonly search: SearchDraft;
-  /** Projects to choose from; the select shows only with more than one. */
+  /** Projects to choose from. */
   readonly projects: readonly ProjectChoice[];
+  /** The project filtered to is not one of them, so its key stands for it. */
+  readonly projectUnnamed: boolean;
   /** A filter change; `replace` for search typing. */
   readonly onChange: (
     change: Partial<DecisionFilters>,
@@ -49,6 +51,7 @@ export function FilterBar({
   filters,
   search,
   projects,
+  projectUnnamed,
   onChange,
   onClear,
   moreStatuses,
@@ -110,7 +113,7 @@ export function FilterBar({
       }
     >
       {moreStatuses}
-      {projects.length > 1 ? (
+      {projects.length > 1 || projectUnnamed ? (
         <>
           <label htmlFor="decisions-project" className="sr-only">
             Project
@@ -130,7 +133,7 @@ export function FilterBar({
             }}
           >
             <option value="">All projects</option>
-            {filters.project !== null && keys.length === 0 ? (
+            {projectUnnamed && filters.project !== null ? (
               <option value={filters.project}>{filters.project}</option>
             ) : null}
             {projects.map((project) => (

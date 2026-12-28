@@ -280,6 +280,28 @@ describe("the decisions log", () => {
       expect(router.state.location.searchStr).toBe("?status=superseded");
     });
 
+    it("leads out of a project from its rows when the projects do not load", async () => {
+      const user = userEvent.setup();
+
+      server.use(
+        http.get("*/api/v1/projects", () =>
+          HttpResponse.json({}, { status: 503 }),
+        ),
+      );
+
+      const { router } = await renderApp("/decisions?project=MOB");
+
+      await expect(rows()).resolves.not.toHaveLength(0);
+
+      const project = await screen.findByRole("combobox", { name: "Project" });
+
+      expect(project).toHaveDisplayValue("MOB");
+      await user.selectOptions(project, "All projects");
+      await waitFor(() => {
+        expect(router.state.location.searchStr).toBe("");
+      });
+    });
+
     it("shows a failed read with Try again", async () => {
       const user = userEvent.setup();
 

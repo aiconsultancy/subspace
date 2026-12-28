@@ -66,6 +66,7 @@ export function DecisionsPage() {
           filters={filters}
           search={log.search}
           projects={log.projectChoices}
+          projectUnnamed={log.unnamed}
           onChange={change}
           onClear={log.handleClearFilters}
           moreStatuses={

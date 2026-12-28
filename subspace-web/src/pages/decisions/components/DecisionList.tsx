@@ -30,7 +30,7 @@ export interface DecisionListProps {
   readonly onMore: () => void;
   readonly onRetry: () => void;
   readonly onClearFilters: () => void;
-  /** Given when the project select cannot lead out of the project. */
+  /** Given when the project asked for cannot be named. */
   readonly onAllProjects: (() => void) | undefined;
 }
 
