@@ -27,6 +27,7 @@ const pages: readonly (readonly [
   [`/channels?${asAdmin}`, "Channels"],
   [`/channels/comms?${asAdmin}`, "Channels"],
   [`/channels/${fleet}/${channel}?${asAdmin}`, "Channels"],
+  [`/channels/${fleet}/${channel}?tab=messages&${asAdmin}`, "Channels"],
   [`/issues?project=PLAT&${asAdmin}`, "Issues"],
   [`/issues?project=PLAT&layout=board&${asAdmin}`, "Issues"],
   [`/issues/PLAT-31?${asAdmin}`, "PLAT-31"],
