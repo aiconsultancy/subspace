@@ -1,4 +1,4 @@
-//! The dialog that asks before a change to the open document.
+//! The dialog that asks before a change that is hard to take back.
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::{
@@ -15,19 +15,19 @@ use subspace_framework::lucide::IconName;
 
 use crate::Projects;
 
-pub(super) struct Confirm<'a> {
-    pub(super) title: String,
-    pub(super) body: AnyElement,
-    pub(super) action: (&'static str, IconName, Intent),
+pub(crate) struct Confirm<'a> {
+    pub(crate) title: String,
+    pub(crate) body: AnyElement,
+    pub(crate) action: (&'static str, IconName, Intent),
     /// Whether the person has chosen all that the action needs.
-    pub(super) ready: bool,
+    pub(crate) ready: bool,
     /// What shows while the action runs.
-    pub(super) running: &'static str,
-    pub(super) focus: &'a FocusHandle,
+    pub(crate) running: &'static str,
+    pub(crate) focus: &'a FocusHandle,
 }
 
 impl Confirm<'_> {
-    pub(super) fn render(
+    pub(crate) fn render(
         self,
         this: &Projects,
         tokens: &Tokens,
@@ -39,30 +39,28 @@ impl Confirm<'_> {
         let error = this.error.as_ref();
         let footer = dialog::footer()
             .child(
-                dialog_button("document-cancel", Intent::Neutral, None, "Cancel")
+                dialog_button("confirm-cancel", Intent::Neutral, None, "Cancel")
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss_editor(window, cx))),
             )
             .child(
-                dialog_button("document-confirm", intent, Some(icon), label)
+                dialog_button("confirm-action", intent, Some(icon), label)
                     .disabled(busy || !self.ready)
                     .on_click(on_confirm),
             );
         dialog::backdrop(
             tokens,
             dialog::frame(tokens, DialogWidth::D600, self.title.clone())
-                .id("document-dialog")
+                .id("confirm-dialog")
                 .test_support()
                 .role(Role::Dialog)
                 .aria_label(self.title)
                 .track_focus(self.focus)
                 .child(self.body)
+                .children(error.map(|error| fields::field_error(tokens, "confirm-error", error)))
                 .children(
-                    error.map(|error| fields::field_error(tokens, "document-dialog-error", error)),
+                    busy.then(|| feedback::loading_line(tokens, "confirm-running", self.running)),
                 )
-                .children(busy.then(|| {
-                    feedback::loading_line(tokens, "document-dialog-running", self.running)
-                }))
                 .child(footer),
         )
     }

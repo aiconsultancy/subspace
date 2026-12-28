@@ -9,9 +9,7 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::ReturnLocation;
 
-use super::{
-    Documents, details::Details, history::Older, prepared::Prepared, published::Published,
-};
+use super::{Documents, details::Details, history::Older, published::Published};
 use crate::{
     Projects,
     requests::{ProjectScope, transient_read},
@@ -29,8 +27,6 @@ pub(crate) struct OpenDocument {
     /// The row it was last opened from.
     pub(crate) row: ProjectDocument,
     pub(crate) content: Option<Published>,
-    /// The content's text, made ready for drawing.
-    pub(super) text: Prepared,
     pub(super) details: Details,
     /// The revision on show in place of the latest.
     pub(super) older: Option<Older>,
@@ -44,7 +40,6 @@ impl OpenDocument {
         Self {
             row,
             content: None,
-            text: Prepared::default(),
             details: Details::default(),
             older: None,
             error: None,
@@ -99,7 +94,6 @@ impl OpenDocument {
     pub(super) fn publish(&mut self, content: Published) {
         self.task = None;
         self.content = Some(content);
-        self.text = Prepared::default();
         self.error = None;
     }
 
@@ -178,7 +172,7 @@ impl OpenDocuments {
     ) {
         self.open(row.clone());
         if let Some(tab) = self.get_mut(&row.id) {
-            tab.finish(Ok(Published::Text(content)));
+            tab.finish(Ok(Published::from_text(content)));
         }
     }
 }
@@ -303,7 +297,7 @@ mod tests {
     #[test]
     fn a_passing_fault_keeps_the_text_and_a_refusal_removes_it() {
         let mut document = OpenDocument::new(row("notes", "Fixture notes"));
-        document.finish(Ok(Published::Text(content("Fixture notes"))));
+        document.finish(Ok(Published::from_text(content("Fixture notes"))));
         document.finish(Err(Error::Network));
         assert!(document.content.is_some() && document.error.is_some());
         document.finish(Err(Error::Forbidden));

@@ -26,7 +26,7 @@ use crate::{
 
 /// Where the document is used, then its revisions. A list the service does
 /// not have is left out.
-pub(in crate::documents) fn sections(
+pub(crate) fn sections(
     this: &Projects,
     document: &OpenDocument,
     tokens: &Tokens,
@@ -118,7 +118,7 @@ fn revision_row(
             div()
                 .flex_shrink_0()
                 .text_color(tokens.muted)
-                .child(day(revision.saved_at)),
+                .child(short_day(revision.saved_at)),
         );
     let label = format!(
         "Revision {number}, {}",
@@ -131,7 +131,7 @@ fn revision_row(
 }
 
 /// `18 Dec`, with its year unless that is this one.
-fn day(at: DateTime<Utc>) -> String {
+fn short_day(at: DateTime<Utc>) -> String {
     let at = at.with_timezone(&Local);
     let this_year = at.year() == Local::now().year();
     let format = if this_year { "%-d %b" } else { "%-d %b %Y" };

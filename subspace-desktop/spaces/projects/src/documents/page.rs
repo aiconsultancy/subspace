@@ -15,7 +15,9 @@ use subspace_framework::dashboard::{
     workspace,
 };
 
-use super::{OpenDocument, archive, details, history, row::type_label};
+/// The inspector's sections after the properties.
+pub(crate) use super::details::view::sections;
+use super::{OpenDocument, archive, history, row::type_label};
 use crate::{
     Projects,
     view::{failure, heading, page_facts},
@@ -52,7 +54,7 @@ fn record_facts(this: &Projects, record: &CoreDocument) -> Vec<(&'static str, Op
     ]
 }
 
-fn day(at: DateTime<Utc>) -> String {
+pub(super) fn day(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%-d %b %Y").to_string()
 }
 
@@ -63,16 +65,6 @@ pub(super) fn words(title: impl Into<SharedString>, message: impl Into<SharedStr
         chat: MenuChat::Off,
         ..Words::new(title, message)
     }
-}
-
-/// The inspector's sections after the properties.
-pub(crate) fn sections(
-    this: &Projects,
-    document: &OpenDocument,
-    tokens: &Tokens,
-    cx: &Context<Projects>,
-) -> Vec<AnyElement> {
-    details::view::sections(this, document, tokens, cx)
 }
 
 /// The inspector's action, pinned under its body.
@@ -135,15 +127,10 @@ pub(crate) fn render(
 /// Nothing if it could not be read, which the error above it says.
 fn text(document: &OpenDocument, tokens: &Tokens) -> Option<AnyElement> {
     match &document.content {
-        Some(content) => Some(
-            document
-                .text
-                .draw(
-                    format!("project-document-content:{}", document.row.id),
-                    || content.content().to_owned(),
-                )
-                .into_any_element(),
-        ),
+        Some(content) => {
+            let id = format!("project-document-content:{}", document.row.id);
+            Some(content.draw(id).into_any_element())
+        }
         None if document.error.is_some() => None,
         None => Some(
             feedback::loading_line(tokens, "project-document-loading", "Loading document…")

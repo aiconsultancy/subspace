@@ -3,13 +3,12 @@
 use gpui_kit::{AppContext as _, Context, Window};
 use subspace_api_client::{
     Client,
-    documents::{CoreDocument, DocumentHomeKind, DocumentWriteError},
-    projects::PlanningProject,
+    documents::{CoreDocument, DocumentWriteError},
 };
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
 use super::{OpenDocument, published::Published};
-use crate::{Projects, requests::ProjectScope, view::project_label};
+use crate::{Projects, requests::ProjectScope};
 
 /// A document as a write names it.
 pub(super) struct Target {
@@ -19,51 +18,6 @@ pub(super) struct Target {
 
 // qual:allow(coupling, oi) reason: "The Space binds a write to its account, project and document tab, and holds every move while it runs."
 impl Projects {
-    pub(crate) fn may_edit(&self, document: &OpenDocument) -> bool {
-        document
-            .record()
-            .is_some_and(|record| self.may_edit_document(record))
-    }
-
-    pub(super) fn may_edit_document(&self, document: &CoreDocument) -> bool {
-        document.archived_at.is_none()
-            && self
-                .home_project(document)
-                .is_none_or(PlanningProject::can_edit_work)
-    }
-
-    /// Archiving and unarchiving are for those who manage the home.
-    pub(super) fn may_archive_document(&self, document: &CoreDocument) -> bool {
-        self.home_project(document)
-            .is_none_or(PlanningProject::can_manage_settings)
-    }
-
-    /// The project a document lives in. Nothing here knows what the person
-    /// may do in another home, so there the service decides.
-    fn home_project(&self, document: &CoreDocument) -> Option<&PlanningProject> {
-        let home = document.home.as_ref()?;
-        if home.kind != DocumentHomeKind::Project {
-            return None;
-        }
-        self.known_project(&home.id)
-    }
-
-    pub(super) fn known_project(&self, id: &str) -> Option<&PlanningProject> {
-        let open = self.visible_record().map(|record| &record.project);
-        open.into_iter()
-            .chain(self.directory_projects())
-            .find(|project| project.id == id)
-    }
-
-    /// A project's key and name if the app knows it, or the home's own name.
-    pub(super) fn home_label(&self, document: &CoreDocument) -> Option<String> {
-        let home = document.home.as_ref()?;
-        Some(
-            self.home_project(document)
-                .map_or_else(|| home.name.clone(), project_label),
-        )
-    }
-
     pub(super) fn restore_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let older = self
             .documents
@@ -145,7 +99,7 @@ impl Projects {
     fn document_written(&mut self, id: &str, document: CoreDocument, cx: &mut Context<Self>) {
         if let Some(tab) = self.documents.open.get_mut(id) {
             tab.older = None;
-            tab.publish(Published::Record(Box::new(document)));
+            tab.publish(Published::from_record(Box::new(document)));
         }
         self.follow_text(id, cx);
         self.read_section(cx);
@@ -167,7 +121,7 @@ impl Projects {
             error
             && let Some(tab) = self.documents.open.get_mut(id)
         {
-            tab.publish(Published::Record(current));
+            tab.publish(Published::from_record(current));
             self.follow_text(id, cx);
         }
         if self.editor.is_none()

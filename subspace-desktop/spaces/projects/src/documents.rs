@@ -1,7 +1,7 @@
+mod access;
 pub(crate) mod archive;
 mod catalogue;
 mod compare;
-mod confirm;
 mod details;
 mod form;
 mod history;

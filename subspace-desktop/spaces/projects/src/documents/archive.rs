@@ -14,8 +14,8 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use super::{OpenDocument, confirm::Confirm};
-use crate::{Projects, editor::Editor};
+use super::OpenDocument;
+use crate::{Projects, confirm::Confirm, editor::Editor};
 
 const CHOICES: [(&str, ArchiveChildren); 2] = [
     ("Move them up a level", ArchiveChildren::MoveUp),

@@ -1,7 +1,7 @@
 //! An older revision of a document, on show in its tab in place of the latest,
 //! with what has changed since marked in it.
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use gpui_kit::component::{Disableable as _, v_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Div, Entity, IntoElement as _, ParentElement as _,
@@ -21,7 +21,7 @@ use subspace_framework::lucide::IconName;
 use super::{
     OpenDocument,
     compare::view::{Comparison, Named},
-    page::words,
+    page::{day, words},
     published::Published,
 };
 use crate::{Projects, requests::ProjectScope, view::failure};
@@ -74,10 +74,9 @@ fn version(number: u32, title: &str, content: &str) -> Named {
 
 /// `by Ada Kim on 9 Dec 2026`, or the day alone if nobody is named.
 pub(super) fn saved(by: Option<&DocumentPerson>, at: DateTime<Utc>) -> String {
-    let day = at.with_timezone(&Local).format("%-d %b %Y");
     match by {
-        Some(person) => format!("by {} on {day}", person.display_name),
-        None => day.to_string(),
+        Some(person) => format!("by {} on {}", person.display_name, day(at)),
+        None => day(at),
     }
 }
 
