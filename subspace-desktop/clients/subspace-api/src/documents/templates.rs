@@ -36,13 +36,11 @@ const FEATURE: Option<Feature> = Some(Feature::DocumentTemplates);
 
 // qual:allow(coupling, oi) reason: "Template operations share the scoped document transport and page requests."
 impl Client {
-    // qual:api — for the Projects Space document views.
     pub fn supports_document_templates(&self) -> Result<bool, Error> {
         self.supports_document_feature(Feature::DocumentTemplates)
     }
 
     /// Lists templates applicable to a home.
-    // qual:api — for the Projects Space document views.
     pub fn document_templates(
         &self,
         home: DocumentHomeRef<'_>,
@@ -59,15 +57,18 @@ impl Client {
     }
 
     /// Copies the chosen template's text and type into a new document.
-    // qual:api — for the Projects Space document views.
     pub fn create_document_from_template(
         &self,
         home: DocumentHomeRef<'_>,
         parent: Option<&str>,
         title: &str,
         template: &str,
+        without_type: bool,
     ) -> Result<CoreDocument, DocumentWriteError> {
         let mut body = json!({"title": title, "home": home.payload(), "templateId": template});
+        if without_type {
+            body["documentTypeId"] = serde_json::Value::Null;
+        }
         if let Some(parent) = parent {
             if !self.supports_document_nesting()? {
                 return Err(Error::Unsupported.into());
