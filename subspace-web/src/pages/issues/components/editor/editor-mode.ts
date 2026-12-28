@@ -33,8 +33,8 @@ export type EditorMode =
   | {
       readonly kind: "edit";
       readonly issue: IssueDetail;
-      /** The field to focus, else the title. */
-      readonly first?: EditorField | undefined;
+      /** The field to focus. */
+      readonly first: EditorField;
     };
 
 /** Where an edit started: the values and the version they came from. */
