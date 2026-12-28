@@ -90,11 +90,11 @@ export function decisionQuery(api: ApiClient, reference: string) {
   });
 }
 
-/** One decision by the reference in the address. */
-export function useDecision(reference: string) {
+/** One decision by the reference in the address, while `enabled`. */
+export function useDecision(reference: string, enabled = true) {
   const { api } = useServices();
 
-  return useQuery(decisionQuery(api, reference));
+  return useQuery({ ...decisionQuery(api, reference), enabled });
 }
 
 /** A decision's revisions (oldest first), once its ID is known. */

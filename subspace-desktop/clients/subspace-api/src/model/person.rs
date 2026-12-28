@@ -29,6 +29,10 @@ pub enum ScopedAccess {
 }
 
 impl Me {
+    pub(crate) fn has_feature(&self, feature: &str) -> bool {
+        self.features.iter().any(|name| name == feature)
+    }
+
     pub(crate) fn supports_access_recheck(&self) -> bool {
         self.scoped_access().is_some()
             || self

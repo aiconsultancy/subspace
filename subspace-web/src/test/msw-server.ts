@@ -1,6 +1,7 @@
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 
+import { chatSockets } from "@/mocks/chat.ts";
 import { handlers } from "@/mocks/handlers.ts";
 
 import { call } from "./mock-requests.ts";
@@ -11,7 +12,7 @@ import { call } from "./mock-requests.ts";
  * override a route with `server.use(...)`, and inject failures with
  * `failNext`. Any request no handler answers fails the test.
  */
-export const server = setupServer(...handlers);
+export const server = setupServer(...handlers, chatSockets);
 
 /** From now on a GET of `path` answers as the mock does, with `changes` over it. */
 export async function changeAnswer<T extends object>(

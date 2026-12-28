@@ -1,6 +1,9 @@
 import { Link, useRouter } from "@tanstack/react-router";
+import { use } from "react";
 
 import { refPath } from "@/lib/refs/ref-route.ts";
+
+import { ContentTabIndexContext } from "./content-tab-index.ts";
 
 import type { ReactNode, Ref } from "react";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
@@ -33,6 +36,8 @@ export function RefLink({
   linkRef,
   onClick,
 }: RefLinkProps) {
+  const tabIndex = use(ContentTabIndexContext);
+
   // Null outside a router.
   const router = useRouter({ warn: false }) as ReturnType<
     typeof useRouter
@@ -47,6 +52,7 @@ export function RefLink({
         rel="noreferrer"
         className={className}
         aria-describedby={describedBy}
+        tabIndex={tabIndex}
         onClick={onClick}
       >
         {children}
@@ -63,6 +69,7 @@ export function RefLink({
           params={{ issueKey: refKey }}
           className={className}
           aria-describedby={describedBy}
+          tabIndex={tabIndex}
           onClick={onClick}
         >
           {children}
@@ -78,6 +85,7 @@ export function RefLink({
           params={{ decisionId: refKey }}
           className={className}
           aria-describedby={describedBy}
+          tabIndex={tabIndex}
           onClick={onClick}
         >
           {children}
@@ -94,6 +102,7 @@ export function RefLink({
           search={revision === null ? {} : { revision: String(revision) }}
           className={className}
           aria-describedby={describedBy}
+          tabIndex={tabIndex}
           onClick={onClick}
         >
           {children}

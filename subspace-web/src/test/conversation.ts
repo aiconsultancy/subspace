@@ -2,7 +2,6 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { loaded } from "./issues.ts";
 import { renderApp } from "./render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
@@ -12,7 +11,7 @@ export async function activity(persona: Persona = "admin") {
   const user = userEvent.setup();
   const rendered = await renderApp("/issues/PLAT-31", { persona });
 
-  await loaded("Comments");
+  await screen.findByText("Comments");
 
   const panel = screen.getByRole("region", { name: "Activity" });
 

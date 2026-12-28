@@ -1,0 +1,496 @@
+{
+  "about": "Every stage an officer can report, and values that are none.",
+  "steps": [
+    {
+      "connect": [
+        ":irc.test 900 mira mira!u@fleet.test mira :You are now logged in as mira",
+        ":irc.test 001 mira :Welcome to the fleet",
+        ":irc.test 005 mira CASEMAPPING=ascii CHANMODES=Ibe,k,fl,CEMRUimnstu CHANTYPES=# CHATHISTORY=1000 NETWORK=Fleet PREFIX=(qaohv)~&@%+ :are supported by this server",
+        ":mira!u@fleet.test JOIN #ops",
+        ":irc.test 332 mira #ops :Work in progress",
+        ":irc.test 353 mira = #ops :@aurora-lark mira tavi",
+        ":irc.test 366 mira #ops :End of NAMES list",
+        ":irc.test MARKREAD #ops *",
+        ":irc.test BATCH +h1 chathistory #ops",
+        ":irc.test BATCH -h1"
+      ]
+    },
+    {
+      "receive": [
+        "@account=mira;msgid=r1;time=2026-11-13T09:00:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p1;time=2026-11-13T09:00:30.000Z;+draft/reply=r1;+stargate/progress=received :aurora-lark!u@fleet.test NOTICE #ops :received",
+        "@account=tavi;msgid=r2;time=2026-11-13T09:01:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p2;time=2026-11-13T09:01:30.000Z;+draft/reply=r2;+stargate/progress=submitting :aurora-lark!u@fleet.test NOTICE #ops :submitting",
+        "@account=mira;msgid=r3;time=2026-11-13T09:02:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p3;time=2026-11-13T09:02:30.000Z;+draft/reply=r3;+stargate/progress=accepted :aurora-lark!u@fleet.test NOTICE #ops :accepted",
+        "@account=tavi;msgid=r4;time=2026-11-13T09:03:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p4;time=2026-11-13T09:03:30.000Z;+draft/reply=r4;+stargate/progress=delivered :aurora-lark!u@fleet.test NOTICE #ops :delivered",
+        "@account=mira;msgid=r5;time=2026-11-13T09:04:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p5;time=2026-11-13T09:04:30.000Z;+draft/reply=r5;+stargate/progress=queued :aurora-lark!u@fleet.test NOTICE #ops :queued",
+        "@account=tavi;msgid=r6;time=2026-11-13T09:05:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p6;time=2026-11-13T09:05:30.000Z;+draft/reply=r6;+stargate/progress=model :aurora-lark!u@fleet.test NOTICE #ops :model",
+        "@account=mira;msgid=r7;time=2026-11-13T09:06:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p7;time=2026-11-13T09:06:30.000Z;+draft/reply=r7;+stargate/progress=reasoning :aurora-lark!u@fleet.test NOTICE #ops :reasoning",
+        "@account=tavi;msgid=r8;time=2026-11-13T09:07:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p8;time=2026-11-13T09:07:30.000Z;+draft/reply=r8;+stargate/progress=tool :aurora-lark!u@fleet.test NOTICE #ops :tool",
+        "@account=mira;msgid=r9;time=2026-11-13T09:08:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p9;time=2026-11-13T09:08:30.000Z;+draft/reply=r9;+stargate/progress=retry :aurora-lark!u@fleet.test NOTICE #ops :retry",
+        "@account=tavi;msgid=r10;time=2026-11-13T09:09:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p10;time=2026-11-13T09:09:30.000Z;+draft/reply=r10;+stargate/progress=waiting :aurora-lark!u@fleet.test NOTICE #ops :waiting",
+        "@account=mira;msgid=r11;time=2026-11-13T09:10:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p11;time=2026-11-13T09:10:30.000Z;+draft/reply=r11;+stargate/progress=clarified :aurora-lark!u@fleet.test NOTICE #ops :clarified",
+        "@account=tavi;msgid=r12;time=2026-11-13T09:11:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p12;time=2026-11-13T09:11:30.000Z;+draft/reply=r12;+stargate/progress=reply :aurora-lark!u@fleet.test NOTICE #ops :reply",
+        "@account=mira;msgid=r13;time=2026-11-13T09:12:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p13;time=2026-11-13T09:12:30.000Z;+draft/reply=r13;+stargate/progress=completed :aurora-lark!u@fleet.test NOTICE #ops :completed",
+        "@account=tavi;msgid=r14;time=2026-11-13T09:13:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p14;time=2026-11-13T09:13:30.000Z;+draft/reply=r14;+stargate/progress=failed :aurora-lark!u@fleet.test NOTICE #ops :failed",
+        "@account=mira;msgid=r15;time=2026-11-13T09:14:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p15;time=2026-11-13T09:14:30.000Z;+draft/reply=r15;+stargate/progress=tool,disconnected :aurora-lark!u@fleet.test NOTICE #ops :tool,disconnected",
+        "@account=tavi;msgid=r16;time=2026-11-13T09:15:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p16;time=2026-11-13T09:15:30.000Z;+draft/reply=r16;+stargate/progress=completed,disconnected :aurora-lark!u@fleet.test NOTICE #ops :completed,disconnected",
+        "@account=mira;msgid=r17;time=2026-11-13T09:16:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p17;time=2026-11-13T09:16:30.000Z;+draft/reply=r17;+stargate/progress=unheard-of :aurora-lark!u@fleet.test NOTICE #ops :unheard-of",
+        "@account=tavi;msgid=r18;time=2026-11-13T09:17:00.000Z :tavi!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=p18;time=2026-11-13T09:17:30.000Z;+draft/reply=r18;+stargate/progress=tool, :aurora-lark!u@fleet.test NOTICE #ops :tool,",
+        "@account=mira;msgid=empty;time=2026-11-13T09:20:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=e1;time=2026-11-13T09:20:05.000Z;+draft/reply=empty;+stargate/progress=completed;+stargate/result=no-output :aurora-lark!u@fleet.test NOTICE #ops :completed",
+        "@account=mira;msgid=slow;time=2026-11-13T09:21:00.000Z :mira!u@fleet.test PRIVMSG #ops :aurora-lark, please check the release",
+        "@account=aurora-lark;msgid=s1;time=2026-11-13T09:21:05.000Z;+draft/reply=slow;+stargate/progress=reply;+stargate/result=delayed :aurora-lark!u@fleet.test NOTICE #ops :reply"
+      ]
+    },
+    {
+      "expect": {
+        "sent": ["JOIN #ops", "CHATHISTORY LATEST #ops * 100"],
+        "topic": "Work in progress",
+        "people": ["aurora-lark", "mira", "tavi"],
+        "lines": [
+          {
+            "id": "r1",
+            "time": "2026-11-13T09:00:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r2",
+            "time": "2026-11-13T09:01:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r3",
+            "time": "2026-11-13T09:02:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r4",
+            "time": "2026-11-13T09:03:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r5",
+            "time": "2026-11-13T09:04:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r6",
+            "time": "2026-11-13T09:05:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r7",
+            "time": "2026-11-13T09:06:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r8",
+            "time": "2026-11-13T09:07:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r9",
+            "time": "2026-11-13T09:08:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r10",
+            "time": "2026-11-13T09:09:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r11",
+            "time": "2026-11-13T09:10:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r12",
+            "time": "2026-11-13T09:11:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r13",
+            "time": "2026-11-13T09:12:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r14",
+            "time": "2026-11-13T09:13:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r15",
+            "time": "2026-11-13T09:14:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "r16",
+            "time": "2026-11-13T09:15:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "p16",
+            "time": "2026-11-13T09:15:30.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "completed,disconnected",
+            "replyTo": "r16",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r17",
+            "time": "2026-11-13T09:16:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "p17",
+            "time": "2026-11-13T09:16:30.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "unheard-of",
+            "replyTo": "r17",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "r18",
+            "time": "2026-11-13T09:17:00.000Z",
+            "kind": "message",
+            "from": "tavi",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "p18",
+            "time": "2026-11-13T09:17:30.000Z",
+            "kind": "notice",
+            "from": "aurora-lark",
+            "text": "tool,",
+            "replyTo": "r18",
+            "own": false,
+            "mention": false
+          },
+          {
+            "id": "empty",
+            "time": "2026-11-13T09:20:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          },
+          {
+            "id": "slow",
+            "time": "2026-11-13T09:21:00.000Z",
+            "kind": "message",
+            "from": "mira",
+            "text": "aurora-lark, please check the release",
+            "replyTo": null,
+            "own": true,
+            "mention": false
+          }
+        ],
+        "unread": 12,
+        "mentions": 0,
+        "readUntil": null,
+        "older": "none",
+        "requests": {
+          "empty": [
+            {
+              "officer": "aurora-lark",
+              "label": "No output",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "noOutput",
+              "tookMs": 5000
+            }
+          ],
+          "r1": [
+            {
+              "officer": "aurora-lark",
+              "label": "Receipt unconfirmed",
+              "stage": "accepted",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r10": [
+            {
+              "officer": "aurora-lark",
+              "label": "Waiting for an answer",
+              "stage": "waiting",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r11": [
+            {
+              "officer": "aurora-lark",
+              "label": "Answer received",
+              "stage": "waiting",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r12": [
+            {
+              "officer": "aurora-lark",
+              "label": "Writing a reply",
+              "stage": "reply",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r13": [
+            {
+              "officer": "aurora-lark",
+              "label": "Done",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "completed",
+              "tookMs": 30000
+            }
+          ],
+          "r14": [
+            {
+              "officer": "aurora-lark",
+              "label": "Failed",
+              "stage": "done",
+              "active": false,
+              "stale": false,
+              "outcome": "failed",
+              "tookMs": 30000
+            }
+          ],
+          "r15": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": true,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r2": [
+            {
+              "officer": "aurora-lark",
+              "label": "Receipt unconfirmed",
+              "stage": "accepted",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r3": [
+            {
+              "officer": "aurora-lark",
+              "label": "Accepted",
+              "stage": "accepted",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r4": [
+            {
+              "officer": "aurora-lark",
+              "label": "Accepted",
+              "stage": "accepted",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r5": [
+            {
+              "officer": "aurora-lark",
+              "label": "Queued",
+              "stage": "accepted",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r6": [
+            {
+              "officer": "aurora-lark",
+              "label": "Thinking",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r7": [
+            {
+              "officer": "aurora-lark",
+              "label": "Thinking",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r8": [
+            {
+              "officer": "aurora-lark",
+              "label": "Using a tool",
+              "stage": "working",
+              "active": true,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "r9": [
+            {
+              "officer": "aurora-lark",
+              "label": "Waiting to retry",
+              "stage": "working",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ],
+          "slow": [
+            {
+              "officer": "aurora-lark",
+              "label": "Reply delayed",
+              "stage": "delayed",
+              "active": false,
+              "stale": false,
+              "outcome": null,
+              "tookMs": null
+            }
+          ]
+        },
+        "reactions": {}
+      }
+    }
+  ]
+}

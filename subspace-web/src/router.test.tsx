@@ -157,15 +157,13 @@ describe("routes", () => {
     });
   });
 
-  it("sends / to My issues", async () => {
+  it("shows Needs you at /", async () => {
     const { router } = await renderApp("/");
 
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/issues/mine");
-    });
     await expect(
-      screen.findByRole("heading", { level: 1, name: "My issues" }),
+      screen.findByRole("heading", { level: 1, name: "Needs you" }),
     ).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/");
   });
 
   it("parses known search values to their types", async () => {
