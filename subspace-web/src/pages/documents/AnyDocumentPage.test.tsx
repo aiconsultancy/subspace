@@ -125,6 +125,14 @@ describe("a document opened by its ID", () => {
     });
   });
 
+  it("says that a document read where it is has no text", async () => {
+    await changeAnswer(`/documents/${principlesId}`, () => ({ content: " " }));
+    await renderApp(`/documents/${principlesId}`);
+    await expect(
+      screen.findByText("This document is empty."),
+    ).resolves.toBeVisible();
+  });
+
   it.each(["7", "latest"])(
     "says when ?revision=%s is not the one shown",
     async (asked) => {

@@ -1,8 +1,7 @@
-import { Markdown } from "@/components/content/index.ts";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
-import { panelClass } from "@/components/patterns/classes.ts";
+import { ProjectDocumentText } from "@/pages/projects/ProjectDocumentText.tsx";
 import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
 
@@ -54,9 +53,7 @@ export function UnplacedDocument({
           savedAt={document.lastSavedAt}
           savedBy={document.lastSavedBy}
         />
-        <article aria-label={title} className={panelClass}>
-          <Markdown source={content} />
-        </article>
+        <ProjectDocumentText title={title} content={content} />
       </div>
     </>
   );
