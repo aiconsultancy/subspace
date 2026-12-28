@@ -81,6 +81,61 @@ describe("New issue from search", () => {
     ).toHaveDisplayValue(/^MOB/u);
   });
 
+  it.each([
+    ["an issue", "mob-3", "Mobile", /^MOB/u],
+    ["a decision", "D-00009-MOB", "Mobile", /^MOB/u],
+    ["a document", "web-doc-1", "Customer portal", /^WEB/u],
+  ])(
+    "starts in the project of %s whose key is typed",
+    async (_, key, name, project) => {
+      await renderApp("/decisions?project=PLAT");
+
+      const { user, input } = await openSearch();
+
+      await user.type(input, key);
+      expect(searchGroups()[0]).toBe("Open");
+      expect(searchRows("Actions")).toStrictEqual([
+        expect.stringMatching(new RegExp(`^New issue${name}`, "u")),
+      ]);
+      await user.click(screen.getByRole("option", { name: /^New issue/u }));
+
+      const drawer = within(
+        await screen.findByRole("dialog", { name: "New issue" }),
+      );
+
+      expect(
+        drawer.getByRole("combobox", { name: "Project" }),
+      ).toHaveDisplayValue(project);
+    },
+  );
+
+  it("is not offered for a key in a project the person cannot edit", async () => {
+    await renderApp("/issues/mine", { persona: "one-project" });
+
+    const { user, input } = await openSearch();
+
+    await user.type(input, "PLAT-3");
+    expect(searchRows("Actions")).toHaveLength(1);
+    await user.clear(input);
+    await user.type(input, "WEB-3");
+    expect(searchRows("Open")).toHaveLength(1);
+    expect(searchRows("Actions")).toStrictEqual([]);
+  });
+
+  it.each([
+    ["/issues/MOB-3", /^MOB/u],
+    ["/decisions/D-00009-MOB", /^MOB/u],
+    ["/documents/WEB-DOC-1", /^WEB/u],
+  ])("starts in the project of the page at %s", async (path, project) => {
+    await renderApp(path);
+
+    const drawer = await newIssue(await openSearch());
+
+    expect(
+      drawer.getByRole("combobox", { name: "Project" }),
+    ).toHaveDisplayValue(project);
+  });
+
   // The Inbox has no project of its own, so its route does not read one.
   it.each(["123", "true", "[1]"])(
     "opens on a page whose address says project=%s",

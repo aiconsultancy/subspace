@@ -5,6 +5,7 @@ import { recentSearches } from "@/lib/search-recents.ts";
 
 import { useSearchPages } from "./use-search-pages.ts";
 
+import type { Project } from "@/integrations/projects/types.ts";
 import type { Offer, PageOffer } from "./use-search-pages.ts";
 
 export interface ActionOffer extends Offer {
@@ -14,6 +15,8 @@ export interface ActionOffer extends Offer {
 export interface Offers {
   readonly pages: readonly PageOffer[];
   readonly actions: readonly ActionOffer[];
+  /** The projects New issue can start in. */
+  readonly editable: readonly Project[];
 }
 
 /**
@@ -29,15 +32,16 @@ export function usePaletteStart(user: string) {
     ({ archived }) => !archived,
   );
 
+  const editable = editableProjects(identity, projects);
   const actions: ActionOffer[] = [];
 
-  if (editableProjects(identity, projects).length > 0)
+  if (editable.length > 0)
     actions.push({ id: "newIssue", title: "New issue", context: "" });
 
   if (identity.me.isAdmin)
     actions.push({ id: "giveAccess", title: "Give access", context: "Admin" });
 
-  const offers: Offers = { pages, actions };
+  const offers: Offers = { pages, actions, editable };
 
   return {
     projects,

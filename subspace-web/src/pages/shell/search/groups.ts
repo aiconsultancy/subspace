@@ -1,10 +1,6 @@
 import { formatDate } from "@/lib/format/dates.ts";
 import { describeStatus } from "@/lib/format/statuses.ts";
-import {
-  PROJECT_KEY_PATTERN,
-  compileRefPattern,
-  findRefs,
-} from "@/lib/refs/ref-pattern.ts";
+import { wholeRef } from "@/lib/refs/whole-ref.ts";
 
 import type { SearchResults } from "@/integrations/search/types.ts";
 import type { SearchKind, SearchPick } from "@/lib/search-recents.ts";
@@ -31,7 +27,11 @@ export interface RecordRow {
 export type SearchRow =
   | RecordRow
   | ({ readonly type: "page" } & PageOffer)
-  | ({ readonly type: "action" } & ActionOffer);
+  | ({
+      readonly type: "action";
+      /** Where New issue starts; empty when search does not say. */
+      readonly project: string;
+    } & ActionOffer);
 
 export interface ResultGroup {
   readonly name: string;
@@ -47,21 +47,13 @@ function directReference(
   text: string,
   filter: SearchFilter,
 ): SearchPick | undefined {
-  const key = text.toUpperCase();
+  const ref = wholeRef(text);
 
-  const projectKey = key.startsWith("D-")
-    ? key.split("-")[2]
-    : key.split("-")[0];
+  if (ref === undefined || (filter !== "all" && filter !== ref.kind)) return;
 
-  if (projectKey === undefined || !PROJECT_KEY_PATTERN.test(projectKey)) return;
+  const { kind, key, projectKey } = ref;
 
-  const [ref] = findRefs(key, compileRefPattern([projectKey]));
-
-  if (ref?.key !== key || ref.kind === "pullRequest") return;
-
-  if (filter !== "all" && filter !== ref.kind) return;
-
-  return { kind: ref.kind, key, title: `Open ${key}`, projectKey };
+  return { kind, key, title: `Open ${key}`, projectKey };
 }
 
 function recordRow(
@@ -112,13 +104,24 @@ export function resultGroups(
     if (rows.length > 0) groups.push({ name, rows, hasMore });
   };
 
-  const actions = filter === "all" ? matching(offers.actions, text) : [];
+  // A typed key finds no action by name, but says where an issue would go.
+  const typed = offers.editable.find(({ key }) => key === direct?.projectKey);
+
+  const actions: ActionOffer[] =
+    typed === undefined
+      ? matching(offers.actions, text)
+      : [{ id: "newIssue", title: "New issue", context: typed.name }];
 
   const appendActions = () => {
-    append(
-      "Actions",
-      actions.map((action) => ({ type: "action", ...action })),
-    );
+    if (filter === "all")
+      append(
+        "Actions",
+        actions.map((action) => ({
+          type: "action",
+          project: typed?.key ?? project,
+          ...action,
+        })),
+      );
   };
 
   // Typing an action's name puts it first, so that Enter runs it.

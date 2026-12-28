@@ -117,6 +117,7 @@ describe("Global search", () => {
   it.each([
     ["a page", "inbox", "1 result"],
     ["an action", "give access", "1 result"],
+    ["a typed key and its action", "PLAT-999", "2 results"],
     ["nothing", "unmatched", "0 results"],
   ])("counts %s when no record matches", async (_, text, count) => {
     server.use(

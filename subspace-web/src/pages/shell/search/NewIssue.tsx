@@ -1,10 +1,4 @@
-import {
-  Link,
-  useNavigate,
-  useParams,
-  useRouter,
-  useSearch,
-} from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -13,20 +7,21 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
-import { readString } from "@/lib/search-params.ts";
 import { NewIssueDrawer } from "@/pages/issues/components/editor/NewIssueDrawer.tsx";
+
+import { useAddressProject } from "./use-address-project.ts";
 
 interface NewIssueProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /** The project chosen in search, or empty. */
+  /** The project search names, or empty. */
   readonly project: string;
   readonly restoreFocus: (event: Event) => void;
 }
 
 /**
  * The New issue drawer over whichever page the person is on, starting in the
- * project chosen in search, else the one the address names. It outlives the
+ * project search names, else the one the address does. It outlives the
  * page, so leaving the page closes it, and so does a change of access.
  */
 export function NewIssue({
@@ -39,13 +34,9 @@ export function NewIssue({
   const navigate = useNavigate();
   const identity = useIdentity();
   const directory = useProjectDirectory();
-  const { projectKey } = useParams({ strict: false });
-  const search: Record<string, unknown> = useSearch({ strict: false });
+  const addressProject = useAddressProject();
   const created = useRef<string>(undefined);
   const [unopened, setUnopened] = useState<string | null>(null);
-
-  // Not every page's route reads `project`, so it may be of any type here.
-  const preselected = project || (projectKey ?? readString(search["project"]));
 
   const leave = () => {
     onOpenChange(false);
@@ -92,7 +83,7 @@ export function NewIssue({
       open={open}
       onOpenChange={onOpenChange}
       projects={editableProjects(identity, directory.data ?? [])}
-      projectKey={preselected?.toUpperCase() ?? null}
+      projectKey={(project || addressProject)?.toUpperCase() ?? null}
       onCreated={(issueKey) => {
         created.current = issueKey;
       }}

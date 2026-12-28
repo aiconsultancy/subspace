@@ -21,7 +21,7 @@ const NewIssue = lazy(async () => {
 
 interface NewIssueState {
   readonly open: boolean;
-  /** The project chosen in search, or empty. */
+  /** The project search names, or empty. */
   readonly project: string;
 }
 

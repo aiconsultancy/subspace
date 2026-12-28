@@ -19,7 +19,7 @@ interface SearchPaletteProps {
   /** The API can be asked for documents alone. */
   readonly documents: boolean;
   readonly onClose: () => void;
-  /** Starts an issue in the chosen project; empty when none is chosen. */
+  /** Starts an issue in the project search names; empty when it names none. */
   readonly onNewIssue: (project: string) => void;
   readonly restoreFocus: (event: Event) => void;
 }
@@ -116,7 +116,7 @@ export function SearchPalette({
       void router.navigate({ to: row.to, search: { outcome: row.outcome } });
     else if (row.type === "action")
       afterClose.current = () => {
-        if (row.id === "newIssue") onNewIssue(project);
+        if (row.id === "newIssue") onNewIssue(row.project);
         else void openGiveAccess(router);
       };
     else void openRecord(router, user, row);
