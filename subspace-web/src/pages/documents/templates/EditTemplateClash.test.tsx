@@ -113,4 +113,22 @@ describe("a template that someone else saved meanwhile", () => {
       form.getByRole("textbox", { name: "Markdown content" }),
     ).toHaveDisplayValue("Their text");
   });
+
+  it("goes back to Markdown when Formatted could not keep their text", async () => {
+    const { clash, form, title, user } = await openAnswer();
+
+    await user.click(form.getByRole("button", { name: "Formatted" }));
+    await form.findByRole("textbox", { name: "Formatted content" });
+    await user.type(title, "!");
+    await clash({ content: "- [x] Get approval" });
+    expect(
+      form.getByRole("textbox", { name: "Markdown content" }),
+    ).toHaveDisplayValue("- [x] Get approval");
+    // The button that had the focus is gone.
+    expect(form.getByLabelText("Title")).toHaveFocus();
+    await user.click(form.getByRole("button", { name: "Formatted" }));
+    expect(
+      form.getByText(/^Keep editing in Markdown to preserve task lists/u),
+    ).toBeVisible();
+  });
 });

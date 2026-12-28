@@ -14,6 +14,11 @@ interface TemplateDrawerProps {
   /** The fields; undefined until there is a template to fill them. */
   readonly form: TemplateForm;
   readonly ready?: boolean;
+  /**
+   * The version that the fields change. With another one they open again, in
+   * Markdown, as the formatted editor may not be able to keep its text.
+   */
+  readonly version?: number | undefined;
   readonly saving: boolean;
   readonly submitLabel: string;
   /** What stands above the fields, or instead of them. */
@@ -30,6 +35,7 @@ export function TemplateDrawer({
   caption,
   form,
   ready = true,
+  version,
   saving,
   submitLabel,
   children,
@@ -66,6 +72,7 @@ export function TemplateDrawer({
         {children}
         {ready ? (
           <TemplateFields
+            key={version}
             formId={formId}
             form={form}
             saving={saving}

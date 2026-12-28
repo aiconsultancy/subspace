@@ -42,6 +42,7 @@ export function EditTemplate({ id, caption, onClose }: EditTemplateProps) {
       caption={caption}
       form={form}
       ready={opened !== undefined}
+      version={opened?.version}
       saving={save.isPending}
       submitLabel="Save template"
       onSave={(text) => {
