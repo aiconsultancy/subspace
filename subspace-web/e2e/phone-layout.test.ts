@@ -123,6 +123,28 @@ async function expectEveryColumn(table: Locator) {
   );
 }
 
+/**
+ * At its end, the page stops above the bar at the bottom of the screen. Pages
+ * scroll by whole pixels and can be a fraction of one taller, hence the 1.
+ */
+async function expectClearOfBottomBar(page: Page) {
+  const bar = page.getByRole("navigation", { name: "Shortcuts" });
+
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(async () => {
+      await page.locator("html").evaluate((root) => {
+        root.scrollTo(0, root.scrollHeight);
+      });
+
+      const main = await page.getByRole("main").boundingBox();
+      const { y: top } = (await bar.boundingBox()) ?? { y: 0 };
+
+      return main !== null && main.y + main.height < top + 1;
+    })
+    .toBe(true);
+}
+
 /** A focused field whose text is under 16 px makes iOS zoom the page in. */
 async function expectNoZoomingFields(page: Page) {
   const fields = await page
@@ -178,6 +200,7 @@ test.describe("on the narrowest phone", () => {
       await expectPageWidth(page, width);
       await expectNoSidewaysTables(page);
       await expectNoZoomingFields(page);
+      await expectClearOfBottomBar(page);
       await expectAccountMenuInReach(page);
     });
   }
@@ -326,14 +349,10 @@ test("Tab moves through a wrapped top bar in the order it shows", async ({
   await expect(
     bar.getByRole("button", { name: "Archived projects" }),
   ).toBeVisible();
-  await bar.getByRole("button", { name: "Open menu" }).focus();
+  // The last stop before the top bar, in the bar at the bottom.
+  await page.getByRole("button", { name: "Open menu" }).focus();
 
-  for (const name of [
-    "Search workspace",
-    /^Account:/u,
-    "Document types",
-    "Archived projects",
-  ]) {
+  for (const name of [/^Account:/u, "Document types", "Archived projects"]) {
     await page.keyboard.press("Tab");
     await expect(bar.getByRole("button", { name })).toBeFocused();
   }

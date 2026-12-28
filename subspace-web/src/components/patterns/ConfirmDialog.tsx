@@ -2,6 +2,7 @@ import { AlertDialog } from "radix-ui";
 import { useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
+import { returnFocus } from "@/lib/return-focus.ts";
 
 import type { MouseEvent, ReactNode } from "react";
 
@@ -18,14 +19,6 @@ interface ConfirmDialogProps {
   readonly busy?: boolean;
   /** Sends focus elsewhere; by default it goes back to what had it, else to the page. */
   readonly onCloseAutoFocus?: (event: Event) => void;
-}
-
-/** As after a change of page, but not behind a drawer. */
-function focusPage() {
-  const page = document.querySelector<HTMLElement>("#main");
-
-  if (page?.closest("[aria-hidden='true']") === null)
-    page.focus({ preventScroll: true });
 }
 
 /** Asks before an action that cannot be undone. */
@@ -67,12 +60,7 @@ export function ConfirmDialog({
             )
               return;
 
-            event.preventDefault();
-
-            if (opener.current instanceof HTMLElement) opener.current.focus();
-
-            // What asked can be off or gone once the action is confirmed.
-            if (document.activeElement === document.body) focusPage();
+            returnFocus(event, opener.current);
           }}
         >
           <AlertDialog.Title className="text-heading font-semibold wrap-anywhere text-strong">

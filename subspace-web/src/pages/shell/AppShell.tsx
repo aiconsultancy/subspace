@@ -3,12 +3,12 @@ import { cn } from "cn";
 
 import { PageChromeContext } from "@/components/patterns/page-chrome.ts";
 
+import { BottomBar } from "./BottomBar.tsx";
 import { MockBanner } from "./MockBanner.tsx";
 import { Rail } from "./Rail.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { usePageChrome } from "./use-page-chrome.ts";
 import { useRailLayout } from "./use-rail-layout.ts";
-import { useShellSync } from "./use-shell-sync.ts";
 import { useSignOut } from "./use-sign-out.ts";
 
 /**
@@ -31,11 +31,10 @@ const widths = {
 /**
  * The signed-in layout: skip link, rail, then the top bar and the page.
  * Pages set the top bar through `PageHeader`. On phones the rail is a
- * drawer, open only on the page where it was opened.
+ * drawer, open only on the page where it was opened, and a bar at the
+ * bottom of the screen opens it.
  */
 export function AppShell() {
-  useShellSync();
-
   const signOut = useSignOut();
   const { chrome, context, setActionsSlot, setTabsSlot } = usePageChrome();
 
@@ -67,7 +66,7 @@ export function AppShell() {
             event.preventDefault();
             mainRef.current?.focus();
           }}
-          className="sr-only rounded-md bg-primary px-3 py-2 font-semibold text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+          className="sr-only rounded-md bg-primary px-3 py-2 font-semibold text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-[calc(8px+env(safe-area-inset-left))] focus:z-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
         >
           Skip to content
         </a>
@@ -87,9 +86,16 @@ export function AppShell() {
           />
         ) : null}
         <div
-          className={cn("flex min-w-0 flex-col", width === "fill" && "h-dvh")}
+          className={cn(
+            "flex min-w-0 flex-col",
+            !phone && "pb-[env(safe-area-inset-bottom)]",
+            width === "fill" && "h-dvh",
+          )}
           inert={open}
         >
+          {phone ? (
+            <BottomBar menuOpen={open} onMenu={onMenu} menuRef={menuRef} />
+          ) : null}
           {import.meta.env.MOCK_API ? <MockBanner /> : null}
           <TopBar
             title={chrome?.title ?? ""}

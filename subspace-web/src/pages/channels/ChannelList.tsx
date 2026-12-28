@@ -24,7 +24,7 @@ export function ChannelList({ className }: { readonly className?: string }) {
       ref={list}
       aria-label="Channels"
       className={cn(
-        "relative flex min-h-0 flex-col gap-0.5 overflow-y-auto border-line px-2 py-3 max-md:px-3 md:border-r",
+        "relative flex min-h-0 flex-col gap-0.5 overflow-y-auto border-line px-2 py-3 max-md:px-3 split:border-r",
         className,
       )}
     >

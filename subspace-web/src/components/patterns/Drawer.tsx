@@ -8,6 +8,7 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet.tsx";
+import { returnFocus } from "@/lib/return-focus.ts";
 
 import { Icon } from "./Icon.tsx";
 
@@ -38,7 +39,8 @@ export interface DrawerProps {
  * A side panel for creating and editing: slides in from the right, traps
  * focus, closes with its close button or Escape, and gives focus back to
  * the control that was focused when it opened (drawers open from many
- * places, not only a trigger of their own).
+ * places, not only a trigger of their own), or to the page when that has
+ * gone.
  *
  * ```tsx
  * <Drawer open={open} onOpenChange={setOpen} caption="Platform API" title="New issue"
@@ -95,15 +97,10 @@ export function Drawer({
 
           setOpener(null);
 
-          if (event.defaultPrevented || element === null) return;
-
-          if (!element.isConnected || element === document.body) return;
-
-          event.preventDefault();
-          element.focus();
+          if (!event.defaultPrevented) returnFocus(event, element);
         }}
         className={cn(
-          "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line sm:max-w-none",
+          "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] sm:max-w-none",
           size === "lg" && "w-[min(100vw-48px,560px)]",
         )}
       >

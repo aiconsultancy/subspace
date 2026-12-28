@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { modalOpen } from "@/lib/modal-open.ts";
+import { returnFocus } from "@/lib/return-focus.ts";
 import { clearRecentSearches } from "@/lib/search-recents.ts";
 
 const editor =
@@ -77,9 +78,7 @@ export function useSearchModal(supported: boolean) {
       else setOpen(false);
     },
     restoreFocus: (event: Event) => {
-      event.preventDefault();
-
-      if (opener.current?.isConnected) opener.current.focus();
+      returnFocus(event, opener.current);
     },
   };
 }

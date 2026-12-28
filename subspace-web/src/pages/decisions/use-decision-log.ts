@@ -20,6 +20,7 @@ import {
   viewOnlyInitiatives,
 } from "./access.ts";
 import { useDecisionFilters } from "./use-decision-filters.ts";
+import { useWaitingOnPhone } from "./use-waiting-decisions.ts";
 
 /**
  * The decisions log's state: the filters from the address, the pages and
@@ -34,6 +35,7 @@ export function useDecisionLog() {
 
   const list = useDecisionList(filters);
   const counts = useDecisionCounts(filters);
+  const waiting = useWaitingOnPhone(filters.project === null);
   const projects = directory.data ?? [];
 
   const project =
@@ -72,6 +74,7 @@ export function useDecisionLog() {
     unnamed,
     /** This person can open no such project. */
     projectMissing: unnamed && directory.data !== undefined,
+    waiting,
     loggable: loggableProjects(identity, projects),
     viewOnly: viewOnlyInitiatives(identity),
     projectChoices: projectChoices(projects),

@@ -11,7 +11,7 @@ export interface ChannelsFrameProps {
   readonly fleets: readonly FleetChannels[];
   /** When the person's roles in the fleets were read. */
   readonly readAt: number;
-  /** On a narrow window the list and the channel are separate screens. */
+  /** In a single column the list and the channel are separate screens. */
   readonly atList: boolean;
 }
 
@@ -23,12 +23,12 @@ export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
   );
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[232px_minmax(0,1fr)]">
-      <ChannelList className={cn(!atList && "max-md:hidden")} />
+    <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] split:grid-cols-[232px_minmax(0,1fr)]">
+      <ChannelList className={cn(!atList && "not-split:hidden")} />
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col",
-          atList && "max-md:hidden",
+          atList && "not-split:hidden",
         )}
       >
         <Outlet />

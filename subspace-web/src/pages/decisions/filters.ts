@@ -3,15 +3,14 @@
  * `/decisions?status=accepted&project=PLAT&maker=agent&q=tokens`. No
  * `status` is the Proposed tab; `status=all` is every status.
  */
+import { allStatuses, isAssigneeId } from "./address-values.ts";
+
 import type {
   DecisionFilters,
   DecisionStatus,
 } from "@/integrations/decisions/types.ts";
 
 export const defaultStatus: DecisionStatus = "proposed";
-
-/** The `status` value for every status. */
-export const allStatuses = "all";
 
 const statuses: readonly DecisionStatus[] = [
   "proposed",
@@ -31,10 +30,6 @@ export interface DecisionsSearch {
   readonly assignedToMe?: boolean | undefined;
   readonly assigneeId?: string | undefined;
   readonly q?: string | undefined;
-}
-
-export function isAssigneeId(value: string) {
-  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 }
 
 function readStatus(value: string | undefined) {
