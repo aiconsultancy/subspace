@@ -88,7 +88,11 @@ test("a decision's title has the room it needs in the log and on the overview", 
   await page.getByRole("link", { name: "PLAT · Platform API" }).click();
 
   for (const name of ["Overview", "Decisions"]) {
-    await tabs(page).filter({ hasText: name }).click();
+    const tab = tabs(page).filter({ hasText: name });
+
+    await tab.click();
+    // The same row is on both pages, so wait for the one asked for.
+    await expect(tab).toHaveAttribute("aria-current", "page");
 
     for (const width of [320, 667, 981, 1024]) {
       await page.setViewportSize({ width, height: 700 });
