@@ -4,81 +4,50 @@ import { describe, expect, it } from "vitest";
 
 import { documentKeys } from "@/integrations/documents/keys.ts";
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
-import { countRequests, renderLive } from "@/test/live-transport.ts";
-import { call } from "@/test/mock-requests.ts";
+import {
+  answerDocument,
+  checklist,
+  checklistId,
+  countReads,
+  issueDocument,
+} from "@/test/document-by-id.ts";
+import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-import type {
-  IssueDocument,
-  ProjectDocument,
-} from "@/integrations/documents/types.ts";
-
-const projectDocument = "00000000-0000-4000-8000-000000000902";
-
-/** Counts the reads of a document. An issue document's page asks in capitals. */
-function countReads(id: string) {
-  const counts = [...new Set([id, id.toUpperCase()])].map((reference) =>
-    countRequests(server.events, `/api/v1/documents/${reference}`),
-  );
-
-  return () => counts.reduce((total, count) => total + count(), 0);
-}
-
-/** Answers `GET /documents/{id}` with this from now on. */
-function answer(id: string, body: object, status = 200) {
-  server.use(
-    ...[id, id.toUpperCase()].map((reference) =>
-      http.get(`*/api/v1/documents/${reference}`, () =>
-        HttpResponse.json(body, { status }),
-      ),
-    ),
-  );
-}
-
 const issueHeading = { name: "Session storage design Design" };
-
-async function issueDocument() {
-  const { body } = await call<IssueDocument>("/documents/PLAT-DOC-4");
-
-  return body;
-}
 
 describe("reading a document opened by its ID", () => {
   it("reads a project's document once", async () => {
-    const reads = countReads(projectDocument);
+    const reads = countReads(checklistId);
 
-    await renderApp(`/documents/${projectDocument}`);
+    await renderApp(`/documents/${checklistId}`);
     await screen.findByRole("article", { name: "Release checklist" });
     await screen.findByRole("link", { name: "Revision 1" });
     expect(reads()).toBe(1);
   });
 
   it("keeps a newer copy that the project's page already has", async () => {
-    const { body } = await call<ProjectDocument>(
-      `/documents/${projectDocument}`,
-    );
+    const body = await checklist();
 
-    const { router, services } = await renderApp(
-      `/documents/${projectDocument}`,
-    );
+    const { router, services } = await renderApp(`/documents/${checklistId}`);
 
     await screen.findByRole("article", { name: "Release checklist" });
-    answer(projectDocument, {}, 503);
+    answerDocument(checklistId, {}, { status: 503 });
     act(() => {
       services.queryClient.setQueryData(
-        documentKeys.projectDocument("PLAT", projectDocument),
+        documentKeys.projectDocument("PLAT", checklistId),
         { ...body, title: "Launch checklist" },
       );
     });
     act(() => {
-      router.history.push(`/documents/${projectDocument}`);
+      router.history.push(`/documents/${checklistId}`);
     });
     await expect(
       screen.findByRole("article", { name: "Launch checklist" }),
     ).resolves.toBeVisible();
     expect(router.state.location.pathname).toBe(
-      `/projects/PLAT/documents/${projectDocument}`,
+      `/projects/PLAT/documents/${checklistId}`,
     );
   });
 
@@ -102,7 +71,7 @@ describe("reading a document opened by its ID", () => {
       expect(live.watched()).toContain("PLAT");
       expect(reads()).toBe(2);
     });
-    answer(document.id, { ...document, title: "Session store" });
+    answerDocument(document.id, { ...document, title: "Session store" });
     live.change("PLAT", issueIdOf("PLAT-12"), "PLAT-12");
     await expect(
       screen.findByRole("heading", { name: "Session store Design" }),
@@ -118,7 +87,7 @@ describe("reading a document opened by its ID", () => {
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
     });
-    answer(document.id, {}, 404);
+    answerDocument(document.id, {}, { status: 404 });
     live.accessChanged();
     await waitFor(() => {
       expect(
@@ -132,7 +101,7 @@ describe("reading a document opened by its ID", () => {
     const reads = countReads(document.id);
     const held = Promise.withResolvers<undefined>();
 
-    answer(document.id, {}, 404);
+    answerDocument(document.id, {}, { status: 404 });
     server.use(
       http.get(
         `*/api/v1/documents/${document.id}`,

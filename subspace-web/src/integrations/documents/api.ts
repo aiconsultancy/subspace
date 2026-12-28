@@ -56,8 +56,8 @@ export async function fetchProjectDocuments(
 
 /**
  * `/documents/{reference}` serves two kinds of document, each in its own
- * shape: an issue's, and by UUID also a project's or an initiative's. The
- * exported reads are for one kind, so to them a document of the other kind
+ * shape: an issue's, and by UUID also a project's or an initiative's. All but
+ * `fetchDocumentPlace` read one kind, so to them a document of the other kind
  * does not exist.
  */
 const otherKind = () => apiErrorFor(404, null);
@@ -115,7 +115,7 @@ export async function fetchDocument(api: ApiClient, reference: string) {
 /**
  * Where a document named by its ID is read. An issue's has its own page. A
  * project's or an initiative's is read in a project: its home, else one that
- * links to it, else null.
+ * links to it, preferably one that is not archived, else null.
  */
 export async function fetchDocumentPlace(
   api: ApiClient,
@@ -136,9 +136,8 @@ export async function fetchDocumentPlace(
     ),
   );
 
-  const project = items.find(
-    ({ target, archived }) => target.kind === "project" && !archived,
-  );
+  const projects = items.filter(({ target }) => target.kind === "project");
+  const project = projects.find(({ archived }) => !archived) ?? projects[0];
 
   return {
     kind: "shared",
