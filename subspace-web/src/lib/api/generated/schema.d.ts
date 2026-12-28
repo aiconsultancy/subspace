@@ -4801,6 +4801,7 @@ export interface components {
             title: string;
             documentTypeId: string | null;
             version: number;
+            updatedAt: string;
             archivedAt: string | null;
             canManage: boolean;
             content: string;
@@ -4820,6 +4821,7 @@ export interface components {
             title: string;
             documentTypeId: string | null;
             version: number;
+            updatedAt: string;
             archivedAt: string | null;
             canManage: boolean;
         };

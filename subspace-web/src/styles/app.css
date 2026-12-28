@@ -5,6 +5,22 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * An issue row with too little room for one line, whatever the window has: it
+ * takes three. On touch screens it also names the people, which needs more.
+ */
+@custom-variant narrow-row {
+  @container (width < 640px) {
+    @slot;
+  }
+
+  @media (pointer: coarse) {
+    @container (width < 880px) {
+      @slot;
+    }
+  }
+}
+
 /* Maps the theme tokens to Tailwind utilities (bg-pane, text-strong…). */
 @theme inline {
   --color-background: var(--background);
@@ -81,6 +97,9 @@
   --container-people-table: 720px;
   --container-members-table: 400px;
   --container-grants-table: 560px;
+  /* Below this, an issue's row leaves its date out, so that its details stay
+     on one line beside the title (`@max-issue-date:`). */
+  --container-issue-date: 720px;
 
   /* The room a page needs to show its filters. With less, they fold behind a
      button (`@max-filters:`). */

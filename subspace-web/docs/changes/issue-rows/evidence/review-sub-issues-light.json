@@ -1,0 +1,12 @@
+{
+  "title": "Sub-issues in a window 1024 px wide \u00b7 light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "sub-issues-light-before.png"
+    },
+    {
+      "image": "sub-issues-light-after.png"
+    }
+  ]
+}

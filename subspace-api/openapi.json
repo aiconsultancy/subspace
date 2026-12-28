@@ -75246,6 +75246,9 @@
             "minimum": 1,
             "maximum": 2147483647
           },
+          "updatedAt": {
+            "type": "string"
+          },
           "archivedAt": {
             "anyOf": [
               {
@@ -75269,6 +75272,7 @@
           "title",
           "documentTypeId",
           "version",
+          "updatedAt",
           "archivedAt",
           "canManage",
           "content"
@@ -75343,6 +75347,9 @@
             "minimum": 1,
             "maximum": 2147483647
           },
+          "updatedAt": {
+            "type": "string"
+          },
           "archivedAt": {
             "anyOf": [
               {
@@ -75363,6 +75370,7 @@
           "title",
           "documentTypeId",
           "version",
+          "updatedAt",
           "archivedAt",
           "canManage"
         ],
