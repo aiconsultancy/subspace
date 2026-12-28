@@ -43,7 +43,6 @@ export function DraftForm({
   const send = useSendCommentDraft(documentId, target);
   const { label, submitLabel } = words[target.on];
   const sending = draft?.sending === true;
-  const blocked = sending || readOnly !== null;
   // It is always there, so it has no Cancel while it can be sent.
   const stays = target.on === "document";
 
@@ -69,8 +68,7 @@ export function DraftForm({
       hint={hint}
       value={draft?.text ?? ""}
       submitLabel={submitLabel}
-      busy={blocked}
-      readOnly={blocked}
+      readOnly={sending || readOnly !== null}
       notice={
         readOnly === null
           ? (draft?.problem ?? null)

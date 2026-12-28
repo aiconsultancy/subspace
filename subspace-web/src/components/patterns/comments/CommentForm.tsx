@@ -13,7 +13,8 @@ export interface CommentFormProps {
   readonly placeholder?: string;
   /** Small text beside the buttons. */
   readonly hint?: string | undefined;
-  readonly busy: boolean;
+  /** While another write is running: this text can be written, and not sent. */
+  readonly busy?: boolean;
   /** While this text is being sent, or may not be. It keeps the focus. */
   readonly readOnly: boolean;
   /** Why the last attempt failed. */
@@ -34,7 +35,7 @@ export function CommentForm({
   submitLabel,
   placeholder = "",
   hint,
-  busy,
+  busy = false,
   readOnly,
   notice,
   focusOnOpen = false,
@@ -44,7 +45,7 @@ export function CommentForm({
   canCancel = true,
 }: CommentFormProps) {
   const id = useId();
-  const blocked = busy || value.trim() === "";
+  const blocked = busy || readOnly || value.trim() === "";
 
   return (
     <form
