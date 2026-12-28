@@ -110,12 +110,17 @@ passes for you:
 with the web app's data. When it fails, change the fixture: the web app's data
 decides.
 
-For Lynx's checkout in PRs, open **Settings › Fleets** first on Linux, as the
-[Fleet fixture](#fleet-fixture) explains, then use:
+Lynx's checkout opens in PRs once the app has loaded the fleet. On macOS,
+start in Fleet Console:
 
-```text
-link:github,subspace-crew-diff://open?fleet=00000000-0000-4000-8000-000000000040&ship=example-perseus&member=lynx&project=portal
+```bash
+make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_API=1 \
+  CAPTURE_STATE='{"app.dashboard":"fleet-console"}' OUT=dist/capture \
+  STEPS='wait:12000;shot:fleet;link:github,subspace-crew-diff://open?fleet=00000000-0000-4000-8000-000000000040&ship=example-perseus&member=lynx&project=portal;wait:5000;shot:checkout'
 ```
+
+On Linux, open **Settings › Fleets** before the `link:` step instead, as the
+[Fleet fixture](#fleet-fixture) explains.
 
 For Channels, start the loopback IRC server, play the conversation that
 belongs to the data, and connect as `ada`, whom the data signs in:
