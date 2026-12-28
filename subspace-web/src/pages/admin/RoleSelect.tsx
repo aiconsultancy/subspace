@@ -178,7 +178,7 @@ export function RoleSelect<Role extends string>({
         <fieldset
           ref={showInView}
           aria-labelledby={question}
-          className="col-span-full flex min-w-0 flex-wrap gap-2"
+          className="col-span-full flex min-w-0 flex-wrap items-center gap-2 pt-1"
         >
           <Button
             size="sm"
