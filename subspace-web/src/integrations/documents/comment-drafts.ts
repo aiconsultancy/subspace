@@ -13,13 +13,13 @@ import { externalStore } from "@/lib/external-store.ts";
 import { oncePer } from "@/lib/once-per.ts";
 
 import type { Services } from "@/app/services.ts";
-import type { DocumentComment, NewPassage } from "./comments.ts";
+import type { DocumentComment } from "./comments.ts";
 
 export interface CommentDraft {
   readonly text: string;
   /** What the text was when it was opened or last sent. */
   readonly original: string;
-  readonly passage: NewPassage | null;
+  readonly passage: DocumentComment["passage"];
   /** The version of the comment that an edit changes. */
   readonly version: number;
   readonly sending: boolean;

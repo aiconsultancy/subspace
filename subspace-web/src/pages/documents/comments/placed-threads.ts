@@ -44,7 +44,7 @@ export function placeThreads(
 
       const placed: PlacedThread = {
         ...thread,
-        words: passage && quoteText(passage.quote),
+        words: passage && quoteText(passage),
         gone: passage !== null && found === null,
         mark:
           found && positions && isOpen(thread)

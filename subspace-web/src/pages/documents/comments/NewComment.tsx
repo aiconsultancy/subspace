@@ -33,7 +33,7 @@ export function NewComment({
     <div className="flex flex-col gap-2">
       {passage === null ? null : (
         <div className="flex flex-col items-start gap-1">
-          <PassageQuote words={quoteText(passage.quote)} onShow={null} />
+          <PassageQuote words={quoteText(passage)} onShow={null} />
           <Button
             type="button"
             size="xs"

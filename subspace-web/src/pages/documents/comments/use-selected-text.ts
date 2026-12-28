@@ -17,39 +17,45 @@ export function useSelectedText(
   const [selected, setSelected] = useState<SelectedText | null>(null);
 
   useEffect(() => {
-    let dragging = false;
-    let pressing = false;
+    // What a press that has not ended began on.
+    let pressed: "offer" | "text" | null = null;
 
     const read = () => {
-      if (!dragging && !pressing)
+      if (pressed === null)
         setSelected(
           text.current && selectedText(text.current, document.getSelection()),
         );
     };
 
     const handleDown = ({ target, pointerType }: PointerEvent) => {
-      pressing =
-        target instanceof Node && offer.current?.contains(target) === true;
-      dragging = !pressing && pointerType === "mouse";
+      if (target instanceof Node && offer.current?.contains(target) === true)
+        pressed = "offer";
+      else pressed = pointerType === "mouse" ? "text" : null;
     };
 
     const handleUp = () => {
-      if (!dragging) return;
+      if (pressed !== "text") return;
 
-      dragging = false;
+      pressed = null;
       read();
     };
 
-    document.addEventListener("selectionchange", read);
-    document.addEventListener("pointerdown", handleDown);
-    document.addEventListener("pointerup", handleUp);
-    document.addEventListener("pointercancel", handleUp);
+    // A press on the offer ends with its click.
+    const handleEnd = () => {
+      pressed = null;
+    };
+
+    const events = new AbortController();
+    const { signal } = events;
+
+    document.addEventListener("selectionchange", read, { signal });
+    document.addEventListener("pointerdown", handleDown, { signal });
+    document.addEventListener("pointerup", handleUp, { signal });
+    document.addEventListener("pointercancel", handleEnd, { signal });
+    document.addEventListener("click", handleEnd, { signal });
 
     return () => {
-      document.removeEventListener("selectionchange", read);
-      document.removeEventListener("pointerdown", handleDown);
-      document.removeEventListener("pointerup", handleUp);
-      document.removeEventListener("pointercancel", handleUp);
+      events.abort();
     };
   }, [text, offer]);
 

@@ -36,13 +36,13 @@ function placeIn(
   { node, offset, edge }: { node: Node; offset: number; edge: "start" | "end" },
 ) {
   const start = Number(part.dataset["text"]);
-  const end = part.dataset["end"];
+  const whole = part.dataset["end"];
 
-  if (end !== undefined) return edge === "start" ? start : Number(end);
+  if (whole === undefined && node === part.firstChild) return start + offset;
 
-  if (node === part.firstChild) return start + offset;
+  if (node === part ? offset === 0 : edge === "start") return start;
 
-  return edge === "start" ? start : start + part.textContent.length;
+  return whole === undefined ? start + part.textContent.length : Number(whole);
 }
 
 /** Whether `node` comes after `other` in the page. */

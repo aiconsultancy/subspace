@@ -9,6 +9,7 @@ import {
   canAddChildPage,
   canManageProjectPages,
   canUnarchive,
+  commentsReadOnly,
 } from "./access.ts";
 
 import type { DocumentHome } from "./types.ts";
@@ -157,5 +158,51 @@ describe("who may unarchive a document", () => {
     expect(canUnarchive(admin, { ...archived, home: null }, undefined)).toBe(
       true,
     );
+  });
+});
+
+describe("who may comment on a document", () => {
+  const readOnly = (what: string) =>
+    `Comments are read-only while the ${what} is archived.`;
+
+  const viewers = "Viewers can read comments but not add them.";
+  const launch: DocumentHome = { ...client, id: initiativeIds.platform };
+  const held = { ...page, home: launch };
+
+  it.each([
+    ["contributor", null],
+    ["viewer", viewers],
+  ] as const)(
+    "is decided by the access to its home, for a %s",
+    async (persona, expected) => {
+      const identity = await identityOf(persona);
+
+      expect(commentsReadOnly(identity, page, project("PLAT"))).toBe(expected);
+      expect(commentsReadOnly(identity, held, undefined)).toBe(expected);
+    },
+  );
+
+  it("is nobody while the document or its home is archived", async () => {
+    const admin = await identityOf("admin");
+    const archived = { ...page, archivedAt: "2026-12-01T09:00:00Z" };
+    const unlisted = { ...page, home: { ...launch, id: "unlisted" } };
+
+    expect(commentsReadOnly(admin, archived, project("MOB"))).toBe(
+      readOnly("document"),
+    );
+    expect(commentsReadOnly(admin, page, project("LEG"))).toBe(
+      readOnly("project"),
+    );
+    expect(commentsReadOnly(admin, unlisted, undefined)).toBe(
+      readOnly("initiative"),
+    );
+  });
+
+  it("is left to the API while the home is not known", async () => {
+    const viewer = await identityOf("viewer");
+    const homeless = { ...page, home: null };
+
+    expect(commentsReadOnly(viewer, page, undefined)).toBeNull();
+    expect(commentsReadOnly(viewer, homeless, undefined)).toBeNull();
   });
 });

@@ -7,7 +7,7 @@ import { commentDraftKey, createCommentDrafts } from "./comment-drafts.ts";
 import type { DocumentComment } from "./comments.ts";
 
 const key = commentDraftKey("document-1", { on: "document" });
-const passage = { revisionNumber: 2, quote: "a limit" };
+const passage = { revisionNumber: 2, quote: "a limit", before: "", after: "" };
 
 /** As much of a saved comment as the drafts look at. */
 const saved = (version: number) => ({ version }) as DocumentComment;

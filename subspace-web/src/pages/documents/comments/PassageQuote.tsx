@@ -19,13 +19,13 @@ export function PassageQuote({ words, onShow, children }: PassageQuoteProps) {
     return (
       <button
         type="button"
+        aria-label={`Show in the text: “${words}”`}
         className={cn(
           box,
           "hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-solid",
         )}
         onClick={onShow}
       >
-        <span className="sr-only">Show in the text: </span>
         <span className="line-clamp-6">“{words}”</span>
       </button>
     );

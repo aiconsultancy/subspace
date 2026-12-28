@@ -1,13 +1,24 @@
-import { renderMarkdown } from "./render-markdown.ts";
+import { renderedRange } from "./passages.ts";
+import { renderPlacedMarkdown } from "./render-markdown.ts";
 
-/** The words of a passage of Markdown, on one line and without its markup. */
-export function quoteText(quote: string) {
-  const template = document.createElement("template");
+import type { Passage } from "./passages.ts";
 
-  // Sanitised by renderMarkdown; a template's content is inert.
-  template.innerHTML = renderMarkdown(quote).html;
+/**
+ * The words of a passage, on one line and without its markup. A quote can
+ * begin or end inside bold text, so it is read with the rest of its
+ * paragraph, as far as the passage holds that.
+ */
+export function quoteText({ quote, before, after }: Passage) {
+  const above = before.split("\n\n").at(-1) ?? "";
+  const below = after.split("\n\n", 1).join("");
+  const { positions } = renderPlacedMarkdown(above + quote + below);
 
-  const words = template.content.textContent.replaceAll(/\s+/gu, " ").trim();
+  const shown = renderedRange(positions, {
+    start: above.length,
+    end: above.length + quote.length,
+  });
 
-  return words === "" ? quote.trim() : words;
+  return (shown ? positions.text.slice(shown.start, shown.end) : quote)
+    .replaceAll(/\s+/gu, " ")
+    .trim();
 }
