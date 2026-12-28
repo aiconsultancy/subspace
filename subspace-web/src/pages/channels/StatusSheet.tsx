@@ -14,8 +14,6 @@ export interface StatusSheetProps {
   readonly fleet: FleetChannels;
   readonly channel: Channel;
   readonly status: ChannelStatus;
-  /** Every status of the fleet, which tell the channel that shows a request. */
-  readonly statuses: readonly ChannelStatus[];
   /** False when the last refresh failed and this status is an earlier one. */
   readonly read: boolean;
 }
@@ -25,7 +23,6 @@ export function StatusSheet({
   fleet,
   channel,
   status,
-  statuses,
   read,
 }: StatusSheetProps) {
   const { current } = status;
@@ -43,13 +40,17 @@ export function StatusSheet({
       )}
       <div className="flex flex-col gap-3">
         <StatusAttention coverage={coverage} requests={requests.length} />
-        <StatusNews briefing={current} lead={lead} />
+        <StatusNews
+          fleet={fleet}
+          channel={channel}
+          briefing={current}
+          lead={lead}
+        />
       </div>
       <StatusRequests requests={requests} />
       <StatusSource
         fleet={fleet}
         channel={channel}
-        statuses={statuses}
         briefing={current}
         lead={lead}
       />

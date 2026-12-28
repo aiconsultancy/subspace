@@ -1,5 +1,4 @@
-import { Outlet, useMatch, useParams } from "@tanstack/react-router";
-import { cn } from "cn";
+import { useMatch, useParams } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
@@ -8,7 +7,7 @@ import { useWatchAllProjects } from "@/integrations/live/activity.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { NoAccessPage } from "@/pages/shell/NoAccessPage.tsx";
 
-import { ChannelList } from "./ChannelList.tsx";
+import { ChannelsFrame } from "./ChannelsFrame.tsx";
 import { useChannels } from "./use-channels.ts";
 
 /**
@@ -16,7 +15,7 @@ import { useChannels } from "./use-channels.ts";
  * narrow window they are separate screens, and `/channels` is the list.
  */
 export function ChannelsPage() {
-  const { closed, failure, fleets, retry } = useChannels();
+  const { closed, failure, fleets, readAt, retry } = useChannels();
   const { fleet: fleetId } = useParams({ strict: false });
 
   const atList =
@@ -56,17 +55,7 @@ export function ChannelsPage() {
           )}
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[232px_minmax(0,1fr)]">
-          <ChannelList className={cn(!atList && "max-md:hidden")} />
-          <div
-            className={cn(
-              "flex min-h-0 min-w-0 flex-col",
-              atList && "max-md:hidden",
-            )}
-          >
-            <Outlet />
-          </div>
-        </div>
+        <ChannelsFrame fleets={fleets} readAt={readAt} atList={atList} />
       )}
     </>
   );

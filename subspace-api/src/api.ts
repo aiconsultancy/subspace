@@ -57,7 +57,7 @@ import { notificationsLayer } from "./stores/notifications/layer";
 import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
-import { appHeaders, clientConfigRoute, webAppRoutes } from "./web";
+import { clientConfigRoute, webAppRoutes } from "./web";
 import { TeamsAttachmentRelay } from "./teams-attachment";
 import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
 import { documentDraftGroup, documentDraftHandlers } from "./document-drafts";
@@ -1134,12 +1134,7 @@ function routes(
     // The web app, behind every route above, and its sign-in settings, on this listener only.
     clientConfigRoute(options),
     options.web.directory
-      ? webAppRoutes(
-          options.web.directory,
-          appHeaders(options),
-          options.web.pairingUrl !== null,
-          options.teamsFiles !== null,
-        )
+      ? webAppRoutes(options.web.directory, options).pipe(Layer.provide(resources))
       : Layer.empty,
     jobs,
     sharedProblems("A valid Subspace access token is required."),

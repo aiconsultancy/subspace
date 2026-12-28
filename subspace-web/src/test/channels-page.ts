@@ -8,6 +8,7 @@ import { channelKeys } from "@/integrations/channels/keys.ts";
 import { problem } from "@/mocks/http.ts";
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 
+import { setListHeight } from "./list-size.ts";
 import { server } from "./msw-server.ts";
 import { renderApp } from "./render.tsx";
 
@@ -18,8 +19,10 @@ export function channelPath(channel: string) {
   return `/channels/${exampleFleet.id}/${channel}`;
 }
 
-/** Opens an address and waits for the signed-in layout. */
+/** Opens an address on a screen, and waits for the signed-in layout. */
 export async function openChannels(address: string) {
+  setListHeight(600);
+
   const result = await renderApp(address);
   await screen.findByRole("main");
 

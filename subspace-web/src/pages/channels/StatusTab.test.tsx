@@ -1,4 +1,4 @@
-import { act } from "@testing-library/react";
+import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -16,6 +16,11 @@ import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
 const statusesPath = `/api/v1/fleets/${exampleFleet.id}/channel-statuses`;
+
+const starbaseOf = (fleet: string) =>
+  within(main().getByRole("region", { name: fleet })).getByRole("link", {
+    name: /^starbase/u,
+  });
 
 describe("Status", () => {
   it("leads with the request, then the officer's words", async () => {
@@ -72,6 +77,22 @@ describe("Status", () => {
 
     await user.click(main().getByRole("button", { name: "Show fewer" }));
     expect(main().queryByText("Send queued comments oldest first?")).toBeNull();
+  });
+
+  it("folds the requests again on another fleet's channel of the same name", async () => {
+    const user = userEvent.setup();
+    await openChannels(`/channels/${trainingFleet.id}/starbase`);
+    await user.click(
+      await main().findByRole("button", { name: "View all (4)" }),
+    );
+
+    await user.click(starbaseOf("Example fleet"));
+    await main().findByText("3 requests", { selector: "p" });
+    await user.click(starbaseOf("Training fleet"));
+
+    await expect(
+      main().findByRole("button", { name: "View all (4)" }),
+    ).resolves.toBeVisible();
   });
 
   it("says nothing is needed only when the status is current", async () => {

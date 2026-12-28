@@ -67,3 +67,17 @@ export async function expectBelowTopBar(target: Locator) {
 export async function expectTheme(page: Page, theme: "dark" | "light") {
   await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
 }
+
+/** How far the page, or any part that scrolls, reaches past its width. */
+export async function sideways(page: Page) {
+  return page
+    .locator("html")
+    .evaluate((root) =>
+      Math.max(
+        root.scrollWidth - root.clientWidth,
+        ...[...root.querySelectorAll("main, main nav, main [role=region]")].map(
+          (part) => part.scrollWidth - part.clientWidth,
+        ),
+      ),
+    );
+}

@@ -3,23 +3,23 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import { hasStatus } from "./channels.ts";
 import { NoStatus } from "./NoStatus.tsx";
 import { StatusHistory } from "./StatusHistory.tsx";
 import { StatusSheet } from "./StatusSheet.tsx";
 
-import type { FleetStatuses } from "@/integrations/channels/queries.ts";
 import type { Channel, FleetChannels } from "./channels.ts";
 
 export interface StatusTabProps {
   readonly fleet: FleetChannels;
   readonly channel: Channel;
   readonly tab: "history" | "status";
-  readonly statuses: FleetStatuses | undefined;
 }
 
 /** A channel's status or its history, once the fleet's statuses are read. */
-export function StatusTab({ fleet, channel, tab, statuses }: StatusTabProps) {
+export function StatusTab({ fleet, channel, tab }: StatusTabProps) {
+  const { statuses } = fleet;
+  const { status } = channel;
+
   if (statuses?.items === undefined)
     return statuses?.error ? (
       <ProblemState
@@ -33,8 +33,6 @@ export function StatusTab({ fleet, channel, tab, statuses }: StatusTabProps) {
     ) : (
       <Skeleton count={5} label="Loading status…" />
     );
-
-  const status = statuses.items.find((item) => hasStatus(channel, item));
 
   if (status === undefined) return <NoStatus channel={channel} />;
 
@@ -51,7 +49,6 @@ export function StatusTab({ fleet, channel, tab, statuses }: StatusTabProps) {
         fleet={fleet}
         channel={channel}
         status={status}
-        statuses={statuses.items}
         read={statuses.error === null}
       />
     </div>

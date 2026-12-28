@@ -1467,7 +1467,7 @@ it does not know.
 ### Security headers
 
 The app's pages and files carry a Content Security Policy that allows only
-the app's own origin and the sign-in hosts that are on:
+the app's own origin, the fleets' IRC servers and the sign-in hosts that are on:
 `https://api.workos.com` (or `WEB_WORKOS_API_HOSTNAME`) with WorkOS and
 `https://login.microsoftonline.com` with Entra, in `connect-src` for token
 requests and `frame-src` for silent renewal. Inline scripts are refused. They
@@ -1478,6 +1478,11 @@ renewal frames the app's own redirect page), a `Permissions-Policy` that turns
 off device features, and `Cross-Origin-Opener-Policy: same-origin-allow-popups`,
 which keeps the link to a sign-in popup the app opens. The API's own answers
 keep their headers.
+
+`connect-src` names the origin of every registered fleet's `ircWebsocketUrl`,
+before anyone signs in: `wss:` addresses, and `ws:` only on `localhost`,
+`127.0.0.1` or `[::1]`. A new or changed address reaches the policy within a
+minute, and a page that is already open needs a reload.
 
 ## IRC sign-in
 

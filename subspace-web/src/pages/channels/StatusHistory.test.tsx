@@ -7,7 +7,6 @@ import { ships } from "@/mocks/fixtures/fleets.ts";
 import {
   channelPath,
   failReads,
-  findHeadline,
   main,
   openChannels,
   refreshStatuses,
@@ -224,7 +223,7 @@ describe("a status history behind the channel's current status", () => {
 describe("a command channel", () => {
   it("has messages only", async () => {
     await openChannels(channelPath("command"));
-    await findHeadline("Messages open in the desktop app");
+    await screen.findByRole("region", { name: "Messages" });
 
     const views = within(
       screen.getByRole("navigation", { name: "Channel views" }),
