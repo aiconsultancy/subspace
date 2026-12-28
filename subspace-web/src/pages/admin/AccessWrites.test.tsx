@@ -148,6 +148,55 @@ describe("changes to an initiative's members", () => {
     });
   });
 
+  it("still say why a removal was refused once access is given", async () => {
+    const { release } = holdRefusal(membership, 403, "delete");
+    const { user, remove } = await openMembers();
+
+    await remove("Rui Barros");
+    await user.click(screen.getByRole("button", { name: "Add person" }));
+
+    const drawer = within(
+      await screen.findByRole("dialog", { name: "Give access" }),
+    );
+
+    await user.selectOptions(
+      drawer.getByRole("combobox", { name: "Person" }),
+      people.mei.id,
+    );
+    await user.click(drawer.getByRole("button", { name: "Give access" }));
+    release();
+    await expect(
+      screen.findByText(/^Rui Barros.* was not changed\. Refused\. Mei Lin/u),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("send one removal for a double click", async () => {
+    const sent: string[] = [];
+
+    server.events.on("request:start", ({ request }) => {
+      sent.push(request.method);
+    });
+    onTestFinished(() => {
+      server.events.removeAllListeners();
+    });
+
+    const { user, table } = await openMembers();
+
+    await user.click(table.getByRole("button", { name: "Remove Rui Barros" }));
+
+    const confirm = table.getByRole("button", { name: "Remove" });
+
+    // Both presses come before the page is drawn again.
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await screen.findByText(
+      "Rui Barros no longer has access to Platform launch.",
+    );
+    expect(sent.filter((method) => method === "DELETE")).toHaveLength(1);
+  });
+
   it("leave focus where it was moved to before a removal is answered", async () => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
 
