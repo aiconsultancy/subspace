@@ -229,7 +229,7 @@ describe("a document opened by its ID", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("shows an issue's document, with its key in the tab", async () => {
+  it("shows an issue's document by its key, on the page and in the tab", async () => {
     const { id: issueDocumentId } = await issueDocument();
 
     // As it may be pasted: in capitals, between spaces.
@@ -244,6 +244,25 @@ describe("a document opened by its ID", () => {
     await waitFor(() => {
       expect(document.title).toBe("PLAT-DOC-4 · Subspace");
     });
+    expect(
+      screen.getByRole("heading", { level: 1, name: "PLAT-DOC-4" }),
+    ).toBeVisible();
+    expect(screen.getByText(/^PLAT-DOC-4 · revision 5/u)).toBeVisible();
+    expect(
+      within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText(
+        "PLAT-DOC-4",
+      ),
+    ).toBeVisible();
+  });
+
+  it("names an issue's document by its key when it lacks the revision", async () => {
+    const { id } = await issueDocument();
+
+    await renderApp(`/documents/${id}?revision=9`);
+
+    await expect(
+      screen.findByText(/^PLAT-DOC-4 has 5 revisions\./u),
+    ).resolves.toBeVisible();
   });
 
   it("does not say whether a document it cannot open exists", async () => {

@@ -55,7 +55,7 @@ export function DocumentPage() {
       onPublished={() => {
         void navigate({ search: revisionSearch(search), replace: true });
       }}
-      title={reference}
+      title={document.reference}
       description={`${documentKindLabel(document.type, document.subtype)} document`}
     >
       <CatalogueReturn search={search} issue />
