@@ -25,6 +25,7 @@ pub struct CoreDocument {
     pub child_count: u32,
     #[serde(default)]
     pub path: Vec<DocumentAncestor>,
+    pub subscription: Option<crate::model::IssueSubscription>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

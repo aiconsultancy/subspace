@@ -1,6 +1,7 @@
 //! Document reads on the configured service. Issue documents have revisions
 //! and are independent of the issue's uploaded files.
 
+mod comments;
 mod drafts;
 mod links;
 mod older;
@@ -10,6 +11,7 @@ pub mod previews;
 mod projects;
 mod requests;
 mod shared;
+pub use comments::{DocumentComment, DocumentCommentTarget, DocumentPassage};
 pub use drafts::{DocumentDraft, DocumentDraftLocation, DocumentDraftSession, ServerDocumentDraft};
 pub use links::{DocumentLink, link_markdown, linked_markdown};
 pub use pages::{DocumentHomeRef, DocumentPage, DocumentPosition};

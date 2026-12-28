@@ -8,6 +8,7 @@ use subspace_framework::client_test_support::Mock;
 
 use crate::{Client, documents::NewProjectDocument};
 
+mod comments;
 mod core;
 mod drafts;
 mod issues;
@@ -63,7 +64,13 @@ impl Service {
         let mut me = json!({"userId":"fixture", "kind":"human", "displayName":"Example Person"});
         match self {
             Self::Subspace => {
-                me["features"] = json!(["search", "documents", "issueDocuments", "documentNesting"])
+                me["features"] = json!([
+                    "search",
+                    "documents",
+                    "issueDocuments",
+                    "documentNesting",
+                    "documentComments"
+                ])
             }
             Self::ProjectsOnly => me["features"] = json!(["search", "documents"]),
             Self::Nett | Self::Older => {}
