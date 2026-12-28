@@ -7,7 +7,6 @@ export function OrganisationPage() {
   return (
     <>
       <AdminHeader
-        current="/admin/document-types"
         title="Organisation"
         description="Settings that apply to every project."
       />

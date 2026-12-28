@@ -18,19 +18,13 @@ import { renderApp } from "@/test/render.tsx";
 import type { Attachment } from "@/components/content/types.ts";
 import type { Persona } from "@/mocks/state.ts";
 
-const firstLoadMs = 4000;
-
 async function attachmentsOf(key: string, persona: Persona = "admin") {
   const user = userEvent.setup();
   const rendered = await renderApp(`/issues/${key}`, { persona });
 
   await screen.findByRole("heading", { level: 1, name: key });
 
-  const panel = await screen.findByRole(
-    "region",
-    { name: /^Attachments/u },
-    { timeout: firstLoadMs },
-  );
+  const panel = await screen.findByRole("region", { name: /^Attachments/u });
 
   return { user, panel, ...rendered };
 }
@@ -412,11 +406,9 @@ describe("removing files from an issue", () => {
   it("says why a file a comment links to stays, in place of Remove", async () => {
     const { panel } = await attachmentsOf("PLAT-31");
 
-    const tile = await within(panel).findByRole(
-      "button",
-      { name: /^dashboard-mock-up\.png/u },
-      { timeout: firstLoadMs },
-    );
+    const tile = await within(panel).findByRole("button", {
+      name: /^dashboard-mock-up\.png/u,
+    });
 
     const item = tileItem(tile);
 
@@ -435,16 +427,13 @@ describe("removing files from an issue", () => {
       within(panel).queryByRole("button", { name: /^budget\.xlsx/u });
 
     await user.click(
-      await within(panel).findByRole(
-        "button",
-        { name: "Remove budget.xlsx" },
-        { timeout: firstLoadMs },
-      ),
+      await within(panel).findByRole("button", { name: "Remove budget.xlsx" }),
     );
 
-    await expect(
-      screen.findByText("budget.xlsx removed."),
-    ).resolves.toBeVisible();
+    // A toast is in the page, hidden, just before it shows.
+    await waitFor(() => {
+      expect(screen.getByText("budget.xlsx removed.")).toBeVisible();
+    });
     await waitFor(() => {
       expect(tile()).not.toBeInTheDocument();
     });
@@ -452,9 +441,9 @@ describe("removing files from an issue", () => {
     // A pointer press on a toast captures the pointer, which jsdom lacks.
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
 
-    await expect(
-      screen.findByText("budget.xlsx is back."),
-    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByText("budget.xlsx is back.")).toBeVisible();
+    });
     await waitFor(() => {
       expect(tile()).toBeInTheDocument();
     });
@@ -464,11 +453,7 @@ describe("removing files from an issue", () => {
     const { user, panel } = await attachmentsOf("PLAT-31");
 
     await user.click(
-      await within(panel).findByRole(
-        "button",
-        { name: "Remove build.log" },
-        { timeout: firstLoadMs },
-      ),
+      await within(panel).findByRole("button", { name: "Remove build.log" }),
     );
     await user.click(
       within(panel).getByRole("button", { name: "Show removed files" }),
