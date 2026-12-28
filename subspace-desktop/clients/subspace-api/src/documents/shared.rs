@@ -216,7 +216,7 @@ impl Client {
         archived: ArchivedPolicy,
     ) -> Result<T, DocumentWriteError> {
         if result.as_ref().is_err_and(DocumentWriteError::is_conflict) {
-            let current = self.read_core_document(document);
+            let current = self.read_after_conflict(document);
             self.current()?;
             if let Ok(current) = current {
                 let current = Box::new(current);
@@ -229,5 +229,14 @@ impl Client {
             }
         }
         result
+    }
+
+    /// The document as it is after a refused save. A read already on its way
+    /// may have left before the change that refused it.
+    fn read_after_conflict(&self, document: &str) -> Result<CoreDocument, Error> {
+        match self.service() {
+            Backend::Subspace => self.read_core_document(document),
+            Backend::Nett => self.nett_get_afresh(&["documents", document]),
+        }
     }
 }
