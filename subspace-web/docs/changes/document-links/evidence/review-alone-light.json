@@ -1,0 +1,13 @@
+{
+  "title": "A document that only an initiative holds, asked for at revision 7 · light theme",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "alone-light-before.png"
+    },
+    {
+      "image": "alone-light-after.png"
+    }
+  ],
+  "crop": [420, 64, 2200, 880]
+}

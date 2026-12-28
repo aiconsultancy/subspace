@@ -6,6 +6,7 @@ import { isApiError } from "@/lib/api/errors.ts";
 import {
   fetchApprovalStatus,
   fetchDocument,
+  fetchDocumentPlace,
   fetchDraft,
   fetchProjectDocument,
   fetchProjectDocuments,
@@ -18,7 +19,8 @@ import {
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
 
-import type { DraftTarget } from "./types.ts";
+import type { QueryClient } from "@tanstack/react-query";
+import type { DraftTarget, ProjectDocument } from "./types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 
 export function projectDocumentsQuery(api: ApiClient, projectKey: string) {
@@ -70,6 +72,43 @@ export function useDocument(reference: string) {
   const { api } = useServices();
 
   return useQuery(documentQuery(api, reference));
+}
+
+/**
+ * Where to read the document with this ID; pass `byId: false` for a key. An
+ * issue's document is handed to its own page's read, which refreshes it from
+ * then on, so that it is not read twice.
+ */
+export function useDocumentPlace(id: string, byId: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: documentKeys.place(id),
+    queryFn: async ({ client, signal }) => {
+      const place = await fetchDocumentPlace(api, id);
+
+      // An access change stops this read; its answer must not be kept.
+      if (place.kind === "issue" && !signal.aborted)
+        client.setQueryData(documentKeys.latest(id), place.document);
+
+      return place;
+    },
+    enabled: ({ state }) => byId && state.data?.kind !== "issue",
+  });
+}
+
+/** Hands a document just read to its project page, unless that has a newer copy. */
+export function keepProjectDocument(
+  queryClient: QueryClient,
+  projectKey: string,
+  document: ProjectDocument,
+  readAt: number,
+) {
+  const queryKey = documentKeys.projectDocument(projectKey, document.id);
+  const kept = queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0;
+
+  if (kept < readAt)
+    queryClient.setQueryData(queryKey, document, { updatedAt: readAt });
 }
 
 export function useRevisions(reference: string, enabled: boolean) {
