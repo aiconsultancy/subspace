@@ -4,7 +4,12 @@
  */
 import { cyclesByProject } from "@/mocks/fixtures/cycles.ts";
 import { decisions } from "@/mocks/fixtures/decisions.ts";
-import { issueDocuments } from "@/mocks/fixtures/documents.ts";
+import {
+  initiativeDocuments,
+  issueDocumentLinks,
+  issueDocuments,
+  projectDocuments,
+} from "@/mocks/fixtures/documents.ts";
 import { issueEvidenceFixtures } from "@/mocks/fixtures/issues-evidence.ts";
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
 import { issueIdOf, issueSeeds } from "@/mocks/fixtures/issues.ts";
@@ -98,6 +103,21 @@ export function deadRevisions() {
           (revisionCounts.get(groups?.["key"] ?? "") ?? 0),
       )
       .map(([mention]) => `${mention} in ${path}`),
+  );
+}
+
+/** The project and initiative documents linked to an issue. */
+export function linkedDocuments(key: string) {
+  return [...projectDocuments, ...initiativeDocuments].filter(({ id }) =>
+    issueDocumentLinks[key]?.includes(id),
+  );
+}
+
+/** Where a link names an issue or a document that does not exist. */
+export function deadLinks() {
+  return Object.entries(issueDocumentLinks).filter(
+    ([key, ids]) =>
+      !known.has(key) || linkedDocuments(key).length !== ids.length,
   );
 }
 

@@ -6,7 +6,7 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
-  fetchProjectDocumentPage,
+  fetchLinkedDocumentPage,
   fetchProjectIssueDocumentPage,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
@@ -64,7 +64,12 @@ export function useDocumentCatalogue(
 
         return {
           tab,
-          ...(await fetchProjectDocumentPage(api, key, query, signal)),
+          ...(await fetchLinkedDocumentPage(
+            api,
+            { targetKind: "project", targetId: key },
+            query,
+            signal,
+          )),
         } as const;
       } catch (error) {
         if (!signal.aborted && catalogueReadDenied(error)) {

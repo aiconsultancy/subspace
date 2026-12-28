@@ -1,3 +1,4 @@
+import { useOnDocumentChange } from "@/integrations/live/hooks.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 
 import { DocumentPending } from "./components/DocumentPending.tsx";
@@ -23,6 +24,10 @@ interface SharedDocumentProps {
 export function SharedDocument({ place, query, search }: SharedDocumentProps) {
   const directory = useProjectDirectory();
   const project = directory.data?.find(({ id }) => id === place?.projectId);
+
+  useOnDocumentChange((id) => {
+    if (id === null || id === place?.document.id) void query.refetch();
+  });
 
   if (place && directory.data && !project)
     return (
