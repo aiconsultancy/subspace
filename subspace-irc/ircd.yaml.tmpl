@@ -150,7 +150,8 @@ history:
         query-cutoff: none
     persistent:
         enabled: true
-        unregistered-channels: false
+        # Otherwise their history is in memory only, and every restart clears it.
+        unregistered-channels: true
         registered-channels: opt-out
         direct-messages: opt-out
     tagmsg-storage:
