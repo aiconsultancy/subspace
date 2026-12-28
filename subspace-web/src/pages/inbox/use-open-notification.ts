@@ -23,10 +23,13 @@ export function useOpenNotification(
   const services = useServices();
   const navigate = useNavigate();
 
-  const read = useMutation({
-    mutationFn: async (item: NotificationItem) =>
-      notificationLink(item, await readNotificationKey(services, item)),
-  });
+  const mutationFn = async (item: NotificationItem) =>
+    notificationLink(item, await readNotificationKey(services, item));
+
+  // Apart, so that a new tab does not call off what this tab waits for.
+  const here = useMutation({ mutationFn });
+  const elsewhere = useMutation({ mutationFn });
+  const error = here.error ?? elsewhere.error;
 
   async function markRead(id: string) {
     try {
@@ -36,26 +39,45 @@ export function useOpenNotification(
     }
   }
 
+  async function openElsewhere(
+    item: NotificationItem,
+    finish: (link: ReturnType<typeof notificationLink>) => void,
+  ) {
+    try {
+      finish(await elsewhere.mutateAsync(item));
+    } catch {
+      // `problem` says why.
+    }
+  }
+
   return {
-    isPending: read.isPending || write.isPending,
-    problem:
-      read.error && problemMessage(toApiError(read.error), "linked record"),
-    reset: read.reset,
+    isPending: here.isPending || elsewhere.isPending || write.isPending,
+    problem: error && problemMessage(toApiError(error), "linked record"),
+    reset: () => {
+      here.reset();
+      elsewhere.reset();
+    },
     /** `wanted` tells, once the record is read, whether to go on. */
     open: (item: NotificationItem, newTab: boolean, wanted = () => true) => {
       const session = services.accessResets.scope();
 
+      function finish(link: ReturnType<typeof notificationLink>) {
+        if (!session.current || !wanted()) return;
+
+        // The read-only demo would refuse it, and the person did not ask.
+        if (!item.isRead && !import.meta.env.DEMO) void markRead(item.id);
+
+        if (!newTab && link) void navigate(link);
+      }
+
       write.reset();
-      read.mutate(item, {
-        onSuccess: (link) => {
-          if (!session.current || !wanted()) return;
 
-          // The read-only demo would refuse it, and the person did not ask.
-          if (!item.isRead && !import.meta.env.DEMO) void markRead(item.id);
+      for (const read of [here, elsewhere]) if (read.isError) read.reset();
 
-          if (!newTab && link) void navigate(link);
-        },
-      });
+      // React Query drops this callback when the person leaves the page, so
+      // this tab does not pull them back. A new tab is open all the same.
+      if (newTab) void openElsewhere(item, finish);
+      else here.mutate(item, { onSuccess: finish });
     },
   };
 }

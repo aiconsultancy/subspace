@@ -133,4 +133,57 @@ describe("while a mention opens in Needs you", { timeout: 30_000 }, () => {
     ).resolves.toBeVisible();
     expect(writes).toStrictEqual(["second"]);
   });
+
+  it.each([
+    ["marks one in a new tab as read", clickForNewTab, ["first"]],
+    [
+      "does not come back for one clicked here",
+      (link: HTMLElement) => fireEvent.click(link),
+      [],
+    ],
+  ])("%s after the person left the page", async (_, open, read) => {
+    const user = userEvent.setup();
+    const { router, services } = await renderApp("/");
+
+    open(await screen.findByRole("link", { name: issueRow }));
+    await user.click(
+      within(screen.getByRole("banner")).getByRole("link", {
+        name: "My issues",
+      }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "My issues" });
+    expect(services.queryClient.isMutating()).toBe(1);
+
+    releaseIssue();
+    await waitFor(() => {
+      expect(services.queryClient.isMutating()).toBe(0);
+    });
+    expect(writes).toStrictEqual(read);
+    expect(router.state.location.pathname).toBe("/issues/mine");
+  });
+
+  it("says why on the row when a new tab's record does not open, until it is clicked again", async () => {
+    server.use(
+      http.get(
+        "*/api/v1/issues/:id",
+        () => new HttpResponse(null, { status: 404 }),
+      ),
+    );
+    await renderApp("/");
+    const first = await screen.findByRole("link", { name: issueRow });
+
+    clickForNewTab(first);
+
+    const alert = await screen.findByRole("alert");
+
+    expect(first.closest("li")).toContainElement(alert);
+    expect(alert).toHaveTextContent(/^This linked record isn’t available/u);
+    expect(writes).toStrictEqual([]);
+
+    hold("*/api/v1/issues/:id");
+    fireEvent.click(first);
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
 });
