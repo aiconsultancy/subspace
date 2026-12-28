@@ -1,4 +1,4 @@
-use super::{Documents, Projects, view::button};
+use super::{Documents, Projects, row::document_button, view::button};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
@@ -7,13 +7,13 @@ use subspace_framework::{
     contracts::issues::CurrentScope,
     dashboard::{
         BoardNavigation, Dashboard, DashboardEvent, Toast, Tokens,
-        action::{Intent, action_button},
         contracts::{self, MessageKey},
     },
 };
 
 pub(super) fn toolbar(docs: &Documents, cx: &Context<Projects>) -> AnyElement {
     h_flex()
+        .flex_wrap()
         .gap_2()
         .when(!docs.choosing && supports_references(), |bar| {
             bar.child(
@@ -173,35 +173,21 @@ fn row(
             ""
         }
     );
-    v_flex()
-        .items_start()
-        .gap_1()
+    let id = format!("catalogue-{}", item.reference);
+    let open = document_button(id, (&item.title, meta), None, tokens)
+        .disabled(busy)
+        .on_click(cx.listener(move |board, _, _, cx| open_catalogue_entry(board, &link, cx)));
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(open))
         .child(
-            action_button(
-                format!("catalogue-{}", item.reference),
-                Intent::Quiet,
-                None,
-                item.title.clone(),
+            button(
+                format!("catalogue-source-{}", item.reference),
+                issue.clone(),
             )
             .disabled(busy)
-            .on_click(cx.listener(move |board, _, _, cx| open_catalogue_entry(board, &link, cx))),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().text_color(tokens.muted).child(meta))
-                .child(
-                    action_button(
-                        format!("catalogue-source-{}", item.reference),
-                        Intent::Quiet,
-                        None,
-                        issue.clone(),
-                    )
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(move |board, _, _, cx| board.open_linked_issue(&issue, cx)),
-                    ),
-                ),
+            .on_click(cx.listener(move |board, _, _, cx| board.open_linked_issue(&issue, cx))),
         )
         .into_any_element()
 }

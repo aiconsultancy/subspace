@@ -253,3 +253,39 @@ fn two_navigators_in_one_window_each_keep_their_own_row_order(cx: &mut TestAppCo
         );
     });
 }
+
+/// A parent row that shows the row under it, above one that does not. Each
+/// row's mark stands for its glyph.
+struct Tree;
+
+impl Render for Tree {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let row = |key: &'static str, mark: &'static str| {
+            let mark = div().id(mark).test_support().size_3().flex_shrink_0();
+            NavRow::new(key, key).leading(mark).on_click(|_, _, _| {})
+        };
+        div().size_full().child(
+            Navigator::new("Fixture")
+                .row(row("open", "open-mark").expanded(true))
+                .row(row("child", "child-mark").indent(1))
+                .row(row("folded", "folded-mark").expanded(false)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_parent_row_says_whether_it_is_expanded_and_its_rows_start_at_its_glyph(
+    cx: &mut TestAppContext,
+) {
+    bind_list_keys(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Tree);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("open").expanded(), Some(true));
+        assert_eq!(window.find("folded").expanded(), Some(false));
+        assert_eq!(window.find("child").expanded(), None, "not a parent");
+        let glyph = window.find("open-mark").bounds().left();
+        assert_eq!(window.find("child-mark").bounds().left(), glyph);
+        assert_eq!(window.find("folded-mark").bounds().left(), glyph);
+    });
+}
