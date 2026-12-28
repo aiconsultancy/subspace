@@ -2,8 +2,15 @@
 import { useServices } from "@/app/services-context.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 
+import { withComment } from "./comments.ts";
+import { documentKeys } from "./keys.ts";
+
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { DocumentComment, NewPassage } from "./comments.ts";
+import type {
+  DocumentComment,
+  DocumentThreads,
+  NewPassage,
+} from "./comments.ts";
 
 export type DocumentCommentWrite =
   | {
@@ -71,48 +78,63 @@ async function writeComment(
 }
 
 /**
- * A write about one document. Everything read about the document is read
- * again after it: a comment also follows the document, and a refusal means
- * that what the page shows is out of date.
+ * Everything read about a document is read again after a write about it: a
+ * comment also follows the document, and a refusal means that what the page
+ * shows is out of date.
  */
-function useDocumentWrite<Data, Variables>(
-  documentId: string,
-  write: (api: ApiClient, variables: Variables) => Promise<Data>,
-) {
-  const { api, queryClient, sessionResets } = useServices();
+function useRefreshDocument(documentId: string) {
+  const { queryClient } = useServices();
 
-  const refresh = async () =>
+  return async () =>
     queryClient.invalidateQueries({
       predicate: ({ queryKey }) => queryKey.includes(documentId),
     });
+}
+
+/**
+ * Writes a comment on a document. It is done as soon as the API has answered,
+ * and the threads have the comment by then: a person whose network goes away
+ * during the reads after it can write on.
+ */
+export function useWriteDocumentComment(documentId: string) {
+  const { api, queryClient, sessionResets } = useServices();
+  const refresh = useRefreshDocument(documentId);
 
   return useSessionMutation(sessionResets, {
     networkMode: "always",
-    mutationFn: async (variables: Variables) => write(api, variables),
-    onSuccess: refresh,
-    // The person hears of the refusal at once, not after the reads.
+    mutationFn: async (write: DocumentCommentWrite) =>
+      writeComment(api, documentId, write),
+    onSuccess: (saved) => {
+      queryClient.setQueryData<DocumentThreads>(
+        documentKeys.comments(documentId),
+        (threads) => threads && withComment(threads, saved),
+      );
+      void refresh();
+    },
     onError: () => {
       void refresh();
     },
   });
 }
 
-export function useWriteDocumentComment(documentId: string) {
-  return useDocumentWrite(
-    documentId,
-    async (api, write: DocumentCommentWrite) =>
-      writeComment(api, documentId, write),
-  );
-}
-
 /** Follows a document or stops following it. Anyone who can read it may. */
 export function useFollowDocument(documentId: string) {
-  return useDocumentWrite(documentId, async (api, subscribed: boolean) =>
-    api.unwrap(
-      api.client.PUT("/api/v1/documents/{reference}/subscription", {
-        params: { path: { reference: documentId } },
-        body: { subscribed },
-      }),
-    ),
-  );
+  const { api, sessionResets } = useServices();
+  const refresh = useRefreshDocument(documentId);
+
+  return useSessionMutation(sessionResets, {
+    networkMode: "always",
+    mutationFn: async (subscribed: boolean) =>
+      api.unwrap(
+        api.client.PUT("/api/v1/documents/{reference}/subscription", {
+          params: { path: { reference: documentId } },
+          body: { subscribed },
+        }),
+      ),
+    onSuccess: refresh,
+    // The person hears of the refusal at once, not after the reads.
+    onError: () => {
+      void refresh();
+    },
+  });
 }

@@ -30,11 +30,63 @@ export interface DocumentThread {
   readonly more: boolean;
 }
 
+/** What there is to read of a document's threads. */
+export interface DocumentThreads {
+  /** Oldest first. */
+  readonly threads: readonly DocumentThread[];
+  /** The reader's cap left out some threads. */
+  readonly more: boolean;
+}
+
+/** `items` with `item` for the one that `isOld` finds, or else at the end. */
+function put<Item>(
+  items: readonly Item[],
+  item: Item,
+  isOld: (other: Item) => boolean,
+) {
+  return items.some((other) => isOld(other))
+    ? items.map((other) => (isOld(other) ? item : other))
+    : [...items, item];
+}
+
+/** The threads with a comment that was just saved, new or changed. */
+export function withComment(
+  data: DocumentThreads,
+  saved: DocumentComment,
+): DocumentThreads {
+  const { id, parentCommentId: parent } = saved;
+
+  if (parent !== null)
+    return {
+      ...data,
+      threads: data.threads.map((thread) =>
+        thread.root.id === parent
+          ? {
+              ...thread,
+              replies: put(thread.replies, saved, (reply) => reply.id === id),
+            }
+          : thread,
+      ),
+    };
+
+  const isOld = ({ root }: DocumentThread) => root.id === id;
+  const old = data.threads.find((thread) => isOld(thread));
+
+  return {
+    ...data,
+    threads: put(
+      data.threads,
+      { replies: [], more: false, ...old, root: saved },
+      isOld,
+    ),
+  };
+}
+
 async function fetchThreads(
   api: ApiClient,
   reference: string,
   signal: AbortSignal,
-) {
+): Promise<DocumentThreads> {
   const { items, more } = await collectPages(async (query) =>
     api.unwrap(
       api.client.GET("/api/v1/documents/{reference}/comments", {

@@ -10,6 +10,11 @@ import type { RefObject } from "react";
 import type { DocumentCommentWrite } from "@/integrations/documents/comment-writes.ts";
 import type { DocumentComment } from "@/integrations/documents/comments.ts";
 
+type ThreadWrite = Extract<
+  DocumentCommentWrite,
+  { readonly action: "delete" | "resolve" }
+>;
+
 /**
  * The changes to a thread that have no form: Resolve, Reopen and Delete. The
  * thread's card takes the focus of a control or a form that goes with them.
@@ -29,13 +34,18 @@ export function useThreadWrites(
     busy: write.isPending,
     /** Why the last one was refused. */
     problem,
-    run: async (change: DocumentCommentWrite) => {
+    run: async (change: ThreadWrite) => {
       setProblem(null);
 
       try {
         await write.mutateAsync(change);
 
-        if (focusIsLost()) focusCard();
+        // A deleted comment is about to lose its buttons.
+        if (
+          focusIsLost() ||
+          document.activeElement?.closest(`#comment-${change.id}`)
+        )
+          focusCard();
       } catch (error) {
         setProblem(writeProblem(toApiError(error), "comment"));
       }

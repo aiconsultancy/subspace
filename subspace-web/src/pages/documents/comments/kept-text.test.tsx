@@ -16,7 +16,7 @@ import {
   said,
   threadOf,
 } from "@/test/document-comments.ts";
-import { holdNextRequest } from "@/test/hold-request.ts";
+import { holdNextRequest, holdReads } from "@/test/hold-request.ts";
 import { server } from "@/test/msw-server.ts";
 import { goOffline } from "@/test/offline.ts";
 
@@ -122,6 +122,45 @@ describe("a comment on its way", () => {
     expect(box()).toHaveValue("");
     await userEvent.type(box(), "Second");
     expect(box()).toHaveValue("Second");
+  });
+
+  it("is done once it is saved, before the page has read the comments again", async () => {
+    await openComments();
+    holdReads(sent);
+    await userEvent.type(box(), "First");
+    await send();
+
+    const first = await screen.findByText("First", { selector: "p" });
+
+    expect(first.closest("[id^=thread-]")).toHaveFocus();
+    expect(box()).toHaveValue("");
+    await press(said.welcome, "Edit");
+    await userEvent.type(box("Edit comment"), " Read it.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("textbox", { name: /^Edit/u })).toBeNull();
+    });
+    await expect(threadOf("Read it.")).resolves.toHaveFocus();
+
+    const card = within(await threadOf("Read it."));
+    const remove = card.getByRole("button", { name: "Delete" });
+
+    await userEvent.click(remove);
+
+    const request = holdNextRequest(`${sent}/:id/delete`);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete comment" }),
+    );
+    // The question gives it back to the button, which goes with the text.
+    await waitFor(() => {
+      expect(remove).toHaveFocus();
+    });
+    request.release();
+
+    const deleted = await screen.findByText("Comment deleted");
+
+    expect(deleted.closest("[id^=thread-]")).toHaveFocus();
   });
 
   it("says how it went when the person looks again after the details", async () => {
