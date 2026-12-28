@@ -33,6 +33,8 @@ interface EditableDocumentProps {
   readonly ready: boolean;
   /** Opens in the editor: the document was only just created. */
   readonly startEditing?: boolean;
+  /** The header's button when the document can't be edited. */
+  readonly action?: ReactNode;
   readonly onRefresh: () => void;
   readonly onPublished: () => void;
   readonly children: ReactNode;
@@ -51,6 +53,7 @@ export function EditableDocument({
   available,
   ready,
   startEditing = false,
+  action,
   onRefresh,
   onPublished,
   children,
@@ -114,7 +117,9 @@ export function EditableDocument({
             >
               {label}
             </Button>
-          ) : undefined
+          ) : (
+            action
+          )
         }
       />
       {enabled && denied ? (

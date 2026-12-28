@@ -58,6 +58,39 @@ describe("a project document", () => {
     ).resolves.toBeVisible();
   });
 
+  it("unarchives a document, which can then be edited", async () => {
+    await renderApp(
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000903",
+      { persona: "admin" },
+    );
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Unarchive" }));
+    // A toast is in the page, hidden, just before it shows.
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "“Old onboarding notes” unarchived. It is back at the top level.",
+        ),
+      ).toBeVisible();
+    });
+    await expect(
+      screen.findByRole("button", { name: "Edit document" }),
+    ).resolves.toBeVisible();
+    expect(screen.queryByText("This document is archived.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Unarchive" })).toBeNull();
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
+  it("offers no Unarchive to someone who may not archive", async () => {
+    await renderApp(
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000903",
+      { persona: "contributor" },
+    );
+    await screen.findByText("This document is archived.");
+    expect(screen.queryByRole("button", { name: "Unarchive" })).toBeNull();
+  });
+
   it("says an empty document is empty", async () => {
     const id = "00000000-0000-4000-8000-000000000904";
 

@@ -5,7 +5,11 @@ import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
-import { canAddChildPage, canManageProjectPages } from "./access.ts";
+import {
+  canAddChildPage,
+  canManageProjectPages,
+  canUnarchive,
+} from "./access.ts";
 
 import type { DocumentHome } from "./types.ts";
 import type { Persona } from "@/mocks/state.ts";
@@ -78,5 +82,35 @@ describe("who may add a page below a document", () => {
     expect(add({ path: above(4) })).toBe(false);
     expect(add({ archivedAt: "2026-12-01T09:00:00Z" })).toBe(false);
     expect(add({ home: null })).toBe(false);
+  });
+});
+
+describe("who may unarchive a document", () => {
+  const archived = { ...page, archivedAt: "2026-12-01T09:00:00Z" };
+
+  it("is who may archive it: the lead or owner of its own home", async () => {
+    const lead = await identityOf("contributor");
+    const owner = await identityOf("owner");
+
+    expect(canUnarchive(lead, archived, project("MOB"))).toBe(true);
+    expect(canUnarchive(lead, page, project("MOB"))).toBe(false);
+    expect(canUnarchive(lead, { ...archived, home: client }, undefined)).toBe(
+      false,
+    );
+    expect(canUnarchive(owner, { ...archived, home: client }, undefined)).toBe(
+      true,
+    );
+  });
+
+  it("is an administrator alone for a document without a home", async () => {
+    const lead = await identityOf("contributor");
+    const admin = await identityOf("admin");
+
+    expect(canUnarchive(lead, { ...archived, home: null }, undefined)).toBe(
+      false,
+    );
+    expect(canUnarchive(admin, { ...archived, home: null }, undefined)).toBe(
+      true,
+    );
   });
 });

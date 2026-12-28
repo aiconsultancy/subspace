@@ -6,6 +6,7 @@ import { DocumentPending } from "@/pages/documents/components/DocumentPending.ts
 import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
+import { UnarchiveButton } from "./UnarchiveButton.tsx";
 import { projectDocumentDescription } from "./project-documents.ts";
 import { useProjectDocumentPage } from "./use-project-document-page.ts";
 import { useTabTitle } from "./use-tab-title.ts";
@@ -59,6 +60,7 @@ export function ProjectDocumentPage() {
         document.archivedAt === null && page.requested.kind !== "invalid"
       }
       ready={page.older === null || page.snapshot?.number === page.older}
+      action={<UnarchiveButton document={document} />}
       onRefresh={page.handleRetry}
       onPublished={() => {
         void navigate({ search: revisionSearch(search), replace: true });

@@ -14,6 +14,7 @@ import {
   createDocument,
   fetchDocuments,
   moveDocument,
+  unarchiveDocument,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
 
@@ -176,5 +177,12 @@ export function useArchiveDocument() {
         readonly children: ArchivedChildren | undefined;
       },
     ) => archiveDocument(api, documentId, children),
+  );
+}
+
+/** Unarchives one page. The pages below it stay as they are. */
+export function useUnarchiveDocument() {
+  return useTreeWrite(async (api, documentId: string) =>
+    unarchiveDocument(api, documentId),
   );
 }

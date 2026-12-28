@@ -56,6 +56,9 @@ const archive = async (id: string, choice = "") =>
     { method: "POST" },
   );
 
+const unarchive = async (id: string) =>
+  call<ProjectDocument>(`/documents/${id}/unarchive`, { method: "POST" });
+
 const create = async (body: object) =>
   call<Saved & { detail?: string; errors?: object }>("/documents", {
     method: "POST",
@@ -364,5 +367,54 @@ describe("archiving a page in the mock", () => {
 
     expect((await archive(webDocumentIds.brief)).status).toBe(403);
     expect((await archive(mobilePlanId)).status).toBe(200);
+  });
+});
+
+describe("unarchiving a page in the mock", () => {
+  const { partMonth, sum } = supportPageIds;
+  const guide = webDocumentIds.supportGuide;
+
+  it("puts the page back in its place, and leaves the pages below archived", async () => {
+    const before = await titles(below(guide));
+
+    await archive(partMonth, "?children=archive");
+
+    const { body } = await unarchive(partMonth);
+
+    expect(body).toMatchObject({
+      archivedAt: null,
+      parentId: guide,
+      childCount: 0,
+    });
+    await expect(titles(below(guide))).resolves.toStrictEqual(before);
+  });
+
+  it("puts it last at the top while the page above it is archived", async () => {
+    await archive(partMonth, "?children=archive");
+
+    const { body } = await unarchive(sum);
+
+    expect(body).toMatchObject({ archivedAt: null, parentId: null, path: [] });
+    expect((await titles(`${portal}&parentId=none`)).at(-1)).toBe(
+      "How the sum is worked out",
+    );
+  });
+
+  it("changes nothing for an active page", async () => {
+    const { body: before } = await call<ProjectDocument>(
+      `/documents/${webDocumentIds.brief}`,
+    );
+
+    await expect(unarchive(webDocumentIds.brief)).resolves.toMatchObject({
+      status: 200,
+      body: { version: before.version },
+    });
+  });
+
+  it("is for the project's lead or an administrator", async () => {
+    await archive(webDocumentIds.brief);
+    setPersona("contributor");
+    expect((await unarchive(webDocumentIds.brief)).status).toBe(403);
+    expect((await unarchive(mobilePlanId)).status).toBe(200);
   });
 });

@@ -25,7 +25,7 @@ async function expectNoSidewaysScroll(page: Page) {
   expect(overflow).toBe(0);
 }
 
-test("creates a page, nests, moves and archives it from the keyboard", async ({
+test("creates a page, nests, moves, archives and unarchives it from the keyboard", async ({
   page,
 }) => {
   await page.goto(portal);
@@ -97,6 +97,28 @@ test("creates a page, nests, moves and archives it from the keyboard", async ({
     page.getByRole("list", { name: "Other documents" }),
   ).toContainText("Late fees");
   await expect(documents(page)).not.toContainText("Late fees");
+
+  await pick(page, "How billing fits together", "Archive…");
+  await page.getByRole("radio", { name: "Archive it too" }).press("Space");
+  await page.getByRole("button", { name: "Archive page" }).press("Enter");
+
+  const others = page.getByRole("region", { name: "Other documents" });
+
+  await expect(others.getByRole("listitem")).toHaveCount(3);
+  await pick(page, "Who can waive one", "Unarchive");
+
+  // The page above it is still archived, so it goes to the end of the tree.
+  await expect(
+    page.getByText("went to the end of the top level"),
+  ).toBeVisible();
+  await expect(documents(page).getByRole("link").last()).toHaveText(
+    "Who can waive one",
+  );
+  await expect(others).toBeFocused();
+  await pick(page, "How billing fits together", "Unarchive");
+  await expect(page.getByText("It is back at the top level.")).toBeVisible();
+  await expect(documents(page)).toContainText("How billing fits together");
+  await expect(others.getByRole("listitem")).toHaveCount(1);
 });
 
 for (const { theme, width } of [

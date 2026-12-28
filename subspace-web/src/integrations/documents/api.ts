@@ -302,6 +302,19 @@ export async function fetchProjectDocument(api: ApiClient, documentId: string) {
   return document;
 }
 
+/** Unarchives one page: below its parent while that is active, else last at the top. */
+export async function unarchiveDocument(api: ApiClient, documentId: string) {
+  const document = await api.unwrap(
+    api.client.POST("/api/v1/documents/{reference}/unarchive", {
+      params: { path: { reference: documentId } },
+    }),
+  );
+
+  if (!("lastSavedAt" in document)) throw otherKind();
+
+  return document;
+}
+
 export async function fetchProjectRevisions(
   api: ApiClient,
   documentId: string,

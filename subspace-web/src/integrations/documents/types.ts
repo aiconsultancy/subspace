@@ -65,7 +65,13 @@ export type DocumentUse =
 /** The parts of a project's list rows the app shows. */
 export type ProjectDocumentSummary = Pick<
   DocumentListItem,
-  "id" | "title" | "documentType" | "revisionNumber" | "archivedAt" | "home"
+  | "id"
+  | "title"
+  | "documentType"
+  | "revisionNumber"
+  | "archivedAt"
+  | "home"
+  | "parentId"
 >;
 
 /** `GET /documents/{id}` for a project document, with its Markdown. */

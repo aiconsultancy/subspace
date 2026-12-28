@@ -20,6 +20,7 @@ import {
   fetchProjectRevisions,
   fetchRevision,
   fetchRevisions,
+  unarchiveDocument,
 } from "./api.ts";
 
 const issueDocument = "PLAT-DOC-4";
@@ -210,6 +211,22 @@ describe("a tree of pages", () => {
     });
     await expect(archiveDocument(api, creditNotes)).resolves.toMatchObject({
       id: creditNotes,
+    });
+  });
+
+  it("unarchives a page, and answers with where it is", async () => {
+    const api = await client();
+
+    await archiveDocument(api, refunds, "archive");
+
+    const { archivedAt, path } = await unarchiveDocument(api, refunds);
+
+    expect(archivedAt).toBeNull();
+    expect(path.map(({ id }) => id)).toStrictEqual([
+      webDocumentIds.supportGuide,
+    ]);
+    await expect(unarchiveDocument(api, creditNotes)).resolves.toMatchObject({
+      parentId: refunds,
     });
   });
 });

@@ -1,6 +1,7 @@
 /**
  * Changes to a project's tree of pages: creating a page, changing its parent
- * or place, and archiving it. As in the API, none of these sends a live event.
+ * or place, and archiving or unarchiving it. As in the API, none of these
+ * sends a live event.
  */
 import { HttpResponse, http } from "msw";
 
@@ -81,6 +82,13 @@ function setParent(
   return saved(document.id, "updated");
 }
 
+/** The answer to an archive or unarchive: the document as it is now. */
+function changed(id: string) {
+  const document = savedDocumentDetail(id);
+
+  return document ? HttpResponse.json(document) : missing("reference");
+}
+
 function archive(
   { document, project }: ReadableProjectDocument,
   choice: string | null,
@@ -117,9 +125,25 @@ function archive(
         });
   }
 
-  const archived = savedDocumentDetail(document.id);
+  return changed(document.id);
+}
 
-  return archived ? HttpResponse.json(archived) : missing("reference");
+/** Unarchives one page: below its parent while that is active, else last at the top. */
+function unarchive({ document, project }: ReadableProjectDocument) {
+  const refusal = refuseManaging(project);
+
+  if (refusal) return refusal;
+
+  if (document.archivedAt !== null) {
+    const parent = projectDocuments.find(({ id }) => id === document.parentId);
+
+    replace(document.id, { archivedAt: null, archivedBy: null });
+
+    if (parent && parent.archivedAt !== null)
+      putAt(document.id, null, projectDocuments.length);
+  }
+
+  return changed(document.id);
 }
 
 export const handlers = [
@@ -156,6 +180,15 @@ export const handlers = [
       return found
         ? archive(found, new URL(request.url).searchParams.get("children"))
         : problem(404, "Document not found.");
+    }),
+  ),
+
+  http.post<{ reference: string }>(
+    "*/api/v1/documents/:reference/unarchive",
+    mockRoute(({ params }) => {
+      const found = readableProjectDocument(params.reference);
+
+      return found ? unarchive(found) : problem(404, "Document not found.");
     }),
   ),
 ];

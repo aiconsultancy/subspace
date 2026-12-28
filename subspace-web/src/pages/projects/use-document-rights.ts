@@ -1,4 +1,7 @@
-import { canAddChildPage } from "@/integrations/documents/access.ts";
+import {
+  canAddChildPage,
+  canUnarchive,
+} from "@/integrations/documents/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useDocumentHome } from "@/pages/documents/use-document-home.ts";
 
@@ -9,5 +12,8 @@ export function useDocumentRights(document: ProjectDocument) {
   const identity = useIdentity();
   const { project } = useDocumentHome(document.home);
 
-  return { mayAddChild: canAddChildPage(identity, document, project) };
+  return {
+    mayAddChild: canAddChildPage(identity, document, project),
+    mayUnarchive: canUnarchive(identity, document, project),
+  };
 }

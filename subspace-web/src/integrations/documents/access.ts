@@ -20,23 +20,15 @@ export function canManageProjectPages(
 }
 
 /**
- * Whether the person may add a page below a document. An initiative's pages
- * belong to its owner or an administrator. A document without a home can't
- * have child pages. `homeProject` is the home, when that is a project the
- * person can open.
+ * Whether the person manages a document's home. An initiative's pages belong
+ * to its owner or an administrator, and one without a home to administrators.
+ * `homeProject` is the home, when that is a project the person can open.
  */
-export function canAddChildPage(
+function managesHome(
   identity: Identity,
-  {
-    home,
-    archivedAt,
-    path,
-  }: Pick<ProjectDocument, "home" | "archivedAt" | "path">,
+  home: ProjectDocument["home"],
   homeProject: Project | undefined,
 ) {
-  // The path holds the pages above, so the document is one level below them.
-  if (archivedAt !== null || path.length + 1 >= maxDocumentLevels) return false;
-
   switch (home?.kind) {
     case "project": {
       return canManageProjectPages(identity, homeProject);
@@ -47,7 +39,34 @@ export function canAddChildPage(
     }
 
     case undefined: {
-      return false;
+      return identity.me.isAdmin;
     }
   }
+}
+
+/** Whether the person may add a page below a document. One without a home can't have child pages. */
+export function canAddChildPage(
+  identity: Identity,
+  {
+    home,
+    archivedAt,
+    path,
+  }: Pick<ProjectDocument, "home" | "archivedAt" | "path">,
+  homeProject: Project | undefined,
+) {
+  // The path holds the pages above, so the document is one level below them.
+  return (
+    home !== null &&
+    archivedAt === null &&
+    path.length + 1 < maxDocumentLevels &&
+    managesHome(identity, home, homeProject)
+  );
+}
+
+export function canUnarchive(
+  identity: Identity,
+  { home, archivedAt }: Pick<ProjectDocument, "home" | "archivedAt">,
+  homeProject: Project | undefined,
+) {
+  return archivedAt !== null && managesHome(identity, home, homeProject);
 }
