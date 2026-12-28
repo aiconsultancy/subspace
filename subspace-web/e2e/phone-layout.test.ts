@@ -340,6 +340,7 @@ async function lengthenNames(page: Page) {
       displayName: "Bartholomew Featherstone",
       username: "bartholomew.featherstone@example.test",
     });
+    Object.assign(people.rui, { displayName: "Alexandrina Papadopoulos" });
     applyMockInitiativeEdit(initiativeIds.platform, { name: "Internationalisation programme" });
     applyMockInitiativeEdit(initiativeIds.payments, { name: "Telecommunications infrastructure" });
     applyMockInitiativeEdit(initiativeIds.mobile, { name: "Customer onboarding and identity" });
@@ -419,6 +420,30 @@ test.describe("with long names", () => {
       await expectFitsAnyRoom(region);
     });
   }
+
+  test("the fleet grants fit any room, also when one is open", async ({
+    page,
+  }) => {
+    await open(page, `/admin/fleet-access?${asAdmin}`, "Fleet access");
+    await lengthenNames(page);
+
+    const region = page.getByRole("region", { name: "Current fleet grants" });
+    const name = "Alexandrina Papadopoulos";
+
+    await expect(region.getByText(name, { exact: true })).toBeVisible();
+    await expectFitsAnyRoom(region);
+
+    await region
+      .getByRole("button", { name: `Change the grant for ${name}` })
+      .click();
+    await expect(
+      region.getByRole("region", { name: `Grant for ${name}` }),
+    ).toBeVisible();
+    await expectFitsAnyRoom(region);
+
+    await enlargeText(page);
+    await expectFitsAnyRoom(region);
+  });
 
   test("the projects table fits any room", async ({ page }) => {
     await lengthenProjects(page, "customer_notification_delivery_service");

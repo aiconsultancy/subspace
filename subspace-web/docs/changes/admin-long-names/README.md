@@ -15,7 +15,8 @@ phone, a long name ran under the button beside it.
   most words and ordinary usernames stay whole.
 - **Both tables stack a little earlier**, where those columns stop fitting:
   People below 784 px instead of 720, and the members below 504 instead of 400.
-  With larger text they stack earlier still, and so does the projects table.
+  With larger text they stack earlier still, and so do the projects table and
+  the fleet grants.
 - **The role select keeps its width on a phone**, since a stacked row has room
   for it.
 - **The question before a removal** leaves the person's name room when the
@@ -24,14 +25,14 @@ phone, a long name ran under the button beside it.
   project, a long name used to leave its panel, and the whole page scrolled
   sideways.
 
-The three tables share one rule for when their rows stack, the `stacked:`
+The four tables share one rule for when their rows stack, the `stacked:`
 variant in `src/styles/app.css`.
 
 `e2e/phone-layout.test.ts` gives people, projects and initiatives long names.
 It then narrows each table from 1300 to 260 px and checks that neither the
-table nor any cell is too narrow for what it holds, also with larger text. It
-checks both sides of the width where each table stacks, and a project's
-properties on a phone.
+table nor any cell is too narrow for what it holds, also with larger text and
+with a grant open. It checks both sides of the width where each table stacks,
+and a project's properties on a phone.
 
 The captures are from mock mode in Chromium at 1000 × 760, 320 × 600 and
 1280 × 560. The cards compare People ([dark](evidence/card-people-dark.png),
