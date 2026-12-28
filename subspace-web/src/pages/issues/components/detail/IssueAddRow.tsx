@@ -10,7 +10,7 @@ import type { useFileDrop } from "@/pages/issues/components/files/use-file-drop.
 export interface IssueAddRowProps {
   readonly id: string | undefined;
   readonly canEdit: boolean;
-  /** Takes files dropped on the row while it offers "Add files". */
+  /** Takes files dropped on the row, whether or not it offers "Add files". */
   readonly drop: ReturnType<typeof useFileDrop>;
   readonly evidenceLoading: boolean;
   readonly filesLoading: boolean;

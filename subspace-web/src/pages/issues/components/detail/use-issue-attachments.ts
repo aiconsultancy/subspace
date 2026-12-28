@@ -31,8 +31,8 @@ export function useIssueAttachments(
     view = "loading";
   else if (!inUse && attachments.data?.length === 0) view = "empty";
 
-  // The Add row stands in for the panel's drop zone while that is hidden.
-  const rowDrop = useFileDrop(canEdit && view === "empty", uploads.handleFiles);
+  // Of its own, so that only the place under the files says it takes them.
+  const rowDrop = useFileDrop(canEdit, uploads.handleFiles);
 
   return { attachments, uploads, view, rowDrop, removedOpen, setRemovedOpen };
 }
