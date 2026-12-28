@@ -152,10 +152,12 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         self.tab().pending.first().cloned().map(|pending| {
+            let (Pending::Approval { id, .. } | Pending::Question { id, .. }) = &pending;
             // In a short pane the card shrinks to the room above the input,
-            // and scrolls when its own parts do not fit.
+            // and scrolls when its own parts do not fit. GPUI keeps the scroll
+            // position by ID, so each request has its own.
             let card = v_flex()
-                .id("chat-pending")
+                .id(format!("chat-pending-{id}"))
                 .min_h_0()
                 .overflow_y_scroll()
                 .gap_2()

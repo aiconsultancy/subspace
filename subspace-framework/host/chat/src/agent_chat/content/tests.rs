@@ -36,6 +36,8 @@ fn show(
     pending: Pending,
     cx: &mut VisualTestContext,
 ) -> Bounds<Pixels> {
+    let (Pending::Approval { id, .. } | Pending::Question { id, .. }) = &pending;
+    let card_id = format!("chat-pending-{id}");
     cx.simulate_resize(size(px(800.), px(height)));
     chat.update(cx, |chat, cx| {
         chat.tab_mut().pending = vec![pending];
@@ -44,9 +46,9 @@ fn show(
     settle(cx);
     cx.update(|window, _| {
         let pane = window.find("agent-chat").bounds();
-        let card = window.find("chat-pending").bounds();
+        let card = window.find(card_id.clone()).bounds();
         let input = window.find("chat-composer-toolbar").bounds();
-        assert_inside(card, pane, "chat-pending");
+        assert_inside(card, pane, &card_id);
         assert_inside(input, pane, "chat-composer-toolbar");
         assert!(card.bottom() <= input.top(), "{card:?} covers {input:?}");
         card
@@ -104,8 +106,37 @@ fn a_tiny_pane_keeps_a_line_of_the_request_and_scrolls_to_allow(cx: &mut TestApp
         let shown = window.find("chat-approval-text-lines").bounds();
         assert_eq!(shown.size.height, px(PENDING_MIN_TEXT));
         let down = ScrollDelta::Pixels(point(px(0.), px(-100.)));
-        window.scroll("chat-pending", down, cx);
+        window.scroll("chat-pending-lines", down, cx);
         assert_inside(window.find("chat-allow").bounds(), card, "chat-allow");
+    });
+}
+
+#[gpui_kit::test]
+fn the_next_request_opens_at_its_top_after_the_card_was_scrolled(cx: &mut TestAppContext) {
+    let (chat, cx) = setup(cx);
+    let summary = "one line of the request\n".repeat(20);
+    let card = show(&chat, TINY_PANE, approval("first", &summary), cx);
+    chat.update(cx, |chat, _| {
+        let next = approval("second", &summary);
+        chat.tab_mut().pending.push(next);
+    });
+    let start = cx.update(|window, cx| {
+        let start = window.find("chat-approval-text-first").bounds();
+        let down = ScrollDelta::Pixels(point(px(0.), px(-100.)));
+        window.scroll("chat-pending-first", down, cx);
+        assert_inside(window.find("chat-allow").bounds(), card, "chat-allow");
+        start
+    });
+    chat.update(cx, |chat, cx| {
+        chat.tab_mut().pending.remove(0);
+        cx.notify();
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        let next = window.find("chat-approval-text-second").bounds();
+        let text = window.find("plain-menu-Name(\"chat-approval-second\")");
+        assert_eq!(next, start, "the card is still scrolled");
+        assert_eq!(text.bounds().origin, next.origin);
     });
 }
 
