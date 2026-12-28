@@ -77,6 +77,13 @@ export function useFavouriteOrder(items: readonly Favourite[]) {
       event.dataTransfer.dropEffect = "move";
       setGap(gapAt(section, event.clientY));
     },
+    handleDragLeave: ({ currentTarget, relatedTarget }: DragEvent) => {
+      // From one row to another it stays in the section.
+      if (!(
+        relatedTarget instanceof Node && currentTarget.contains(relatedTarget)
+      ))
+        setGap(null);
+    },
     handleDrop: (event: DragEvent) => {
       if (!dragged || !section) return;
 

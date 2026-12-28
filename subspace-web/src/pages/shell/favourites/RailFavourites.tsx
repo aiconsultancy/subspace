@@ -25,6 +25,7 @@ export function RailFavourites({
     <div
       ref={setSection}
       onDragOver={order.handleDragOver}
+      onDragLeave={order.handleDragLeave}
       onDrop={order.handleDrop}
     >
       <p id="rail-favourites" className={railHeadingClass(collapsed)}>

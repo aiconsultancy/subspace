@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { expectNoViolations } from "./helpers.ts";
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 const billing = "How billing fits together";
 const launch = "Launch guide for teams that move to the new platform";
@@ -11,6 +11,11 @@ const mobile = "Mobile release plan";
 /** The menu's favourites, which show on every page. */
 const favourites = (page: Page) =>
   page.getByRole("list", { name: "Favourites" });
+
+/** Drags over the upper half of a target. The page hears of it from the second move there. */
+async function dragOver(target: Locator) {
+  for (const x of [40, 42]) await target.hover({ position: { x, y: 3 } });
+}
 
 async function expectNoSidewaysScroll(page: Page) {
   const overflow = await page
@@ -71,6 +76,25 @@ test("reorders the favourites by dragging and from the keyboard", async ({
   await page.getByRole("menuitem", { name: "Move down" }).press("Enter");
   await expect(links).toHaveText([billing, mobile, launch]);
   await expect(reorder).toBeFocused();
+});
+
+test("shows where a dragged favourite goes only over the section", async ({
+  page,
+}) => {
+  await page.goto("/issues/mine?as=admin&latency=0");
+
+  const rows = favourites(page).getByRole("listitem");
+  const line = favourites(page).locator("li > div > span");
+
+  await rows.filter({ hasText: mobile }).hover();
+  await page.mouse.down();
+  await dragOver(rows.filter({ hasText: launch }));
+  await dragOver(rows.filter({ hasText: billing }));
+  await expect(line).toHaveCount(1);
+  await dragOver(page.getByRole("main"));
+  await expect(line).toHaveCount(0);
+  await page.mouse.up();
+  await expect(rows).toHaveText([billing, launch, mobile]);
 });
 
 test("fits a narrow phone, with the favourites behind the menu button", async ({
