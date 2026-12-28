@@ -1,6 +1,7 @@
 //! Editing a document as a private draft, on each kind of service.
 
 mod choices;
+mod ending;
 mod keeping;
 mod opening;
 mod publishing;

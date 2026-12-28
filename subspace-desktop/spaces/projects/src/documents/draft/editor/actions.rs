@@ -61,16 +61,18 @@ impl DraftEditor {
         );
     }
 
-    /// Goes on from a newer revision that has the draft's own text, so there is
-    /// nothing to ask. If that is this draft, whose publication lost its reply,
-    /// to publish it again finds that out and ends it.
+    /// A newer revision has the draft's own text, so there is nothing to ask. To
+    /// publish the draft again finds that out and ends it. Text set aside would go
+    /// with it, so a draft that has any goes on from the revision instead, unless
+    /// it was sent from here to be published.
     pub(in crate::documents::draft) fn go_on_from(
         &mut self,
         revision: Box<CoreDocument>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.draft.maybe_published() {
+        let draft = &self.draft;
+        if draft.maybe_published() || (draft.is_stored() && draft.set_aside.is_empty()) {
             return self.publish(window, cx);
         }
         self.lock_for(

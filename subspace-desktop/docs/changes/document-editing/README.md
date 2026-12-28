@@ -72,8 +72,9 @@ and the [editing client](../document-editing-client/README.md).
   typing on starts a new draft with it.
 - **A newer revision** brings a notice, **Keep my edits** and **Use revision**,
   and the comparison. A draft changed on another device asks in the same way.
-  A revision with the draft's own text leaves nothing to ask: the draft goes on
-  from it, with the text it has set aside.
+  A revision with the draft's own text leaves nothing to ask: the draft ends, as
+  its text is published. A draft with other text set aside goes on from the
+  revision instead, unless it was sent from here to be published.
 - **Neither choice loses the other text.** The text that was not chosen is set
   aside in the draft's file on this computer. A notice offers to go back to it
   or to copy it, until the draft is published or discarded. Text that another

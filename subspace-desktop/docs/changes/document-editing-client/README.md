@@ -72,9 +72,9 @@ text. After a failure the caller has the copy that is stored, with what was
 delivered before it. The draft's file notes when its text is sent to be
 published, and `maybe_published` stays true until an answer says that it was
 not published or the text changes. Reading the same draft again is no such
-answer. Only then does a newer revision with the same text mean that the draft
-has ended. Device drafts use the current metadata version and keep document
-type changes.
+answer. With that note, a newer revision with the same text is the draft
+itself, whatever it has set aside. Device drafts use the current metadata
+version and keep document type changes.
 
 The client tests exercise shared routes against both backends, older API
 compatibility, private draft delivery and local fallback, and retention
