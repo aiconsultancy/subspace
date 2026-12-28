@@ -47,8 +47,8 @@ export function MarkedRun({ start, end, linked, children }: TextRun) {
           className={cn(
             "cursor-pointer rounded-xs text-strong",
             part.marks.some(({ id }) => id === active)
-              ? "bg-primary/35 outline-1 outline-primary outline-solid"
-              : "bg-primary/20",
+              ? "bg-warning/40 outline-1 outline-primary outline-solid"
+              : "bg-warning/20 hover:bg-warning/40",
           )}
         >
           {shown}
