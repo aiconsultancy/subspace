@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react";
 
-import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
@@ -9,6 +8,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { DraftFields } from "./DraftFields.tsx";
 import { DraftNotices } from "./DraftNotices.tsx";
+import { DraftQuestions } from "./DraftQuestions.tsx";
 
 import type { useDraftWrite } from "@/integrations/documents/mutations.ts";
 import type { DraftState, SaveDraft } from "@/integrations/documents/types.ts";
@@ -17,6 +17,8 @@ type Text = Pick<SaveDraft, "title" | "content">;
 
 interface DraftEditorProps {
   readonly state: DraftState;
+  /** Why the document can't be edited any more. The text stays, to be copied. */
+  readonly ended: string | undefined;
   readonly write: ReturnType<typeof useDraftWrite>;
   readonly latest: Text;
   readonly revision: number;
@@ -53,6 +55,7 @@ function writeStatus(
  * this tab permission to overwrite another tab's newer draft. */
 export function DraftEditor({
   state,
+  ended,
   write,
   latest,
   revision,
@@ -100,7 +103,8 @@ export function DraftEditor({
     title.trim().length > 200 ||
     content.length > documentContentLimit;
 
-  const blocked = busy || conflict || failed || refreshing;
+  const over = ended !== undefined;
+  const blocked = over || busy || conflict || failed || refreshing;
   const canSave = dirty && !invalid && !blocked;
   const locked = busy && !saving;
 
@@ -183,11 +187,14 @@ export function DraftEditor({
             Only you can see this draft · Based on revision {base.baseRevision}
           </p>
           <output>
-            {writeStatus(write, conflict, dirty, base.token !== undefined)}
+            {over && dirty && !busy
+              ? "Not saved"
+              : writeStatus(write, conflict, dirty, base.token !== undefined)}
           </output>
         </div>
         <DraftNotices
           state={state}
+          ended={ended}
           latest={latest}
           revision={revision}
           failed={failed}
@@ -205,6 +212,7 @@ export function DraftEditor({
           title={title}
           content={content}
           locked={locked}
+          readOnly={over}
           onTitle={setTitle}
           onContent={setContent}
         />
@@ -215,7 +223,9 @@ export function DraftEditor({
             size="sm"
             variant="ghost"
             className="aria-disabled:opacity-50"
-            disabled={locked || (!saving && (changed || (!draft && !dirty)))}
+            disabled={
+              over || locked || (!saving && (changed || (!draft && !dirty)))
+            }
             aria-disabled={saving}
             onClick={() => {
               if (!saving) setConfirm({ action: "discard", state });
@@ -240,32 +250,9 @@ export function DraftEditor({
           </Button>
         </div>
       </Panel>
-      <ConfirmDialog
-        open={guard.asking}
-        question="Leave the editor?"
-        description="You will lose unsaved changes. Any saved private draft remains available."
-        cancel="Keep editing"
-        confirm="Leave"
-        onCancel={guard.handleKeep}
-        onConfirm={(event) => {
-          event.preventDefault();
-          guard.handleDiscard();
-        }}
-      />
-      <ConfirmDialog
-        open={confirm !== null}
-        question={
-          confirm?.action === "rebase"
-            ? "Keep this tab’s edits?"
-            : "Discard this draft?"
-        }
-        description={
-          confirm?.action === "rebase"
-            ? "This deletes the saved draft and starts a draft from this tab on the latest revision."
-            : "This deletes your private draft and unsaved changes. Published revisions stay unchanged."
-        }
-        cancel="Cancel"
-        confirm={confirm?.action === "rebase" ? "Keep my edits" : "Discard"}
+      <DraftQuestions
+        guard={guard}
+        action={over || confirm === null ? null : confirm.action}
         // Require fresh confirmation if another tab changed the saved draft.
         busy={busy || refreshing || confirm?.state !== state}
         onCancel={() => {

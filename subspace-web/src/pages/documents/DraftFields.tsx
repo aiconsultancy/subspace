@@ -30,6 +30,8 @@ interface DraftFieldsProps {
   readonly title: string;
   readonly content: string;
   readonly locked: boolean;
+  /** The text can be read and copied, not changed. */
+  readonly readOnly: boolean;
   readonly onTitle: (value: string) => void;
   readonly onContent: (value: string) => void;
 }
@@ -38,6 +40,7 @@ export function DraftFields({
   title,
   content,
   locked,
+  readOnly,
   onTitle,
   onContent,
 }: DraftFieldsProps) {
@@ -71,6 +74,7 @@ export function DraftFields({
           aria-invalid={!title.trim()}
           aria-describedby={title.trim() ? undefined : "draft-title-error"}
           disabled={locked}
+          readOnly={readOnly}
           value={title}
           onChange={(event) => {
             onTitle(event.target.value);
@@ -110,6 +114,7 @@ export function DraftFields({
           rows={18}
           value={content}
           disabled={locked}
+          readOnly={readOnly}
           onChange={(event) => {
             setWarning(undefined);
             onContent(event.target.value);
@@ -120,7 +125,7 @@ export function DraftFields({
           <FormattedEditor
             value={content}
             onChange={onContent}
-            disabled={locked}
+            disabled={locked || readOnly}
           />
         </Suspense>
       )}

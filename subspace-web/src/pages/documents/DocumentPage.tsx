@@ -45,10 +45,9 @@ export function DocumentPage() {
       latest={document}
       revision={document.revision}
       older={page.selected}
+      archived={document.archived}
       available={
-        !document.archived &&
-        page.visibleIssue?.archivedAt === null &&
-        requested.kind !== "invalid"
+        page.visibleIssue?.archivedAt === null && requested.kind !== "invalid"
       }
       ready={page.older === null || page.selected?.number === page.older}
       onRefresh={page.handleRetry}

@@ -56,9 +56,8 @@ export function ProjectDocumentPage() {
       latest={document}
       revision={document.revisionNumber}
       older={page.snapshot}
-      available={
-        document.archivedAt === null && page.requested.kind !== "invalid"
-      }
+      archived={document.archivedAt !== null}
+      available={page.requested.kind !== "invalid"}
       ready={page.older === null || page.snapshot?.number === page.older}
       action={<UnarchiveButton document={document} />}
       onRefresh={page.handleRetry}

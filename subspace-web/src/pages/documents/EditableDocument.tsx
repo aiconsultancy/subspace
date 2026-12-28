@@ -8,7 +8,11 @@ import { Button } from "@/components/ui/button.tsx";
 import { useDocumentDraft } from "./use-document-draft.ts";
 
 import type { ReactNode } from "react";
-import type { DraftTarget, SaveDraft } from "@/integrations/documents/types.ts";
+import type {
+  DraftState,
+  DraftTarget,
+  SaveDraft,
+} from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 // Keep the Markdown scanner out of read-only document views.
@@ -29,6 +33,8 @@ interface EditableDocumentProps {
   readonly latest: Text;
   readonly revision: number;
   readonly older: Text | undefined;
+  readonly archived: boolean;
+  /** Its source takes changes and the revision on screen exists. */
   readonly available: boolean;
   readonly ready: boolean;
   /** Opens in the editor: the document was only just created. */
@@ -50,6 +56,7 @@ export function EditableDocument({
   latest,
   revision,
   older,
+  archived,
   available,
   ready,
   startEditing = false,
@@ -62,19 +69,30 @@ export function EditableDocument({
     project,
     kind,
     documentId,
-    available,
+    available && !archived,
   );
 
   const [editing, setEditing] = useState(startEditing);
+  const [opened, setOpened] = useState<DraftState>();
   const [restoreToken, setRestoreToken] = useState<string>();
   const state = enabled && !denied ? query.data : undefined;
   const restoring = older !== undefined;
 
-  if (editing && state)
+  // An open editor outlives its draft, so that nobody loses what they wrote.
+  if (editing && state && state !== opened) setOpened(state);
+
+  const shown = state ?? opened;
+
+  const ended = archived
+    ? "This document was archived."
+    : "You can no longer edit this document.";
+
+  if (editing && shown)
     return (
       <Suspense fallback={<p>Loading draft…</p>}>
         <DraftEditor
-          state={state}
+          state={shown}
+          ended={state ? undefined : ended}
           latest={latest}
           revision={revision}
           restore={older}
@@ -88,6 +106,9 @@ export function EditableDocument({
           onClose={() => {
             setEditing(false);
             write.reset();
+
+            // Ask again whether the person may edit.
+            if (enabled && !state) void query.refetch();
           }}
           onPublished={() => {
             setEditing(false);
