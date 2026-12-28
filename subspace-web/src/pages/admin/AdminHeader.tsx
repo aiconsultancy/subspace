@@ -1,10 +1,10 @@
-import { useSearch } from "@tanstack/react-router";
+import { linkOptions, useSearch } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { PageTabs } from "@/components/patterns/PageTabs.tsx";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { adminPages } from "./admin-pages.ts";
-import { AdminTabRow } from "./AdminTabRow.tsx";
 
 import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
 import type { AdminPage } from "./admin-pages.ts";
@@ -28,9 +28,15 @@ export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
   const { fleet } = useSearch({ strict: false });
 
   const pages = adminPages(me).map((page) => ({
-    ...page,
     label: page.title,
-    fleet: page.tab === "Fleets" ? fleet : undefined,
+    tab: page.tab,
+    link: linkOptions({
+      to: page.to,
+      search: {
+        fleet: page.tab === "Fleets" ? fleet : undefined,
+        outcome: "outcome" in page ? page.outcome : undefined,
+      },
+    }),
   }));
 
   const current = pages.find(({ label }) => label === title);
@@ -47,16 +53,16 @@ export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
       width="narrow"
       tabs={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <AdminTabRow
+          <PageTabs
             label="Admin"
-            tabs={tabs.map((page) => ({ ...page, label: page.tab }))}
-            current={siblings[0]?.to}
+            tabs={tabs.map(({ tab, link }) => ({ label: tab, link }))}
+            current={current?.tab}
           />
           {current && siblings.length > 1 ? (
-            <AdminTabRow
+            <PageTabs
               label={current.tab}
               tabs={siblings}
-              current={current.to}
+              current={current.label}
             />
           ) : null}
         </div>

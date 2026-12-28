@@ -1,7 +1,7 @@
-import { Link } from "@tanstack/react-router";
+import { linkOptions } from "@tanstack/react-router";
 
-import { tabClass } from "@/components/patterns/classes.ts";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { PageTabs } from "@/components/patterns/PageTabs.tsx";
 import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 
 import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
@@ -11,19 +11,41 @@ import type { Project } from "@/integrations/projects/types.ts";
  * A project's pages. An `activeOnly` page cannot open an archived project,
  * and `needsEvidence` waits for an API that has project evidence.
  */
-const pages = [
-  { label: "Overview", to: "/projects/$projectKey" },
-  { label: "Issues", to: "/issues", activeOnly: true },
-  { label: "Decisions", to: "/decisions" },
-  { label: "Documents", to: "/documents", activeOnly: true },
-  {
-    label: "Evidence",
-    to: "/project-evidence",
-    activeOnly: true,
-    needsEvidence: true,
-  },
-  { label: "Settings", to: "/projects/$projectKey/settings" },
-] as const;
+function pagesOf(projectKey: string) {
+  const params = { projectKey };
+  const search = { project: projectKey };
+
+  return [
+    {
+      label: "Overview",
+      link: linkOptions({ to: "/projects/$projectKey", params }),
+    },
+    {
+      label: "Issues",
+      link: linkOptions({ to: "/issues", search }),
+      activeOnly: true,
+    },
+    { label: "Decisions", link: linkOptions({ to: "/decisions", search }) },
+    {
+      label: "Documents",
+      link: linkOptions({
+        to: "/documents",
+        search: { ...search, tab: undefined, q: undefined, cursor: undefined },
+      }),
+      activeOnly: true,
+    },
+    {
+      label: "Evidence",
+      link: linkOptions({ to: "/project-evidence", search }),
+      activeOnly: true,
+      needsEvidence: true,
+    },
+    {
+      label: "Settings",
+      link: linkOptions({ to: "/projects/$projectKey/settings", params }),
+    },
+  ] as const;
+}
 
 /** What the tabs need to know about their project. */
 export type HubProject = Pick<Project, "archived" | "key" | "name">;
@@ -31,7 +53,7 @@ export type HubProject = Pick<Project, "archived" | "key" | "name">;
 export interface ProjectPageHeaderProps extends Omit<PageHeaderProps, "tabs"> {
   /** The one project the page shows; none while it shows several or knows none. */
   readonly project: HubProject | null | undefined;
-  readonly current: (typeof pages)[number]["label"];
+  readonly current: ReturnType<typeof pagesOf>[number]["label"];
 }
 
 /**
@@ -48,28 +70,16 @@ export function ProjectPageHeader({
 }: ProjectPageHeaderProps) {
   const hasEvidence = useProjectEvidenceSupport();
 
-  const shown = pages.filter(
-    (page) =>
-      !("activeOnly" in page && project?.archived) &&
-      !("needsEvidence" in page && !hasEvidence),
-  );
-
   const tabs = project ? (
-    <nav aria-label={`${project.name} pages`} className="flex flex-wrap gap-1">
-      {shown.map(({ label, to }) => (
-        <Link
-          key={label}
-          to={to}
-          params={{ projectKey: project.key }}
-          search={to.startsWith("/projects/") ? {} : { project: project.key }}
-          activeOptions={{ exact: true }}
-          aria-current={label === current ? "page" : undefined}
-          className={tabClass(label === current)}
-        >
-          {label}
-        </Link>
-      ))}
-    </nav>
+    <PageTabs
+      label={`${project.name} pages`}
+      tabs={pagesOf(project.key).filter(
+        (page) =>
+          !("activeOnly" in page && project.archived) &&
+          !("needsEvidence" in page && !hasEvidence),
+      )}
+      current={current}
+    />
   ) : null;
 
   return (
