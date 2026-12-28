@@ -27,16 +27,21 @@ function proposalDetail() {
   return toDetail(record);
 }
 
-/** Holds a read back until the returned function runs; the mock answers it. */
-function held(path: string) {
-  const { promise, resolve } = Promise.withResolvers<void>();
+/**
+ * Holds a request back until the returned function runs; the mock answers it.
+ * One still held when its test ends fails, so it never reaches the next test.
+ */
+function held(path: string, method: "get" | "put" = "get") {
+  const { promise, resolve } = Promise.withResolvers<Response | undefined>();
 
-  server.use(http.get(path, () => promise));
+  server.use(http[method](path, () => promise));
   onTestFinished(() => {
-    resolve();
+    resolve(HttpResponse.error());
   });
 
-  return resolve;
+  return () => {
+    resolve(undefined);
+  };
 }
 
 function aside() {
@@ -166,6 +171,63 @@ describe("the decision lifecycle", () => {
     expect(screen.getByText("Overtaken by the new plan.")).toBeVisible();
   });
 
+  it.each([
+    ["Change assignment", "Assign to", "Rui Barros", "Save assignment"],
+    [
+      "Set primary issue",
+      "Primary issue",
+      "PLAT-12 · Issue short-lived API tokens to agents",
+      "Save primary issue",
+    ],
+  ])(
+    "neither cancels nor repeats “%s” while it is saved",
+    async (open, field, choice, name) => {
+      const release = held("*/api/v1/decisions/:id", "put");
+      const { user } = await opened();
+
+      await user.click(screen.getByRole("button", { name: open }));
+
+      const select = screen.getByLabelText(field);
+
+      await within(select).findByRole("option", { name: choice });
+      await user.selectOptions(select, choice);
+
+      const save = screen.getByRole("button", { name });
+
+      await user.click(save);
+      await waitFor(() => {
+        expect(save).toBeDisabled();
+      });
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+      release();
+      await waitFor(() => {
+        expect(save).not.toBeInTheDocument();
+      });
+    },
+  );
+
+  it("neither cancels nor repeats a withdrawal while it is saved", async () => {
+    const release = held("*/api/v1/decisions/:id/status", "put");
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Withdraw proposal" }));
+    await user.type(screen.getByLabelText("Reason for withdrawal"), "Gone.");
+
+    const save = screen.getByRole("button", { name: "Confirm withdrawal" });
+
+    await user.click(save);
+    await waitFor(() => {
+      expect(save).toBeDisabled();
+    });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+    release();
+    await expect(
+      screen.findByRole("heading", { name: "Proposal withdrawn" }),
+    ).resolves.toHaveFocus();
+  });
+
   it("shows a field message from the API", async () => {
     server.use(
       http.put("*/api/v1/decisions/:id/status", () =>
@@ -273,6 +335,9 @@ describe("the decision lifecycle", () => {
       screen.getByRole("button", { name: "Save primary issue" }),
     );
     await screen.findByRole("button", { name: "Finding…" });
+    expect(
+      screen.getByRole("button", { name: "Save primary issue" }),
+    ).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(
       screen.getByRole("button", { name: "Set primary issue" }),
