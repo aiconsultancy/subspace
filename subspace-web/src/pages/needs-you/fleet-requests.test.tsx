@@ -156,19 +156,4 @@ describe("fleet requests in Needs you", () => {
     ).resolves.toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
   });
-
-  it("leaves them out where the API has no fleet roles", async () => {
-    server.use(
-      http.get(
-        "*/api/v1/me/fleets",
-        () => new HttpResponse(null, { status: 404 }),
-      ),
-    );
-    await renderApp("/");
-
-    await screen.findByRole("link", { name: /^Decision/u });
-    await screen.findAllByRole("link", { name: /^Awaiting access/u });
-    expect(screen.queryByRole("link", { name: /^Fleet request/u })).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
 });

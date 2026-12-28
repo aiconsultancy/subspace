@@ -1,42 +1,60 @@
 import { useMutation } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { toast } from "sonner";
 
 import { useServices } from "@/app/services-context.ts";
-import { decisionQuery } from "@/integrations/decisions/queries.ts";
-import { issueQuery } from "@/integrations/issues/queries.ts";
+import { toApiError } from "@/lib/api/errors.ts";
+import { problemMessage } from "@/lib/api/messages.ts";
 
+import { notificationLink } from "./notification-link.ts";
+import { readNotificationKey } from "./notification-record.ts";
+
+import type { useChangeReadState } from "@/integrations/notifications/mutations.ts";
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 
-/** Resolve the record ID to its current public identifier with its normal scoped read. */
-export function useOpenNotification() {
-  const { api, queryClient } = useServices();
+/**
+ * Opens what a notification is about. It reads the record first, for its key,
+ * so a notification whose record does not open stays unread. `write` is the
+ * page's own, which it may also use for other changes.
+ */
+export function useOpenNotification(
+  write: ReturnType<typeof useChangeReadState>,
+) {
+  const services = useServices();
+  const navigate = useNavigate();
 
-  return useMutation({
-    mutationFn: async (item: NotificationItem) => {
-      const hash = item.commentId === null ? "" : `comment-${item.commentId}`;
-
-      if (item.decisionId !== null) {
-        const decision = await queryClient.query(
-          decisionQuery(api, item.decisionId),
-        );
-
-        return {
-          to: "/decisions/$decisionId",
-          params: { decisionId: decision.identifier },
-          hash,
-        } as const;
-      }
-
-      if (item.issueId !== null) {
-        const issue = await queryClient.query(issueQuery(api, item.issueId));
-
-        return {
-          to: "/issues/$issueKey",
-          params: { issueKey: issue.identifier },
-          hash,
-        } as const;
-      }
-
-      throw new Error("The notification has no linked record.");
-    },
+  const read = useMutation({
+    mutationFn: async (item: NotificationItem) =>
+      notificationLink(item, await readNotificationKey(services, item)),
   });
+
+  async function markRead(id: string) {
+    try {
+      await write.mutateAsync({ id, read: true });
+    } catch {
+      toast.error("Could not mark the notification as read.");
+    }
+  }
+
+  return {
+    isPending: read.isPending || write.isPending,
+    problem:
+      read.error && problemMessage(toApiError(read.error), "linked record"),
+    reset: read.reset,
+    open: (item: NotificationItem, newTab: boolean) => {
+      const session = services.accessResets.scope();
+
+      write.reset();
+      read.mutate(item, {
+        onSuccess: (link) => {
+          if (!session.current) return;
+
+          // The read-only demo would refuse it, and the person did not ask.
+          if (!item.isRead && !import.meta.env.DEMO) void markRead(item.id);
+
+          if (!newTab && link) void navigate(link);
+        },
+      });
+    },
+  };
 }

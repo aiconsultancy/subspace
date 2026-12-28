@@ -1,8 +1,4 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import {
-  inboxReadDenied,
-  useInbox,
-} from "@/integrations/notifications/queries.ts";
 import { usePendingAccess } from "@/integrations/people/queries.ts";
 import { awaitingAccess } from "@/pages/admin/roster.ts";
 import { useDismissedAccess } from "@/pages/admin/use-dismissed-access.ts";
@@ -10,17 +6,15 @@ import { useDismissedAccess } from "@/pages/admin/use-dismissed-access.ts";
 import { accessNeed, decisionNeed, mentionNeed, requestNeed } from "./needs.ts";
 import { useAssignedDecisions } from "./use-assigned-decisions.ts";
 import { useFleetRequests } from "./use-fleet-requests.ts";
+import { useUnreadMentions } from "./use-unread-mentions.ts";
 
-import type { NotificationFilters } from "@/integrations/notifications/types.ts";
 import type { NeedSource } from "./needs.ts";
-
-const mentions: NotificationFilters = { types: ["mentioned"] };
 
 /** What waits for the person, by source, leaving out a source whose own page is closed to them. */
 export function useNeedsYou() {
   const identity = useIdentity();
   const decisions = useAssignedDecisions();
-  const inbox = useInbox(mentions, true);
+  const mentions = useUnreadMentions();
   const { closed, requests, read } = useFleetRequests();
   const pending = usePendingAccess(identity);
   const { dismissed } = useDismissedAccess();
@@ -40,15 +34,15 @@ export function useNeedsYou() {
     },
   ];
 
-  if (!inboxReadDenied(inbox.error))
+  if (!mentions.closed)
     sources.push({
       kind: "mention",
       needs:
-        inbox.data?.pages.flatMap(({ items }) =>
+        mentions.list.data?.pages.flatMap(({ items }) =>
           items.map((item) => mentionNeed(item)),
         ) ?? [],
-      more: inbox.hasNextPage,
-      read: inbox,
+      more: mentions.list.hasNextPage,
+      read: mentions.list,
     });
 
   if (!closed)

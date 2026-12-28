@@ -10,12 +10,11 @@ for (const theme of ["dark", "light"] as const) {
       globalThis.localStorage.setItem("subspace.theme", stored);
     }, theme);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/projects?as=admin&latency=0");
+    await page.goto("/admin/document-types?as=admin&latency=0");
 
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
 
-    await button("Document types").press("Enter");
     await button("Rename Architecture").press("Enter");
 
     const name = page.getByRole("textbox", {

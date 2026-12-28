@@ -1,17 +1,23 @@
-import { inboxReadDenied } from "@/integrations/notifications/queries.ts";
+import { useServices } from "@/app/services-context.ts";
+import { operatedFleetsQuery } from "@/integrations/fleets/queries.ts";
 import {
   fleetRequests,
   useOperatedChannels,
 } from "@/pages/channels/use-channels.ts";
+
+import { useReadRefused } from "./use-read-refused.ts";
 
 /** As often as the menu reads the fleets' statuses for its count. */
 const refreshMs = 60_000;
 
 /** What the person's fleets ask; a decision that several fleets ask for shows once. */
 export function useFleetRequests() {
+  const { api } = useServices();
+
   const { directory, operated, fleets, statuses } =
     useOperatedChannels(refreshMs);
 
+  const refused = useReadRefused(operatedFleetsQuery(api).queryKey, operated);
   const all = fleetRequests(fleets ?? [], statuses);
 
   const requests = all.filter(
@@ -33,12 +39,12 @@ export function useFleetRequests() {
 
   return {
     /** As in the menu: the person operates no fleet, or the API has no fleet roles. */
-    closed: operated.data?.length === 0 || inboxReadDenied(operated.error),
+    closed: refused || operated.data?.length === 0,
     requests,
     /** The reads as one, which has data once every part has. */
     read: {
       data: missing.length === 0 ? requests : undefined,
-      isFetchedAfterMount: missing.every((read) => read.isFetchedAfterMount),
+      isFetched: missing.every((read) => read.isFetched),
       isRefetchError: reads.some(
         ({ data, error }) => data !== undefined && error !== null,
       ),

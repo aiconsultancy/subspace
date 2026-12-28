@@ -18,7 +18,7 @@ export function NeedsYouPage() {
   const missing = sources.filter(({ read }) => read.data === undefined);
 
   // Still failed while it is tried again, so the notice does not come and go.
-  const failed = missing.filter(({ read }) => read.isFetchedAfterMount);
+  const failed = missing.filter(({ read }) => read.isFetched);
   const loading = missing.length > failed.length;
 
   return (

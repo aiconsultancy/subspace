@@ -57,6 +57,7 @@ const pages: readonly (readonly [
   ],
   [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
   [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  [`/admin/document-types?${asAdmin}`, "Organisation"],
 ];
 
 /** A page that is too wide also widens a phone's layout. */

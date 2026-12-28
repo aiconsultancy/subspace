@@ -1,58 +1,65 @@
+import { linkOptions } from "@tanstack/react-router";
+
 import { formatDate, readDate } from "@/lib/format/dates.ts";
 import { requestKicker } from "@/pages/channels/requests.ts";
 import { proposerOf } from "@/pages/decisions/wording.ts";
+import { notificationLink } from "@/pages/inbox/notification-link.ts";
 
 import type { UseQueryResult } from "@tanstack/react-query";
-import type { LinkProps } from "@tanstack/react-router";
-import type { IconName } from "@/components/patterns/Icon.tsx";
 import type { Decision } from "@/integrations/decisions/types.ts";
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 import type { UserChoice } from "@/integrations/people/types.ts";
 import type { FleetRequest } from "@/pages/channels/use-channels.ts";
 
-interface NeedLink {
-  readonly to: NonNullable<LinkProps["to"]>;
-  readonly params?: Readonly<Record<string, string>>;
-  readonly search?: Readonly<Record<string, unknown>>;
-  readonly hash?: string;
-}
-
-export type NeedKind = "access" | "decision" | "mention" | "request";
-
-interface KindWording {
-  readonly icon: IconName;
-  readonly label: string;
-  readonly many: string;
-  /** The page that lists them all. */
-  readonly all: NeedLink;
-}
-
-export const needKinds: Readonly<Record<NeedKind, KindWording>> = {
+/** How each kind is shown, and the page that lists them all. */
+export const needKinds = {
   decision: {
     icon: "decisions",
     label: "Decision",
     many: "decisions",
-    all: { to: "/decisions", search: { assignedToMe: true } },
+    all: linkOptions({ to: "/decisions", search: { assignedToMe: true } }),
   },
   mention: {
     icon: "inbox",
     label: "Mention",
     many: "mentions",
-    all: { to: "/inbox", search: { types: "mentioned" } },
+    all: linkOptions({
+      to: "/inbox",
+      search: {
+        view: undefined,
+        from: undefined,
+        important: undefined,
+        types: "mentioned",
+      },
+    }),
   },
   request: {
     icon: "channels",
     label: "Fleet request",
     many: "fleet requests",
-    all: { to: "/channels/comms" },
+    all: linkOptions({ to: "/channels/comms", search: {} }),
   },
   access: {
-    icon: "people",
+    icon: "access",
     label: "Awaiting access",
     many: "people awaiting access",
-    all: { to: "/admin/people" },
+    all: linkOptions({ to: "/admin/people", search: {} }),
   },
-};
+} as const;
+
+export type NeedKind = keyof typeof needKinds;
+
+function requestLink({ fleet, channel }: FleetRequest) {
+  return linkOptions({
+    to: "/channels/$fleet/$channel",
+    params: { fleet: fleet.id, channel: channel.id },
+  });
+}
+
+type NeedLink =
+  | (typeof needKinds)[NeedKind]["all"]
+  | ReturnType<typeof requestLink>
+  | NonNullable<ReturnType<typeof notificationLink>>;
 
 /** One thing that waits for the person, as a row shows it. */
 export interface Need {
@@ -83,27 +90,15 @@ export function decisionNeed(decision: Decision, urgent: boolean): Need {
     title,
     detail: proposerOf(decision),
     at,
-    link: { to: "/decisions/$decisionId", params: { decisionId: about } },
+    link: linkOptions({
+      to: "/decisions/$decisionId",
+      params: { decisionId: about },
+      hash: "",
+    }),
   };
 }
 
-/** The comment, by its record's key or ID; the Inbox for a document's, which has no page here. */
-function mentionLink(item: NotificationItem, key?: string): NeedLink {
-  const { commentId, decisionId, issueId } = item;
-  const hash = commentId === null ? "" : `comment-${commentId}`;
-
-  if (decisionId !== null)
-    return {
-      to: "/decisions/$decisionId",
-      params: { decisionId: key ?? decisionId },
-      hash,
-    };
-
-  return issueId === null
-    ? needKinds.mention.all
-    : { to: "/issues/$issueKey", params: { issueKey: key ?? issueId }, hash };
-}
-
+/** A document's mention leads to the Inbox, because the app has no page for its comments. */
 export function mentionNeed(item: NotificationItem, key?: string): Need {
   return {
     key: item.id,
@@ -112,14 +107,15 @@ export function mentionNeed(item: NotificationItem, key?: string): Need {
     title: item.title,
     detail: item.body,
     at: item.createdAt,
-    link: mentionLink(item, key),
+    link: notificationLink(item, key) ?? needKinds.mention.all,
     notification: item,
   };
 }
 
 /** Opens the channel that asks, as in Comms. */
-export function requestNeed({ fleet, channel, request }: FleetRequest): Need {
-  const { name, officer } = channel;
+export function requestNeed(asked: FleetRequest): Need {
+  const { fleet, request } = asked;
+  const { name, officer } = asked.channel;
 
   return {
     key: `${fleet.id}:${request.id}`,
@@ -129,10 +125,7 @@ export function requestNeed({ fleet, channel, request }: FleetRequest): Need {
     title: request.title,
     detail: officer === null ? name : `${name} · ${officer}`,
     at: request.createdAt,
-    link: {
-      to: "/channels/$fleet/$channel",
-      params: { fleet: fleet.id, channel: channel.id },
-    },
+    link: requestLink(asked),
   };
 }
 
@@ -171,7 +164,7 @@ export interface NeedSource {
   readonly more: boolean;
   readonly read: Pick<
     UseQueryResult,
-    "data" | "isFetchedAfterMount" | "isRefetchError"
+    "data" | "isFetched" | "isRefetchError"
   > & { readonly refetch: () => unknown };
 }
 
