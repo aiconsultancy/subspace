@@ -10,6 +10,7 @@ import {
   holdReads,
   mergeRow,
   refuse,
+  settled,
   statusesPath,
   urgentRow,
 } from "@/test/fleet-requests.ts";
@@ -71,18 +72,16 @@ describe("reading fleet requests in Needs you", { timeout: 30_000 }, () => {
   ] as const)(
     "keeps the rows and says so when %s refresh fails",
     async (_, path, event) => {
-      const { live } = await renderLive("/");
+      const page = await renderLive("/");
 
       await screen.findByRole("link", { name: mergeRow });
       await screen.findByRole("link", { name: urgentRow });
-      await waitFor(() => {
-        expect(live.watched()).toContain("PLAT");
-      });
+      await settled(page);
       expect(screen.queryByText(staleNotice)).toBeNull();
 
       refuse(path, 503);
       act(() => {
-        live[event]();
+        page.live[event]();
       });
 
       await expect(screen.findByText(staleNotice)).resolves.toBeVisible();
@@ -92,12 +91,13 @@ describe("reading fleet requests in Needs you", { timeout: 30_000 }, () => {
   );
 
   it("drops a request that was answered elsewhere", async () => {
-    const { live } = await renderLive("/");
+    const page = await renderLive("/");
 
     await screen.findByRole("link", { name: urgentRow });
+    await settled(page);
     asks(trainingFleet.id, null, []);
     act(() => {
-      live.decisionChanged();
+      page.live.decisionChanged();
     });
 
     await waitFor(() => {

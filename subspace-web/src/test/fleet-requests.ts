@@ -1,11 +1,14 @@
 /** What two fleets of the admin persona ask of them, for tests. */
+import { waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { expect } from "vitest";
 
 import { exampleFleet, ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { requestOf, statusOf } from "@/test/channels.ts";
 import { server } from "@/test/msw-server.ts";
 
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
+import type { renderLive } from "@/test/live-transport.ts";
 
 export const mergeRow =
   /^Fleet request · Merge requested · marsh\/tracker#7 Ship/u;
@@ -80,4 +83,19 @@ export function holdReads(path: string) {
       resolve(undefined);
     },
   };
+}
+
+/**
+ * Waits until the stream covers the projects the page watches, and what is
+ * read again when it reopens has been read. An event sent before may be lost,
+ * or join a read that is under way.
+ */
+export async function settled({
+  live,
+  services,
+}: Awaited<ReturnType<typeof renderLive>>) {
+  await waitFor(() => {
+    expect(live.watched()).toContain("PLAT");
+    expect(services.queryClient.isFetching()).toBe(0);
+  });
 }

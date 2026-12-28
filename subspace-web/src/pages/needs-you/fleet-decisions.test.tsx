@@ -4,7 +4,12 @@ import { describe, expect, it } from "vitest";
 
 import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { requestOf } from "@/test/channels.ts";
-import { asks, holdReads, statusesPath } from "@/test/fleet-requests.ts";
+import {
+  asks,
+  holdReads,
+  settled,
+  statusesPath,
+} from "@/test/fleet-requests.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -79,16 +84,18 @@ describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
       requestOf({ id, kind: "decision", reference }),
       requestOf(),
     ]);
-    const { live } = await renderLive("/");
+    const page = await renderLive("/");
 
     await screen.findByRole("link", { name: /^Fleet request · .*PLAT-4/u });
     await screen.findByRole("link", { name: decisionRow });
+
+    await settled(page);
 
     const { release } = holdReads(statusesPath(exampleFleet.id));
 
     assign();
     act(() => {
-      live.decisionChanged();
+      page.live.decisionChanged();
     });
     await waitFor(() => {
       expect(screen.queryByRole("link", { name: decisionRow })).toBeNull();
@@ -113,20 +120,20 @@ describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
       ),
     );
     asks(trainingFleet.id, null, []);
-    const { live } = await renderLive("/");
+    const page = await renderLive("/");
 
     // Both are marked urgent once the fleet's status has been read.
     const urgentRows = /^Decision · Urgent ·/u;
 
     await waitFor(() => {
       expect(screen.getAllByRole("link", { name: urgentRows })).toHaveLength(2);
-      expect(live.watched()).toContain("PLAT");
     });
+    await settled(page);
     holdReads(statusesPath(exampleFleet.id));
 
     assign(second);
     act(() => {
-      live.decisionChanged();
+      page.live.decisionChanged();
     });
     await waitFor(() => {
       expect(screen.getAllByRole("link", { name: urgentRows })).toHaveLength(1);
@@ -134,7 +141,7 @@ describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
 
     assign();
     act(() => {
-      live.decisionChanged();
+      page.live.decisionChanged();
     });
     await waitFor(() => {
       expect(screen.queryByRole("link", { name: urgentRows })).toBeNull();

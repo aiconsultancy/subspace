@@ -9,6 +9,7 @@ import {
   holdReads,
   mergeRow,
   refuse,
+  settled,
   statusesPath,
   urgentRow,
 } from "@/test/fleet-requests.ts";
@@ -97,12 +98,10 @@ describe("who sees fleet requests in Needs you", { timeout: 30_000 }, () => {
   });
 
   it("takes them away when the person loses their role in a fleet", async () => {
-    const { live } = await renderLive("/");
+    const page = await renderLive("/");
 
     await screen.findByRole("link", { name: urgentRow });
-    await waitFor(() => {
-      expect(live.watched()).toContain("PLAT");
-    });
+    await settled(page);
 
     refuse(statusesPath(trainingFleet.id), 404);
     server.use(
@@ -113,7 +112,7 @@ describe("who sees fleet requests in Needs you", { timeout: 30_000 }, () => {
       ),
     );
     act(() => {
-      live.accessChanged();
+      page.live.accessChanged();
     });
 
     await waitFor(() => {

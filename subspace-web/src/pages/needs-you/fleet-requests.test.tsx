@@ -1,9 +1,11 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { exampleFleet, ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
-import { requestOf } from "@/test/channels.ts";
+import { requestOf, statusOf } from "@/test/channels.ts";
+import { openChannels } from "@/test/channels-page.ts";
 import {
   askToMerge,
   askUrgently,
@@ -13,13 +15,16 @@ import {
   statusesPath,
   urgentRow,
 } from "@/test/fleet-requests.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-function rows() {
-  return within(screen.getByRole("list", { name: "Needs you" })).getAllByRole(
-    "link",
-  );
+function rows(list = "Needs you") {
+  return within(screen.getByRole("list", { name: list })).getAllByRole("link");
 }
+
+/** Where these rows lead, in an order of its own. */
+const targets = (links: HTMLElement[]) =>
+  links.map((link) => link.getAttribute("href")).toSorted();
 
 describe("fleet requests in Needs you", () => {
   beforeEach(() => {
@@ -41,6 +46,46 @@ describe("fleet requests in Needs you", () => {
       "href",
       `/channels/${exampleFleet.id}/starbase`,
     );
+  });
+
+  it("counts what the menu counts, and opens it where Comms does", async () => {
+    const actions = [
+      requestOf({ id: "on-both", shipId: ships.skiff }),
+      requestOf({ id: "on-starbase", shipId: ships.skiff }),
+    ];
+
+    // The ship shows only the first of its two requests; Starbase shows both.
+    server.use(
+      http.get(statusesPath(trainingFleet.id), () =>
+        HttpResponse.json({
+          items: [
+            statusOf({ actions }),
+            statusOf({ shipId: ships.skiff, actions: actions.slice(0, 1) }),
+          ],
+        }),
+      ),
+    );
+
+    const asking = [
+      `/channels/${exampleFleet.id}/starbase`,
+      `/channels/${trainingFleet.id}/starbase`,
+      `/channels/${trainingFleet.id}/${ships.skiff}`,
+    ].toSorted();
+
+    const { router } = await openChannels("/");
+
+    await waitFor(() => {
+      expect(
+        targets(screen.getAllByRole("link", { name: /^Fleet request/u })),
+      ).toStrictEqual(asking);
+    });
+    await expect(
+      screen.findByRole("link", { name: /^Channels\s*3\s*requests$/u }),
+    ).resolves.toBeVisible();
+
+    await act(async () => router.navigate({ to: "/channels/comms" }));
+    await screen.findByRole("heading", { level: 2, name: "Comms" });
+    expect(targets(rows("Requests"))).toStrictEqual(asking);
   });
 
   it("shows five and links to the rest in Comms", async () => {
