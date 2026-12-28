@@ -1,4 +1,3 @@
-import { notifyManager } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -8,6 +7,7 @@ import { rememberProject } from "@/integrations/projects/selection.ts";
 import { readableProjects } from "@/mocks/scope.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
+import { told } from "@/test/told.ts";
 
 const directoryPath = "*/api/v1/projects";
 
@@ -22,16 +22,6 @@ function archiveEveryProject() {
       }),
     ),
   );
-}
-
-/** Until the page was told of everything the reads did so far. */
-async function told() {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-
-  notifyManager.schedule(() => {
-    resolve(undefined);
-  });
-  await promise;
 }
 
 describe.each([

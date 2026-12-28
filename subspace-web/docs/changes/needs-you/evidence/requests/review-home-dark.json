@@ -1,0 +1,12 @@
+{
+  "title": "Fleet requests in Needs you · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "home-dark-before.png"
+    },
+    {
+      "image": "home-dark-after.png"
+    }
+  ]
+}

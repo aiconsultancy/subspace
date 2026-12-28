@@ -55,4 +55,11 @@ export function statusOf(fields: Partial<ChannelStatus> = {}): ChannelStatus {
 /** A fleet's statuses, just read. */
 export const readStatuses = (
   ...items: readonly ChannelStatus[]
-): FleetStatuses => ({ items, error: null, refetch: () => null });
+): FleetStatuses => ({
+  items,
+  dataUpdatedAt: Date.now(),
+  error: null,
+  isFetched: true,
+  isPending: false,
+  refetch: () => null,
+});

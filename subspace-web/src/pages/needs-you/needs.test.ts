@@ -40,6 +40,18 @@ describe("listNeeds", () => {
     ).toStrictEqual(["newest", "between", "older", "never"]);
   });
 
+  it("puts what is urgent before what is newer", () => {
+    const urgent = need("request", "urgent", "2026-12-01T09:00:00Z");
+    const newer = need("mention", "newer", "2026-12-03T09:00:00Z");
+
+    expect(
+      keys([
+        source("mention", [newer]),
+        source("request", [{ ...urgent, urgent: true }]),
+      ]),
+    ).toStrictEqual(["urgent", "newer"]);
+  });
+
   it("keeps the five newest of a kind and leaves the rest to its page", () => {
     const mentions = [3, 1, 6, 2, 5, 4].map((day) =>
       need("mention", `day-${day}`, `2026-12-0${day}T09:00:00Z`),

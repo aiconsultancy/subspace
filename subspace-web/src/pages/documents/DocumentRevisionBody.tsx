@@ -30,7 +30,7 @@ export function DocumentRevisionBody({
     <RevisionUnavailable
       asked={asked}
       reference={reference}
-      latest={document.revision}
+      document={document}
     />
   );
 

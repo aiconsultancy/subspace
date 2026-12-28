@@ -1,0 +1,11 @@
+{
+  "title": "An issue's document opened by its ID · light theme",
+  "panels": [
+    {
+      "image": "issue-light-before.png"
+    },
+    {
+      "image": "issue-light-after.png"
+    }
+  ]
+}

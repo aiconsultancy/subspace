@@ -29,7 +29,7 @@ export function DocumentPage() {
     return (
       <DocumentPending
         kind="issue"
-        reference={reference}
+        reference={page.document.data?.reference ?? reference}
         search={search}
         error={page.document.error}
         onRetry={page.handleRetry}
@@ -55,7 +55,7 @@ export function DocumentPage() {
       onPublished={() => {
         void navigate({ search: revisionSearch(search), replace: true });
       }}
-      title={reference}
+      title={document.reference}
       description={`${documentKindLabel(document.type, document.subtype)} document`}
     >
       <CatalogueReturn search={search} issue />

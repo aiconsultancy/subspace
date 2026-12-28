@@ -235,7 +235,7 @@ fn toggle(open: bool, tokens: &Tokens, cx: &mut Context<ChatPanel>) -> IconButto
 pub(super) mod fixture;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod copy_tests;

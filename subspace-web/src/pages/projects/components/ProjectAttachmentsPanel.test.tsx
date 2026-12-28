@@ -57,6 +57,14 @@ describe("a project's files", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
+  it("keeps its heading at the third level on the overview", async () => {
+    const { panel } = await filesOf("PLAT");
+
+    expect(
+      within(panel).getByRole("heading", { level: 3, name: /^Files/u }),
+    ).toBeVisible();
+  });
+
   it("lets viewers read and copy references, but not add or delete", async () => {
     const { panel } = await filesOf("PLAT", "viewer");
 
