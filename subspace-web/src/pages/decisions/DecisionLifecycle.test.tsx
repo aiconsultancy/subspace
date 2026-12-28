@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { findReadable, toDetail } from "@/mocks/handlers/decisions-store.ts";
 import { problem } from "@/mocks/http.ts";
@@ -25,6 +25,18 @@ function proposalDetail() {
   if (!record) throw new Error("No fixture D-00042-PLAT");
 
   return toDetail(record);
+}
+
+/** Holds a read back until the returned function runs; the mock answers it. */
+function held(path: string) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+
+  server.use(http.get(path, () => promise));
+  onTestFinished(() => {
+    resolve();
+  });
+
+  return resolve;
 }
 
 function aside() {
@@ -52,6 +64,21 @@ describe("the decision lifecycle", () => {
       screen.findByRole("button", { name: "Change assignment" }),
     ).resolves.toHaveFocus();
     expect(within(aside()).getByText("Rui Barros")).toBeVisible();
+  });
+
+  it("lets go of the assignment while the people still load", async () => {
+    held("*/api/v1/users");
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Change assignment" }));
+    expect(
+      screen.getByRole("button", { name: "Save assignment" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(
+      screen.getByRole("button", { name: "Change assignment" }),
+    ).toHaveFocus();
   });
 
   it("keeps an editor open with its choice when the decision changed meanwhile", async () => {
@@ -229,6 +256,33 @@ describe("the decision lifecycle", () => {
     await expect(
       screen.findByText("Links PLAT-24: Rate-limit the token endpoint"),
     ).resolves.toBeVisible();
+  });
+
+  it("saves nothing once cancelled while it looks an issue up", async () => {
+    const release = held("*/api/v1/issues/PLAT-24");
+    const { user, services } = await opened();
+    const { queryClient } = services;
+
+    await user.click(screen.getByRole("button", { name: "Set primary issue" }));
+    await user.selectOptions(
+      screen.getByLabelText("Primary issue"),
+      "Link another issue…",
+    );
+    await user.type(screen.getByLabelText("Issue key"), "PLAT-24");
+    await user.click(
+      screen.getByRole("button", { name: "Save primary issue" }),
+    );
+    await screen.findByRole("button", { name: "Finding…" });
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("button", { name: "Set primary issue" }),
+    ).toHaveFocus();
+
+    release();
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(queryClient.getMutationCache().getAll()).toStrictEqual([]);
   });
 
   it("offers only listed issues when the decision links more than it lists", async () => {
