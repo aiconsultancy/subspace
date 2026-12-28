@@ -18,10 +18,14 @@ export function ChannelsRailItem({
   active,
   collapsed,
   onNavigate,
+  to,
+  title,
 }: {
   readonly active: boolean;
   readonly collapsed: boolean;
   readonly onNavigate: () => void;
+  readonly to: string;
+  readonly title: string;
 }) {
   const { api } = useServices();
 
@@ -46,8 +50,8 @@ export function ChannelsRailItem({
     <RailItem
       collapsed={collapsed}
       onNavigate={onNavigate}
-      to="/channels"
-      label="Channels"
+      to={to}
+      label={title}
       icon="channels"
       active={active}
       badge={

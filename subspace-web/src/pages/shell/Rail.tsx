@@ -2,24 +2,30 @@ import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Suspense, lazy } from "react";
 
-import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
-
 import { RailBadge } from "./RailBadge.tsx";
 import { RailBrand } from "./RailBrand.tsx";
 import { RailItem } from "./RailItem.tsx";
-import { activeRailItem, homePath } from "./rail-active.ts";
+import { activeRailItem } from "./rail-active.ts";
 import { useRailAccess } from "./use-rail-access.ts";
+import { workPages } from "./work-pages.ts";
 
 import type { Ref } from "react";
 
+/** The items with a count load together, so that the menu moves only once. */
+const countedItems = async () =>
+  Promise.all([
+    import("./InboxRailItem.tsx"),
+    import("./ChannelsRailItem.tsx"),
+  ]);
+
 const InboxRailItem = lazy(async () => {
-  const { InboxRailItem: Item } = await import("./InboxRailItem.tsx");
+  const [{ InboxRailItem: Item }] = await countedItems();
 
   return { default: Item };
 });
 
 const ChannelsRailItem = lazy(async () => {
-  const { ChannelsRailItem: Item } = await import("./ChannelsRailItem.tsx");
+  const [, { ChannelsRailItem: Item }] = await countedItems();
 
   return { default: Item };
 });
@@ -55,7 +61,6 @@ export function Rail({
   closeRef,
 }: RailProps) {
   const { identity, adminPages, pending } = useRailAccess();
-  const projectEvidence = useProjectEvidenceSupport();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
@@ -101,78 +106,38 @@ export function Rail({
         Work
       </p>
       <ul aria-labelledby="rail-work" className="flex flex-col gap-0.5">
-        <Suspense fallback={null}>
-          <InboxRailItem
-            collapsed={collapsed}
-            active={active === "inbox"}
-            onNavigate={onNavigate}
-          />
-          <ChannelsRailItem
-            collapsed={collapsed}
-            active={active === "channels"}
-            onNavigate={onNavigate}
-          />
-        </Suspense>
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to={homePath}
-          label="My issues"
-          icon="myIssues"
-          active={active === "myIssues"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/issues"
-          search={projectScope}
-          label="Issues"
-          icon="issues"
-          active={active === "issues"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/trackers"
-          search={projectScope}
-          label="Trackers"
-          icon="trackers"
-          active={active === "trackers"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/decisions"
-          label="Decisions"
-          icon="decisions"
-          active={active === "decisions"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/projects"
-          label="Projects"
-          icon="projects"
-          active={active === "projects"}
-        />
-        <RailItem
-          collapsed={collapsed}
-          onNavigate={onNavigate}
-          to="/documents"
-          label="Documents"
-          icon="documents"
-          active={active === "documents"}
-        />
-        {projectEvidence ? (
-          <RailItem
-            collapsed={collapsed}
-            onNavigate={onNavigate}
-            to="/project-evidence"
-            label="Project evidence"
-            icon="projectEvidence"
-            active={active === "projectEvidence"}
-          />
-        ) : null}
+        {workPages(identity.me).map(({ id, to, title }) => {
+          if (id === "inbox" || id === "channels") {
+            const Item = id === "inbox" ? InboxRailItem : ChannelsRailItem;
+
+            return (
+              <Suspense key={id} fallback={null}>
+                <Item
+                  collapsed={collapsed}
+                  active={active === id}
+                  onNavigate={onNavigate}
+                  to={to}
+                  title={title}
+                />
+              </Suspense>
+            );
+          }
+
+          return (
+            <RailItem
+              key={id}
+              collapsed={collapsed}
+              onNavigate={onNavigate}
+              to={to}
+              search={
+                id === "issues" || id === "trackers" ? projectScope : undefined
+              }
+              label={title}
+              icon={id}
+              active={active === id}
+            />
+          );
+        })}
       </ul>
 
       {identity.initiatives.length > 0 ? (
