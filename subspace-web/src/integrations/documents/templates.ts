@@ -2,12 +2,11 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
 import { documentKeys } from "./keys.ts";
+import { useDocumentWrite } from "./writes.ts";
 
-import type { ApiClient } from "@/lib/api/client.ts";
 import type { NewTemplate, SaveTemplate } from "./types.ts";
 
 /**
@@ -69,33 +68,16 @@ export function useTemplate(id: string) {
   });
 }
 
-/** After a write that failed too: a refusal means that the lists are out of date. */
-function useTemplateWrite<Data, Variables>(
-  write: (api: ApiClient, variables: Variables) => Promise<Data>,
-) {
-  const { api, queryClient, sessionResets } = useServices();
-
-  const refresh = async () =>
-    queryClient.invalidateQueries({ queryKey: documentKeys.allTemplates });
-
-  return useSessionMutation(sessionResets, {
-    networkMode: "always",
-    mutationFn: async (variables: Variables) => write(api, variables),
-    onSuccess: refresh,
-    onError: () => {
-      void refresh();
-    },
-  });
-}
+const lists = { keys: [documentKeys.allTemplates] };
 
 export function useCreateTemplate() {
-  return useTemplateWrite(async (api, body: NewTemplate) =>
+  return useDocumentWrite(lists, async (api, body: NewTemplate) =>
     api.unwrap(api.client.POST("/api/v1/document-templates", { body })),
   );
 }
 
 export function useSaveTemplate(id: string) {
-  return useTemplateWrite(async (api, body: SaveTemplate) =>
+  return useDocumentWrite(lists, async (api, body: SaveTemplate) =>
     api.unwrap(
       api.client.PUT("/api/v1/document-templates/{templateId}", {
         params: { path: { templateId: id } },
@@ -107,7 +89,7 @@ export function useSaveTemplate(id: string) {
 
 /** Archives a template or brings it back. The API takes it as done when it already is. */
 export function useTemplateArchive(action: "archive" | "unarchive") {
-  return useTemplateWrite(async (api, id: string) =>
+  return useDocumentWrite(lists, async (api, id: string) =>
     api.unwrap(
       api.client.POST(`/api/v1/document-templates/{templateId}/${action}`, {
         params: { path: { templateId: id } },
