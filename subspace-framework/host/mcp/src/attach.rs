@@ -11,10 +11,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt};
 use std::sync::Arc;
-
-/// Where the app's chat endpoint can be: this machine only, so the token
-/// never leaves it.
-const LOOPBACK: [&str; 3] = ["http://127.0.0.1:", "http://[::1]:", "http://localhost:"];
+use subspace_core::config::web_boards::is_loopback;
 
 /// Relays stdio until standard input closes.
 pub(crate) async fn serve(url: &str, token: &str) -> Result<(), String> {
@@ -64,9 +61,19 @@ fn loopback_client() -> Result<reqwest::Client, String> {
         .map_err(|error| format!("Cannot start the MCP relay: {error}"))
 }
 
+/// Whether the client would connect to this machine with plain HTTP. A URL with
+/// a user name is refused, as the app never makes one.
+fn is_app_endpoint(url: &reqwest::Url) -> bool {
+    url.scheme() == "http"
+        && is_loopback(url)
+        && url.port().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
 /// `--attach` takes only a loopback `http://` URL.
 pub(crate) fn check_url(url: &str) -> Result<(), String> {
-    if LOOPBACK.iter().any(|prefix| url.starts_with(prefix)) {
+    if reqwest::Url::parse(url).is_ok_and(|url| is_app_endpoint(&url)) {
         Ok(())
     } else {
         Err(format!(
@@ -263,11 +270,17 @@ mod tests {
     fn only_a_loopback_http_endpoint_can_be_attached() {
         assert!(check_url("http://127.0.0.1:51234/mcp").is_ok());
         assert!(check_url("http://[::1]:51234/mcp").is_ok());
+        assert!(check_url("http://localhost:51234/mcp").is_ok());
         for refused in [
             "https://127.0.0.1:1/mcp",
             "http://192.0.2.4:1/mcp",
             "http://127.0.0.1.example:1/mcp",
             "http://localhost.example/mcp",
+            // The host of a URL comes after its user name.
+            "http://localhost:1@192.0.2.4/mcp",
+            "http://user@127.0.0.1:1/mcp",
+            "http://127.0.0.1/mcp",
+            "http://127.0.0.1:port/mcp",
         ] {
             assert!(check_url(refused).is_err(), "{refused}");
         }

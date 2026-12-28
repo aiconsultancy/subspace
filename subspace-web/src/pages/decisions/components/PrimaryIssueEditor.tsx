@@ -131,7 +131,8 @@ export function PrimaryIssueEditor(props: PrimaryIssueEditorProps) {
       )}
       <EditorButtons
         save={primary.saving ? "Saving…" : "Save primary issue"}
-        disabled={primary.busy}
+        saving={primary.saving}
+        loading={primary.finding}
         onCancel={onCancel}
       />
     </form>

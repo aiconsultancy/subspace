@@ -1,6 +1,7 @@
 import {
   infiniteQueryOptions,
   queryOptions,
+  useInfiniteQuery,
   useQueries,
 } from "@tanstack/react-query";
 
@@ -15,6 +16,9 @@ import type { ChannelStatus } from "./types.ts";
 
 /** How long the last good statuses stay on screen while refreshes fail. */
 const retentionMs = 10 * 60_000;
+
+/** How soon a history without the channel's last status is read again. */
+const catchUpMs = 5000;
 
 function channelStatusesQuery(api: ApiClient, fleetId: string) {
   return queryOptions({
@@ -105,18 +109,13 @@ export function useChannelStatuses(
   });
 }
 
-/**
- * The revisions before `revision`, the channel's current one, newest first.
- * A new current revision is a new history, so pages of two never mix.
- */
-export function channelHistoryQuery(
+function channelHistoryQuery(
   api: ApiClient,
   fleetId: string,
   shipId: string | null,
-  revision: number | null,
 ) {
   return infiniteQueryOptions({
-    queryKey: channelKeys.history(fleetId, shipId, revision),
+    queryKey: channelKeys.history(fleetId, shipId),
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) =>
       api.unwrap(
@@ -132,5 +131,29 @@ export function channelHistoryQuery(
         }),
       ),
     getNextPageParam: ({ nextBefore }) => nextBefore?.toString(),
+  });
+}
+
+/**
+ * The revisions before `revision`, the channel's current one, newest first.
+ * A new current revision puts the last one into the history, so every loaded
+ * page is read again, until the history has caught up. The old pages stay
+ * until all the new ones are in, so nobody loses their place and pages of two
+ * histories never mix.
+ */
+export function useChannelHistory(
+  fleetId: string,
+  shipId: string | null,
+  revision: number | null,
+) {
+  const { api } = useServices();
+
+  return useInfiniteQuery({
+    ...channelHistoryQuery(api, fleetId, shipId),
+    refetchInterval: ({ state: { data } }) =>
+      data === undefined ||
+      (data.pages[0]?.current?.revision ?? null) === revision
+        ? false
+        : catchUpMs,
   });
 }

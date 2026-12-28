@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectBelowTopBar, expectNoViolations } from "./helpers.ts";
 
 const asAdmin = "?as=admin&latency=0";
 
@@ -48,4 +48,41 @@ test.describe("the projects list by keyboard", () => {
     await expect(page).toHaveURL(/\/projects\/PLAT$/u);
     await expect(page).toHaveTitle("Platform API · Subspace");
   });
+});
+
+test("the document types come into view from further down the page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.goto("/projects?as=viewer&latency=0");
+
+  const button = page.getByRole("button", { name: "Document types" });
+  const types = page.getByRole("heading", { name: "Document types" });
+  const html = page.locator("html");
+
+  const scrollToEnd = async () => {
+    await expect(
+      html.evaluate((root) => {
+        root.scrollTop = root.scrollHeight;
+
+        return root.scrollTop;
+      }),
+    ).resolves.toBeGreaterThan(200);
+  };
+
+  await expect(
+    page.getByRole("link", { name: "Customer portal" }),
+  ).toBeVisible();
+  await scrollToEnd();
+  await button.press("Enter");
+  await expectBelowTopBar(types);
+  await button.press("Enter");
+  await expect(types).toBeHidden();
+
+  // A link that a person follows while the page is open.
+  await scrollToEnd();
+  await html.evaluate((root) => {
+    root.ownerDocument.location.hash = "document-types";
+  });
+  await expectBelowTopBar(types);
 });
