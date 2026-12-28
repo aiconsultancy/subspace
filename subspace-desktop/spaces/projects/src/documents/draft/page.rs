@@ -14,7 +14,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use super::Editing;
+use super::{Draft, Editing};
 use crate::{
     Projects,
     confirm::Confirm,
@@ -39,7 +39,8 @@ impl OpenDocument {
     /// Whether to offer the editor in the toolbar. A draft that was left is
     /// offered in the page instead.
     pub(crate) fn can_start_draft(&self) -> bool {
-        self.record().is_some() && self.editing.is_none() && self.older.is_none() && !self.drafted
+        let without = matches!(self.draft, Draft::None | Draft::Opening { .. });
+        self.record().is_some() && self.older.is_none() && without
     }
 
     pub(crate) fn draft_bar(&self, cx: &App) -> Option<DraftBar> {
@@ -60,7 +61,7 @@ impl OpenDocument {
         self.shown_draft()?.editor.read(cx).status()
     }
 
-    /// The editor of the draft on show, or the offer to go on with one.
+    /// The editor of the draft on show.
     pub(in crate::documents) fn draft_view(&self) -> Option<AnyElement> {
         Some(self.shown_draft()?.editor.clone().into_any_element())
     }
@@ -72,16 +73,15 @@ pub(in crate::documents) fn offer(
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> Option<AnyElement> {
-    if !document.drafted {
+    let Draft::Left(_) = document.draft else {
         return None;
-    }
+    };
     let resume = action_button(
         "document-draft-resume",
         Intent::Primary,
         Some(IconName::Pencil),
         "Resume draft",
     )
-    .loading(document.draft_task.is_some())
     .on_click(cx.listener(|this, _, window, cx| this.edit_document(window, cx)));
     let words = words(
         "You have a private draft of this document.",

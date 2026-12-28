@@ -2,6 +2,7 @@
 
 mod choices;
 mod keeping;
+mod opening;
 mod publishing;
 
 use std::{sync::Arc, time::Duration};
@@ -42,8 +43,7 @@ fn editing(cx: &mut TestAppContext) -> (Board, &mut VisualTestContext) {
 /// The document's draft as another window of the app has it.
 fn elsewhere(document: &CoreDocument) -> Arc<Keeper> {
     let client = STAND_IN.with_borrow(Clone::clone).unwrap();
-    let opened = Keeper::open(&client, document, "project-sub", &[]);
-    opened.unwrap().keeper
+    Keeper::open(&client, document, "project-sub", &[]).unwrap()
 }
 
 fn document(board: &Board, view: &VisualTestContext) -> CoreDocument {
@@ -56,14 +56,15 @@ fn document(board: &Board, view: &VisualTestContext) -> CoreDocument {
 fn editor(board: &Board, view: &VisualTestContext) -> Entity<DraftEditor> {
     board.read_with(view, |board, _| {
         let tab = board.documents.open.active().unwrap();
-        tab.editing.as_ref().unwrap().editor.clone()
+        tab.editing().unwrap().editor.clone()
     })
 }
 
 /// Types in the text.
 fn write(board: &Board, text: &str, view: &mut VisualTestContext) {
     let editor = editor(board, view);
-    view.update(|window, cx| editor.update(cx, |editor, cx| editor.focus(window, cx)));
+    let content = editor.read_with(view, |editor, _| editor.content.clone());
+    view.update(|window, cx| content.update(cx, |content, cx| content.focus(window, cx)));
     view.simulate_input(text);
     settle(view);
 }
@@ -177,7 +178,7 @@ fn the_editor_opens_only_where_the_person_still_looks(cx: &mut TestAppContext) {
         settle(view);
         board.read_with(view, |board, _| {
             let mut tabs = board.documents.open.iter();
-            assert!(tabs.next().unwrap().editing.is_none(), "{place}");
+            assert!(tabs.next().unwrap().editing().is_none(), "{place}");
         });
     }
 }

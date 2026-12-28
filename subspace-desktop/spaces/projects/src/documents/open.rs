@@ -9,7 +9,7 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::ReturnLocation;
 
-use super::{Documents, details::Details, draft::Editing, history::Older, published::Published};
+use super::{Documents, details::Details, draft::Draft, history::Older, published::Published};
 use crate::{
     Projects,
     requests::{ProjectScope, transient_read},
@@ -30,12 +30,9 @@ pub(crate) struct OpenDocument {
     pub(super) details: Details,
     /// The revision on show in place of the latest.
     pub(super) older: Option<Older>,
-    /// The person's draft, open in its editor. Nothing but its own end or the
-    /// closing of the tab takes it away.
-    pub(super) editing: Option<Editing>,
-    /// Whether they left a draft that is not open.
-    pub(super) drafted: bool,
-    pub(super) draft_task: Option<Task<()>>,
+    pub(super) draft: Draft,
+    /// The search for a draft that the person left.
+    pub(super) draft_search: Option<Task<()>>,
     pub(crate) error: Option<String>,
     pub(crate) scroll: ScrollHandle,
     task: Option<Task<()>>,
@@ -48,9 +45,8 @@ impl OpenDocument {
             content: None,
             details: Details::default(),
             older: None,
-            editing: None,
-            drafted: false,
-            draft_task: None,
+            draft: Draft::None,
+            draft_search: None,
             error: None,
             scroll: ScrollHandle::new(),
             task: None,
@@ -110,8 +106,7 @@ impl OpenDocument {
     /// became of the draft.
     pub(super) fn leave_draft(&mut self) {
         self.task = None;
-        self.editing = None;
-        self.drafted = false;
+        self.draft = Draft::None;
         self.show_from_top();
     }
 
@@ -175,28 +170,32 @@ impl OpenDocuments {
         for tab in &mut self.tabs {
             tab.task = None;
             tab.details.stop();
-            tab.draft_task = None;
+            tab.draft_search = None;
+            tab.draft.stop_opening();
             tab.older.take_if(|older| older.reading());
         }
         self
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.tabs
-            .iter()
-            .any(|tab| tab.task.is_some() || tab.draft_task.is_some() || tab.details.reading())
+        self.tabs.iter().any(|tab| {
+            tab.task.is_some()
+                || tab.draft_search.is_some()
+                || matches!(tab.draft, Draft::Opening { .. })
+                || tab.details.reading()
+        })
     }
 
     /// Whether a draft is being published, discarded or settled.
     pub(super) fn locked(&self) -> bool {
         self.tabs
             .iter()
-            .any(|tab| tab.editing.as_ref().is_some_and(|editing| editing.locked))
+            .any(|tab| tab.editing().is_some_and(|editing| editing.locked))
     }
 
     /// Closes what the service refuses to show. A draft that is open stays.
     pub(super) fn keep_drafts(&mut self) {
-        self.tabs.retain(|tab| tab.editing.is_some());
+        self.tabs.retain(|tab| tab.editing().is_some());
         if self.active().is_none() {
             self.leave();
         }

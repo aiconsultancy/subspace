@@ -1,6 +1,6 @@
 //! Writes to the open document itself, and what they leave on show.
 
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::{Context, Window};
 use subspace_api_client::{
     Client, Error,
     documents::{CoreDocument, DocumentWriteError},
@@ -78,28 +78,23 @@ impl Projects {
             return;
         };
         let id = target.id.clone();
-        let running = scope.clone();
-        let result =
-            cx.background_spawn(
-                async move { running.run_scoped(|client, _| write(&client, &target)) },
-            );
         self.error = None;
-        self.write_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = result.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                if scope.current(this) {
-                    this.write_task = None;
-                    match result {
-                        Ok(document) => {
-                            cx.emit(DashboardEvent::Toast(Toast::info(said(&document))));
-                            this.close_dialog(window, cx);
-                            this.document_written(&id, document, cx);
-                        }
-                        Err(error) => this.document_refused(&id, error, cx),
+        self.write_task = Some(scope.spawn_in(
+            move |client, _| write(&client, &target),
+            move |this, result, window, cx| {
+                this.write_task = None;
+                match result {
+                    Ok(document) => {
+                        cx.emit(DashboardEvent::Toast(Toast::info(said(&document))));
+                        this.close_dialog(window, cx);
+                        this.document_written(&id, document, cx);
                     }
+                    Err(error) => this.document_refused(&id, error, cx),
                 }
-            });
-        }));
+            },
+            window,
+            cx,
+        ));
         cx.notify();
     }
 

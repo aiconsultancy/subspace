@@ -18,26 +18,41 @@ pub(super) use page::{offer, type_picker};
 
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
-use subspace_api_client::{Client, documents::DocumentType};
+use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Task, Window};
+use subspace_api_client::{Client, Error, documents::DocumentType};
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
 use self::{
     editor::{DraftEditor, DraftEvent},
-    keeper::{DraftResult, Keeper, Opened},
+    keeper::{DraftResult, Keeper},
 };
 use super::{OpenDocument, published::Published};
 use crate::{Projects, editor::Editor, navigation::Shown, requests::ProjectScope};
 
 const KEPT: &str = "Your draft is kept. Open the document to go on with it.";
 
+/// The person's draft of the document in a tab.
+#[derive(Default)]
+pub(super) enum Draft {
+    /// None, as far as this computer and the service have said.
+    #[default]
+    None,
+    /// One they left, to go on with, also without a connection.
+    Left(Arc<Keeper>),
+    /// The editor is on its way.
+    Opening { _task: Task<()> },
+    /// Nothing but its own end or the closing of the tab takes it away.
+    Open(Editing),
+}
+
 /// The editor of a draft in its document's tab.
 pub(super) struct Editing {
     pub(super) editor: Entity<DraftEditor>,
     /// Whether the whole draft is being changed, which holds every move.
     pub(super) locked: bool,
-    /// The types the document can have, if the service said.
+    /// The types the document can have, once the service has said.
     types: Vec<DocumentType>,
+    types_read: Option<Task<()>>,
     _changes: [Subscription; 2],
 }
 
@@ -57,10 +72,35 @@ pub(crate) fn keep_on_closing(cx: &Context<Projects>) -> [Subscription; 2] {
     ]
 }
 
+impl Draft {
+    /// One that is ready, if there is text of the person's in it.
+    fn left(keeper: Arc<Keeper>) -> Self {
+        if keeper.draft().is_stored() {
+            Self::Left(keeper)
+        } else {
+            Self::None
+        }
+    }
+
+    /// Without its project, an editor on its way would never arrive.
+    pub(super) fn stop_opening(&mut self) {
+        if let Self::Opening { .. } = self {
+            *self = Self::None;
+        }
+    }
+}
+
 impl OpenDocument {
+    pub(super) fn editing(&self) -> Option<&Editing> {
+        match &self.draft {
+            Draft::Open(editing) => Some(editing),
+            _ => None,
+        }
+    }
+
     /// The draft the pane shows. A revision on show covers it.
     pub(super) fn shown_draft(&self) -> Option<&Editing> {
-        self.editing.as_ref().filter(|_| self.older.is_none())
+        self.editing().filter(|_| self.older.is_none())
     }
 }
 
@@ -69,7 +109,6 @@ impl Editing {
     fn follow(
         id: &str,
         editor: Entity<DraftEditor>,
-        types: Vec<DocumentType>,
         window: &Window,
         cx: &mut Context<Projects>,
     ) -> Self {
@@ -109,7 +148,8 @@ impl Editing {
         Self {
             editor,
             locked: false,
-            types,
+            types: Vec::new(),
+            types_read: None,
             _changes: changes,
         }
     }
@@ -118,14 +158,18 @@ impl Editing {
 // qual:allow(coupling, oi) reason: "The Space binds a draft to its account, project and document tab, and says when it opens and ends."
 impl Projects {
     fn editing_mut(&mut self, id: &str) -> Option<&mut Editing> {
-        self.documents.open.get_mut(id)?.editing.as_mut()
+        match &mut self.documents.open.get_mut(id)?.draft {
+            Draft::Open(editing) => Some(editing),
+            _ => None,
+        }
     }
 
     /// What opens the draft of a document, off the UI thread.
     fn draft_opening(
         &self,
         id: &str,
-    ) -> Option<impl FnOnce(Client, String) -> DraftResult<Opened> + Send + 'static + use<>> {
+    ) -> Option<impl FnOnce(Client, String) -> DraftResult<Arc<Keeper>> + Send + 'static + use<>>
+    {
         let tab = self.documents.open.iter().find(|tab| tab.row.id == id)?;
         let document = tab.record()?.clone();
         let left = self.left_drafts.0.clone();
@@ -135,86 +179,118 @@ impl Projects {
     }
 
     /// Brings the draft of a document up to date with its published text, or
-    /// looks for one the person left. Without an answer none is offered.
+    /// looks for one the person left. Without an answer, what is known stays.
     pub(super) fn follow_draft(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(tab) = self.documents.open.get_mut(id) else {
             return;
         };
-        if let Some(editing) = &tab.editing {
-            if let Some(record) = tab.record() {
-                let editor = editing.editor.clone();
-                editor.update(cx, |editor, cx| editor.follow_published(record, cx));
+        match &tab.draft {
+            Draft::Open(editing) => {
+                if let Some(record) = tab.record() {
+                    let editor = editing.editor.clone();
+                    editor.update(cx, |editor, cx| editor.follow_published(record, cx));
+                }
+                self.read_types(id, cx);
             }
-            return;
+            Draft::Opening { .. } => {}
+            Draft::None | Draft::Left(_) => self.look_for_draft(id, cx),
         }
+    }
+
+    fn look_for_draft(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(scope), Some(open)) = (ProjectScope::selected(self), self.draft_opening(id))
         else {
             return;
         };
         let document = id.to_owned();
-        let found = scope.spawn(
+        let search = scope.spawn(
             open,
-            move |this, opened, cx| {
-                let opened = opened.ok();
+            move |this, found, cx| {
+                if let Ok(keeper) = &found {
+                    this.found_left_text(keeper);
+                }
                 if let Some(tab) = this.documents.open.get_mut(&document) {
-                    tab.draft_task = None;
-                    if let Some(opened) = &opened {
-                        tab.drafted = opened.keeper.draft().is_stored();
+                    tab.draft_search = None;
+                    if let Ok(keeper) = found {
+                        tab.draft = Draft::left(keeper);
                     }
                 }
-                this.draft_found(opened.as_ref());
                 cx.notify();
             },
             cx,
         );
         if let Some(tab) = self.documents.open.get_mut(id) {
-            tab.draft_task = Some(found);
+            tab.draft_search = Some(search);
         }
     }
 
-    /// Text that was left is in the draft that has opened.
-    fn draft_found(&mut self, opened: Option<&Opened>) {
-        if let Some(opened) = opened {
-            let left = &mut self.left_drafts.0;
-            left.retain(|left| !left.same_draft(&opened.keeper));
-        }
+    /// Text that was left behind is in the draft that has opened.
+    fn found_left_text(&mut self, opened: &Keeper) {
+        self.left_drafts.0.retain(|left| !left.same_draft(opened));
+    }
+
+    /// The types are only for the picker, so the editor does not wait for them.
+    fn read_types(&mut self, id: &str, cx: &mut Context<Self>) {
+        let scope = ProjectScope::selected(self);
+        let editing = self.editing_mut(id);
+        let (Some(scope), Some(editing)) = (scope, editing.filter(|open| open.types.is_empty()))
+        else {
+            return;
+        };
+        let document = id.to_owned();
+        editing.types_read = Some(scope.spawn(
+            |client, _| client.all_document_types(false),
+            move |this, types: Result<_, Error>, cx| {
+                if let (Some(editing), Ok(types)) = (this.editing_mut(&document), types) {
+                    editing.types = types.items.into_iter().map(|row| row.choice).collect();
+                    cx.notify();
+                }
+            },
+            cx,
+        ));
     }
 
     /// Opens the editor of the document on show, with the draft the person
     /// has of it or with its published text.
     pub(crate) fn edit_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.documents.open.active().map(|tab| tab.row.id.clone()) else {
+        let Some(tab) = self.documents.open.active_mut() else {
             return;
         };
-        let (Some(scope), Some(open)) = (ProjectScope::selected(self), self.draft_opening(&id))
+        let id = tab.row.id.clone();
+        match &tab.draft {
+            Draft::Open(_) | Draft::Opening { .. } => {}
+            Draft::Left(keeper) => {
+                let keeper = keeper.clone();
+                // Another window can have changed or ended the draft since.
+                match keeper.follow() {
+                    Ok(_) if keeper.draft().is_stored() => {
+                        self.start_editing(&id, keeper, window, cx);
+                    }
+                    Ok(_) => self.open_draft(&id, window, cx),
+                    Err(error) => tab.error = Some(error.to_string()),
+                }
+            }
+            Draft::None => self.open_draft(&id, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn open_draft(&mut self, id: &str, window: &Window, cx: &mut Context<Self>) {
+        let (Some(scope), Some(open)) = (ProjectScope::selected(self), self.draft_opening(id))
         else {
             return;
         };
-        let running = scope.clone();
-        let opened = cx.background_spawn(async move {
-            running.run_scoped(|client, project| {
-                let opened = open(client.clone(), project)?;
-                let types = client.all_document_types(false);
-                Ok((opened, types.map(|types| types.items).unwrap_or_default()))
-            })
-        });
-        let document = id.clone();
-        let opening = cx.spawn_in(window, async move |this, cx| {
-            let opened = opened.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                if !scope.current(this) {
-                    return;
-                }
-                let opened = opened.map(|(opened, types)| {
-                    (opened, types.into_iter().map(|row| row.choice).collect())
-                });
-                this.draft_opened(&document, opened, window, cx);
-            });
-        });
-        if let Some(tab) = self.documents.open.get_mut(&id) {
-            tab.draft_task = Some(opening);
+        let document = id.to_owned();
+        let opening = scope.spawn_in(
+            open,
+            move |this, opened, window, cx| this.draft_opened(&document, opened, window, cx),
+            window,
+            cx,
+        );
+        if let Some(tab) = self.documents.open.get_mut(id) {
+            tab.draft_search = None;
+            tab.draft = Draft::Opening { _task: opening };
         }
-        cx.notify();
     }
 
     /// The editor takes the keyboard, so it opens only while the person still
@@ -223,35 +299,43 @@ impl Projects {
     fn draft_opened(
         &mut self,
         id: &str,
-        opened: DraftResult<(Opened, Vec<DocumentType>)>,
+        opened: DraftResult<Arc<Keeper>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Ok(keeper) = &opened {
+            self.found_left_text(keeper);
+        }
         let looking = self.active && self.editor.is_none() && self.shows_document(id);
-        self.draft_found(opened.as_ref().ok().map(|(opened, _)| opened));
         let Some(tab) = self.documents.open.get_mut(id) else {
             return;
         };
-        tab.draft_task = None;
-        cx.notify();
-        let (opened, types) = match opened {
-            Ok(opened) => opened,
+        match opened {
+            Ok(keeper) if looking => self.start_editing(id, keeper, window, cx),
+            Ok(keeper) => tab.draft = Draft::left(keeper),
             Err(error) => {
+                tab.draft = Draft::None;
                 tab.error = Some(error.to_string());
-                return;
             }
-        };
-        if !looking {
-            tab.drafted = opened.keeper.draft().is_stored();
-            return;
         }
-        let editor = cx.new(|cx| DraftEditor::new(opened.keeper, window, cx));
-        tab.editing = Some(Editing::follow(id, editor.clone(), types, window, cx));
+        cx.notify();
+    }
+
+    fn start_editing(
+        &mut self,
+        id: &str,
+        keeper: Arc<Keeper>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.documents.open.get_mut(id) else {
+            return;
+        };
+        let editor = cx.new(|cx| DraftEditor::new(keeper, window, cx));
+        tab.draft_search = None;
+        tab.draft = Draft::Open(Editing::follow(id, editor.clone(), window, cx));
         tab.show_from_top();
-        editor.update(cx, |editor, cx| {
-            editor.resume(opened.refusal, window, cx);
-            editor.focus(window, cx);
-        });
+        editor.update(cx, |editor, cx| editor.begin(window, cx));
         self.follow_draft(id, cx);
     }
 
@@ -271,7 +355,7 @@ impl Projects {
         let Some(tab) = self.documents.open.get_mut(id) else {
             return;
         };
-        let Some(editing) = &tab.editing else {
+        let Some(editing) = tab.editing() else {
             return;
         };
         let draft = &editing.editor.read(cx).draft;
@@ -370,7 +454,7 @@ impl Projects {
         let open = resumes.chain([&self.documents.open]);
         let left = open
             .flat_map(|open| open.iter())
-            .filter_map(|tab| tab.editing.as_ref())
+            .filter_map(OpenDocument::editing)
             .map(|editing| editing.editor.read(cx).keeper.clone())
             .filter(|keeper| keeper.keep_now().is_err());
         self.left_drafts.0.extend(left);

@@ -39,13 +39,6 @@ pub(super) struct Followed {
     pub(super) other: bool,
 }
 
-/// A draft made ready for its editor.
-pub(in crate::documents) struct Opened {
-    pub(super) keeper: Arc<Keeper>,
-    /// Why the service did not take the draft that is on this computer.
-    pub(super) refusal: Option<DocumentWriteError>,
-}
-
 impl Keeper {
     fn new(session: DocumentDraftSession, draft: DocumentDraft) -> Self {
         let newest = Newest {
@@ -60,26 +53,24 @@ impl Keeper {
     }
 
     /// The person's draft of `document`, or its published text if they have
-    /// none. Text in `left` that belongs to this draft goes to disk first.
+    /// none. Text in `left` that belongs to this draft goes to disk first. What
+    /// the service has against the draft comes up once its editor delivers it.
     pub(super) fn open(
         client: &Client,
         document: &CoreDocument,
         project: &str,
         left: &[Arc<Self>],
-    ) -> DraftResult<Opened> {
+    ) -> DraftResult<Arc<Self>> {
         let session = open_session(client, document, project)?;
         left.iter()
             .filter(|left| lock(&left.newest).unkept && left.session.same_draft(&session))
             .try_for_each(|left| left.keep_in(&session))?;
-        let (draft, refusal) = session
-            .read()
-            .map(|draft| (draft, None))
-            .or_else(|refusal| unless_hidden(session.retained_draft()?, refusal))?;
+        let draft = match session.read() {
+            Ok(draft) => draft,
+            Err(refusal) => unless_hidden(session.retained_draft()?, refusal)?,
+        };
         let draft = draft.unwrap_or_else(|| DocumentDraft::new(document));
-        Ok(Opened {
-            keeper: Arc::new(Self::new(session, draft)),
-            refusal,
-        })
+        Ok(Arc::new(Self::new(session, draft)))
     }
 
     /// Puts text that was left behind on disk through `session`, which the
@@ -228,18 +219,17 @@ impl Keeper {
     }
 }
 
-/// What is here of a draft the service did not take, and why it did not. That
-/// is all there is if nothing is here and the service does not show the
-/// document either.
+/// What is here of a draft the service did not take. Only the refusal, if
+/// nothing is and the service does not show the document either.
 fn unless_hidden(
     draft: Option<DocumentDraft>,
     refusal: DocumentWriteError,
-) -> DraftResult<(Option<DocumentDraft>, Option<DocumentWriteError>)> {
-    let hides = |refusal: &DocumentWriteError| matches!(refusal, DocumentWriteError::Read(error) if !transient_read(*error));
-    if draft.is_none() && hides(&refusal) {
-        Err(refusal)
-    } else {
-        Ok((draft, Some(refusal)))
+) -> DraftResult<Option<DocumentDraft>> {
+    match refusal {
+        DocumentWriteError::Read(error) if draft.is_none() && !transient_read(error) => {
+            Err(refusal)
+        }
+        _ => Ok(draft),
     }
 }
 

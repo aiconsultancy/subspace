@@ -212,7 +212,7 @@ fn notice(
     let saved = saved(revision.saved_by.as_ref(), revision.saved_at);
     let title = format!("Revision {number}, {saved}.");
     let mut message = format!("The marks show what has changed since, up to revision {latest}.");
-    let drafting = document.editing.is_some();
+    let drafting = document.editing().is_some();
     let may_restore = !drafting && this.may_edit(document);
     let mut actions = Vec::new();
     if may_restore {

@@ -105,22 +105,12 @@ impl DraftEditor {
         }
     }
 
-    /// Goes on where the draft was left.
-    pub(super) fn resume(
-        &mut self,
-        refusal: Option<DocumentWriteError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match refusal {
-            Some(error) => self.refused(error, window, cx),
-            None => self.deliver(window, cx),
-        }
-    }
-
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes the keyboard, and asks the service what it has of the draft. That
+    /// can be newer text from another device, or a reason against this one.
+    pub(super) fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.content
             .update(cx, |content, cx| content.focus(window, cx));
+        self.deliver_after(Duration::ZERO, window, cx);
     }
 
     /// Puts what was typed on disk before the editor closes, and says whether
@@ -173,13 +163,18 @@ impl DraftEditor {
         }
     }
 
-    /// Shows the draft's text in place of what the editor has.
+    /// Shows the draft's text in place of what the editor has. A newer revision
+    /// is compared with that from here on, if it is still newer.
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let DraftText { title, content } = self.draft.text();
         self.title
             .update(cx, |input, cx| input.set_value(title, window, cx));
         self.content
             .update(cx, |editor, cx| editor.set_value(content, window, cx));
+        let clash = self.clash.take();
+        if let Some(Other::Revision(current)) = clash.as_ref().map(|clash| &*clash.other) {
+            self.follow_published(current, cx);
+        }
         cx.notify();
     }
 
@@ -219,13 +214,16 @@ impl DraftEditor {
 
     /// Has the draft delivered once typing rests, and again until it is.
     fn deliver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.location() != DocumentDraftLocation::Pending {
+        if self.draft.location() == DocumentDraftLocation::Pending {
+            self.deliver_after(SETTLE, window, cx);
+        } else {
             self.delivery = None;
-            return;
         }
+    }
+
+    fn deliver_after(&mut self, mut pause: Duration, window: &mut Window, cx: &mut Context<Self>) {
         let keeper = self.keeper.clone();
         self.delivery = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut pause = SETTLE;
             loop {
                 cx.background_executor().timer(pause).await;
                 let keeper = keeper.clone();
@@ -318,11 +316,7 @@ impl DraftEditor {
                 return;
             }
         };
-        let clash = self.clash.take();
         self.show(window, cx);
-        if let Some(Other::Revision(current)) = clash.as_ref().map(|clash| &*clash.other) {
-            self.follow_published(current, cx);
-        }
         self.deliver(window, cx);
     }
 
