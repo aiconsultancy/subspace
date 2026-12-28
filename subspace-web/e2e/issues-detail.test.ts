@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectNoViolations, pastePicture } from "./helpers.ts";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -523,6 +523,47 @@ test.describe("the issue page by keyboard", () => {
     await expect(add).toBeFocused();
     await expect(add).toBeInViewport({ ratio: 1 });
   });
+
+  for (const { how, size, name, add } of [
+    {
+      how: "chosen",
+      size: { width: 320, height: 568 },
+      name: "notes.md",
+      add: async (page: Page, fileName: string) =>
+        page.getByLabel("Add files").setInputFiles({
+          name: fileName,
+          mimeType: "text/markdown",
+          buffer: Buffer.from("# Notes\n"),
+        }),
+    },
+    {
+      how: "pasted",
+      size: { width: 1440, height: 600 },
+      name: "design.png",
+      add: pastePicture,
+    },
+  ])
+    test(`keeps Add files in view under the tile of a ${how} file`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size);
+      await openIssue(page, "PLAT-5");
+
+      const row = page.getByRole("group", { name: "Add to this issue" });
+      const files = page.getByRole("region", { name: /^Attachments/u });
+
+      await row.getByRole("button", { name: "Add files" }).focus();
+      await add(page, name);
+      await expect(
+        files.getByRole("list", { name: "Attachments" }),
+      ).toContainText(name);
+      await expect(files.getByRole("progressbar")).toHaveCount(0);
+
+      const button = files.getByRole("button", { name: "Add files" });
+
+      await expect(button).toBeFocused();
+      await expect(button).toBeInViewport({ ratio: 1 });
+    });
 
   test("follows a link to evidence down the page", async ({ page }) => {
     await openIssue(page, "PLAT-31", `${asAdmin}#issue-evidence`);

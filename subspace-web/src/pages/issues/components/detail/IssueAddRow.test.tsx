@@ -336,6 +336,20 @@ describe("the Add row on an empty issue", { timeout: 30_000 }, () => {
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: false });
   });
 
+  it("scrolls to the button that a paste moved", async () => {
+    holdUploads();
+    await openEmptyIssue();
+    row().getByRole("button", { name: "Add files" }).focus();
+
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+
+    fireEvent.paste(document.body, {
+      clipboardData: { files: [notes], types: ["Files"] },
+    });
+    await screen.findByRole("region", { name: "Attachments" });
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: false });
+  });
+
   it("points Attachments to Evidence only while Evidence shows", async () => {
     const { user } = await openEmptyIssue();
 

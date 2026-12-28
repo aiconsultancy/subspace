@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { useAttachments } from "@/integrations/issues/queries.ts";
 import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
+import { usePastedFiles } from "@/pages/issues/components/files/use-pasted-files.ts";
 import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
 /**
@@ -20,7 +21,6 @@ export function useIssueAttachments(
   const uploads = useAttachmentUploads(
     { key: issueKey, kind: "attachment" },
     canEdit,
-    pasteEnabled,
   );
 
   const [removedOpen, setRemovedOpen] = useState(false);
@@ -40,15 +40,16 @@ export function useIssueAttachments(
     uploads.handleFiles(files);
   });
 
+  const handleFiles = (files: readonly File[]) => {
+    onPress();
+    uploads.handleFiles(files);
+  };
+
+  usePastedFiles(canEdit && pasteEnabled, handleFiles);
+
   return {
     attachments,
-    uploads: {
-      ...uploads,
-      handleFiles: (files: readonly File[]) => {
-        onPress();
-        uploads.handleFiles(files);
-      },
-    },
+    uploads: { ...uploads, handleFiles },
     view,
     rowDrop,
     /** Files were dropped on the row, so more may follow there. */
