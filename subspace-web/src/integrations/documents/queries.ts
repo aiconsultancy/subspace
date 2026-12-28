@@ -18,6 +18,7 @@ import {
   fetchRevisions,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
+import { treeRefreshMs } from "./tree.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { DraftTarget, ProjectDocument } from "./types.ts";
@@ -51,7 +52,10 @@ export function documentQuery(api: ApiClient, reference: string) {
 export function useProjectDocuments(projectKey: string) {
   const { api } = useServices();
 
-  return useQuery(projectDocumentsQuery(api, projectKey));
+  return useQuery({
+    ...projectDocumentsQuery(api, projectKey),
+    refetchInterval: treeRefreshMs,
+  });
 }
 
 /** One project document; pass `enabled: false` to wait (the viewer opens it on demand). */
@@ -64,6 +68,7 @@ export function useProjectDocument(
 
   return useQuery({
     ...projectDocumentQuery(api, projectKey, documentId),
+    refetchInterval: treeRefreshMs,
     enabled,
   });
 }
@@ -93,6 +98,7 @@ export function useDocumentPlace(id: string, byId: boolean) {
 
       return place;
     },
+    refetchInterval: treeRefreshMs,
     enabled: ({ state }) => byId && state.data?.kind !== "issue",
   });
 }

@@ -8,6 +8,7 @@ import { useTabTitle } from "@/pages/projects/use-tab-title.ts";
 
 import { DocumentPage } from "./DocumentPage.tsx";
 import { SharedDocument } from "./SharedDocument.tsx";
+import { useKeptRecord } from "./use-kept-record.ts";
 
 const routeId = "/_shell/documents/$reference";
 const route = getRouteApi(routeId);
@@ -23,10 +24,13 @@ export function AnyDocumentPage() {
   const byId = isDocumentId(reference);
   const query = useDocumentPlace(reference, byId);
   const place = unlessGone(query.data, query.error);
+  const kept = useKeptRecord(reference, place, query.error);
 
   useTabTitle(routeId, title, byId ? placeTitle(place) : title);
 
-  if (!byId || place?.kind === "issue") return <DocumentPage />;
+  // An issue's document reads itself, also while its place is read again.
+  if (!byId || kept?.kind === "issue" || place?.kind === "issue")
+    return <DocumentPage />;
 
   return <SharedDocument place={place} query={query} search={search} />;
 }

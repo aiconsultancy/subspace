@@ -38,7 +38,7 @@ export function Breadcrumbs({ items }: BreadcrumbsProps) {
           }))
           .map(({ item, last, key }) => (
             <Fragment key={key}>
-              <li className="min-w-0 truncate">
+              <li className="min-w-0 wrap-anywhere">
                 {last || item.to === undefined ? (
                   <span aria-current={last ? "page" : undefined}>
                     {item.label}

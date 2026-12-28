@@ -17,7 +17,7 @@ function focusMoved(board: HTMLElement, move: MenuMove, shown: boolean) {
   const find = (selector: string) => board.querySelector<HTMLElement>(selector);
 
   const target = shown
-    ? find(`[data-move-for="${move.id}"]`)
+    ? find(`[data-actions-for="${move.id}"]`)
     : (find(`[data-column="${move.to}"]`) ??
       find(`[data-column="${move.from}"]`));
 
@@ -56,7 +56,7 @@ export function useMoveFocus(
     function isFollowing(target: EventTarget | null) {
       return (
         target instanceof HTMLElement &&
-        (target.dataset["moveFor"] === followed?.id ||
+        (target.dataset["actionsFor"] === followed?.id ||
           Object.hasOwn(target.dataset, "column"))
       );
     }

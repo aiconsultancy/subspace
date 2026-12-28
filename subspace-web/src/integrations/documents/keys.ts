@@ -2,6 +2,7 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import {
   documentPlaceKey,
+  documentPlaces,
   documentReads,
   projectDocumentKey,
 } from "./read-keys.ts";
@@ -20,13 +21,27 @@ export const documentKeys = {
     [...projectKeys.project(projectKey), "documents"] as const,
   catalogue: (projectKey: string) =>
     [...projectKeys.project(projectKey), "document-catalogue"] as const,
+  /**
+   * The pages directly below another: under the catalogue of the project
+   * that it is read in, or with the page when it is read by its ID.
+   */
+  children: (parentId: string, projectKey: string | undefined) =>
+    projectKey === undefined
+      ? ([...documentKeys.place(parentId), "children"] as const)
+      : ([
+          ...documentKeys.catalogue(projectKey),
+          "children",
+          parentId,
+        ] as const),
   projectDocument: projectDocumentKey,
+  allSearches: [...documentReads, "search"] as const,
   /** The documents the person can read, by the text searched for. */
-  search: (q: string) => [...documentReads, "search", q] as const,
+  search: (q: string) => [...documentKeys.allSearches, q] as const,
   allUses: [...documentReads, "uses"] as const,
   uses: (documentId: string) => [...documentKeys.allUses, documentId] as const,
   document: (reference: string) =>
     ["document", reference.toUpperCase()] as const,
+  allPlaces: documentPlaces,
   place: documentPlaceKey,
   latest: (reference: string) =>
     ["document", reference.toUpperCase(), "latest"] as const,
