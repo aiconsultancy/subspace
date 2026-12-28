@@ -1,7 +1,12 @@
 @import "tailwindcss" source("../");
 @import "tw-animate-css";
 @import "./theme.css";
-@import "./content.css";
+
+/*
+ * Plain words in the code that are also Tailwind classes. Nothing uses the
+ * classes, and their rules would load with the app.
+ */
+@source not inline("{blur,container,filter,transform}");
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -136,12 +141,8 @@
   }
 }
 
-/* Twilight Two density and the page widths. */
+/* The page widths. */
 :root {
-  --row-h: 32px;
-  --nav-w: 240px;
-  --chrome-h: 38px;
-  --toolbar-h: 36px;
   --page-wide: 1180px;
   --page-narrow: 960px;
 }
@@ -168,6 +169,13 @@
 
   ::selection {
     background-color: var(--select);
+  }
+}
+
+@layer components {
+  /* A reference tile with the punctuation touching it: never split. */
+  .ref-group {
+    white-space: nowrap;
   }
 }
 
