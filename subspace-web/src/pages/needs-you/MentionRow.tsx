@@ -20,9 +20,10 @@ export function MentionRow({
   const key = useNotificationKey(item);
   const opening = useOpenNotification(useChangeReadState());
 
+  // Never held back while it opens: a second click on it is then the last one.
   const clicks = openOnClick((newTab) => {
     opening.open(item, newTab, newTab ? undefined : claimTab());
-  }, opening.isPending);
+  }, false);
 
   return (
     <NeedRow

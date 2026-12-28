@@ -135,6 +135,49 @@ describe("while a mention opens in Needs you", { timeout: 30_000 }, () => {
   });
 
   it.each([
+    ["here", (link: HTMLElement) => fireEvent.click(link)],
+    ["in a new tab", clickForNewTab],
+  ])(
+    "goes to one that is clicked again after another, when it first opened %s",
+    async (_, open) => {
+      const { router } = await renderApp("/");
+      const first = await screen.findByRole("link", { name: issueRow });
+
+      open(first);
+      fireEvent.click(screen.getByRole("link", { name: decisionRow }));
+      await waitFor(() => {
+        expect(busyRows()).toHaveLength(2);
+      });
+      fireEvent.click(first);
+
+      releaseDecision();
+      await waitFor(() => {
+        expect(busyRows()).toHaveLength(1);
+      });
+      expect(router.state.location.pathname).toBe("/");
+
+      releaseIssue();
+      await expect(
+        screen.findByRole("heading", { level: 1, name: "PLAT-31" }),
+      ).resolves.toBeVisible();
+      expect(writes).not.toContain("second");
+    },
+  );
+
+  it("still goes to one that is then opened in a new tab too", async () => {
+    await renderApp("/");
+    const first = await screen.findByRole("link", { name: issueRow });
+
+    fireEvent.click(first);
+    expect(clickForNewTab(first)).toBe(true);
+
+    releaseIssue();
+    await expect(
+      screen.findByRole("heading", { level: 1, name: "PLAT-31" }),
+    ).resolves.toBeVisible();
+  });
+
+  it.each([
     ["marks one in a new tab as read", clickForNewTab, ["first"]],
     [
       "does not come back for one clicked here",
