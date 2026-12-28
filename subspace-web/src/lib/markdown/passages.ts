@@ -72,13 +72,6 @@ function sourceOf(
   });
 }
 
-/** Where `text` holds `part`, or -1 when it does not hold it exactly once. */
-function onlyPlace(text: string, part: string): number {
-  const place = text.indexOf(part);
-
-  return place !== -1 && text.includes(part, place + 1) ? -1 : place;
-}
-
 /** The passage for the rendered text in `selected`, or why there is none. */
 export function passageOf(
   positions: SourcePositions,
@@ -98,8 +91,9 @@ export function passageOf(
 
   if (splitsCharacter(source, contextEnd)) contextEnd -= 1;
 
-  if (onlyPlace(source, source.slice(contextStart, contextEnd)) === -1)
-    return "repeated";
+  const all = source.slice(contextStart, contextEnd);
+
+  if (source.indexOf(all) !== source.lastIndexOf(all)) return "repeated";
 
   return {
     quote: source.slice(range.start, range.end),
@@ -108,21 +102,48 @@ export function passageOf(
   };
 }
 
+/** Every place where `text` holds `part`, from the first. */
+function* placesOf(text: string, part: string) {
+  let place = text.indexOf(part);
+
+  while (place !== -1) {
+    yield place;
+    place = text.indexOf(part, place + 1);
+  }
+}
+
 /**
  * Finds a stored passage in the source as it is now, in the order the API
  * documents: with the text around it, else the quote when it is there once.
- * `null` means the passage is gone.
+ * `null` means the passage is gone. Only places that `counts` takes count,
+ * such as those that the rendered text shows.
  */
 export function findPassage(
   source: string,
   { quote, before, after }: Passage,
+  counts: (place: TextRange) => boolean = () => true,
 ): TextRange | null {
-  const inContext = source.indexOf(before + quote + after);
+  const rangeAt = (start: number) => ({ start, end: start + quote.length });
 
-  const start =
-    inContext === -1 ? onlyPlace(source, quote) : inContext + before.length;
+  for (const place of placesOf(source, before + quote + after)) {
+    const range = rangeAt(place + before.length);
 
-  return start === -1 ? null : { start, end: start + quote.length };
+    if (counts(range)) return range;
+  }
+
+  let only: TextRange | null = null;
+
+  for (const place of placesOf(source, quote)) {
+    const range = rangeAt(place);
+
+    if (!counts(range)) continue;
+
+    if (only) return null;
+
+    only = range;
+  }
+
+  return only;
 }
 
 /**

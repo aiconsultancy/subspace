@@ -41,25 +41,33 @@ export function placeThreads(
 ): PlacedThread[] {
   const source = passageSource(content);
 
+  const shownAt = (place: TextRange) =>
+    positions && renderedRange(positions, place);
+
   return threads
     .map((thread) => {
       const { passage } = thread.root;
-      const place = passage && findPassage(source, passage);
-      const shown = place && positions && renderedRange(positions, place);
-      // On screen, words that only a link's address still has are gone too.
-      const found = positions && !shown ? null : place;
+
+      // On screen, words that only a link's address still has are gone.
+      const place =
+        passage &&
+        findPassage(
+          source,
+          passage,
+          (range) => positions === null || shownAt(range) !== null,
+        );
 
       const placed: PlacedThread = {
         ...thread,
         words: passage && quoteText(passage),
-        gone: passage !== null && found === null,
-        mark: isOpen(thread) ? shown : null,
+        gone: passage !== null && place === null,
+        mark: place && isOpen(thread) ? shownAt(place) : null,
       };
 
       const missing = passage ? source.length + 1 : source.length + 2;
 
-      return { placed, place: found?.start ?? missing };
+      return { placed, start: place?.start ?? missing };
     })
-    .toSorted((one, other) => one.place - other.place)
+    .toSorted((one, other) => one.start - other.start)
     .map(({ placed }) => placed);
 }

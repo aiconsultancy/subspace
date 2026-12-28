@@ -303,6 +303,22 @@ describe("findPassage", () => {
     expect(findPassage(source, stored)).toStrictEqual(range);
   });
 
+  it("counts only the places it is asked to", () => {
+    const source = "at dawn, at dawn. We sail at dawn. We sail at dawn.";
+
+    const from = (start: number) => (place: { start: number }) =>
+      place.start >= start;
+
+    const starts = (counts?: (place: { start: number }) => boolean) =>
+      findPassage(source, stored, counts)?.start;
+
+    expect(starts()).toBe(26);
+    expect(starts(from(30))).toBe(43);
+    // Not with the text around it: one place, and then two.
+    expect(starts(({ start }) => start === 9)).toBe(9);
+    expect(starts(({ start }) => start < 20)).toBeUndefined();
+  });
+
   it("finds what a selection made", () => {
     const source =
       "- [x] Load **stores**\r\n- [ ] See [the guide](https://example.com)";

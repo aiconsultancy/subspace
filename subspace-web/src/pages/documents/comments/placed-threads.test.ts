@@ -131,6 +131,24 @@ describe("placeThreads", () => {
     ]);
   });
 
+  it("marks the words on screen, and not the same ones in an address before them", () => {
+    const linked = "See [setup](/Runbook), then open the Runbook.";
+    const shown = renderPlacedMarkdown(linked).positions;
+
+    // All there was when it was quoted, so nothing stands around it.
+    const [placed] = placeThreads(
+      [thread(comment("quoted", on("Runbook")))],
+      linked,
+      shown,
+    );
+
+    expect(placed?.gone).toBe(false);
+    expect(placed?.mark).toStrictEqual({
+      start: shown.text.indexOf("Runbook"),
+      end: shown.text.indexOf("Runbook") + "Runbook".length,
+    });
+  });
+
   it("marks nothing where another text is on the screen, and still knows what is gone", () => {
     const placed = placeThreads(
       [
