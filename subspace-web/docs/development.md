@@ -337,7 +337,7 @@ lint rules cannot:
 - the production build has `index.html`, hashed assets, no mock marker, no
   fixture e-mail domain and no `mockServiceWorker.js`;
 - the entry (the JavaScript and CSS that `index.html` loads) is at most
-  122,000 bytes after Brotli at quality 11;
+  123,000 bytes after Brotli at quality 11;
 - the mock build (`dist-mock/`) has the marker and the worker.
 
 `scripts/check-demo.ts` checks the demo (`dist-demo/`), built for
