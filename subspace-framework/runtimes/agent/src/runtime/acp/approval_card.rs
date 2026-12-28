@@ -35,7 +35,9 @@ pub(super) fn approval_card(agent: &str, params: &Value) -> String {
 /// What `summary` leaves out of a tool call: every argument, described change
 /// and location when one is missing, below the title when neither shows it.
 fn left_out(summary: &str, call: &Value) -> String {
-    let title = summary::one_line(call["title"].as_str().unwrap_or_default(), usize::MAX);
+    let whole = |text: &str| summary::one_line(text, usize::MAX);
+    let summary = whole(summary);
+    let title = whole(call["title"].as_str().unwrap_or_default());
     let mut parts = [&call["rawInput"], &call["content"], &call["locations"]]
         .map(summary::argument_lines)
         .to_vec();
@@ -43,16 +45,17 @@ fn left_out(summary: &str, call: &Value) -> String {
     let title_shown = summary.contains(&title);
     // A shell call's title is often its command. Only a single argument equal
     // to it repeats it: `crate::repeats` also accepts a longer one, or another
-    // letter case, and either would hide what the call does.
+    // letter case, and either would hide what the call does. The summary may
+    // be cut, so it shows a part only when it holds the part from end to end.
     let shown = |part: &String| {
         let value = part.split_once('=').map(|(_, value)| value);
         let is_title = title_shown && value == Some(title.as_str());
-        is_title || part.lines().all(|line| summary.contains(line))
+        is_title || summary.contains(&whole(part))
     };
     if parts.iter().all(shown) {
         parts.clear();
     }
-    if !title_shown && !summary::one_line(&parts.join("\n"), usize::MAX).contains(&title) {
+    if !title_shown && !whole(&parts.join("\n")).contains(&title) {
         parts.insert(0, title);
     }
     parts.join("\n")
@@ -95,12 +98,25 @@ mod tests {
         for part in ["path=notes/a.md\n", "\"newText\":\"two\"", "\"line\":7"] {
             assert!(card.contains(part), "{part}: {card}");
         }
-        let short =
-            json!({"toolCall": {"title": "Run tests", "rawInput": {"command": "make test"}}});
-        assert_eq!(
-            approval_card("OpenCode", &short),
-            permission_summary("OpenCode", &short)
-        );
+        // Lines the summary cuts off, though each repeats one it shows.
+        let tidy = format!("rm -rf build/tmp\necho {}\nrm -rf build", "x".repeat(85));
+        let restart = ["make restart\nsleep 30"; 12].join("\n");
+        for command in [tidy, restart] {
+            let params =
+                json!({"toolCall": {"title": "Clean up", "rawInput": {"command": command}}});
+            let card = approval_card("OpenCode", &params);
+            assert!(card.ends_with(&format!("\n\ncommand={command}")), "{card}");
+        }
+        for arguments in [
+            json!({"command": "make test"}),
+            json!({"path": "notes/a.md", "limit": 20}),
+        ] {
+            let short = json!({"toolCall": {"title": "Check it", "rawInput": arguments}});
+            assert_eq!(
+                approval_card("OpenCode", &short),
+                permission_summary("OpenCode", &short)
+            );
+        }
     }
 
     #[test]
