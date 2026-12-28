@@ -53,9 +53,12 @@ function properties() {
 }
 
 async function openAddForm(user: ReturnType<typeof userEvent.setup>) {
-  const panel = await evidencePanel();
+  // In the Add row without evidence, and in the panel with some.
+  await user.click(
+    await screen.findByRole("button", { name: "Add evidence" }, initialLoad),
+  );
 
-  await user.click(panel.getByRole("button", { name: "Add evidence" }));
+  const panel = await evidencePanel();
 
   return within(panel.getByRole("form", { name: "Add evidence" }));
 }
@@ -149,10 +152,13 @@ async function expectHidden(
 describe("the issue evidence panel", { timeout: 30_000 }, () => {
   it("shows a zero count and a way to add evidence on an empty issue", async () => {
     const { container } = await openIssue("PLAT-4");
-    const panel = await evidencePanel();
 
-    expect(panel.getByText("No evidence yet.")).toBeVisible();
-    expect(panel.getByRole("button", { name: "Add evidence" })).toBeVisible();
+    await expect(
+      screen.findByRole("button", { name: "Add evidence" }, initialLoad),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("region", { name: panelName }),
+    ).not.toBeInTheDocument();
     expect(properties().getByRole("link", { name: "0 items" })).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
@@ -560,11 +566,17 @@ describe("the issue evidence panel", { timeout: 30_000 }, () => {
         screen.getByRole("alertdialog", { name: "Remove evidence?" }),
       ).getByRole("button", { name: "Remove evidence" }),
     );
-    await expect(panel.findByText("No evidence yet.")).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: panelName }),
+      ).not.toBeInTheDocument();
+    });
     expect(properties().getByRole("link", { name: "0 items" })).toBeVisible();
     await expect(screen.findByText("removed evidence")).resolves.toBeVisible();
     await waitFor(() => {
-      expect(panel.getByRole("button", { name: "Add evidence" })).toHaveFocus();
+      expect(
+        screen.getByRole("button", { name: "Add evidence" }),
+      ).toHaveFocus();
     });
   });
 
@@ -616,7 +628,10 @@ describe("the issue evidence panel", { timeout: 30_000 }, () => {
     async (status, heading) => {
       server.use(http.get(listRoute, () => new HttpResponse(null, { status })));
       const { user } = await openIssue();
-      const panel = within(screen.getByRole("region", { name: "Evidence" }));
+
+      const panel = within(
+        await screen.findByRole("region", { name: "Evidence" }, initialLoad),
+      );
 
       await expect(panel.findByRole("alert")).resolves.toHaveTextContent(
         heading,

@@ -24,15 +24,17 @@ export function OpenEditor({
   onOpenChange,
   mode,
   onSubmit,
-  onCloseAutoFocus,
   onReload,
+  onCloseAutoFocus,
 }: IssueEditorDrawerProps) {
   const edit = mode.kind === "edit";
   const tracker = mode.kind === "create" && mode.tracker === true;
   const { values, start, set, filledIn, rebase } = useEditorForm(mode);
 
+  const firstEmpty = start.values.projectId === "" ? "projectId" : "title";
+
   const { register, focusField } = useFieldFocus(
-    edit || start.values.projectId !== "" ? "title" : "projectId",
+    mode.kind === "edit" ? mode.first : firstEmpty,
   );
 
   const choices = useEditorChoices(mode, values);

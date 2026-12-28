@@ -30,7 +30,12 @@ export type EditorMode =
       /** The dedicated tracker action fixes the new issue type. */
       readonly tracker?: boolean | undefined;
     }
-  | { readonly kind: "edit"; readonly issue: IssueDetail };
+  | {
+      readonly kind: "edit";
+      readonly issue: IssueDetail;
+      /** The field to focus. */
+      readonly first: EditorField;
+    };
 
 /** Where an edit started: the values and the version they came from. */
 export interface EditorStart {
@@ -66,10 +71,10 @@ export interface IssueEditorDrawerProps {
     start: EditorStart,
     files: readonly CheckedFile[],
   ) => Promise<void>;
-  /** Runs as the drawer closes; see `Drawer`. */
-  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;
+  /** Sends focus somewhere other than the opener on closing (see `Drawer`). */
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 
 export function initialStart(mode: EditorMode): EditorStart {
