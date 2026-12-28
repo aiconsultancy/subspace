@@ -18,33 +18,56 @@ const widths = Array.from({ length: 29 }, (_, step) => 320 + step * 40);
 /** Room for the first words of a title that has to be cut short. */
 const leastTitle = 110;
 
-/** The rows whose title has lost its room, or whose contents do not fit. */
-async function crushedRows(page: Page) {
+/** An issue's row, which is one link that ends with the issue's people. */
+const rowName = /[A-Z]+-\d+ .*Assignee: /;
+
+/** Each row's room, and how the row uses it. */
+async function readRows(page: Page) {
   return page
     .getByRole("main")
-    .locator('a:has(> [class*="grid-area:title"])')
-    .evaluateAll(
-      (rows, least) =>
-        rows
-          .filter((row) => {
-            const title = row.querySelector(
-              '[class*="grid-area:title"] > :last-child',
-            );
+    .getByRole("link", { name: rowName })
+    .evaluateAll((rows) =>
+      rows.map((row) => {
+        const part = (name: string) =>
+          [...row.children].find(
+            (child) =>
+              row.ownerDocument.defaultView?.getComputedStyle(child)
+                .gridRowStart === name,
+          );
 
-            return (
-              title === null ||
-              title.clientWidth < Math.min(title.scrollWidth, least) ||
-              row.scrollWidth > row.clientWidth
-            );
-          })
-          .map((row) => row.textContent),
-      leastTitle,
+        const title = part("title")?.lastElementChild;
+        const key = part("key");
+
+        return {
+          text: row.textContent,
+          room: row.clientWidth,
+          overflows: row.scrollWidth > row.clientWidth,
+          title: title?.clientWidth ?? 0,
+          fullTitle: title?.scrollWidth ?? Infinity,
+          stacked:
+            (title?.getBoundingClientRect().top ?? 0) >=
+            (key?.getBoundingClientRect().bottom ?? Infinity),
+        };
+      }),
     );
 }
 
-for (const [pointer, use] of [
-  ["a mouse", {}],
-  ["touch", { isMobile: true, hasTouch: true }],
+/** The rows whose title has lost its room, or whose contents do not fit. */
+async function crushedRows(page: Page) {
+  const rows = await readRows(page);
+
+  if (rows.length === 0) return ["no rows at all"];
+
+  return rows
+    .filter(
+      (row) => row.overflows || row.title < Math.min(row.fullTitle, leastTitle),
+    )
+    .map((row) => row.text);
+}
+
+for (const [pointer, limit, step, use] of [
+  ["a mouse", 640, 30, {}],
+  ["touch", 880, 22, { isMobile: true, hasTouch: true }],
 ] as const) {
   test.describe(`issue rows with ${pointer}`, () => {
     test.use({ ...use, viewport: { width: 1440, height: 900 } });
@@ -53,10 +76,12 @@ for (const [pointer, use] of [
       test(`keep every title in ${name} readable at any width, with the menu open or closed`, async ({
         page,
       }) => {
+        // Some fifty window sizes, one after another.
+        test.slow();
         await page.goto(path);
         await expect(
           page.getByRole("main").getByText(key, { exact: true }),
-        ).toBeVisible({ timeout: 15_000 });
+        ).toBeVisible();
 
         for (const width of widths) {
           await page.setViewportSize({ width, height: 900 });
@@ -82,5 +107,62 @@ for (const [pointer, use] of [
         }
       });
     }
+
+    test(`stack in less than ${limit} px, and only then`, async ({ page }) => {
+      await page.goto(`/issues?${asAdmin}&project=PLAT`);
+
+      const row = page
+        .getByRole("main")
+        .getByRole("link", { name: /PLAT-7 .*Assignee: / });
+
+      await expect(row).toBeVisible();
+
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect
+          .poll(async () => {
+            const rows = await readRows(page);
+
+            return (
+              rows.length > 0 &&
+              rows.every(({ room, stacked }) => stacked === room < limit)
+            );
+          }, `at ${width} px`)
+          .toBe(true);
+      }
+
+      // The widest window is the last, and there only touch spells people out.
+      const people = row.getByText(/ · for /);
+
+      await expect(people).toBeVisible({ visible: pointer === "touch" });
+      await page.setViewportSize({ width: 390, height: 900 });
+      await expect(people).toBeVisible();
+    });
+
+    test("indent a sub-issue by the row's room", async ({ page }) => {
+      await page.goto(`/issues?${asAdmin}&project=PLAT`);
+
+      const indent = async () => {
+        const [parent, child] = await Promise.all(
+          ["PLAT-7", "PLAT-10"].map(async (key) =>
+            page
+              .getByRole("main")
+              .getByText(key, { exact: true })
+              .boundingBox(),
+          ),
+        );
+
+        return Math.round((child?.x ?? 0) - (parent?.x ?? 0));
+      };
+
+      for (const [width, expected] of [
+        [1440, 30],
+        [1000, step],
+        [390, 22],
+      ] as const) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect.poll(indent, `at ${width} px`).toBe(expected);
+      }
+    });
   });
 }

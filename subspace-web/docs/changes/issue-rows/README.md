@@ -9,12 +9,12 @@ issue's page, whose list of sub-issues is narrower still, titles were cut to
 nothing in a window of 980 px.
 
 - **Stacked or in one line.** With less than 640 px, a row puts its details
-  under the title. On a touch screen that is 840 px, because a row there also
+  under the title. On a touch screen that is 880 px, because a row there also
   names its people and shows every label. The width is named once, as
   `narrow-row` in `src/styles/app.css`.
-- **The title comes first.** In one line, the title keeps 13 rem, less for each
-  level a sub-issue is nested. With less than 720 px the row leaves out its
-  date, as a stacked row does, and details that still do not fit wrap.
+- **The title comes first.** In one line, the title and its Tracker label keep
+  13 rem, however deep the issue is nested. With less than 720 px the row leaves
+  out its date, as a stacked row does, and details that still do not fit wrap.
 - **Every list.** My issues, Issues, Trackers and an issue's own lists all use
   the same row. The board's cards have not changed.
 
@@ -24,7 +24,9 @@ the line of its sub-issues, and a stacked row no longer has a piece of it.
 `e2e/issue-rows.test.ts` opens My issues, a project's issues, its trackers and
 the sub-issues of one issue, with a mouse and with touch. At window widths from
 320 to 1440 px, with the menu open and closed, it checks that every title keeps
-110 px or all of itself, and that nothing in a row overlaps or runs out of it.
+110 px or all of itself, and that nothing runs out of a row. It also checks where
+rows stack with each pointer, that a touch row names its people, and how far a
+sub-issue is indented.
 
 The captures are from mock mode in Chromium, before and after: a project's
 issues on a phone turned sideways, at 932 × 430 ([dark](evidence/card-sideways-dark.png),

@@ -15,7 +15,7 @@
   }
 
   @media (pointer: coarse) {
-    @container (width < 840px) {
+    @container (width < 880px) {
       @slot;
     }
   }

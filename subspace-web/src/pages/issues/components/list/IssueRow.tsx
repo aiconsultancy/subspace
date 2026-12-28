@@ -50,8 +50,8 @@ export function IssueRow({
             ? "[--row-start:40px] narrow-row:[--row-start:36px]"
             : "[--row-start:16px] narrow-row:[--row-start:12px]",
           showDate
-            ? "grid-cols-[18px_70px_minmax(calc(13rem-var(--row-depth)*1.5rem),1fr)_minmax(0,auto)_auto_auto] [grid-template-areas:'state_key_title_meta_people_date']"
-            : "grid-cols-[18px_70px_minmax(calc(13rem-var(--row-depth)*1.5rem),1fr)_minmax(0,auto)_auto] [grid-template-areas:'state_key_title_meta_people']",
+            ? "grid-cols-[18px_70px_minmax(13rem,1fr)_minmax(0,auto)_auto_auto] [grid-template-areas:'state_key_title_meta_people_date']"
+            : "grid-cols-[18px_70px_minmax(13rem,1fr)_minmax(0,auto)_auto] [grid-template-areas:'state_key_title_meta_people']",
           "narrow-row:grid-cols-[18px_minmax(0,1fr)_auto] narrow-row:gap-y-1 narrow-row:pr-3 narrow-row:[grid-template-areas:'state_key_people''title_title_title''meta_meta_meta']",
           depth > 0 && "bg-select/25",
         )}
