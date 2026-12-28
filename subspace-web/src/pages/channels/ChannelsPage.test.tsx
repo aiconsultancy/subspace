@@ -1,15 +1,17 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
+import { exampleFleet, ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import {
   channelPath,
   findHeadline,
   main,
   openChannels,
 } from "@/test/channels-page.ts";
+import { server } from "@/test/msw-server.ts";
 
 describe("Channels", () => {
   it("opens the first fleet's Starbase from the bare address", async () => {
@@ -92,6 +94,32 @@ describe("Channels", () => {
     expect(router.state.location.pathname).toBe(
       `/channels/${trainingFleet.id}/${ships.skiff}`,
     );
+  });
+
+  it("says that a ship has no channel yet, and does not wait for its messages", async () => {
+    const { ships: all, agents } = exampleFleet;
+
+    server.use(
+      http.get("*/api/v1/fleets", () =>
+        HttpResponse.json({
+          items: [
+            {
+              ...exampleFleet,
+              ships: all.map((ship) => ({ ...ship, channel: null })),
+              agents: agents.map((agent) => ({ ...agent, ircNick: null })),
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+    );
+
+    await openChannels(`${channelPath(ships.beacon)}?tab=messages`);
+
+    await main().findByRole("heading", {
+      name: "This ship has no channel yet",
+    });
+    expect(main().queryByText("Loading messages…")).toBeNull();
   });
 
   it("offers a way back from an unknown channel", async () => {

@@ -1,5 +1,6 @@
 import { isBatch, joinMultiline } from "./batches.ts";
-import { foldName, formatMessage } from "./message.ts";
+import { formatMessage } from "./message.ts";
+import { foldName } from "./names.ts";
 import { messageTime, readLine, readReaction } from "./read-line.ts";
 
 import type { Batch } from "./batches.ts";

@@ -19,7 +19,7 @@ describe("mock chat passwords", () => {
     const first = await credentialFor(exampleFleet.irc.host);
     const second = await credentialFor(exampleFleet.irc.host);
 
-    expect(first).toMatchObject({ status: 200, body: { account: "ada.kim" } });
+    expect(first).toMatchObject({ status: 200, body: { account: "ada" } });
     expect(second.status).toBe(200);
     expect(second.body.password).not.toBe(first.body.password);
   });

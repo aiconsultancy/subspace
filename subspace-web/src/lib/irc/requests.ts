@@ -6,7 +6,7 @@
  * (`thread_status/trust.rs`). A believed notice shows on its request; any
  * other stays an ordinary line.
  */
-import { foldName } from "./message.ts";
+import { foldName } from "./names.ts";
 
 import type { ChatLine } from "./model.ts";
 
