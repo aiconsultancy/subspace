@@ -1,31 +1,13 @@
 import { cn } from "cn";
 
+import { MatchedText } from "@/components/patterns/MatchedText.tsx";
+
 import { rowKey } from "./groups.ts";
 
 import type { ResultGroup, SearchRow } from "./groups.ts";
 
-/** The key beside a found record. A document is found by an ID nobody types. */
-function recordKey(row: SearchRow) {
-  return row.type === "record" && row.record.kind !== "document"
-    ? row.record.key
-    : undefined;
-}
-
-function highlightedText(text: string, term: string) {
-  const match =
-    term === "" ? -1 : text.toLowerCase().indexOf(term.toLowerCase());
-
-  if (match < 0) return text;
-
-  return (
-    <>
-      {text.slice(0, match)}
-      <mark className="rounded-xs bg-primary/15 text-strong">
-        {text.slice(match, match + term.length)}
-      </mark>
-      {text.slice(match + term.length)}
-    </>
-  );
+function rowTitle(row: SearchRow) {
+  return "record" in row ? row.record.title : row.title;
 }
 
 interface SearchRowsProps {
@@ -65,9 +47,6 @@ export function SearchRows({
           {groupRows.map((row) => {
             const position = rows.indexOf(row);
 
-            const { title } = "record" in row ? row.record : row;
-            const shownKey = recordKey(row);
-
             return (
               <button
                 key={rowKey(row)}
@@ -90,17 +69,22 @@ export function SearchRows({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">
-                    {highlightedText(title, text)}
+                    <MatchedText text={rowTitle(row)} term={text} />
                   </span>
-                  {row.context ? (
+                  {row.type !== "open" && row.context ? (
                     <span className="block text-xs text-foreground">
                       {row.context}
                     </span>
                   ) : null}
+                  {row.type === "record" && row.snippet ? (
+                    <span className="block text-xs wrap-anywhere text-foreground">
+                      “<MatchedText text={row.snippet} term={text} />”
+                    </span>
+                  ) : null}
                 </span>
-                {shownKey ? (
+                {row.type === "record" && row.record.kind !== "document" ? (
                   <span className="shrink-0 font-mono text-xs text-foreground">
-                    {shownKey}
+                    {row.record.key}
                   </span>
                 ) : null}
               </button>

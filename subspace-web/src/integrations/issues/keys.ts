@@ -30,6 +30,7 @@ export const issueKeys = {
   designProposals: (key: string) =>
     [...issueKeys.detail(key), "design-proposals"] as const,
   designs: (key: string) => [...issueKeys.detail(key), "designs"] as const,
+  documents: (key: string) => [...issueKeys.detail(key), "documents"] as const,
   images: (key: string) => [...issueKeys.detail(key), "images"] as const,
   attachments: (key: string) =>
     ["issues", "detail", key, "attachments"] as const,

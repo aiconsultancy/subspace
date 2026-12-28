@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   deadKeys,
+  deadLinks,
   deadRevisions,
   distinct,
   documentTypesInUse,
+  linkedDocuments,
   projectRecords,
   textCount,
   texts,
@@ -43,6 +45,19 @@ describe("the sample projects", () => {
         .filter(({ archivedAt }) => archivedAt === null)
         .filter(({ content }) => content.split("\n").length < 5),
     ).toStrictEqual([]);
+  });
+
+  it("link an issue to documents of its project and its initiative", () => {
+    expect(
+      linkedDocuments("WEB-19").map(({ projectKey }) => projectKey),
+    ).toStrictEqual(["WEB", "WEB", undefined]);
+    expect(deadLinks()).toStrictEqual([]);
+  });
+
+  it("use the Customer portal brief in another project", () => {
+    expect(
+      projectDocuments.find(({ title }) => title === "Customer portal brief"),
+    ).toMatchObject({ projectKey: "WEB", linkedProjectKeys: ["MOB"] });
   });
 
   it.each([

@@ -11,6 +11,7 @@ import {
   CandidatePage,
   CandidateQuery,
   CoreDocumentList,
+  CoreDocumentSearchList,
   CoreDocumentQuery,
   MoveDocument,
   NewCoreDocument,
@@ -86,7 +87,7 @@ export const coreDocumentGroup = HttpApiGroup.make("coreDocuments")
   .add(
     HttpApiEndpoint.get("list", documents, {
       query: CoreDocumentQuery,
-      success: CoreDocumentList,
+      success: CoreDocumentSearchList,
       error,
     }),
     HttpApiEndpoint.post("create", documents, {

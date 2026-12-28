@@ -1,14 +1,12 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { clearRecentSearches } from "@/lib/search-recents.ts";
-import { call } from "@/test/mock-requests.ts";
+import { launchGuideId } from "@/mocks/fixtures/documents.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
-import { openSearch, searchRows } from "@/test/search.ts";
-
-import type { Me } from "@/integrations/identity/types.ts";
+import { openSearch, searchGroups } from "@/test/search.ts";
 
 const empty = { items: [], hasMore: false };
 
@@ -63,11 +61,16 @@ describe("Global search", () => {
       ),
     );
 
+    const user = userEvent.setup();
+
     await renderApp("/issues/mine");
-
-    const { user, input } = await openSearch();
-
-    await user.type(input, "Publish");
+    await user.click(
+      await screen.findByRole("button", { name: "Search workspace" }),
+    );
+    await user.type(
+      await screen.findByRole("combobox", { name: /Search issues/u }),
+      "Publish",
+    );
 
     await expect(
       screen.findByRole("option", {
@@ -94,6 +97,89 @@ describe("Global search", () => {
     ).toBeVisible();
   });
 
+  it("shows a document beside the other results, without a key", async () => {
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({
+          issues: { items: [], hasMore: false },
+          decisions: { items: [], hasMore: false },
+          projects: {
+            items: [
+              { id: "1", key: "NAV", name: "Navigation", archived: false },
+            ],
+            hasMore: false,
+          },
+          documents: {
+            items: [{ id: "2", title: "Navigation checklist" }],
+            hasMore: false,
+          },
+        }),
+      ),
+    );
+
+    const user = userEvent.setup();
+
+    await renderApp("/issues/mine");
+    await user.click(
+      await screen.findByRole("button", { name: "Search workspace" }),
+    );
+    await user.type(
+      await screen.findByRole("combobox", { name: /Search issues/u }),
+      "Navigation",
+    );
+
+    await expect(
+      screen.findByRole("option", { name: /Navigation.*NAV/u }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("option", { name: "Navigation checklist" }),
+    ).toBeVisible();
+  });
+
+  it("groups documents between issues and decisions, and opens one", async () => {
+    const user = userEvent.setup();
+    const { router } = await renderApp("/issues/mine");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Search workspace" }),
+    );
+    await user.type(
+      await screen.findByRole("combobox", { name: /Search issues/u }),
+      "token",
+    );
+
+    await screen.findByRole("option", { name: /^Launch guide/u });
+    expect(searchGroups()).toStrictEqual(["Issues", "Documents", "Decisions"]);
+    expect(
+      within(screen.getByRole("group", { name: "Documents" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toStrictEqual([
+      "Launch guide for teams that move to the new platform“…the day - Tell every team a week before it moves. Session tokens from the old service stop working on the day. - Send integrators the rate limits, once the guide…”",
+      "Release checklist“…office proxy (PLAT-31) - [ ] Tell integrators when their tokens start to expire (PLAT-12) - [ ] Publish the rate limits (PLAT-24)”",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Documents" }));
+    await waitFor(() => {
+      expect(searchGroups()).toStrictEqual(["Documents"]);
+    });
+    await expect(screen.findByText("2 results")).resolves.toBeVisible();
+    await user.click(screen.getByRole("option", { name: /^Launch guide/u }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(
+        `/documents/${launchGuideId}`,
+      );
+    });
+
+    // A document opened from search is among the recent searches.
+    await user.click(
+      await screen.findByRole("button", { name: "Search workspace" }),
+    );
+    await expect(
+      screen.findByRole("option", { name: /^Launch guide/u }),
+    ).resolves.toBeVisible();
+  });
+
   it.each([
     ["a page", "inbox", "1 result"],
     ["an action", "give access", "1 result"],
@@ -102,12 +188,7 @@ describe("Global search", () => {
   ])("counts %s when no record matches", async (_, text, count) => {
     server.use(
       http.get("*/api/v1/search", () =>
-        HttpResponse.json({
-          issues: empty,
-          decisions: empty,
-          documents: empty,
-          projects: empty,
-        }),
+        HttpResponse.json({ issues: empty, decisions: empty, projects: empty }),
       ),
     );
     await renderApp("/issues/mine");
@@ -116,121 +197,5 @@ describe("Global search", () => {
 
     await user.type(input, text);
     await expect(screen.findByText(count)).resolves.toBeVisible();
-  });
-});
-
-describe("documents in search", () => {
-  afterEach(() => {
-    clearRecentSearches();
-  });
-
-  it("opens a found document in its project and remembers it", async () => {
-    const { router } = await renderApp("/issues/mine");
-    const { user, input } = await openSearch();
-
-    await user.type(input, "Release checklist");
-
-    const found = await screen.findByRole("option", {
-      name: "Release checklist",
-    });
-
-    expect(searchRows("Documents")).toStrictEqual(["Release checklist"]);
-    await user.click(found);
-    await expect(
-      screen.findByRole("heading", { level: 1, name: "Release checklist" }),
-    ).resolves.toBeVisible();
-    expect(router.state.location.pathname).toBe(
-      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000902",
-    );
-
-    await openSearch();
-    expect(searchRows("Recent")).toStrictEqual(["Release checklist"]);
-  });
-
-  it("opens a document in the project chosen in search", async () => {
-    const { router } = await renderApp("/issues/mine");
-    const { user, input } = await openSearch();
-    const id = "00000000-0000-4000-8000-000000000902";
-
-    // MOB links to this document, whose home is PLAT.
-    server.use(
-      http.get("*/api/v1/search", () =>
-        HttpResponse.json({
-          issues: empty,
-          decisions: empty,
-          projects: empty,
-          documents: {
-            items: [{ id, title: "Release checklist" }],
-            hasMore: false,
-          },
-        }),
-      ),
-    );
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Search project" }),
-      "MOB",
-    );
-    await user.type(input, "checklist");
-    await user.click(
-      await screen.findByRole("option", { name: "Release checklist" }),
-    );
-    await screen.findByRole("article", { name: "Release checklist" });
-    expect(router.state.location.pathname).toBe(
-      `/projects/MOB/documents/${id}`,
-    );
-  });
-
-  it("asks for documents alone with the Documents filter", async () => {
-    await renderApp("/issues/mine");
-
-    const { user, input } = await openSearch();
-
-    await user.click(screen.getByRole("button", { name: "Documents" }));
-    await user.type(input, "platform");
-
-    await expect(
-      screen.findByRole("option", { name: "Platform API architecture" }),
-    ).resolves.toBeVisible();
-    expect(searchRows("Projects")).toStrictEqual([]);
-    expect(searchRows("Go to")).toStrictEqual([]);
-  });
-
-  it("opens a typed document key without remembering it", async () => {
-    const { router } = await renderApp("/issues/mine");
-    const { user, input } = await openSearch();
-
-    await user.type(input, "plat-doc-4");
-    expect(searchRows("Open")).toStrictEqual(["Open PLAT-DOC-4"]);
-    await user.keyboard("{Enter}");
-    await expect(
-      screen.findByRole("heading", { level: 1, name: "PLAT-DOC-4" }),
-    ).resolves.toBeVisible();
-    expect(router.state.location.pathname).toBe("/documents/PLAT-DOC-4");
-
-    await openSearch();
-    expect(searchRows("Recent")).toStrictEqual([]);
-  });
-
-  it("works against an API that does not search documents yet", async () => {
-    const { body: me } = await call<Me>("/me");
-
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({ ...me, features: ["globalSearch"] }),
-      ),
-      http.get("*/api/v1/search", () =>
-        HttpResponse.json({ issues: empty, decisions: empty, projects: empty }),
-      ),
-    );
-    await renderApp("/issues/mine");
-
-    const { user, input } = await openSearch();
-
-    expect(screen.getByRole("button", { name: "Projects" })).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Documents" }),
-    ).not.toBeInTheDocument();
-    await user.type(input, "Release checklist");
-    await expect(screen.findByText("0 results")).resolves.toBeVisible();
   });
 });

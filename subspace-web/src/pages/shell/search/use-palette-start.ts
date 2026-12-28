@@ -48,8 +48,9 @@ export function usePaletteStart(identity: Identity) {
     projects,
     offers,
     recent: recentSearches(user).filter(
-      ({ projectKey }) =>
-        projectKey === null || projects.some(({ key }) => key === projectKey),
+      (row) =>
+        row.projectKey === null ||
+        projects.some(({ key }) => key === row.projectKey),
     ),
     /** Keeps a record for the next time. */
     remember: (record: SearchPick) => {

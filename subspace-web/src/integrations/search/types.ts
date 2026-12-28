@@ -6,6 +6,6 @@ export type SearchQuery = Operation["parameters"]["query"];
 
 type Results = Operation["responses"][200]["content"]["application/json"];
 
-/** An API from before documents were searched sends no `documents` group. */
+/** An API from before document search leaves the documents out. */
 export type SearchResults = Omit<Results, "documents"> &
   Partial<Pick<Results, "documents">>;

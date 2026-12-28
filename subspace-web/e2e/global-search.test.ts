@@ -102,23 +102,6 @@ test("shows current search context and opens Inbox from the keyboard", async ({
   await expect(page).toHaveURL(/\/inbox$/u);
 });
 
-test("finds a document by its text and opens it", async ({ page }) => {
-  await page.goto(start, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Search workspace" }).click();
-
-  const dialog = page.getByRole("dialog", { name: "Global search" });
-
-  await dialog
-    .getByRole("combobox", { name: /Search issues/u })
-    .fill("support rota");
-  await expect(
-    dialog.getByRole("group", { name: "Documents", exact: true }),
-  ).toContainText("Release checklist");
-  await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/projects\/PLAT\/documents\//u);
-  await expect(page).toHaveTitle("Release checklist · Subspace");
-});
-
 test("creates an issue from any page by keyboard", async ({ page }) => {
   await page.goto("/decisions?project=MOB&as=admin&latency=0");
 

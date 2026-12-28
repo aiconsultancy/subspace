@@ -25,8 +25,8 @@ interface SearchPaletteProps {
 const types = {
   all: undefined,
   issue: "issues",
-  decision: "decisions",
   document: "documents",
+  decision: "decisions",
   project: "projects",
 };
 
