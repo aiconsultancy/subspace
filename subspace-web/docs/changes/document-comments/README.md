@@ -16,6 +16,11 @@ belongs to an issue has no comments of its own.
   go to its thread, and a quote to go to its mark. Where threads overlap,
   pressing again goes to the next one. For the keyboard and screen readers each
   mark has a button that names its author and quote.
+- **Beside the text.** On a wide screen the column stays in place and scrolls
+  by itself, so the passage stays in sight while you write about it. A mark
+  moves only the column, a quote moves only the text, and a link to a comment
+  shows the comment and its passage. The revisions beside an issue's document
+  stay in place too.
 - **When the text changes.** A mark stays with its words when text around them
   changes. When the words themselves are gone, the thread keeps its quote and
   says which revision it came from.
@@ -25,9 +30,9 @@ belongs to an issue has no comments of its own.
   thread has no mark.
 - **Older revisions and drafts** show the threads without marks. Replies and
   comments on the whole document still work there.
-- **Following.** You follow a document once you create, edit or comment on it.
-  Comments and new revisions then reach your **Inbox**, which opens the
-  document at the comment.
+- **Following.** You follow a document once you create, edit or comment on it,
+  unless you chose to stop following. Comments and new revisions then reach
+  your **Inbox**, which opens the document at the comment.
 
 Viewers can read comments and follow, but not comment. Comments are read-only
 while the document, its project or its initiative is archived.
@@ -38,6 +43,9 @@ refused, when there is no network and when your access changes. If somebody
 changed a comment while you were editing it, yours is saved over it only when
 you save again. The browser asks before you close or reload the tab, which
 discards it, as signing out does.
+
+A comment can't be changed while it is being sent, so that it is not sent
+twice. This now also goes for comments on issues and decisions.
 
 New comments, edits and resolved threads by other people show without a reload.
 The column shows a document's first 2,000 threads, and says so when there are
