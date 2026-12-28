@@ -17,6 +17,7 @@ import {
 } from "@/test/person-access.ts";
 
 const membership = "*/api/v1/initiatives/:id/members/:userId";
+const projectMembership = "*/api/v1/projects/:id/members/:userId";
 const projects = "*/api/v1/projects";
 const { payments, platform } = initiativeIds;
 const { noor } = people;
@@ -175,6 +176,16 @@ describe("a role that changes while a choice waits in a person's panel", () => {
 });
 
 describe("a project role that was refused", () => {
+  it("says that the project is gone", async () => {
+    const { user, drawer, role } = await openProjectRole();
+    holdRefusal(projectMembership, 404, "put").release();
+    await user.selectOptions(role, "Viewer");
+    await user.click(drawer.getByRole("button", change));
+    await expect(drawer.findByRole("alert")).resolves.toHaveTextContent(
+      /^This project isn’t available\./u,
+    );
+  });
+
   it("is not told again once another project is chosen", async () => {
     const { user, drawer, project, role } = await openProjectRole();
     failNext({ status: 403, path: "/members/", method: "PUT" });
