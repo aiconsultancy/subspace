@@ -15,7 +15,7 @@ for (const theme of ["dark", "light"] as const) {
     test("has no accessibility violations", async ({ page }) => {
       await page.goto(people);
       await expect(
-        page.getByRole("heading", { name: "People 7" }),
+        page.getByRole("heading", { name: "People 9" }),
       ).toBeVisible();
       await expect(page).toHaveTitle("People · Subspace");
 

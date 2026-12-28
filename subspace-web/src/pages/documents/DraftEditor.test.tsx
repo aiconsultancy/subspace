@@ -95,9 +95,7 @@ describe("private document editing", () => {
       screen.getByRole("button", { name: "Publish revision" }),
     ).toBeDisabled();
     edit("The revised architecture.");
-    await expect(
-      screen.findByText("Saved privately", {}, { timeout: 5000 }),
-    ).resolves.toBeVisible();
+    await expect(screen.findByText("Saved privately")).resolves.toBeVisible();
     await click("Close editor");
     expect(screen.getByRole("article")).not.toHaveTextContent(
       "The revised architecture.",
@@ -118,7 +116,8 @@ describe("private document editing", () => {
   it("restores an earlier issue revision privately, then discards it", async () => {
     await renderApp(`${issue}?revision=2`);
     await click("Restore as draft");
-    expect(markdown().value).toContain("This is revision 2.");
+    // Revision 2 ends here: the later rounds are not in it.
+    expect(markdown().value).toMatch(/Nobody has to sign in again\.$/u);
     await click("Save draft");
     await screen.findByText("Saved privately");
     await click("Discard draft");
@@ -127,7 +126,9 @@ describe("private document editing", () => {
       await screen.findByRole("link", { name: "Revision 5" }),
     );
     await click("Edit document");
-    expect(markdown().value).toContain("This is revision 5.");
+    expect(markdown().value).toContain(
+      "They can sign out one device or all the others.",
+    );
   });
 
   it("closes a confirmed restoration without re-opening the replacement prompt", async () => {
@@ -233,7 +234,7 @@ describe("private document editing", () => {
       await expect(axe(container)).resolves.toHaveNoViolations();
       const changed = source.replace("Notes", "Plan");
       edit(changed);
-      await screen.findByText("Saved privately", {}, { timeout: 5000 });
+      await screen.findByText("Saved privately");
       await click("Close editor");
       await click("Resume draft");
       expect(markdown()).toHaveValue(changed);

@@ -1,9 +1,9 @@
 # Fleet access in Subspace Web
 
-Open **Admin › Fleet access** and choose a fleet to see your effective role,
+Open **Admin → Fleets** and choose a fleet to see your effective role,
 optional grants and service availability. Organisation administrators can
-also open the page from **People** or use **Fleet access** in a person’s
-access drawer to preselect that person.
+also use **Fleet access** in a person’s access drawer, under **People**, to
+preselect that person.
 
 Fleet administrators can choose an active human or **All members**, then
 set or remove a direct grant. All members can receive **Observer**, which

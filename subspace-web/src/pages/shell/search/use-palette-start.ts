@@ -60,7 +60,7 @@ export interface Offers {
  */
 export function usePaletteStart(user: string) {
   const { api } = useServices();
-  const { identity, admin: isAdmin, fleetAccess } = useRailAccess();
+  const { identity, adminPages } = useRailAccess();
   const fleets = useQuery(operatedFleetsQuery(api));
 
   const projects = (useProjectDirectory().data ?? []).filter(
@@ -71,8 +71,8 @@ export function usePaletteStart(user: string) {
     inbox: !inboxReadDenied(useUnreadCounts().error),
     channels: (fleets.data ?? []).length > 0,
     evidence: useProjectEvidenceSupport(),
-    admin: isAdmin,
-    fleetAccess,
+    admin: identity.me.isAdmin,
+    fleetAccess: adminPages.some(({ to }) => to === "/admin/fleet-access"),
     canCreate: editableProjects(identity, projects).length > 0,
   };
 

@@ -106,6 +106,6 @@ export function failListReads() {
 
 export async function expectFailedRefresh() {
   await expect(
-    screen.findByText(/the latest could not be read/u, {}, { timeout: 4000 }),
+    screen.findByText(/the latest could not be read/u),
   ).resolves.toBeVisible();
 }

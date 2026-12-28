@@ -166,11 +166,19 @@ The dark mode switch, live status and **Sign out** are in the account menu,
 at the top right. If live updates fail, the account button is marked until
 they are back. See the [change record](docs/changes/account-menu/README.md).
 
+## Administration
+
+**Admin** in the main menu opens four tabs: **People**, **Initiatives**,
+**Fleets** and **Organisation**, which holds the document types. Without
+being an administrator you see only **Fleets**. See the
+[change record](docs/changes/admin-entry/README.md).
+
 ## Fleet access
 
-In **People → Fleet access**, choose a person with the Admiral or Fleet
-administrator role. Select **Allow OfficerCode** to grant access. Pairing
-and provider management have their own controls. See the [grant editor](docs/changes/officer-code-grant/README.md).
+In **Admin → Fleets**, choose **Change** to edit or remove a grant in its
+row, or **Add** someone who has none. Admirals and fleet administrators can
+also be allowed [OfficerCode](docs/changes/officer-code-grant/README.md),
+pairing and provider management. See the [change record](docs/changes/fleet-grants-table/README.md).
 
 Choose **All members** explicitly for an organisation-wide Observer grant.
 If another administrator changes access while you edit, [review your draft](docs/changes/fleet-grant-review/README.md)
@@ -178,7 +186,9 @@ before saving or removing a grant.
 
 ## Fleet activity
 
-[Shared activity links](docs/changes/fleet-activity-links/README.md) accept
+Administrators open **Fleet activity** beside **Fleet access** under
+**Admin → Fleets**. It starts with the failures: choose **All outcomes** to
+[see the rest](docs/changes/fleet-page/README.md). [Shared activity links](docs/changes/fleet-activity-links/README.md) accept
 `subject` as an alias for `repository`. Choose **Load older activity** to
 move focus to the first event on the next page.
 
@@ -212,7 +222,9 @@ to a project. If the lists fail to load, choose **Retry** to keep your draft.
 Use **Issue cycles** to set the start day, length, number of upcoming cycles
 and how to handle unfinished issues. See [cycle settings](docs/changes/cycle-settings/README.md).
 
-Choose **Document types** in **Projects** to see the organisation catalogue.
+Administrators manage the organisation’s document types in
+**Admin → Organisation**. Everyone else can read them in **Projects**, under
+**Document types**.
 Use **Document approvals** in the project settings to manage human approval
 and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
 
@@ -262,9 +274,9 @@ Without an API, in mock mode:
 mise run dev:mock
 ```
 
-Mock mode serves the API from the browser with MSW and sample data. Mock
-code is only in mock builds; the production build is checked for it. The
-address takes mock-only parameters:
+Mock mode serves the API from the browser with MSW and
+[sample data](docs/sample-data.md). Mock code is only in mock builds; the
+production build is checked for it. The address takes mock-only parameters:
 
 | Parameter               | Effect                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------ |
@@ -316,6 +328,21 @@ SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
 - **Host headers.** The demo works under the policy the API serves the app
   with (`subspace-api/src/web.ts`). Diagrams render in a frame of the same
   site, so `X-Frame-Options` must be `SAMEORIGIN` or absent, not `DENY`.
+
+### The mock API over HTTP
+
+```sh
+node scripts/serve-mock-api.ts --port 3000 [--read-only]
+```
+
+This serves the same sample data over HTTP, on this machine only, for clients
+other than the web app. Any request with `Authorization: Bearer mock-admin` is
+Ada Kim's; `POST /api/v1/auth/dev/token` hands that token out. Writes last
+until the server stops, and with `--read-only` they are refused as in the
+demo. `--port 0` takes any free port, and the line it prints gives the
+address. `--fleet-irc-port` puts the Example fleet's channels on an IRC
+server on this machine, and `--fleet-api-url` says where its Stargate Fleet
+API is.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.

@@ -53,7 +53,7 @@ describe("the current human approval rule", () => {
   });
 
   it("does not apply the current rule to an old revision", async () => {
-    await renderApp("/documents/PLAT-DOC-4?revision=3");
+    await renderApp("/documents/WEB-DOC-1?revision=2");
     await expect(
       screen.findByText(/only to the latest active revision/u),
     ).resolves.toBeVisible();

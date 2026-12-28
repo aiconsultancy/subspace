@@ -13,6 +13,7 @@ import {
 import {
   hasProjectLink,
   linkedRepository,
+  portalRepository,
   repositoryName,
 } from "./project-repositories.ts";
 
@@ -20,7 +21,13 @@ const endpoint = "*/api/v1/initiatives/:id/repositories";
 
 function initialRepositories() {
   return new Map([
-    [initiativeIds.platform as string, new Map([[linkedRepository, false]])],
+    [
+      initiativeIds.platform as string,
+      new Map([
+        [linkedRepository, false],
+        [portalRepository, false],
+      ]),
+    ],
   ]);
 }
 

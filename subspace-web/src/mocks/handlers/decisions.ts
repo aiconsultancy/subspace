@@ -34,7 +34,7 @@ import type {
   LogDecisionBody,
   UpdateDecisionBody,
 } from "@/integrations/decisions/types.ts";
-import type { FixtureDecision } from "@/mocks/fixtures/decisions.ts";
+import type { FixtureDecision } from "@/mocks/fixtures/decision-seeds.ts";
 
 const makerTypes = new Set(["human", "agent"]);
 

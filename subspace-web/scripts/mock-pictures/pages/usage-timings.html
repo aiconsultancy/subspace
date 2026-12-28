@@ -1,0 +1,119 @@
+<div style="background: var(--surface); min-height: 100vh; padding: 32px 40px">
+  <div class="stack">
+    <h1 style="font-size: 20px">Time until the usage chart is drawn</h1>
+    <p>
+      95th percentile of 50 loads each, on a mid-range laptop with a 4G
+      connection. Lower is better.
+    </p>
+  </div>
+  <div class="row" style="gap: 20px; margin: 20px 0 24px">
+    <span class="row" style="gap: 7px"
+      ><i
+        style="
+          background: #b3bcc4;
+          border-radius: 3px;
+          height: 11px;
+          width: 11px;
+        "
+      ></i
+      >Before</span
+    >
+    <span class="row" style="gap: 7px"
+      ><i
+        style="
+          background: #14685a;
+          border-radius: 3px;
+          height: 11px;
+          width: 11px;
+        "
+      ></i
+      >After</span
+    >
+  </div>
+  <div
+    style="
+      display: grid;
+      gap: 22px 18px;
+      grid-template-columns: 190px 1fr;
+      align-items: center;
+    "
+  >
+    <div><b>Small account</b><br /><small>9,000 calls a month</small></div>
+    <div class="stack" style="gap: 3px">
+      <div class="row">
+        <i
+          style="
+            background: #b3bcc4;
+            border-radius: 0 4px 4px 0;
+            height: 16px;
+            width: 31%;
+          "
+        ></i
+        >1.9 s
+      </div>
+      <div class="row">
+        <i
+          style="
+            background: #14685a;
+            border-radius: 0 4px 4px 0;
+            height: 16px;
+            width: 7%;
+          "
+        ></i
+        ><b>0.4 s</b>
+      </div>
+    </div>
+    <div><b>Typical account</b><br /><small>770,000 calls a month</small></div>
+    <div class="stack" style="gap: 3px">
+      <div class="row">
+        <i
+          style="
+            background: #b3bcc4;
+            border-radius: 0 4px 4px 0;
+            height: 16px;
+            width: 70%;
+          "
+        ></i
+        >4.2 s
+      </div>
+      <div class="row">
+        <i
+          style="
+            background: #14685a;
+            border-radius: 0 4px 4px 0;
+            height: 16px;
+            width: 10%;
+          "
+        ></i
+        ><b>0.6 s</b>
+      </div>
+    </div>
+    <div>
+      <b>Largest account</b><br /><small>7.4 million calls a month</small>
+    </div>
+    <div class="stack" style="gap: 3px">
+      <div class="row">
+        <i
+          style="
+            background: #b3bcc4;
+            border-radius: 0 4px 4px 0;
+            height: 16px;
+            width: 88%;
+          "
+        ></i
+        >5.3 s
+      </div>
+      <div class="row">
+        <i
+          style="
+            background: #14685a;
+            border-radius: 0 4px 4px 0;
+            height: 16px;
+            width: 13%;
+          "
+        ></i
+        ><b>0.8 s</b>
+      </div>
+    </div>
+  </div>
+</div>

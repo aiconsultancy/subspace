@@ -150,11 +150,7 @@ function countCreates() {
 async function attachmentsPanel() {
   await screen.findByRole("heading", { level: 1, name: newKey });
 
-  return screen.findByRole(
-    "region",
-    { name: /^Attachments/u },
-    { timeout: 4000 },
-  );
+  return screen.findByRole("region", { name: /^Attachments/u });
 }
 
 describe("files on a new issue", () => {

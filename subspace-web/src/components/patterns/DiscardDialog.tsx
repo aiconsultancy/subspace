@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 import type { DiscardGuard } from "./use-discard-guard.ts";
@@ -23,6 +25,13 @@ export function DiscardDialog({
   confirm = "Discard",
   busy = false,
 }: DiscardDialogProps) {
+  const opener = useRef<Element>(null);
+
+  // Read before the dialog takes focus: without a trigger, it gives none back.
+  useLayoutEffect(() => {
+    if (guard.asking) opener.current = document.activeElement;
+  }, [guard.asking]);
+
   return (
     <ConfirmDialog
       open={guard.asking}
@@ -33,6 +42,12 @@ export function DiscardDialog({
       busy={busy}
       onCancel={guard.handleKeep}
       onConfirm={guard.handleDiscard}
+      onCloseAutoFocus={() => {
+        // Discarding may already have moved focus to what comes next.
+        if (document.activeElement !== document.body) return;
+
+        if (opener.current instanceof HTMLElement) opener.current.focus();
+      }}
     />
   );
 }

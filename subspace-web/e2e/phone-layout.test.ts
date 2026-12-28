@@ -54,8 +54,9 @@ const pages: readonly (readonly [
     "Initiatives and access",
     "Members of Mobile client",
   ],
-  [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+  [`/admin/fleet-access?${asAdmin}`, "Fleet access", "Current fleet grants"],
   [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  [`/admin/document-types?${asAdmin}`, "Organisation"],
 ];
 
 /** A page that is too wide also widens a phone's layout. */
@@ -65,11 +66,11 @@ async function expectPageWidth(page: Page, expected: number) {
     .toBe(expected);
 }
 
-/** The title is not cut short. */
-async function expectWholeTitle(heading: Locator) {
+/** A title or a name is not cut short. */
+async function expectWholeText(text: Locator) {
   await expect
     .poll(async () =>
-      heading.evaluate((element) => element.scrollWidth - element.clientWidth),
+      text.evaluate((element) => element.scrollWidth - element.clientWidth),
     )
     .toBe(0);
 }
@@ -172,17 +173,67 @@ test.describe("on the narrowest phone", () => {
     }) => {
       const heading = await open(page, path, title);
 
-      await expectWholeTitle(heading);
+      await expectWholeText(heading);
 
       // Sideways, the menu stays open beside the page.
       await page.setViewportSize(sideways);
       await expect(
         page.getByRole("button", { name: "Collapse menu" }),
       ).toBeVisible();
-      await expectWholeTitle(heading);
+      await expectWholeText(heading);
       await expectPageWidth(page, sideways.width);
       await expectNoSidewaysTables(page);
     });
+  }
+
+  for (const [path, title] of [
+    [`/admin/fleet-access?${asAdmin}`, "Fleet access"],
+    [`/admin/fleet-activity?${asAdmin}`, "Fleet activity"],
+  ] as const) {
+    test(`${title} fits the screen with a long fleet name`, async ({
+      page,
+    }) => {
+      await open(page, path, title);
+
+      const select = page.getByRole("combobox", { name: "Fleet", exact: true });
+
+      await select.locator("option:checked").evaluate((option) => {
+        option.textContent =
+          "Fleet for the shared services of every region".padEnd(64, "x");
+      });
+      await expect(select).toHaveText(/x{10}/u);
+      await expectPageWidth(page, width);
+    });
+  }
+});
+
+test("Tab moves through a wrapped top bar in the order it shows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width, height: 700 });
+  await open(page, "/projects?as=contributor&latency=0", "Projects");
+
+  const bar = page.getByRole("banner");
+
+  await expect(
+    bar.getByRole("button", { name: "Archived projects" }),
+  ).toBeVisible();
+  await bar.getByRole("button", { name: "Open menu" }).focus();
+
+  for (const name of [
+    "Search workspace",
+    /^Account:/u,
+    "Document types",
+    "Archived projects",
+  ]) {
+    await page.keyboard.press("Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
+  }
+
+  // And back up from the second row to the first.
+  for (const name of ["Document types", /^Account:/u]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
   }
 });
 
@@ -198,12 +249,21 @@ async function setRoom(region: Locator, room: number) {
     .toBe(room);
 }
 
+/** The room in which the projects table still shows its columns. */
+const projectsRoom = 1024;
+
 test.describe("where a table starts to stack", () => {
   test.use({ viewport: { width: 1600, height: 800 } });
 
   for (const [path, title, table, room] of [
-    [`/projects?${asAdmin}`, "Projects", "Projects", 940],
+    [`/projects?${asAdmin}`, "Projects", "Projects", projectsRoom],
     [`/admin/people?${asAdmin}`, "People", "People table", 720],
+    [
+      `/admin/fleet-access?${asAdmin}`,
+      "Fleet access",
+      "Current fleet grants",
+      560,
+    ],
   ] as const) {
     test(`${title} fits with just enough room and with just too little`, async ({
       page,
@@ -225,4 +285,36 @@ test.describe("where a table starts to stack", () => {
       await expectEveryColumn(region);
     });
   }
+
+  test("long names wrap in the projects table, however little room it has", async ({
+    page,
+  }) => {
+    const project = "customer_notification_delivery_service";
+    const lead = "Alexandria Papadopoulos-Montgomery";
+
+    await page.addInitScript(
+      `import("/src/mocks/handlers/project-store.ts").then(({ projects, saveProject }) => {
+        for (const project of projects)
+          saveProject(project, {
+            name: "${project}", status: "completed", health: null,
+            leadName: "${lead}", leadAvailable: false,
+            startDate: "2026-09-28", targetDate: "2027-09-30",
+          });
+      })`,
+    );
+    await open(page, `/projects?${asAdmin}`, "Projects");
+
+    const region = page.getByRole("region", { name: "Projects" });
+    const name = region.getByText(lead).first();
+
+    await expect(region.getByText(project).first()).toBeVisible();
+    await expect(region.getByRole("progressbar").first()).toBeVisible();
+
+    // The columns at their narrowest, the widest stack, and a small phone.
+    for (const room of [projectsRoom, projectsRoom - 1, 280]) {
+      await setRoom(region, room);
+      await expectNoSidewaysTables(page);
+      await expectWholeText(name);
+    }
+  });
 });

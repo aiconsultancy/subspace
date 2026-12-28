@@ -1,14 +1,17 @@
 /**
- * Issues: lists, counts, detail, create and edit, relations, and the
- * workflow states and labels issue forms choose from. Scope follows the
- * persona's projects; writes check edit rights and the record's version.
+ * Issues: lists, groups, detail, create and edit, relations, and the
+ * workflow states issue forms choose from. Scope follows the persona's
+ * projects; writes check edit rights and the record's version.
  */
 import { HttpResponse, http } from "msw";
 
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
-import { issueLabels } from "@/mocks/fixtures/issues.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
-import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
+import { isUuid, mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import {
+  readableProject,
+  readableProjects,
+  signedInPerson,
+} from "@/mocks/scope.ts";
 
 import { workflows } from "./project-store.ts";
 
@@ -21,6 +24,7 @@ import {
   savePositionedIssue,
 } from "./issues-rules.ts";
 import { entries } from "./issues-evidence-store.ts";
+import { groupedIssues } from "./issues-groups.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
 import {
   canEdit,
@@ -68,17 +72,21 @@ function namesPerson(values: readonly string[], id: string | null, me: string) {
 function matching(url: URL): IssueRecord[] | Response {
   const params = url.searchParams;
   const me = signedInPerson().id;
-  const project = params.get("project")?.toUpperCase() ?? null;
+  const asked = params.get("project");
+  const project = asked === null ? null : readableProject(asked);
 
-  if (
-    project !== null &&
-    !readableProjects().some((item) => item.key === project)
-  )
-    return problem(404, "Project not found.");
+  if (project === undefined) return problem(404, "Project not found.");
 
   const stateTypes = params.getAll("stateType");
+  const states = params.getAll("stateId");
+
+  // One state, by its ID.
+  if (states.length > 1 || !states.every((state) => isUuid(state)))
+    return problem(400, "The request contains invalid fields.");
+
   const priorities = params.getAll("priority");
   const labels = params.getAll("label");
+  const milestones = params.getAll("milestone");
   const assignees = params.getAll("assignee");
   const owners = params.getAll("owner");
   const type = params.get("type");
@@ -91,18 +99,26 @@ function matching(url: URL): IssueRecord[] | Response {
     [...entries.values()].map(({ issueId }) => issueId),
   );
 
-  const parent = params.get("parent")?.toUpperCase() ?? null;
-  const parentIssue = parent === null ? undefined : findIssue(parent);
+  // Like the API: "none" asks for the issues without a parent, and a parent
+  // that is missing or out of reach is an error, not an empty list.
+  const parent = params.get("parent") ?? "";
+  const named = parent !== "" && parent !== "none";
+  const parentIssue = named ? findIssue(parent) : undefined;
+
+  if (named && !parentIssue) return problem(404, "Issue not found.");
+
   const search = (params.get("q") ?? "").trim().toLocaleLowerCase("en-GB");
   const archived = params.get("includeArchived") === "true";
 
   const items = issueStore().issues.filter(
     (issue) =>
       canRead(issue) &&
-      (project === null || issue.projectKey === project) &&
+      (project === null || issue.projectKey === project.key) &&
       (archived || issue.archivedAt === null) &&
       hasAny(stateTypes, stateOf(issue).type) &&
+      hasAny(states, stateOf(issue).id) &&
       hasAny(priorities, String(issue.priority)) &&
+      hasAny(milestones, issue.milestoneId ?? "none") &&
       (labels.length === 0 ||
         labels.some((label) => issue.labelIds.includes(label))) &&
       namesPerson(assignees, issue.assigneeId, me) &&
@@ -111,7 +127,7 @@ function matching(url: URL): IssueRecord[] | Response {
       (type === null || issue.type === type) &&
       (hasEvidence === null ||
         issuesWithEvidence.has(issue.id) === (hasEvidence === "true")) &&
-      (parent === null || issue.parentId === (parentIssue?.id ?? "")) &&
+      (parent === "" || issue.parentId === (parentIssue?.id ?? null)) &&
       (search === "" ||
         `${keyOf(issue)} ${issue.title} ${issue.summary ?? ""}`
           .toLocaleLowerCase("en-GB")
@@ -211,6 +227,7 @@ function createIssue(body: Record<string, unknown>) {
     dueDate: null,
     estimate: null,
     milestoneId: null,
+    cycleNumber: null,
     readyForAgents: false,
     createdAt: now,
     updatedAt: now,
@@ -233,34 +250,6 @@ function createIssue(body: Record<string, unknown>) {
 }
 
 export const handlers = [
-  http.get(
-    "*/api/v1/issues/groups",
-    mockRoute(({ request }) => {
-      const found = matching(new URL(request.url));
-
-      if (found instanceof Response) return found;
-
-      const groups = new Map<string, number>();
-
-      for (const issue of found) {
-        const { type } = stateOf(issue);
-
-        groups.set(type, (groups.get(type) ?? 0) + 1);
-      }
-
-      return HttpResponse.json({
-        groupBy: "stateType",
-        groups: [...groups].map(([stateType, count]) => ({
-          stateId: null,
-          stateType,
-          count,
-          items: [],
-          nextCursor: null,
-        })),
-      });
-    }),
-  ),
-
   http.get(
     "*/api/v1/issues",
     mockRoute(({ request }) => {
@@ -285,6 +274,19 @@ export const handlers = [
         return problem(400, "Send a JSON object.");
 
       return createIssue({ ...body });
+    }),
+  ),
+
+  // Before `/issues/:reference`, which would look for an issue named "groups".
+  http.get(
+    "*/api/v1/issues/groups",
+    mockRoute(({ request }) => {
+      const url = new URL(request.url);
+      const found = matching(url);
+
+      return found instanceof Response
+        ? found
+        : groupedIssues(found, url.searchParams);
     }),
   ),
 
@@ -378,27 +380,11 @@ export const handlers = [
   http.get(
     "*/api/v1/projects/:reference/workflow-states",
     mockRoute(({ params, request }) => {
-      const key = String(params["reference"]).toUpperCase();
+      const project = readableProject(String(params["reference"]));
 
-      if (!readableProjects().some((project) => project.key === key))
-        return problem(404, "Project not found.");
+      if (!project) return problem(404, "Project not found.");
 
-      return pageResponse(workflows[key] ?? [], new URL(request.url));
-    }),
-  ),
-
-  http.get(
-    "*/api/v1/labels",
-    mockRoute(({ request }) => {
-      const url = new URL(request.url);
-      const archived = url.searchParams.get("includeArchived") === "true";
-
-      return pageResponse(
-        Object.values(issueLabels).filter(
-          (label) => archived || label.state === "active",
-        ),
-        url,
-      );
+      return pageResponse(workflows[project.key] ?? [], new URL(request.url));
     }),
   ),
 ];
