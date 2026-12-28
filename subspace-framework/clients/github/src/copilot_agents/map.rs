@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
+use subspace_core::config::is_repo;
 
 use super::browser::task_browser_url;
 use super::{PullRequestArtifact, RawArtifact, Subject, TASK_WINDOW_DAYS, Task, pull_state};
@@ -67,22 +68,15 @@ const RESERVED_SEGMENTS: &[&str] = &[
     "sponsors",
 ];
 
-fn repo_segment(part: Option<&str>) -> Option<&str> {
-    let part = part.filter(|p| !p.is_empty())?;
-    part.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        .then_some(part)
-}
-
 /// The `owner/name` a web URL points at, when its first two path segments
 /// name a repository. `GET /agents/tasks` reports `repository.id` only, so
 /// the row's own links carry the name instead.
 pub(super) fn repo_from_url(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let mut parts = rest.split('/').skip(1);
-    let owner = repo_segment(parts.next())?;
-    let name = repo_segment(parts.next())?;
-    (!RESERVED_SEGMENTS.contains(&owner)).then(|| format!("{owner}/{name}"))
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let repo = format!("{owner}/{name}");
+    (is_repo(&repo) && !RESERVED_SEGMENTS.contains(&owner)).then_some(repo)
 }
 
 /// The repository of a task the list endpoint did not name: its own page

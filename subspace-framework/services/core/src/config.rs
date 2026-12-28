@@ -298,10 +298,11 @@ pub(crate) fn parse_with(
     parser::parse(text, file, renames)
 }
 
-/// `owner/name` as `^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`.
+/// `owner/name` as `^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`. Neither part may be `.`
+/// or `..`, which name another folder in a path or a URL.
 pub fn is_repo(value: &str) -> bool {
     let part = |part: &str| {
-        !part.is_empty()
+        !matches!(part, "" | "." | "..")
             && part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -491,7 +492,10 @@ mod tests {
     #[test]
     fn repo_pattern() {
         assert!(is_repo("example-org/example.app_1"));
-        for bad in ["", "a", "a/", "/b", "a/b/c", "a b/c", "a/b?"] {
+        assert!(is_repo("example-org/.github"));
+        for bad in [
+            "", "a", "a/", "/b", "a/b/c", "a b/c", "a/b?", "../..", "a/..", "a/.", "./b",
+        ] {
             assert!(!is_repo(bad), "{bad}");
         }
     }
