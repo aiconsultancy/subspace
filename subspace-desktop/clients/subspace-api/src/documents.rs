@@ -13,6 +13,7 @@ mod projects;
 mod requests;
 mod shared;
 mod templates;
+mod updates;
 pub use comments::{DocumentComment, DocumentCommentTarget, DocumentPassage};
 pub use drafts::{DocumentDraft, DocumentDraftLocation, DocumentDraftSession, ServerDocumentDraft};
 pub use links::{DocumentLink, link_markdown, linked_markdown};
@@ -29,6 +30,8 @@ pub use shared::{
 };
 
 pub use templates::{DocumentTemplateRow, TemplateHome};
+
+pub use updates::{DocumentAction, DocumentChanged, DocumentUpdate, DocumentUpdates};
 
 use crate::{
     Backend, Client, Error, PageRequest,
