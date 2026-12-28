@@ -37,7 +37,7 @@ export function CommsMessageRow({
         }),
       }}
       onOpen={() => {
-        record.see(fleet.id, channel.name, [line]);
+        record.see([{ fleet, channel, lines: [line] }]);
       }}
       icon={<Icon name={message.kind} className={tone} />}
       from={line.from}

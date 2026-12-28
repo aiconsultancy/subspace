@@ -17,6 +17,10 @@ export function findOfficer(officers: readonly Officer[], nick: string | null) {
   return officers.find((officer) => foldName(officer.nick) === folded);
 }
 
+/** An officer by name, and anyone else by nick. */
+export const nameOf = (officers: readonly Officer[], nick: string) =>
+  findOfficer(officers, nick)?.name ?? nick;
+
 /**
  * Who sent a line. A name and a rank come only from the fleet's record, and
  * only when the server says the line is from that officer's account.

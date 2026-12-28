@@ -20,8 +20,13 @@ export function MarkAllRead({
       // A disabled button would lose the focus as soon as it has done its work.
       aria-disabled={unread.length === 0}
       onClick={() => {
-        for (const { fleet, channel, line } of unread)
-          record.see(fleet.id, channel.name, [line]);
+        record.see(
+          unread.map(({ fleet, channel, line }) => ({
+            fleet,
+            channel,
+            lines: [line],
+          })),
+        );
       }}
       className="aria-disabled:opacity-50 max-md:h-11"
     >

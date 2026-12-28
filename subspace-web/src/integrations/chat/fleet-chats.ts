@@ -1,5 +1,6 @@
 import { ChatClient } from "@/lib/irc/chat-client.ts";
 import { openWebSocket } from "@/lib/irc/lines-transport.ts";
+import { oncePer } from "@/lib/once-per.ts";
 
 import { isBlocked } from "./blocked-addresses.ts";
 import { issueChatCredential } from "./credential.ts";
@@ -143,17 +144,7 @@ export class FleetChats {
   }
 }
 
-const sessions = new WeakMap<Services, FleetChats>();
-
 /** The chats of these services, for the pages that open them and the menu. */
-export function fleetChatsFor(services: Services) {
-  const existing = sessions.get(services);
-
-  if (existing !== undefined) return existing;
-
-  const chats = new FleetChats(services);
-
-  sessions.set(services, chats);
-
-  return chats;
-}
+export const fleetChatsFor = oncePer(
+  (services: Services) => new FleetChats(services),
+);

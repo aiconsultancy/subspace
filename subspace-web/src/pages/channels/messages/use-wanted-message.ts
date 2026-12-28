@@ -1,7 +1,7 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 
-import { readThreadRoots } from "./threads.ts";
+import { threadOf } from "./threads.ts";
 
 import type { RefObject } from "react";
 import type { Conversation } from "./conversation.ts";
@@ -17,11 +17,10 @@ function rowOf(
   rows: readonly ChannelRow[],
   id: string,
 ) {
-  const line = lines.find((held) => held.id === id);
-  const root = line && readThreadRoots(lines).get(line);
+  const root = threadOf(lines, id);
 
   return rows.findIndex(
-    (row) => row.type === "message" && row.line.id === (root ?? id),
+    (row) => row.type === "message" && row.line.id === root,
   );
 }
 

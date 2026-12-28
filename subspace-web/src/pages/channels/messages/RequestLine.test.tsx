@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 import { replyTag } from "@/lib/irc/read-line.ts";
-import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { openConversation, reader } from "@/test/chat.ts";
 import { showConversation } from "@/test/show-conversation.tsx";
 
@@ -140,7 +139,7 @@ describe("RequestLine", () => {
     const reply = async (result: SendResult) =>
       act(async () => {
         await chatDraftsFor(services).send(
-          chatDraftKey(exampleFleet.id, "#example-starbase", "message-1"),
+          chatDraftKey(opened.read(), "message-1"),
           "Good morning to you",
           async () => result,
         );

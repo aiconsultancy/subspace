@@ -1,13 +1,12 @@
 import { useEffect, useId, useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { useChatDraft } from "@/integrations/chat/use-chats.ts";
 
 import { MessageInput } from "./MessageInput.tsx";
 import { addressTo } from "./nick-suggestions.ts";
 import { UnsentNotice } from "./UnsentNotice.tsx";
 import { useAskedFocus } from "./use-asked-focus.ts";
-import { useSend, useUnsent } from "./use-send.ts";
+import { useSend } from "./use-send.ts";
 
 import type { Conversation } from "./conversation.ts";
 
@@ -22,13 +21,18 @@ export interface MessageBoxProps {
 export function MessageBox({ conversation, thread, onSend }: MessageBoxProps) {
   const { fleet, channel, chat } = conversation;
 
-  const { key, waiting, send, sendAgain, edit, dismiss } = useSend(
-    conversation,
-    thread,
-  );
+  const {
+    key,
+    written: text,
+    unsent,
+    waiting,
+    write,
+    send,
+    sendAgain,
+    edit,
+    dismiss,
+  } = useSend(conversation, thread);
 
-  const [text, write] = useChatDraft(key);
-  const unsent = useUnsent(conversation, thread);
   const underWay = unsent.findLast(({ result }) => result === null);
   const field = useRef<HTMLTextAreaElement>(null);
   const hintId = useId();

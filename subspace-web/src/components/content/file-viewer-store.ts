@@ -1,4 +1,4 @@
-import { externalStore, useExternalStore } from "./external-store.ts";
+import { externalStore, useExternalStore } from "@/lib/external-store.ts";
 import { entryKey } from "./viewer-entry.ts";
 
 import type { ViewerItem } from "./types.ts";

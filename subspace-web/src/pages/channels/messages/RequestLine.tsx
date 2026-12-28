@@ -1,18 +1,13 @@
 import { cn } from "cn";
 
-import { useNow } from "@/lib/hooks/use-now.ts";
+import { chatDraftKey } from "@/integrations/chat/drafts.ts";
+import { useChatDraft } from "@/integrations/chat/use-chats.ts";
 
-import {
-  byUrgency,
-  progressLabel,
-  replyCount,
-  requestState,
-} from "./request-label.ts";
+import { replyCount } from "./request-label.ts";
 import { RequestMark } from "./RequestMark.tsx";
-import { findOfficer } from "./sender.ts";
 import { ThreadLink } from "./ThreadLink.tsx";
 import { readThreads } from "./threads.ts";
-import { useUnsent } from "./use-send.ts";
+import { useOfficerReports } from "./use-officer-reports.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 import type { Conversation } from "./conversation.ts";
@@ -33,12 +28,10 @@ export function RequestLine({
   line,
   tabIndex,
 }: RequestLineProps) {
-  const { fleet, view } = conversation;
   const id = line.id ?? "";
-  const replies = readThreads(view.lines).get(id)?.length ?? 0;
-  const officers = view.requests.get(id)?.officers.toSorted(byUrgency) ?? [];
-
-  const unsent = useUnsent(conversation, id);
+  const replies = readThreads(conversation.view.lines).get(id)?.length ?? 0;
+  const { reports, state } = useOfficerReports(conversation, line);
+  const { unsent } = useChatDraft(chatDraftKey(conversation, id));
 
   const countOf = (status: "refused" | "unconfirmed") =>
     unsent.filter(({ result }) => result?.status === status).length;
@@ -47,24 +40,10 @@ export function RequestLine({
   const unconfirmed = countOf("unconfirmed");
   const isWaiting = refused + unconfirmed > 0;
 
-  const now = useNow(
-    officers.some(
-      ({ active, stale, staleFrom }) =>
-        !stale && (active || staleFrom !== null),
-    ),
-  );
-
-  if (officers.length + replies === 0 && !isWaiting) return null;
-
-  const progress = officers.map((officer) => {
-    const name =
-      findOfficer(fleet.officers, officer.officer)?.name ?? officer.officer;
-
-    return `${name} · ${progressLabel(officer, line.time, now)}`;
-  });
+  if (reports.length + replies === 0 && !isWaiting) return null;
 
   const parts = [
-    progress.join(", "),
+    reports.map(({ name, label }) => `${name} · ${label}`).join(", "),
     replies > 0 ? replyCount(replies) : "",
     refused > 0 ? `${replyCount(refused)} not sent` : "",
     unconfirmed > 0 ? `${replyCount(unconfirmed)} not confirmed` : "",
@@ -79,9 +58,7 @@ export function RequestLine({
         isWaiting ? "text-warning" : "text-muted-foreground",
       )}
     >
-      {officers.length === 0 ? null : (
-        <RequestMark state={requestState(officers, now)} />
-      )}
+      {reports.length === 0 ? null : <RequestMark state={state} />}
       <span className="min-w-0 wrap-anywhere">
         {parts.join(" · ")}
         <span className="sr-only">, open the thread</span>

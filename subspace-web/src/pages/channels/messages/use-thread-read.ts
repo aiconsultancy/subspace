@@ -4,7 +4,7 @@ import { readSender } from "./sender.ts";
 import { isTabShown, useScreenCheck } from "./use-screen-check.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
-import type { FleetChannels } from "@/pages/channels/channels.ts";
+import type { Conversation } from "./conversation.ts";
 
 /**
  * Notes that the person has seen these replies of a thread, for Comms: call
@@ -13,18 +13,21 @@ import type { FleetChannels } from "@/pages/channels/channels.ts";
  * holds only so many.
  */
 export function useThreadRead(
-  { id, officers }: Pick<FleetChannels, "id" | "officers">,
-  channel: string,
+  { fleet, channel }: Pick<Conversation, "channel" | "fleet">,
   replies: readonly ChatLine[],
 ) {
   const record = useReadRecord();
 
   useScreenCheck(() => {
     if (isTabShown())
-      record.see(
-        id,
-        channel,
-        replies.filter((line) => readSender(officers, line).kind === "human"),
-      );
+      record.see([
+        {
+          fleet,
+          channel,
+          lines: replies.filter(
+            (line) => readSender(fleet.officers, line).kind === "human",
+          ),
+        },
+      ]);
   });
 }

@@ -1,4 +1,5 @@
 import { isMessage } from "@/lib/irc/model.ts";
+import { oncePer } from "@/lib/once-per.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 
@@ -64,15 +65,7 @@ function findThreads(lines: readonly ChatLine[]): Threads {
 }
 
 /** Every row of a channel asks for its threads, which change with its lines. */
-const known = new WeakMap<readonly ChatLine[], Threads>();
-
-function threadsOf(lines: readonly ChatLine[]) {
-  const threads = known.get(lines) ?? findThreads(lines);
-
-  known.set(lines, threads);
-
-  return threads;
-}
+const threadsOf = oncePer(findThreads);
 
 /**
  * The replies among a channel's lines, by the ID of the message that starts
@@ -86,3 +79,10 @@ export const readThreads = (lines: readonly ChatLine[]) =>
 /** The ID of the message that starts the thread each reply is in. */
 export const readThreadRoots = (lines: readonly ChatLine[]) =>
   threadsOf(lines).roots;
+
+/** The thread of the message with this ID, which it starts unless it is a reply. */
+export function threadOf(lines: readonly ChatLine[], id: string) {
+  const line = lines.find((held) => held.id === id);
+
+  return (line && readThreadRoots(lines).get(line)) ?? id;
+}

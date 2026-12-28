@@ -3,23 +3,19 @@ import { useLayoutEffect, useMemo } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 
-import { readThreads } from "./threads.ts";
+import { readThreads, threadOf } from "./threads.ts";
 
 import type { ChatLine } from "@/lib/irc/model.ts";
 import type { Conversation } from "./conversation.ts";
 
 function findThread(lines: readonly ChatLine[], opened: string) {
-  const threads = readThreads(lines);
-
-  const [root] = [...threads].find(([, replies]) =>
-    replies.some(({ id }) => id === opened),
-  ) ?? [opened];
+  const root = threadOf(lines, opened);
 
   return {
     /** The ID of the first message, whether or not it is held. */
     root,
     first: lines.find(({ id }) => id === root),
-    replies: threads.get(root) ?? [],
+    replies: readThreads(lines).get(root) ?? [],
   };
 }
 
@@ -40,10 +36,10 @@ export function useOpenThread(
     for (const { id } of replies)
       if (id !== null)
         chatDrafts.move(
-          chatDraftKey(fleet.id, channel.name, id),
-          chatDraftKey(fleet.id, channel.name, root),
+          chatDraftKey({ fleet, channel }, id),
+          chatDraftKey({ fleet, channel }, root),
         );
-  }, [chatDrafts, fleet.id, channel.name, root, replies]);
+  }, [chatDrafts, fleet, channel, root, replies]);
 
   return thread;
 }

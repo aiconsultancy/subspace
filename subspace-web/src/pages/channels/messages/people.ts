@@ -4,7 +4,7 @@ import { findOfficer } from "./sender.ts";
 
 import type { ChannelView } from "@/lib/irc/channel-log.ts";
 import type { Person } from "@/lib/irc/model.ts";
-import type { Officer, Rank } from "@/pages/channels/channels.ts";
+import type { Rank } from "@/pages/channels/channels.ts";
 import type { Conversation } from "./conversation.ts";
 
 /** Someone in a channel now, by the name the fleet's record has. */
@@ -13,10 +13,6 @@ export interface NamedPerson extends Person {
   /** Null for a person, whose role the record does not have. */
   readonly rank: Rank | null;
 }
-
-/** An officer by name, and anyone else by nick. */
-export const nameOf = (officers: readonly Officer[], nick: string) =>
-  findOfficer(officers, nick)?.name ?? nick;
 
 /** Whether the person with this nick is in the channel and not away. */
 export const isHere = ({ people }: ChannelView, nick: string) =>

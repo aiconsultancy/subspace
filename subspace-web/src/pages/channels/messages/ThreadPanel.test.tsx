@@ -13,7 +13,7 @@ import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 import { openConversation, reader } from "@/test/chat.ts";
 import { LiveConversation } from "@/test/LiveConversation.tsx";
 import { renderWithProviders } from "@/test/render.tsx";
-import { createTestServices } from "@/test/services.ts";
+import { createPageServices } from "@/test/services.ts";
 
 import { ThreadPanel } from "./ThreadPanel.tsx";
 
@@ -30,7 +30,7 @@ type Before = Parameters<typeof openConversation>[0];
 
 async function showThread(before: Before, opened: string) {
   const conversation = await openConversation(before);
-  const services = createTestServices();
+  const services = await createPageServices();
 
   chats.push(conversation);
 
@@ -328,9 +328,7 @@ describe("a thread", () => {
     expect(thread().getAllByText(/Here\.|And there\./u)).toHaveLength(2);
     expect(box()).toHaveValue("Thanks");
     expect(
-      chatDraftsFor(services).get(
-        chatDraftKey(read().fleet.id, read().channel.name, idOf(1)),
-      ),
+      chatDraftsFor(services).get(chatDraftKey(read(), idOf(1))).text,
     ).toBe("Thanks");
     await expect(axe(container.container)).resolves.toHaveNoViolations();
   });

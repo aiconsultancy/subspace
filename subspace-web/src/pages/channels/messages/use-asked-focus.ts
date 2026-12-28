@@ -24,6 +24,6 @@ export function useAskedFocus(
 
     takeFocus();
 
-    return chatDrafts.subscribe(takeFocus);
+    return chatDrafts.onAskFocus(takeFocus);
   }, [chatDrafts, field, key]);
 }

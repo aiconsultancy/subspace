@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
@@ -62,20 +62,9 @@ export function useAllChats() {
   return chats;
 }
 
-/** The message being written under `key`, and how to change it. */
+/** What is being written under `key`, and what did not arrive. */
 export function useChatDraft(key: string) {
   const chatDrafts = chatDraftsFor(useServices());
 
-  const text = useSyncExternalStore(chatDrafts.subscribe, () =>
-    chatDrafts.get(key),
-  );
-
-  const write = useCallback(
-    (next: string) => {
-      chatDrafts.set(key, next);
-    },
-    [chatDrafts, key],
-  );
-
-  return [text, write] as const;
+  return useSyncExternalStore(chatDrafts.subscribe, () => chatDrafts.get(key));
 }

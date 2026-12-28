@@ -4,7 +4,7 @@ import { sampleRefResolver } from "@/mocks/fixtures/files-refs.ts";
 
 import { LiveConversation } from "./LiveConversation.tsx";
 import { renderWithRouter } from "./router.tsx";
-import { createTestServices, signInAs } from "./services.ts";
+import { createPageServices } from "./services.ts";
 
 import type { OpenedConversation } from "./chat.ts";
 import type { LiveConversationProps } from "./LiveConversation.tsx";
@@ -15,9 +15,7 @@ export async function showConversation(
   children: LiveConversationProps["children"],
   path?: string,
 ) {
-  const services = createTestServices();
-
-  await signInAs(services);
+  const services = await createPageServices();
 
   const shown = await renderWithRouter(
     <AppProviders services={services}>

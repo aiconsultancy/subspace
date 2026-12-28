@@ -15,7 +15,7 @@ export interface ActivityLineProps {
 export function ActivityLine({ conversation }: ActivityLineProps) {
   const { requests } = conversation.view;
 
-  // A report that no other follows goes out of date.
+  // Nothing here counts the time, so only a report going out of date matters.
   const ages = [...requests.values()].some(({ officers }) =>
     officers.some(({ active, staleFrom }) => active && staleFrom !== null),
   );

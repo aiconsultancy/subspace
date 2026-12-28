@@ -65,6 +65,10 @@ export function progressLabel(officer: Officer, asked: number, now: number) {
   return active ? `${label} ${formatClock(now - asked)}` : label;
 }
 
+/** Whether what `progressLabel` says of a report changes by itself. */
+export const changesWithTime = ({ active, stale, staleFrom }: Officer) =>
+  !stale && (active || staleFrom !== null);
+
 /** What needs a look first: a failure, then work that goes on. */
 const urgency = ({ outcome }: Officer) =>
   ["failed", null, "noOutput", "completed"].indexOf(outcome);

@@ -16,7 +16,7 @@ export interface ReplyLinkProps {
 
 /** Opens a message's thread, ready to write in. */
 export function ReplyLink({
-  conversation: { fleet, channel },
+  conversation,
   sender,
   thread,
   tabIndex,
@@ -30,7 +30,7 @@ export function ReplyLink({
       label={`Reply to ${sender}`}
       tabIndex={tabIndex}
       onClick={() => {
-        chatDrafts.askFocus(chatDraftKey(fleet.id, channel.name, thread));
+        chatDrafts.askFocus(chatDraftKey(conversation, thread));
       }}
       className={className}
     >

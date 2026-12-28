@@ -1,7 +1,8 @@
 import { isMessage } from "@/lib/irc/model.ts";
+import { oncePer } from "@/lib/once-per.ts";
 
 import { readSender } from "./sender.ts";
-import { readThreads } from "./threads.ts";
+import { readThreadRoots } from "./threads.ts";
 
 import type { ChannelRead } from "@/integrations/chat/read-record.ts";
 import type { ChannelView } from "@/lib/irc/channel-log.ts";
@@ -20,17 +21,9 @@ export interface CommsMessage extends DirectedLine {
   readonly unread: boolean;
 }
 
-/** By a channel's lines, which are the same array until a line is added. */
-const known = new WeakMap<readonly ChatLine[], readonly DirectedLine[]>();
-
 function findDirected(lines: readonly ChatLine[]): DirectedLine[] {
   const own = new Set(lines.flatMap(({ id, own: mine }) => (mine ? [id] : [])));
-
-  const threads = new Map(
-    [...readThreads(lines)].flatMap(([root, replies]) =>
-      replies.map((reply) => [reply, root] as const),
-    ),
-  );
+  const threads = readThreadRoots(lines);
 
   return lines.flatMap((line): DirectedLine[] => {
     const isReply = line.replyTo !== null && own.has(line.replyTo);
@@ -47,13 +40,8 @@ function findDirected(lines: readonly ChatLine[]): DirectedLine[] {
   });
 }
 
-function directedLines(lines: readonly ChatLine[]) {
-  const directed = known.get(lines) ?? findDirected(lines);
-
-  known.set(lines, directed);
-
-  return directed;
-}
+/** By a channel's lines, which are the same array until a line is added. */
+const directedLines = oncePer(findDirected);
 
 /**
  * The mentions and replies among what is held of a channel, oldest first.

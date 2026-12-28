@@ -29,9 +29,9 @@ export function AskOfficer({ fleet, channel, revision }: AskOfficerProps) {
       variant="outline"
       className="max-md:h-11"
       onClick={() => {
-        const key = chatDraftKey(fleet.id, channel.name, null);
+        const key = chatDraftKey({ fleet, channel }, null);
 
-        if (chatDrafts.get(key).trim() === "")
+        if (chatDrafts.get(key).text.trim() === "")
           chatDrafts.set(key, `${nick}, about revision ${revision}: `);
 
         chatDrafts.askFocus(key);

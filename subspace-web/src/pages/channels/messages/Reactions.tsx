@@ -2,7 +2,7 @@ import { cn } from "cn";
 
 import { nameList } from "./name-list.ts";
 import { isStopSignal, reactionText } from "./reaction-text.ts";
-import { findOfficer } from "./sender.ts";
+import { nameOf } from "./sender.ts";
 
 import type { Officer } from "@/pages/channels/channels.ts";
 import type { ReactionGroup } from "@/lib/irc/reactions.ts";
@@ -44,9 +44,7 @@ export function Reactions({
       {shown.slice(0, most).map(({ reaction, nicks, own }) => {
         const text = reactionText(reaction);
 
-        const people = nameList(
-          nicks.map((nick) => findOfficer(officers, nick)?.name ?? nick),
-        );
+        const people = nameList(nicks.map((nick) => nameOf(officers, nick)));
 
         const content = (
           <>

@@ -25,7 +25,6 @@ export function ThreadReplies({
   opened,
   onShowEarlier,
 }: ThreadRepliesProps) {
-  const { fleet, channel } = conversation;
   /** The first of the newest replies; undefined to show them all. */
   const [from, setFrom] = useState(() => replies.at(-mostReplies));
 
@@ -38,7 +37,7 @@ export function ThreadReplies({
 
   const shown = useMemo(() => replies.slice(start), [replies, start]);
 
-  useThreadRead(fleet, channel.name, shown);
+  useThreadRead(conversation, shown);
 
   return (
     <PanelSection heading="Replies">

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { externalStore } from "./external-store.ts";
+import { externalStore } from "@/lib/external-store.ts";
 
 /**
  * One hover card at a time for a family of triggers (reference tiles,

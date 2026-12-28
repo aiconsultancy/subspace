@@ -35,11 +35,9 @@ export function useCommsMessages(
 
   return openViews(chats, fleets)
     .flatMap(({ fleet, channel, view }) =>
-      commsMessages(
-        view,
-        fleet.officers,
-        record.get(fleet.id, channel.name),
-      ).map((message) => ({ ...message, fleet, channel })),
+      commsMessages(view, fleet.officers, record.get({ fleet, channel })).map(
+        (message) => ({ ...message, fleet, channel }),
+      ),
     )
     .toSorted((left, right) => right.line.time - left.line.time);
 }
@@ -53,12 +51,18 @@ export function useReadStart(fleets: readonly FleetChannels[]) {
   const record = useReadRecord();
 
   useEffect(() => {
-    for (const { fleet, channel, view } of openViews(chats, fleets))
-      if (view.older === "available" || view.older === "none")
-        record.start(
-          fleet.id,
-          channel.name,
-          view.readUntil ?? view.lines.at(-1)?.time ?? 0,
-        );
+    record.start(
+      openViews(chats, fleets).flatMap(({ fleet, channel, view }) =>
+        view.older === "available" || view.older === "none"
+          ? [
+              {
+                fleet,
+                channel,
+                since: view.readUntil ?? view.lines.at(-1)?.time ?? 0,
+              },
+            ]
+          : [],
+      ),
+    );
   });
 }

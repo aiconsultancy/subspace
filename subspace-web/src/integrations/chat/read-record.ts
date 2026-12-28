@@ -3,17 +3,20 @@
  * server keeps one position for a whole channel, and that says nothing about
  * a reply in a thread nobody opened. So this browser keeps, for each channel,
  * from when messages count and which were seen since. It holds IDs and times,
- * never text, and ends with the session.
+ * never text. Each person has their own, which ends with their session.
  */
-import { useSyncExternalStore } from "react";
-
 import { useServices } from "@/app/services-context.ts";
-import { foldName } from "@/lib/irc/names.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
+import { externalStore, useExternalStore } from "@/lib/external-store.ts";
 import { isRecord } from "@/lib/is-record.ts";
+import { oncePer } from "@/lib/once-per.ts";
 import { readStored, writeStored } from "@/lib/storage.ts";
+
+import { placeKey } from "./chat-place.ts";
 
 import type { Services } from "@/app/services.ts";
 import type { ChatLine } from "@/lib/irc/model.ts";
+import type { ChatPlace } from "./chat-place.ts";
 
 /** What the person has seen of a channel. */
 export interface ChannelRead {
@@ -25,14 +28,23 @@ export interface ChannelRead {
 
 type Channels = ReadonlyMap<string, ChannelRead>;
 
-/** Where the record is kept. */
-export const readRecordKey = "subspace.chat.read";
+/** Where a channel's record starts. */
+export interface ReadStart extends ChatPlace {
+  /** What was said up to then counts as read, in milliseconds. */
+  readonly since: number;
+}
+
+/** Messages of a channel that the person has seen. */
+export interface SeenLines extends ChatPlace {
+  readonly lines: readonly ChatLine[];
+}
+
+/** Where a person's record is kept. */
+export const readRecordKey = (personId: string) =>
+  `subspace.chat.read.${personId}`;
 
 /** The most messages kept for a channel; anything older then counts as read. */
 export const mostSeen = 500;
-
-const keyOf = (fleetId: string, channel: string) =>
-  `${fleetId} ${foldName(channel)}`;
 
 function parseChannel(value: unknown): ChannelRead | null {
   if (!isRecord(value) || !isRecord(value["seen"])) return null;
@@ -87,99 +99,96 @@ function bounded({ since, seen }: ChannelRead): ChannelRead {
   };
 }
 
-function createReadRecord() {
-  let channels: Channels = new Map();
-  let version = 0;
-  const listeners = new Set<() => void>();
+function createReadRecord(personId: string) {
+  const storageKey = readRecordKey(personId);
+  const load = () => parse(readStored("local", storageKey) ?? "{}");
+  const channels = externalStore(load());
 
-  const show = (next: Channels) => {
-    channels = next;
-    version += 1;
+  const change = (changed: Channels) => {
+    if (changed.size === 0) return;
 
-    for (const listener of listeners) listener();
+    channels.set(new Map([...channels.get(), ...changed]));
+    writeStored("local", storageKey, format(channels.get()));
   };
-
-  const set = (key: string, read: ChannelRead) => {
-    show(new Map(channels).set(key, bounded(read)));
-    writeStored("local", readRecordKey, format(channels));
-  };
-
-  const load = () => {
-    show(parse(readStored("local", readRecordKey) ?? "{}"));
-  };
-
-  load();
 
   // Another tab saw something, or its session ended.
   globalThis.addEventListener("storage", ({ key }) => {
-    if (key === readRecordKey || key === null) load();
+    if (key === storageKey || key === null) channels.set(load());
   });
 
   return {
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    /** A number that changes whenever the record does. */
-    getVersion: () => version,
+    channels,
     /** Undefined until the channel's record has started. */
-    get: (fleetId: string, channel: string) =>
-      channels.get(keyOf(fleetId, channel)),
-    /** Starts a channel's record, once: what comes after `since` counts. */
-    start: (fleetId: string, channel: string, since: number) => {
-      const key = keyOf(fleetId, channel);
+    get: (place: ChatPlace) => channels.get().get(placeKey(place)),
+    /** Starts each channel's record, once: what comes after `since` counts. */
+    start: (starts: readonly ReadStart[]) => {
+      change(
+        new Map(
+          starts.flatMap(({ since, ...place }) => {
+            const key = placeKey(place);
 
-      if (!channels.has(key)) set(key, { since, seen: new Map() });
+            return channels.get().has(key)
+              ? []
+              : [[key, { since, seen: new Map() }]];
+          }),
+        ),
+      );
     },
     /** Notes that the person has seen these messages. */
-    see: (fleetId: string, channel: string, lines: readonly ChatLine[]) => {
-      const key = keyOf(fleetId, channel);
-      const read = channels.get(key);
+    see: (seen: readonly SeenLines[]) => {
+      const changed = new Map<string, ChannelRead>();
 
-      if (read === undefined) return;
+      for (const { lines, ...place } of seen) {
+        const key = placeKey(place);
+        const read = changed.get(key) ?? channels.get().get(key);
 
-      const fresh = lines.flatMap(({ id, own, time }) =>
-        id === null || own || time <= read.since || read.seen.has(id)
-          ? []
-          : [[id, time] as const],
-      );
+        const fresh = lines.flatMap(({ id, own, time }) =>
+          id === null || own || read === undefined || time <= read.since
+            ? []
+            : [[id, time] as const],
+        );
 
-      if (fresh.length > 0)
-        set(key, { ...read, seen: new Map([...read.seen, ...fresh]) });
+        if (read !== undefined && fresh.some(([id]) => !read.seen.has(id)))
+          changed.set(
+            key,
+            bounded({ ...read, seen: new Map([...read.seen, ...fresh]) }),
+          );
+      }
+
+      change(changed);
     },
     clear: () => {
-      show(new Map());
-      writeStored("local", readRecordKey, null);
+      channels.set(new Map());
+      writeStored("local", storageKey, null);
     },
   };
 }
 
 type ReadRecord = ReturnType<typeof createReadRecord>;
 
-const records = new WeakMap<Services, ReadRecord>();
+const recordsOf = oncePer<Services, Map<string, ReadRecord>>(() => new Map());
 
-/** The record for these services, forgotten when the session ends. */
-export function readRecordFor(services: Services): ReadRecord {
-  const existing = records.get(services);
+/** A person's record for these services, forgotten when their session ends. */
+export function readRecordFor(services: Services, personId: string) {
+  const records = recordsOf(services);
+  const existing = records.get(personId);
 
   if (existing !== undefined) return existing;
 
-  const record = createReadRecord();
+  const record = createReadRecord(personId);
 
-  records.set(services, record);
+  records.set(personId, record);
   services.sessionResets.register(record.clear);
 
   return record;
 }
 
-/** The session's record; renders on any change to it. */
+/** The record of who is signed in; renders on any change to it. */
 export function useReadRecord() {
-  const record = readRecordFor(useServices());
+  const services = useServices();
+  const record = readRecordFor(services, useIdentity().me.userId);
 
-  useSyncExternalStore(record.subscribe, record.getVersion);
+  useExternalStore(record.channels);
 
   return record;
 }

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useLayoutEffect } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import {
@@ -6,7 +6,7 @@ import {
   chatDraftsFor,
   joinTexts,
 } from "@/integrations/chat/drafts.ts";
-import { useChatStatus } from "@/integrations/chat/use-chats.ts";
+import { useChatDraft, useChatStatus } from "@/integrations/chat/use-chats.ts";
 
 import type { UnsentMessage } from "@/integrations/chat/drafts.ts";
 import type { Conversation } from "./conversation.ts";
@@ -23,25 +23,13 @@ function useWaiting({ chat, view }: Conversation) {
     : (view.refusal ?? "You can send once you are in the channel.");
 }
 
-/** What was sent to a channel or a thread and is not known to have arrived. */
-export function useUnsent(
-  { fleet, channel }: Conversation,
-  thread: string | null,
-) {
-  const chatDrafts = chatDraftsFor(useServices());
-  const key = chatDraftKey(fleet.id, channel.name, thread);
-
-  return useSyncExternalStore(chatDrafts.subscribe, () =>
-    chatDrafts.getUnsent(key),
-  );
-}
-
 /** Sends from the box of a channel, or of the thread that `thread` starts. */
 export function useSend(conversation: Conversation, thread: string | null) {
-  const { fleet, channel, chat, view } = conversation;
+  const { channel, chat, view } = conversation;
   const { lines } = view;
   const chatDrafts = chatDraftsFor(useServices());
-  const key = chatDraftKey(fleet.id, channel.name, thread);
+  const key = chatDraftKey(conversation, thread);
+  const { text: written, unsent } = useChatDraft(key);
   const waiting = useWaiting(conversation);
 
   // One that nobody confirmed can turn out to have arrived.
@@ -57,10 +45,15 @@ export function useSend(conversation: Conversation, thread: string | null) {
 
   return {
     key,
+    written,
+    unsent,
     waiting,
+    write: (text: string) => {
+      chatDrafts.set(key, text);
+    },
     /** Empties the box and sends what was in it; false when it cannot. */
     send: () => {
-      const text = chatDrafts.get(key).trim();
+      const text = chatDrafts.get(key).text.trim();
 
       if (text === "" || waiting !== null) return false;
 
@@ -76,7 +69,7 @@ export function useSend(conversation: Conversation, thread: string | null) {
     /** Puts a message back in the box, above what was written since. */
     edit: ({ id, text }: UnsentMessage) => {
       chatDrafts.discard(id);
-      chatDrafts.set(key, joinTexts(text, chatDrafts.get(key)));
+      chatDrafts.set(key, joinTexts(text, chatDrafts.get(key).text));
     },
     dismiss: ({ id }: UnsentMessage) => {
       chatDrafts.discard(id);

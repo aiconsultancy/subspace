@@ -1,7 +1,8 @@
 import { foldName } from "@/lib/irc/names.ts";
 
-import { isHere, nameOf } from "./people.ts";
+import { isHere } from "./people.ts";
 import { isStale } from "./request-label.ts";
+import { nameOf } from "./sender.ts";
 
 import type { Conversation } from "./conversation.ts";
 

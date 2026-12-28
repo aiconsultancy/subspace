@@ -1,14 +1,15 @@
-import { foldName } from "@/lib/irc/names.ts";
+import { externalStore } from "@/lib/external-store.ts";
+import { oncePer } from "@/lib/once-per.ts";
+
+import { placeKey } from "./chat-place.ts";
 
 import type { Services } from "@/app/services.ts";
 import type { ChatLine, SendResult } from "@/lib/irc/model.ts";
+import type { ChatPlace } from "./chat-place.ts";
 
 /** Names the box for a channel's messages, or the one for a thread's replies. */
-export const chatDraftKey = (
-  fleetId: string,
-  channel: string,
-  thread: string | null,
-) => JSON.stringify([fleetId, foldName(channel), thread]);
+export const chatDraftKey = (place: ChatPlace, thread: string | null) =>
+  JSON.stringify([placeKey(place), thread]);
 
 /** A message that was handed to the chat and is not known to have arrived. */
 export interface UnsentMessage {
@@ -19,12 +20,14 @@ export interface UnsentMessage {
   readonly result: Exclude<SendResult, { readonly status: "sent" }> | null;
 }
 
-interface Draft {
+/** What a box holds; another object once any of it changes. */
+export interface ChatDraft {
   readonly text: string;
+  /** Oldest first. */
   readonly unsent: readonly UnsentMessage[];
 }
 
-const empty: Draft = { text: "", unsent: [] };
+const empty: ChatDraft = { text: "", unsent: [] };
 
 /** Both texts, the first one above the other. */
 export const joinTexts = (first: string, second: string) =>
@@ -36,28 +39,26 @@ export const joinTexts = (first: string, second: string) =>
  * end with the session.
  */
 export function createChatDrafts() {
-  const drafts = new Map<string, Draft>();
-  const listeners = new Set<() => void>();
-  let wantsFocus: string | null = null;
+  const drafts = externalStore<ReadonlyMap<string, ChatDraft>>(new Map());
 
-  const notify = () => {
-    for (const listener of listeners) listener();
-  };
+  /** The box that is to take the focus. */
+  const wanted = externalStore<string | null>(null);
 
-  const read = (key: string) => drafts.get(key) ?? empty;
+  const read = (key: string) => drafts.get().get(key) ?? empty;
 
-  const change = (key: string, changes: Partial<Draft>) => {
+  const change = (key: string, changes: Partial<ChatDraft>) => {
+    const next = new Map(drafts.get());
     const draft = { ...read(key), ...changes };
 
-    if (draft.text === "" && draft.unsent.length === 0) drafts.delete(key);
-    else drafts.set(key, draft);
+    if (draft.text === "" && draft.unsent.length === 0) next.delete(key);
+    else next.set(key, draft);
 
-    notify();
+    drafts.set(next);
   };
 
   /** Puts `messages` in the place of an unsent one, wherever it is by now. */
   const replace = (id: string, messages: readonly UnsentMessage[]) => {
-    for (const [key, { unsent }] of drafts)
+    for (const [key, { unsent }] of drafts.get())
       if (unsent.some((message) => message.id === id))
         change(key, {
           unsent: unsent.flatMap((message) =>
@@ -67,8 +68,8 @@ export function createChatDrafts() {
   };
 
   return {
-    get: (key: string) => read(key).text,
-    getUnsent: (key: string) => read(key).unsent,
+    get: read,
+    subscribe: drafts.subscribe,
     set: (key: string, text: string) => {
       change(key, { text });
     },
@@ -99,65 +100,49 @@ export function createChatDrafts() {
     },
     /** Forgets the unsent messages that are among `lines` after all. */
     settle: (lines: readonly ChatLine[]) => {
-      for (const { id } of [...drafts.values()].flatMap(({ unsent }) => unsent))
+      for (const { id } of [...drafts.get().values()].flatMap(
+        ({ unsent }) => unsent,
+      ))
         if (lines.some(({ sentId }) => sentId === id)) replace(id, []);
     },
     /** Adds what is held under `from` to what is under `to`. */
     move: (from: string, to: string) => {
-      const moved = drafts.get(from);
+      const { text, unsent } = read(from);
 
-      if (wantsFocus === from) wantsFocus = to;
+      if (text !== "" || unsent.length > 0) {
+        change(from, empty);
+        change(to, {
+          text: joinTexts(read(to).text, text),
+          unsent: [...read(to).unsent, ...unsent],
+        });
+      }
 
-      if (moved === undefined) return;
-
-      drafts.delete(from);
-      change(to, {
-        text: joinTexts(read(to).text, moved.text),
-        unsent: [...read(to).unsent, ...moved.unsent],
-      });
+      if (wanted.get() === from) wanted.set(to);
     },
     /** Has the box of `key` take the focus once, now or when it is shown. */
-    askFocus: (key: string) => {
-      wantsFocus = key;
-      notify();
-    },
+    askFocus: wanted.set,
+    /** Listens for a box that is to take the focus. */
+    onAskFocus: wanted.subscribe,
     /** Whether the box of `key` is to take the focus; true only once. */
     takeFocus: (key: string) => {
-      if (wantsFocus !== key) return false;
+      if (wanted.get() !== key) return false;
 
-      wantsFocus = null;
+      wanted.set(null);
 
       return true;
     },
     clear: () => {
-      drafts.clear();
-      wantsFocus = null;
-      notify();
-    },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-
-      return () => {
-        listeners.delete(listener);
-      };
+      drafts.set(new Map());
+      wanted.set(null);
     },
   };
 }
 
-type ChatDrafts = ReturnType<typeof createChatDrafts>;
-
-const sessions = new WeakMap<Services, ChatDrafts>();
-
 /** The drafts of these services, which end with the person's session. */
-export function chatDraftsFor(services: Services) {
-  const existing = sessions.get(services);
-
-  if (existing !== undefined) return existing;
-
+export const chatDraftsFor = oncePer((services: Services) => {
   const drafts = createChatDrafts();
 
   services.sessionResets.register(drafts.clear);
-  sessions.set(services, drafts);
 
   return drafts;
-}
+});

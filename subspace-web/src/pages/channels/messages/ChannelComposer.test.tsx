@@ -152,11 +152,10 @@ describe("the message box", () => {
 
   it("keeps an unconfirmed message beside another with the same words", async () => {
     const opened = await showComposer();
-    const { fleet, channel } = opened.read();
 
     await act(async () =>
       chatDraftsFor(opened.services).send(
-        chatDraftKey(fleet.id, channel.name, null),
+        chatDraftKey(opened.read(), null),
         "Are you there?",
         async () => ({ status: "unconfirmed" }),
       ),
