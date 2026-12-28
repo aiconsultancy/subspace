@@ -101,7 +101,7 @@ def drain_source(stargate):
     paths = ("src/automation/maintenance/maintenance-drain.ts", "src/maintenance/maintenance-drain.ts")
     source = next((stargate / path for path in paths if (stargate / path).is_file()), None)
     if source is None:
-        raise Invalid("The installed Stargate does not support a fleet checkout maintenance drain.")
+        raise Invalid("The installed Stargate does not support a maintenance drain.")
     return source
 
 

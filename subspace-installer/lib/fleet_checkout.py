@@ -12,6 +12,7 @@ import time
 import uuid
 from urllib.parse import urlencode
 
+import crew_mapping
 from fleet_drain import MaintenanceDrain, drain_source
 from fleet_sections import STARGATE_MAIN
 from fleet_validate import Invalid
@@ -95,6 +96,21 @@ def matches_ships(reported, ships, auxiliary):
     return expected <= set(reported) <= expected | set(auxiliary)
 
 
+def observe(port, token_file, ships):
+    """The Fleet API's overview, and its detail for each of ships."""
+    token = token_file.read_text().strip()
+    return crew_mapping.read(port, token, "fleet"), {
+        ship: crew_mapping.read(port, token, f"ships/{ship}") for ship in ships
+    }
+
+
+def map_current(overview, details, ships, auxiliary):
+    """Whether the Fleet API reports the rear admiral, and fresh details of every ship."""
+    return (bool(overview.get("admiral")) and not overview.get("overviewStale")
+            and matches_ships((ship["id"] for ship in overview["ships"]), ships, auxiliary)
+            and all(details[ship].get("available") and not details[ship].get("detailStale") for ship in ships))
+
+
 def idle(overview, detail, ships, auxiliary=()):
     """Refuse to apply while the Fleet API cannot attest that all officer and crew work is idle."""
     reported = {ship["id"]: ship for ship in overview["ships"]}
@@ -159,10 +175,14 @@ def gateway_idle(database, active_irc):
                and is_irc_key(key) and key not in active_irc for status, key, saved in unfinished)
 
 
-def local_work_idle(database, engines, active_irc=None):
-    """Include direct OpenCode activity and the live outboxes that the fleet map can omit."""
+def engine_client(engine):
+    return OpenCode(f"http://127.0.0.1:{engine['port']}", engine["environment"]["OPENCODE_PASSWORD"])
+
+
+def engines_idle(engines):
+    """Whether no OpenCode session is working or waiting on a form or permission prompt, opened directly or not."""
     for engine in engines:
-        client = OpenCode(f"http://127.0.0.1:{engine['port']}", engine["environment"]["OPENCODE_PASSWORD"])
+        client = engine_client(engine)
         if client.request("GET", "/api/session/active"):
             return False
         locations = client.request("GET", "/api/debug/location", data_type=list, wrapped=False)
@@ -171,7 +191,12 @@ def local_work_idle(database, engines, active_irc=None):
             if any(client.request("GET", endpoint + location, data_type=list)
                    for endpoint in ("/api/form", "/api/permission/request")):
                 return False
-    return database is None or gateway_idle(database, active_irc)
+    return True
+
+
+def local_work_idle(database, engines, active_irc=None):
+    """Include direct OpenCode activity and the live outboxes that the fleet map can omit."""
+    return engines_idle(engines) and (database is None or gateway_idle(database, active_irc))
 
 
 def wait_for(predicate, seconds):
@@ -185,10 +210,10 @@ def wait_for(predicate, seconds):
 
 
 @contextmanager
-def hold_admission(bun, source, users):
+def hold_admission(bun, source, users, purpose="fleet-checkout"):
     """Use Stargate's own admission barrier in the gateway and each officer's home."""
     pause = MaintenanceDrain(bun, source, users)
-    pause.claim(f"fleet-checkout-{secrets.token_hex(8)}")
+    pause.claim(f"{purpose}-{secrets.token_hex(8)}")
     phase = "aborted"
     try:
         yield

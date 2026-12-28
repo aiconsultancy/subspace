@@ -4808,13 +4808,17 @@ def report_restore(cfg, roots, rear_directory, homes, missing):
                       f"{', '.join(absent)}: no worktree on disk.")
 
 
+def auxiliary_ships(cfg):
+    """The ships the Fleet API may report besides the captains': the stakeholder and officers' chat bots."""
+    return {*(f"fleet-stakeholder-{transport}" for transport in ("slack", "teams") if cfg["integrations"][transport]),
+            *(slack_bot_id(person["id"]) for person in cfg["members"] if person.get("slack"))}
+
+
 def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     from http.client import HTTPException
     import sqlite3
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
-
-    import crew_mapping
 
     if not cfg["fleetCheckout"]:
         return
@@ -4826,9 +4830,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     rear, *captains = cfg["members"]
     user = f"ss-{rear['id']}"
     ships = [person["id"] for person in captains]
-    auxiliary = {f"fleet-stakeholder-{transport}" for transport in ("slack", "teams")
-                 if cfg["integrations"][transport]}
-    auxiliary.update(slack_bot_id(person["id"]) for person in cfg["members"] if person.get("slack"))
+    auxiliary = auxiliary_ships(cfg)
     registry = ETC / "fleet-checkouts.json"
     active = read_json(registry, private=True) if registry.exists() else []
     progress = (read_json(receipt, private=True) if receipt.exists() else
@@ -4900,11 +4902,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         active_irc = None
 
     def observe():
-        token = (STATE / "gateway/data/api-token").read_text().strip()
-        overview = crew_mapping.read(port, token, "fleet")
-        return overview, {
-            ship: crew_mapping.read(port, token, f"ships/{ship}") for ship in ships
-        }
+        return fleet_checkout.observe(port, STATE / "gateway/data/api-token", ships)
 
     def services_idle(recovering=False):
         def active(unit):
@@ -4958,12 +4956,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             try:
                 overview, details = observe()
                 expected = {None, *list(candidate["repositories"])[1:]}
-                return (bool(overview.get("admiral")) and not overview.get("overviewStale")
-                        and fleet_checkout.matches_ships((ship["id"] for ship in overview["ships"]),
-                                                         ships, auxiliary)
-                        and all(details[person["id"]].get("available")
-                                and not details[person["id"]].get("detailStale")
-                                and not (details[person["id"]].get("crew") or {}).get("partial")
+                return (fleet_checkout.map_current(overview, details, ships, auxiliary)
+                        and all(not (details[person["id"]].get("crew") or {}).get("partial")
                                 and {member["id"] for member in details[person["id"]]["crewMembers"]}
                                 == {worker["id"] for worker in person["crew"]}
                                 and all({item["project"] for item in member["contexts"]} == expected
