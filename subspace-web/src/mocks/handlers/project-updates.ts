@@ -1,4 +1,7 @@
-/** `GET /projects/{reference}/updates`, newest first, text only on request. */
+/**
+ * `GET /projects/{reference}/updates`, newest first, with their text unless
+ * `includeContent=false`.
+ */
 import { http } from "msw";
 
 import { updatesByProject } from "@/mocks/fixtures/project-updates.ts";
@@ -14,7 +17,7 @@ export const handlers = [
       if (!project) return problem(404, "Project not found.");
 
       const url = new URL(request.url);
-      const withContent = url.searchParams.get("includeContent") === "true";
+      const withContent = url.searchParams.get("includeContent") !== "false";
 
       const items = (updatesByProject[project.key] ?? []).map((update) =>
         withContent
@@ -22,7 +25,7 @@ export const handlers = [
           : { ...update, body: null, contentIncluded: false },
       );
 
-      return pageResponse(items, url);
+      return pageResponse(items, url, { defaultLimit: 20 });
     }),
   ),
 ];

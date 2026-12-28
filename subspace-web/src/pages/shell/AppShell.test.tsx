@@ -47,8 +47,11 @@ describe("the shell", () => {
       within(rail).findByText("awaiting access", { exact: false }),
     ).resolves.toBeInTheDocument();
     expect(
-      within(rail).getByRole("link", { name: /^People/u }),
-    ).toHaveTextContent("2 awaiting access");
+      within(rail)
+        .getAllByRole("link")
+        .filter((link) => link.getAttribute("href")?.startsWith("/admin"))
+        .map((link) => link.textContent),
+    ).toStrictEqual(["Admin2 awaiting access"]);
   });
 
   it("lists the Work links in order and marks only Project evidence current", async () => {
@@ -92,17 +95,15 @@ describe("the shell", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("offers only Fleet access to a non-organisation administrator", async () => {
+  it("takes someone who is not an administrator from Admin to Fleet access", async () => {
     await renderApp("/issues/mine", { persona: "contributor" });
 
     const rail = await screen.findByRole("navigation", { name: "Main menu" });
 
-    const admin = within(rail).getByRole("list", { name: "Admin" });
-    expect(
-      within(admin)
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toStrictEqual(["Fleet access"]);
+    expect(within(rail).getByRole("link", { name: "Admin" })).toHaveAttribute(
+      "href",
+      "/admin/fleet-access",
+    );
     expect(
       within(rail).getByRole("link", { name: "My issues" }),
     ).toHaveAttribute("aria-current", "page");
