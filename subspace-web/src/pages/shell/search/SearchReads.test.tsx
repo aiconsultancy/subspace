@@ -18,6 +18,8 @@ async function settled({ queryClient }: Services) {
 /** Waits for the menu, then for the last of its items that a read adds. */
 async function menuRead(services: Services) {
   await screen.findByRole("list", { name: "Work" });
+  // The items that show a count load from files of their own.
+  await vi.dynamicImportSettled();
   await screen.findByRole("link", { name: /^Channels/u });
   await settled(services);
 }
