@@ -147,7 +147,7 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
       ),
       http.get(decisionsPath, empty),
     );
-    await renderApp("/", { persona: "contributor" });
+    await renderApp("/", { persona: "viewer" });
     const first = await screen.findByRole("link", { name: /First mention/u });
     const second = screen.getByRole("link", { name: /Second mention/u });
 
@@ -206,7 +206,7 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
       ),
       http.get(decisionsPath, empty),
     );
-    await renderApp("/", { persona: "contributor" });
+    await renderApp("/", { persona: "viewer" });
 
     await expect(
       screen.findByText("New decisions appear here."),
@@ -225,7 +225,7 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
       ),
       http.get(decisionsPath, empty),
     );
-    const { live, router } = await renderLive("/", { persona: "contributor" });
+    const { live, router } = await renderLive("/", { persona: "viewer" });
 
     await screen.findByText("New decisions appear here.");
     // The menu's Inbox entry passes live events on to the inbox.

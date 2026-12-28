@@ -142,6 +142,25 @@ describe("reading a document opened by its ID", () => {
     expect(reads()).toBe(3);
   });
 
+  it("keeps the key of an issue's document that a refresh finds gone", async () => {
+    const { id } = await issueDocument();
+    const { live } = await renderLive(`/documents/${id}`);
+
+    await screen.findByRole("heading", issueHeading);
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+    answerDocument(id, {}, { status: 404 });
+    live.change("PLAT", issueIdOf("PLAT-12"), "PLAT-12");
+    await expect(
+      screen.findByRole("heading", { name: "Document not found" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "PLAT-DOC-4" }),
+    ).toBeVisible();
+    expect(document.title).toBe("PLAT-DOC-4 · Subspace");
+  });
+
   it("closes an issue's document when the person loses access to it", async () => {
     const document = await issueDocument();
     const { live } = await renderLive(`/documents/${document.id}`);

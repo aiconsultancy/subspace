@@ -2,7 +2,6 @@
 import {
   keepPreviousData,
   useInfiniteQuery,
-  useIsFetching,
   useQuery,
 } from "@tanstack/react-query";
 
@@ -59,11 +58,6 @@ export function useLinkedDocuments(issueId: string) {
   });
 
   return query;
-}
-
-/** Whether an issue's linked documents are being read, for a part beside them. */
-export function useLinkedDocumentsLoading(issueId: string) {
-  return useIsFetching({ queryKey: issueKeys.documents(issueId) }) > 0;
 }
 
 /**

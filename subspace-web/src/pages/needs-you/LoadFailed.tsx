@@ -15,12 +15,19 @@ export function LoadFailed({
 }) {
   const [retrying, startRetry] = useTransition();
 
+  // One fleet's requests can be in the list while another's are missing.
+  const some = sources.filter(({ needs }) => needs.length > 0);
+  const whole = sources.filter(({ needs }) => needs.length === 0);
+
   return (
     <div
       role="alert"
       className={`${panelFrameClass} flex flex-wrap items-center gap-3 p-4`}
     >
-      <p>The {describeKinds(sources)} did not load.</p>
+      <p>
+        {whole.length > 0 ? `The ${describeKinds(whole)} did not load. ` : null}
+        {some.length > 0 ? `Some ${describeKinds(some)} did not load.` : null}
+      </p>
       <Button
         size="sm"
         variant="outline"
@@ -29,7 +36,7 @@ export function LoadFailed({
           // The button is disabled now, and goes once they load.
           event.currentTarget.closest("main")?.focus();
           startRetry(async () => {
-            await Promise.all(sources.map(async ({ read }) => read.refetch()));
+            await Promise.all(sources.map(({ read }) => read.refetch()));
           });
         }}
       >
