@@ -1,7 +1,9 @@
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useRef } from "react";
 
-import { useLinkedDocumentsLoading } from "@/integrations/documents/links.ts";
+import { useIssuePartsLoading } from "@/integrations/issues/queries.ts";
+
+import type { EvidenceIssue } from "@/integrations/issues/types.ts";
 
 /** What a reader does to move on. Scrolling alone can be the page's doing. */
 const moves = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
@@ -11,13 +13,9 @@ const moves = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
  * too short to get there, so it scrolls again as each one arrives, unless the
  * reader has moved on.
  */
-export function useLinkedScroll(
-  id: string,
-  issueId: string,
-  evidenceLoading: boolean,
-  filesLoading: boolean,
-) {
-  const documentsLoading = useLinkedDocumentsLoading(issueId);
+export function useLinkedScroll(id: string, issue: EvidenceIssue) {
+  const partsLoading = useIssuePartsLoading(issue);
+  const waiting = useRef(partsLoading);
   const movedOn = useRef(false);
   const linked = useLocation({ select: ({ hash }) => hash === id });
 
@@ -49,14 +47,10 @@ export function useLinkedScroll(
   }, [linked]);
 
   useEffect(() => {
-    if (!evidenceLoading) follow();
-  }, [evidenceLoading]);
+    const arrived = partsLoading < waiting.current;
 
-  useEffect(() => {
-    if (!filesLoading) follow();
-  }, [filesLoading]);
+    waiting.current = partsLoading;
 
-  useEffect(() => {
-    if (!documentsLoading) follow();
-  }, [documentsLoading]);
+    if (arrived) follow();
+  }, [partsLoading]);
 }

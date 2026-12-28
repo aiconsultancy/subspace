@@ -2,6 +2,7 @@ import {
   keepPreviousData,
   queryOptions,
   useInfiniteQuery,
+  useIsFetching,
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
@@ -32,6 +33,7 @@ import {
 } from "./api.ts";
 import { issueKeys } from "./keys.ts";
 
+import type { Query } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { EvidenceIssue, IssueQuery } from "./types.ts";
@@ -101,6 +103,27 @@ export function useIssue(key: string, enabled = true) {
   const { api } = useServices();
 
   return useQuery({ ...issueQuery(api, key), enabled });
+}
+
+const firstRead = (query: Query) => !query.isFetched();
+
+/**
+ * How many of an issue's parts wait for their first answer. A refresh does
+ * not count, nor does another try after a failure.
+ */
+export function useIssuePartsLoading({ id, identifier }: EvidenceIssue) {
+  // Some parts are kept under the ID and some under the key.
+  const byId = useIsFetching({
+    queryKey: issueKeys.detail(id),
+    predicate: firstRead,
+  });
+
+  const byKey = useIsFetching({
+    queryKey: issueKeys.detail(identifier),
+    predicate: firstRead,
+  });
+
+  return byId + byKey;
 }
 
 /** A tracker's sub-issues past the detail's first page. */

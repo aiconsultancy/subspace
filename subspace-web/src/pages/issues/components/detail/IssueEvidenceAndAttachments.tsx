@@ -67,7 +67,7 @@ export function IssueEvidenceAndAttachments({
     evidence.status !== "unsupported" &&
     (canEdit || !evidenceEmpty);
 
-  useLinkedScroll(evidenceId, issue.id, evidenceLoading, filesLoading);
+  useLinkedScroll(evidenceId, issue);
 
   function handleAddEvidence() {
     changeEditor({ kind: "new" });

@@ -709,29 +709,107 @@ describe("the link to evidence", { timeout: 30_000 }, () => {
     return scrolled;
   }
 
-  it("scrolls on arrival and as each part makes the page longer", async () => {
-    const documents = holdRead("*/api/v1/document-references/issue/:issue");
-    const evidence = holdRead(evidenceRoute);
-    const attachments = holdRead(attachmentsRoute);
+  const documentsRoute = "*/api/v1/document-references/issue/:issue";
+
+  const parts = [
+    { part: "the linked documents", route: documentsRoute },
+    { part: "the designs", route: "*/api/v1/issues/:id/documents" },
+    { part: "the evidence", route: evidenceRoute },
+    { part: "the attachments", route: attachmentsRoute },
+  ];
+
+  it.each(parts)(
+    "scrolls on arrival and when $part come last",
+    async ({ route }) => {
+      const { release } = holdRead(route);
+      const scrolled = watchScrolls();
+
+      const { services } = await openIssue(
+        "admin",
+        `/issues/${key}#issue-evidence`,
+      );
+
+      await waitFor(() => {
+        expect(services.queryClient.isFetching()).toBe(1);
+      }, patient);
+
+      const early = scrolled.length;
+
+      expect(scrolled.at(-1)).toBe("issue-evidence");
+      release();
+      await waitFor(() => {
+        expect(scrolled.slice(early)).toContain("issue-evidence");
+      });
+    },
+  );
+
+  it.each([
+    { read: "was read", status: 200 },
+    { read: "could not be read", status: 404 },
+  ])("stays put when a part that $read is read again", async ({ status }) => {
+    server.use(
+      http.get(documentsRoute, () =>
+        HttpResponse.json({ items: [], nextCursor: null }, { status }),
+      ),
+    );
     const scrolled = watchScrolls();
 
-    await openIssue("admin", `/issues/${key}#issue-evidence`);
+    const { services } = await openIssue(
+      "admin",
+      `/issues/${key}#issue-evidence`,
+    );
+
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    }, patient);
+
+    const early = scrolled.length;
+    const { release } = holdRead(documentsRoute);
+
+    // Held halfway, so that the page renders while it is being read again.
+    act(() => {
+      void services.queryClient.invalidateQueries();
+    });
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(1);
+    }, patient);
+    release();
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    }, patient);
+    expect(scrolled).toHaveLength(early);
+  });
+
+  it("scrolls when a further part has come, not while it is read", async () => {
+    const scrolled = watchScrolls();
+    const held = Promise.withResolvers<null>();
+
+    const { services } = await openIssue(
+      "admin",
+      `/issues/${key}#issue-evidence`,
+    );
+
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    }, patient);
 
     const early = scrolled.length;
 
-    expect(scrolled.at(-1)).toBe("issue-evidence");
-    evidence.release();
-    await row().findByRole("button", { name: "Add evidence" });
-    expect(scrolled).toHaveLength(early + 1);
-    attachments.release();
-    await row().findByRole("button", { name: "Add files" });
-    expect(scrolled).toHaveLength(early + 2);
-    // Above the row, so it moves it down.
-    documents.release();
+    // The refresh of another part has rendered the page by the end.
+    await act(async () => {
+      void services.queryClient.prefetchQuery({
+        queryKey: issueKeys.images(key),
+        queryFn: async () => held.promise,
+      });
+      await services.queryClient.invalidateQueries({
+        queryKey: issueKeys.attachments(key),
+      });
+    });
+    expect(services.queryClient.isFetching()).toBe(1);
+    expect(scrolled).toHaveLength(early);
+    held.resolve(null);
     await waitFor(() => {
-      expect(scrolled.slice(early)).toStrictEqual(
-        Array.from({ length: 3 }, () => "issue-evidence"),
-      );
+      expect(scrolled).toHaveLength(early + 1);
     });
   });
 
