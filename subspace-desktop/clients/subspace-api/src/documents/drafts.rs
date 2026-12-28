@@ -1,4 +1,5 @@
 //! Private drafts with an owner-only outbox. Only draft delivery is retried.
+mod delivery;
 mod publish;
 mod remote;
 mod retry;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use subspace_framework::core::state;
 use uuid::Uuid;
 
+use self::delivery::Delivery;
 use super::{CoreDocument, DocumentHomeKind, DocumentWriteError};
 use crate::{Backend, Client, Error};
 pub use server_draft::ServerDocumentDraft;
@@ -25,41 +27,17 @@ pub enum DocumentDraftLocation {
     Server,
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-enum Delivery {
-    Device,
-    Pending {
-        // The server draft that holds an earlier version of this text.
-        token: Option<String>,
-        // Another draft that the person chose to replace.
-        replaces: Option<String>,
-        // Fingerprint of a PUT whose response might have been lost.
-        attempted: Option<String>,
-    },
-    Server {
-        token: String,
-    },
-}
-
 enum Change<'a> {
     Text,
     Rebase(u32),
     Replace(&'a ServerDocumentDraft),
 }
 
-impl Delivery {
-    fn pending(self) -> Self {
-        let token = match self {
-            Self::Device => None,
-            Self::Server { token } => Some(token),
-            pending => return pending,
-        };
-        Self::Pending {
-            token,
-            replaces: None,
-            attempted: None,
-        }
-    }
+/// A title and text the person wrote.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DraftText {
+    pub title: String,
+    pub content: String,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -68,6 +46,10 @@ pub struct DocumentDraft {
     pub title: String,
     pub content: String,
     pub base_revision: u32,
+    /// Earlier text of the draft that the person chose other text over, oldest
+    /// first. It stays on this computer until they publish or discard.
+    #[serde(default)]
+    pub set_aside: Vec<DraftText>,
     delivery: Delivery,
     generation: Option<Uuid>,
 }
@@ -80,14 +62,26 @@ impl std::fmt::Debug for DocumentDraft {
 
 impl DocumentDraft {
     /// Begin editing the published text if there is no draft to resume.
-    // qual:api — the editor starts from published text when it has no draft.
     pub fn new(document: &CoreDocument) -> Self {
         Self {
             title: normalise_lines(document.title.trim()),
             content: normalise_lines(&document.content),
             base_revision: document.revision_number,
+            set_aside: Vec::new(),
             delivery: Delivery::Device,
             generation: None,
+        }
+    }
+
+    /// Whether it is on disk, unlike text the person has yet to change.
+    pub fn is_stored(&self) -> bool {
+        self.generation.is_some()
+    }
+
+    pub fn text(&self) -> DraftText {
+        DraftText {
+            title: self.title.clone(),
+            content: self.content.clone(),
         }
     }
 
@@ -122,7 +116,6 @@ type DraftResult<T> = Result<T, DocumentWriteError>;
 impl Client {
     /// Open with the current document and, when opened from a project,
     /// its project ID. The home supplies the project when there is no host.
-    // qual:api — the Projects Space opens a private editing session.
     pub fn open_document_draft(
         &self,
         document: &CoreDocument,
@@ -130,6 +123,20 @@ impl Client {
     ) -> DraftResult<DocumentDraftSession> {
         let directory = state::sibling("document-drafts").ok_or(Error::Unsupported)?;
         self.open_document_draft_at(document, project, directory)
+    }
+
+    /// A session that keeps its draft in `directory` and delivers it only when
+    /// it is read, for offline tests.
+    // qual:test_helper
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn document_draft_in(
+        &self,
+        directory: PathBuf,
+        document: &CoreDocument,
+        project: Option<&str>,
+    ) -> DraftResult<DocumentDraftSession> {
+        self.open_document_draft_at(document, project, directory)
+            .map(DocumentDraftSession::without_retry)
     }
 
     pub(crate) fn open_document_draft_at(
@@ -179,6 +186,12 @@ impl Client {
 }
 
 impl DocumentDraftSession {
+    /// Whether both are for the same person's draft of the same document,
+    /// even if they signed in again in between.
+    pub fn same_draft(&self, other: &Self) -> bool {
+        self.file == other.file
+    }
+
     /// Read the on-device copy immediately, including when delivery is paused.
     pub fn retained_draft(&self) -> DraftResult<Option<DocumentDraft>> {
         self.with_storage_lock(|| storage::read(&self.file))
@@ -203,7 +216,6 @@ impl DocumentDraftSession {
     }
 
     /// Keep the edited text on the new base. Call `read` next to deliver it.
-    // qual:api — the editor offers to keep edits after a revision conflict.
     pub fn rebase(
         &self,
         edit: &DocumentDraft,
@@ -218,7 +230,6 @@ impl DocumentDraftSession {
 
     /// Keep the local edit in place of the server draft the person saw. Call
     /// `read` next to deliver it. If that draft has changed since, it asks again.
-    // qual:api — the editor resolves a private draft conflict.
     pub fn keep_local(
         &self,
         edit: &DocumentDraft,
@@ -229,7 +240,6 @@ impl DocumentDraftSession {
     }
 
     /// Keep the server draft the person saw in place of the local edit.
-    // qual:api — the editor resolves a private draft conflict.
     pub fn use_other(
         &self,
         edit: &DocumentDraft,
@@ -238,7 +248,7 @@ impl DocumentDraftSession {
         self.with_delivery_lock(|| {
             self.with_storage_lock(|| {
                 check_generation(edit, storage::read(&self.file)?.as_ref())?;
-                self.store_remote(shown.clone(), None)
+                self.store_remote(shown.clone(), None, edit.set_aside.clone())
             })
         })
     }
@@ -262,6 +272,7 @@ impl DocumentDraftSession {
                 && draft.base_revision == edit.base_revision
                 && draft.title == title
                 && draft.content == content
+                && draft.set_aside == edit.set_aside
             {
                 return Ok(draft.clone());
             }
@@ -283,6 +294,7 @@ impl DocumentDraftSession {
                     Change::Rebase(base) => base,
                     _ => edit.base_revision,
                 },
+                set_aside: edit.set_aside.clone(),
                 delivery,
                 generation: Some(Uuid::new_v4()),
             };

@@ -24,7 +24,7 @@ impl DocumentDraftSession {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn without_retry(self) -> Self {
         self.retrying.store(true, Ordering::Release);
         self

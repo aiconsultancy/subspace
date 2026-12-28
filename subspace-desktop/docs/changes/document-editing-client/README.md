@@ -40,6 +40,10 @@ Discard clears the local copy first, then any server copy that belongs to it.
 If the service cannot be reached, it reports the failure after clearing the
 local copy.
 
+Text the person chose other text over goes in the draft's `set_aside`. It is
+only in the draft's file on this computer, so either choice can be undone, and
+it goes when the draft is published or discarded.
+
 A newer published revision returns the current document so the editor can
 rebase while keeping its text. `rebase`, `keep_local` and `use_other` only
 write to disk, and `read` then delivers. They wait for a delivery in progress,

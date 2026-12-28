@@ -16,6 +16,7 @@ mod device;
 mod rebase;
 mod recovery;
 mod refresh;
+mod set_aside;
 
 const FIRST: &str = "00000000-0000-4000-8000-000000000008";
 const THIRD: &str = "00000000-0000-4000-8000-000000000010";

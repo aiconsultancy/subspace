@@ -15,7 +15,9 @@ mod shared;
 mod templates;
 mod updates;
 pub use comments::{DocumentComment, DocumentCommentTarget, DocumentPassage};
-pub use drafts::{DocumentDraft, DocumentDraftLocation, DocumentDraftSession, ServerDocumentDraft};
+pub use drafts::{
+    DocumentDraft, DocumentDraftLocation, DocumentDraftSession, DraftText, ServerDocumentDraft,
+};
 pub use links::{DocumentLink, link_markdown, linked_markdown};
 pub use pages::{DocumentHomeRef, DocumentPage, DocumentPosition};
 pub use projects::{

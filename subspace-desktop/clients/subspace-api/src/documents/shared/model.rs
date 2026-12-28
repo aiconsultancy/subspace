@@ -154,7 +154,6 @@ impl<'a> DocumentEdit<'a> {
     }
 
     /// Set a type, or pass `None` to clear it.
-    // qual:api — the document editor uses this to select or clear a type.
     pub fn with_document_type(mut self, type_id: Option<&'a str>) -> Self {
         self.document_type_id = Some(type_id);
         self

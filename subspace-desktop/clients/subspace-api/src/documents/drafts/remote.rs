@@ -6,7 +6,7 @@ use ureq::http::StatusCode;
 use uuid::Uuid;
 
 use super::{
-    Delivery, DocumentDraft, DocumentDraftSession, DraftResult,
+    Delivery, DocumentDraft, DocumentDraftSession, DraftResult, DraftText,
     publish::revision_error,
     server_draft::{ServerDocumentDraft, fingerprint, same_text},
     storage,
@@ -84,9 +84,13 @@ impl DocumentDraftSession {
             match state.draft {
                 _ if retained != before => Ok(retained),
                 Some(remote) => {
+                    let set_aside = retained
+                        .as_ref()
+                        .map(|draft| draft.set_aside.clone())
+                        .unwrap_or_default();
                     let unchanged = retained.filter(|draft| same_text(&remote, draft));
-                    self.store_remote(remote, unchanged.and_then(|draft| draft.generation))
-                        .map(Some)
+                    let generation = unchanged.and_then(|draft| draft.generation);
+                    self.store_remote(remote, generation, set_aside).map(Some)
                 }
                 None => {
                     storage::remove(&self.file)?;
@@ -100,11 +104,13 @@ impl DocumentDraftSession {
         &self,
         remote: ServerDocumentDraft,
         generation: Option<Uuid>,
+        set_aside: Vec<DraftText>,
     ) -> DraftResult<DocumentDraft> {
         let draft = DocumentDraft {
             title: remote.title,
             content: remote.content,
             base_revision: remote.base_revision,
+            set_aside,
             delivery: Delivery::Server {
                 token: remote.token,
             },
