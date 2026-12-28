@@ -13,7 +13,7 @@ import {
   useThreads,
 } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeProblem } from "@/lib/api/messages.ts";
+import { commentProblem } from "@/lib/comment-problem.ts";
 
 import { findComment, useThreadArchive } from "./use-thread-archive.ts";
 
@@ -22,9 +22,6 @@ import type {
   IssueDetail,
   WorkflowState,
 } from "@/integrations/issues/types.ts";
-
-const conflictText =
-  "Someone else changed this comment while you were working. It has been reloaded with your text kept; save it again.";
 
 /**
  * The comment being edited: the version the person started from (sent with
@@ -79,7 +76,7 @@ export function useConversation(
     const problem = toApiError(error);
     const conflict = problem.kind === "versionConflict";
 
-    setNotice(conflict ? conflictText : writeProblem(problem, "comment"));
+    setNotice(commentProblem(problem));
 
     if (conflict || problem.kind === "forbidden") {
       void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
