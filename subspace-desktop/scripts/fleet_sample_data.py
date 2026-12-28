@@ -1,7 +1,7 @@
 """The Example fleet of the shared sample data, for the Stargate Fleet API fixture.
 
 It belongs to the records in `subspace-web/src/mocks/fixtures/`, in the
-shapes `fleet_api_test_server.py` builds. Keep the two in step: every issue,
+shapes `fleet_story.py` builds. Keep the two in step: every issue,
 decision and pull request named here must exist there and say the same, which
 `test-sample-data.py` checks. The durations fit the sample time, 17:45 UTC on
 3 December 2026.
@@ -10,8 +10,8 @@ A ship's registration ID is its captain's IRC nick, which is how Channels
 finds the ship of a channel.
 """
 
-from fleet_api_test_server import (Activity, Story, binary_change, captain, checkout, context, done, git, member, pull,
-                                   queue_counts, request_progress, running, ship, text_change, waiting)
+from fleet_story import (Activity, Story, binary_change, captain, checkout, context, done, git, member, pull,
+                         queue_counts, request_progress, running, ship, text_change, waiting)
 
 FLEET_ID = '00000000-0000-4000-8000-000000000040'
 PORTAL = 'marsh/portal'
@@ -29,7 +29,7 @@ SECOND_CHANGE = '''Refuse a second change while the first is running (WEB-7)
 Then test two changes at once, beside the test for a refused card:
 
 ```sh
-pnpm test plan-changes
+npm test -- plan-changes
 ```'''
 
 
@@ -124,6 +124,4 @@ EXAMPLE = Story(
         MODEL, 'plan-changes', 'Plan change check passed.',
         'Read the spec again before trying a card that is refused.', 'docs/plan-changes.md',
         'WEB-DOC-2, revision 2.', 'The Change plan page runs against the test API. I am trying a card that is refused.'),
-    pool=('Export usage as a spreadsheet (WEB-12)', 'Write the rate-limit guide (PLAT-24)',
-          'Export audit events as CSV (PLAT-25)', 'Show token expiry in the account menu (PLAT-17)'),
-    pr_number=48, tick=0)
+    tick=0)  # its work and pull requests are the web app's, so nothing may invent more
