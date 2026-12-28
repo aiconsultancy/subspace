@@ -46,8 +46,8 @@ const pages = [
     count: 2,
     filter: ["combobox", "Event type"],
     first: ["list", "Fleet events"],
-    // Both rows of tabs, the fleet with the outcome, and the button.
-    below: 200,
+    // The fleet with the outcome, each under its label, and the button.
+    below: 125,
   },
 ] as const;
 
