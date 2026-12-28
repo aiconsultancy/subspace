@@ -131,6 +131,16 @@ test.describe("keyboard paths", () => {
     const expand = page.getByRole("button", { name: "Expand menu" });
 
     await expect(expand).toHaveAttribute("aria-expanded", "false");
+
+    // The lines between its parts stay when the rail has to scroll.
+    await page.setViewportSize({ width: 1280, height: 320 });
+
+    const line = page
+      .getByRole("navigation", { name: "Main menu" })
+      .getByText("Work", { exact: true });
+
+    expect((await line.boundingBox())?.height).toBe(1);
+
     await expect(
       page
         .getByRole("navigation", { name: "Main menu" })
