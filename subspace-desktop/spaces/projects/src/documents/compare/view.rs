@@ -49,6 +49,8 @@ enum Choice {
 pub(in crate::documents) struct Comparison {
     /// The old version, then the new one.
     versions: Arc<[Named; 2]>,
+    /// The order the switch offers them in.
+    order: [usize; 2],
     choice: Choice,
     /// `None` until the comparison is made.
     changes: Option<Changes>,
@@ -67,6 +69,7 @@ impl Comparison {
         });
         Self {
             versions,
+            order: [0, 1],
             choice: Choice::Changes,
             changes: None,
             marked: Prepared::default(),
@@ -81,8 +84,18 @@ impl Comparison {
         }
     }
 
+    /// Offers the new version before the old one.
+    pub(in crate::documents) fn new_first(mut self) -> Self {
+        self.order = [1, 0];
+        self
+    }
+
     fn switch(&self, tokens: &Tokens, cx: &Context<Self>) -> impl IntoElement {
-        let choices = [Choice::Changes, Choice::Whole(0), Choice::Whole(1)];
+        let choices = [
+            Choice::Changes,
+            Choice::Whole(self.order[0]),
+            Choice::Whole(self.order[1]),
+        ];
         let segments = choices.map(|choice| match choice {
             Choice::Changes => Segment::new("Changes"),
             Choice::Whole(version) => Segment::new(self.versions[version].name.clone()),

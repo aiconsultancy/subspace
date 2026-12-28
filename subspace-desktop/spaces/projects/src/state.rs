@@ -50,6 +50,7 @@ impl Projects {
         if account == self.account && revision == self.access_revision {
             return;
         }
+        self.leave_drafts(cx);
         self.account = account;
         self.access_revision = revision;
         self.directory_task = None;

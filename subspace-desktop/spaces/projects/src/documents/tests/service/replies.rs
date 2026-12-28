@@ -23,6 +23,14 @@ pub(super) fn page(items: &[Value], query: &str) -> Reply {
     (200, page)
 }
 
+pub(super) fn kind(id: &str) -> Value {
+    json!({"id": id, "name": format!("Type {id}"), "isActive": true, "version": 1})
+}
+
+pub(super) fn types() -> Value {
+    json!({"items": [kind("guide"), kind("plan")], "canManage": false, "nextCursor": null})
+}
+
 /// An issue that is being worked on.
 pub(super) fn issue(route: &str) -> Reply {
     let key = route.trim_start_matches("/issues/");

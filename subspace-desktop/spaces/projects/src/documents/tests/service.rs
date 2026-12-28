@@ -1,17 +1,27 @@
 //! A service with one document that keeps what is written to it, as each kind
 //! of server answers.
 
+mod drafts;
 mod replies;
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
 use serde_json::{Value, json};
 use subspace_api_client::Client;
 use subspace_framework::client_test_support::Mock;
 
-use self::replies::{issue, page, person};
 pub(crate) use self::replies::{used_by_issue, used_by_project};
-use crate::requests::STAND_IN;
+use self::{
+    drafts::ServiceDraft,
+    replies::{issue, kind, page, person, types},
+};
+use crate::{documents::draft::DIRECTORY, requests::STAND_IN};
 
 const ORG: &str = "00000000-0000-4000-8000-000000000001";
 pub(crate) const DOCUMENT: &str = "00000000-0000-4000-8000-000000000003";
@@ -27,10 +37,12 @@ pub(crate) enum Kind {
 /// The kinds that have everything.
 pub(crate) const SHARED: [Kind; 2] = [Kind::Subspace, Kind::Nett];
 
-/// Every request of the Space goes to it until it is dropped.
+/// Every request of the Space goes to it until it is dropped, and the drafts
+/// of this computer are in a folder of its own.
 pub(crate) struct Service {
     record: Arc<Mutex<Stored>>,
     mock: Mock,
+    directory: PathBuf,
 }
 
 /// The document as the service keeps it.
@@ -44,8 +56,16 @@ pub(crate) struct Stored {
     pub(crate) uses: Vec<Value>,
     /// Whether the person may no longer see it.
     pub(crate) gone: bool,
+    /// The ID of the document's type.
+    pub(crate) kind_id: Option<String>,
+    pub(crate) draft: Option<ServiceDraft>,
+    /// Whether the service keeps drafts.
+    pub(crate) drafts: bool,
+    tokens: u32,
     /// The refusal of the next write.
     pub(crate) refusal: Option<(u16, Value)>,
+    /// Drops every connection.
+    pub(crate) offline: bool,
 }
 
 type Reply = (u16, Value);
@@ -68,11 +88,19 @@ impl Service {
             below: 0,
             uses: Vec::new(),
             gone: false,
+            kind_id: None,
+            draft: None,
+            drafts: kind == Kind::Subspace,
+            tokens: 0,
             refusal: None,
+            offline: false,
         }));
         let replies = record.clone();
         let mock = Mock::with_headers(move |request| {
             let mut record = replies.lock().unwrap();
+            if record.offline {
+                return (0, Vec::new(), String::new());
+            }
             let body = serde_json::from_str(&request.body).unwrap_or_default();
             let (status, reply) = record.answer(&request.method, &request.path, &body);
             // By this the client knows the service's own refusals.
@@ -86,7 +114,19 @@ impl Service {
             Kind::Subspace | Kind::Older => Client::loopback(&api, None),
         };
         STAND_IN.set(Some(client.unwrap()));
-        Self { record, mock }
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "document-draft-tests-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let directory = std::env::temp_dir().join(name);
+        DIRECTORY.set(Some(directory.clone()));
+        Self {
+            record,
+            mock,
+            directory,
+        }
     }
 
     pub(crate) fn record(&self) -> MutexGuard<'_, Stored> {
@@ -106,6 +146,8 @@ impl Service {
 impl Drop for Service {
     fn drop(&mut self) {
         STAND_IN.set(None);
+        DIRECTORY.set(None);
+        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -138,6 +180,7 @@ impl Stored {
                 return (200, json!({"features": ["documentNesting"]}));
             }
             ("GET", _) if route.starts_with("/issues/") => return issue(route),
+            ("GET", "/document-types") if self.kind != Kind::Older => return (200, types()),
             _ => {}
         }
         if self.kind == Kind::Older {
@@ -148,7 +191,11 @@ impl Stored {
         }
         let action = route.strip_prefix(&document);
         let Some(action) = action.filter(|_| !self.gone) else {
-            return (404, json!({"detail": "Not found."}));
+            let draft = format!("/projects/project-sub/document-drafts/project/{DOCUMENT}");
+            return match route.strip_prefix(&draft).filter(|_| self.drafts) {
+                Some(action) => self.answer_draft(method, action, body),
+                None => (404, json!({"detail": "Not found."})),
+            };
         };
         if method == "GET" {
             return self.read(action, query);
@@ -220,6 +267,18 @@ impl Stored {
         match action {
             "/archive" => self.archived = true,
             "/unarchive" => self.archived = false,
+            "" => {
+                if let Some(kind) = body.get("documentTypeId") {
+                    self.kind_id = kind.as_str().map(str::to_owned);
+                }
+                let text = |key: &str| body[key].as_str().unwrap().to_owned();
+                let (title, content) = (text("title"), text("content"));
+                let latest = self.revisions.last().unwrap();
+                if (&latest.0, &latest.1) != (&title, &content) {
+                    self.revisions.push((title, content, "Ada Kim"));
+                }
+                return self.saved();
+            }
             _ => {
                 let restored = action.strip_prefix("/revisions/revision-").unwrap();
                 let number: usize = restored.trim_end_matches("/restore").parse().unwrap();
@@ -243,7 +302,7 @@ impl Stored {
             "version": self.version, "revisionNumber": self.revisions.len(),
             "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": person(by),
             "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "documentType": null, "childCount": self.below,
+            "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below,
             "home": {"kind": "project", "id": "project-sub", "name": "Subspace fixture"}
         })
     }
