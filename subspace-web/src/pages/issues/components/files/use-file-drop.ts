@@ -8,11 +8,20 @@ function carriesFiles(event: DragEvent) {
   return event.dataTransfer.types.includes("Files");
 }
 
+/** React also passes on events from a dialog opened inside the element. */
+function isForElement(event: DragEvent) {
+  const dialog = openDialog();
+
+  return (
+    carriesFiles(event) &&
+    (dialog === undefined || dialog.contains(event.currentTarget))
+  );
+}
+
 /**
  * Takes files dropped on an element while `enabled`, and says while files
  * are dragged over it. Entering and leaving its children fire too, so it
- * counts them. React also passes on events from a dialog opened inside the
- * element, whose files are not for it.
+ * counts them.
  */
 export function useFileDrop(
   enabled: boolean,
@@ -26,20 +35,10 @@ export function useFileDrop(
     setDragging(false);
   };
 
-  const takes = (event: DragEvent) => {
-    const dialog = openDialog();
-
-    return (
-      enabled &&
-      carriesFiles(event) &&
-      (dialog === undefined || dialog.contains(event.currentTarget))
-    );
-  };
-
   return {
     dragging: enabled && dragging,
     handleDragEnter: (event: DragEvent) => {
-      if (!takes(event)) return;
+      if (!enabled || !isForElement(event)) return;
 
       event.preventDefault();
       depth.current += 1;
@@ -47,7 +46,7 @@ export function useFileDrop(
     },
     handleDragOver: (event: DragEvent) => {
       // Without this, here and on entering, the element gets no drop.
-      if (takes(event)) event.preventDefault();
+      if (isForElement(event)) event.preventDefault();
     },
     handleDragLeave: (event: DragEvent) => {
       if (depth.current === 0 || !carriesFiles(event)) return;
@@ -59,10 +58,11 @@ export function useFileDrop(
     handleDrop: (event: DragEvent) => {
       end();
 
-      if (!takes(event)) return;
+      if (!isForElement(event)) return;
 
       event.preventDefault();
-      onFiles([...event.dataTransfer.files]);
+
+      if (enabled) onFiles([...event.dataTransfer.files]);
     },
   };
 }
