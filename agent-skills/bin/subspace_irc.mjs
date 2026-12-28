@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { connect as connectTls } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { fold, initiativeFleets, serversFor } from "./subspace_fleets.mjs";
 import {
   HOME, TokenError, accessToken, apiRequest, deploymentKey, installedTarget, isConfigured, isFile,
   loadSettings, readEnv, settingValue, signInHint, usesInstalledFleet,
@@ -32,15 +33,6 @@ class CommandError extends Error {
 
 function fail(message) {
   throw new CommandError(message);
-}
-
-function fold(name) {
-  // Match Unicode case folding, including expansions, without the context-sensitive lowercasing of whole words.
-  return name.replace(/[^\x00-\x7f]/gu, character => {
-    if (character === "ı") return character;
-    if (character === "ẞ") return "ss";
-    return character.toUpperCase().toLowerCase().replaceAll("ς", "σ");
-  }).toLowerCase();
 }
 
 class Development {
@@ -94,26 +86,6 @@ class Development {
   }
 }
 
-// A ship may have no channel on record. Its channel is then named after its acting captain's nick.
-function shipChannel(fleet, ship) {
-  if (ship.channel) return ship.channel;
-  const captain = fleet.agents?.find(agent =>
-    agent.rank === "captain" && agent.shipId === ship.id && agent.available !== false);
-  return captain?.ircNick ? `#${captain.ircNick}` : null;
-}
-
-function fleetChannels({ fleet, extra }) {
-  const ships = (fleet.ships ?? []).map(ship => shipChannel(fleet, ship));
-  return [fleet.starbaseChannel, fleet.commandChannel, ...ships, ...extra].filter(Boolean);
-}
-
-function fleetServer(fleet) {
-  const host = fleet.irc?.host || fleet.ircHost;
-  const port = fleet.irc?.port || fleet.ircPort;
-  const tls = Boolean(fleet.irc?.tls ?? fleet.ircTls);
-  return host && port ? { host, port, tls } : null;
-}
-
 class Hosted {
   hint = "Check your connection to the private network the fleet is on.";
   fleetEntries;
@@ -137,43 +109,23 @@ class Hosted {
     }
   }
 
-  async fleets(refresh = false) {
-    if (!refresh && this.fleetEntries) return this.fleetEntries;
-    let items;
+  async read(path, subject) {
     try {
-      ({ items = [] } = await this.api("GET", "/me/initiatives"));
+      return await this.api("GET", path);
     } catch (error) {
-      if (error.status) fail(`the Subspace API answered HTTP ${error.status} for your initiatives.`);
+      if (error.status) fail(`the Subspace API answered HTTP ${error.status} for ${subject}.`);
       throw error;
     }
-
-    // An initiative embeds only its own first fleet. The IDs name the others, and those it inherits.
-    const assigned = items.map(({ fleet, fleetIds, effectiveFleetIds, channels }) =>
-      ({ ids: effectiveFleetIds ?? fleetIds ?? (fleet ? [fleet.id] : []), channels }));
-    const embedded = new Map(items.flatMap(({ fleet }) => fleet ? [[fleet.id, fleet]] : []));
-    const ids = [...new Set(assigned.flatMap(({ ids }) => ids))];
-    const fleets = await Promise.all(ids.map(id => embedded.get(id) ?? this.fleet(id)));
-    const entries = new Map(fleets.filter(Boolean).map(fleet => [fleet.id, { fleet, extra: [] }]));
-    for (const { ids: [primary], channels } of assigned) {
-      // An initiative's own channels belong to its primary fleet alone, whose ID comes first.
-      if (!entries.has(primary)) continue;
-      const { extra } = entries.get(primary);
-      for (const channel of channels?.match(/#[^\s,]+/g) ?? []) {
-        if (!extra.map(fold).includes(fold(channel))) extra.push(channel);
-      }
-    }
-    this.fleetEntries = [...entries.values()];
-    return this.fleetEntries;
   }
 
-  async fleet(id) {
-    try {
-      return await this.api("GET", `/fleets/${encodeURIComponent(id)}`);
-    } catch (error) {
-      if (!error.status) throw error;
-      console.error(`subspace: the Subspace API answered HTTP ${error.status} for the fleet ${id}, so it is left out.`);
-      return null;
+  // A fleet that cannot be read fails the command: without it, its channels could go to another fleet's server.
+  async fleets(refresh = false) {
+    if (refresh || !this.fleetEntries) {
+      const { items = [] } = await this.read("/me/initiatives", "your initiatives");
+      this.fleetEntries = await initiativeFleets(items, id =>
+        this.read(`/fleets/${encodeURIComponent(id)}`, `the fleet ${id}`));
     }
+    return this.fleetEntries;
   }
 
   async listChannels() {
@@ -184,36 +136,12 @@ class Hosted {
       if (!error.status) throw error;
     }
     const fleets = await this.fleets();
-    if (!fleets.length) console.log("None of your initiatives has a fleet you can read.");
-    for (const { fleet, extra } of fleets) {
-      const server = fleetServer(fleet);
+    if (!fleets.length) console.log("None of your initiatives has a fleet.");
+    for (const { fleet, server, channels } of fleets) {
       const where = server ? `${server.host}:${server.port}${server.tls ? ", TLS" : ""}` : "no IRC server recorded";
       console.log(`\n${fleet.name} (fleet ${fleet.slug}) on ${where}`);
-      const agents = fleet.agents ?? [];
-      const rows = [];
-      if (fleet.starbaseChannel) {
-        const admiral = agents.find(agent => agent.rank === "rearAdmiral" && agent.ircNick);
-        const who = admiral ? `the rear admiral, ${admiral.ircNick},` : "the rear admiral";
-        rows.push([fleet.starbaseChannel, `Starbase: people and ${who} who answers every message`]);
-      }
-      if (fleet.commandChannel) {
-        rows.push([fleet.commandChannel, "Fleet command: officers coordinate; an officer answers only when named"]);
-      }
-      for (const ship of fleet.ships ?? []) {
-        const channel = shipChannel(fleet, ship);
-        if (!channel) continue;
-        const captains = agents.filter(agent => agent.shipId === ship.id && agent.ircNick);
-        const who = captains.map(agent => `captain ${agent.ircNick}${agent.available === false ? " (inactive)" : ""}`)
-          .join(", ") || "its captain";
-        rows.push([channel, `Ship ${ship.name}: ${who} answers every message`]);
-      }
-      for (const channel of extra) {
-        if (!rows.some(([known]) => fold(known) === fold(channel))) {
-          rows.push([channel, "initiative channel: agents answer only when named"]);
-        }
-      }
-      const width = Math.max(0, ...rows.map(([channel]) => channel.length));
-      for (const [channel, about] of rows) console.log(`  ${channel.padEnd(width)}  ${about}`);
+      const width = Math.max(0, ...channels.map(({ name }) => name.length));
+      for (const { name, about } of channels) console.log(`  ${name.padEnd(width)}  ${about}`);
     }
   }
 
@@ -222,22 +150,13 @@ class Hosted {
     if (fleet) {
       entries = entries.filter(({ fleet: entry }) => [entry.slug ?? "", entry.id].map(fold).includes(fold(fleet)));
       if (!entries.length) fail(`none of your initiatives has the fleet '${fleet}'. See: node ${SCRIPT} channels`);
-    } else {
-      const carrying = entries.filter(entry => fleetChannels(entry).map(fold).includes(fold(channel)));
-      if (carrying.length) entries = carrying;
     }
-    const servers = new Map();
-    for (const entry of entries) {
-      const server = fleetServer(entry.fleet);
-      if (!server) continue;
-      const key = JSON.stringify([fold(server.host), server.port, server.tls]);
-      if (!servers.has(key)) servers.set(key, server);
-    }
-    if (!servers.size) fail(`no IRC server is recorded for ${channel} in your fleets. See: node ${SCRIPT} channels`);
-    if (servers.size > 1) {
+    const servers = serversFor(entries, channel);
+    if (!servers.length) fail(`no IRC server is recorded for ${channel} in your fleets. See: node ${SCRIPT} channels`);
+    if (servers.length > 1) {
       fail(`${channel} could be on more than one of your fleets' IRC servers; pass --fleet with the fleet's slug.`);
     }
-    return servers.values().next().value;
+    return servers[0];
   }
 
   async login({ host, port }) {
@@ -706,8 +625,7 @@ async function handoverGuard(mode, server, options) {
       || !/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/u.test(h.issue) || !Number.isSafeInteger(h.handoverVersion)
       || !h.userId || !h.issueId || !h.assigneeId || !h.message) fail("Invalid or changed handover.");
   const checkRoute = entries => {
-    const fleet = entries.find(e => e.fleet.id === options.fleet)?.fleet;
-    const route = fleet && fleetServer(fleet);
+    const { fleet, server: route } = entries.find(e => e.fleet.id === options.fleet) ?? {};
     const captain = fleet?.agents?.find(a => a.userId === h.assigneeId);
     if (!route || route.host !== server.host || route.port !== server.port || route.tls !== server.tls
         || !captain?.available || captain.rank !== "captain" || captain.shipId !== h.shipId
