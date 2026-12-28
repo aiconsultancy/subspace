@@ -35,7 +35,7 @@
 #   CAPTURE_SAMPLE_DATA=1      show the shared sample data (subspace-web/src/mocks, as in the web app's
 #                              mock mode and the public demo) in place of the Subspace API fixture,
 #                              and the same story from the GitHub and Fleet API fixtures, seen by ada;
-#                              it refuses the options below and above that change the API fixture
+#                              it refuses the options below that change the API fixture
 #   CAPTURE_NO_GH=1            no gh accounts, as for a user without the GitHub CLI
 #   CAPTURE_NO_API=1           no Subspace API variables for the app, for a build with no API
 #                              backend (SUBSPACE_BUILD_CONFIG naming {"api_backend": "none"}),
@@ -77,7 +77,8 @@
 #   CAPTURE_FLEET_TICK=<secs>  seconds between fictional crew changes (0 holds the fixture still)
 #   CAPTURE_FLEET_STALE=1      serve a retained fleet overview to exercise Starbase refresh
 #   CAPTURE_CREW_DETAIL_MODE=<full|old-200|not-found|over-cap|checkout-update>  the Fleet crew fixture mode
-#   CAPTURE_FLEET_IRC_PORT=<port>  with CAPTURE_FLEET=1, advertise the loopback Ergo fixture
+#   CAPTURE_FLEET_IRC_PORT=<port>  with CAPTURE_FLEET=1 or CAPTURE_SAMPLE_DATA=1, advertise the
+#                              loopback Ergo fixture
 #   CAPTURE_FLEET_TOKEN=<saved|none|moved>  with CAPTURE_FLEET_API=1, the aurora fleet's Settings > Fleets
 #                              token: saved for the fixture's address (the default), none saved, or
 #                              fixture-fleet-moved saved for https://aurora-old.example.test, so the
@@ -144,46 +145,47 @@ if [[ "$platform" = Linux ]]; then
         }
     done
 fi
-# The options of the Subspace API fixture. shared_args are for the sample data's server too.
+# The options of the Subspace API fixture: api_option <variable> [argument...]
+# passes the arguments when the caller set the variable.
+# shared_args are for the sample data's server too.
 shared_args=(--port 0)
 api_args=(--access-jwt fixture-access)
-base_api_args=${#api_args[@]}
-if [ -n "${CAPTURE_NO_UPDATES_STREAM:-}" ]; then api_args+=(--no-updates-stream); fi
-if [ -n "${CAPTURE_NO_EVIDENCE:-}" ]; then api_args+=(--no-evidence); fi
-if [ -n "${CAPTURE_CHANGE_AFTER:-}" ]; then api_args+=(--change-after "$CAPTURE_CHANGE_AFTER"); fi
-if [ -n "${CAPTURE_DECISION_SCENARIO:-}" ]; then api_args+=(--decision-scenario "$CAPTURE_DECISION_SCENARIO"); fi
-if [ -n "${CAPTURE_IRC_CREDENTIAL:-}" ]; then api_args+=(--irc-credential); fi
-if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then api_args+=(--headscale-settings); fi
-if [ -n "${CAPTURE_PHONE_PAIRING:-}" ]; then
-    api_args+=(--headscale-settings --phone-pairing "$CAPTURE_PHONE_PAIRING")
-fi
-if [ -n "${CAPTURE_FLEET_CHECKOUT:-}" ]; then api_args+=(--fleet-checkout); fi
-if [ -n "${CAPTURE_MEMBER_MANAGEMENT:-}" ]; then api_args+=(--member-management); fi
-if [ -n "${CAPTURE_INITIATIVE_SETTINGS:-}" ]; then api_args+=(--initiative-settings); fi
-if [ -n "${CAPTURE_NO_MEMBERSHIPS:-}" ]; then api_args+=(--no-memberships); fi
-if [ -n "${CAPTURE_DIRECT_PROJECT_ROLE:-}" ]; then api_args+=(--direct-project-role "$CAPTURE_DIRECT_PROJECT_ROLE"); fi
-if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
-    api_args+=(--initiatives-delay "$CAPTURE_INITIATIVES_DELAY")
-fi
-if [ -n "${CAPTURE_FLEET:-}" ]; then api_args+=(--fleet); fi
-if [ -n "${CAPTURE_CHANNEL_STATUS:-}" ]; then api_args+=(--channel-status); fi
-if [ -n "${CAPTURE_SHARED_FLEETS:-}" ]; then api_args+=(--shared-fleets); fi
-if [ -n "${CAPTURE_SECONDARY_FLEET_IRC_PORT:-}" ]; then
-    api_args+=(--secondary-fleet-irc-port "$CAPTURE_SECONDARY_FLEET_IRC_PORT")
-fi
-if [ -n "${CAPTURE_MANAGED_IRC:-}" ]; then
-    api_args+=(--managed-irc "$CAPTURE_MANAGED_IRC" --fleet --irc-credential)
-fi
+api_options=()
+api_option() {
+    local option="$1"
+    shift
+    if [ -n "${!option:-}" ]; then
+        api_options+=("$option")
+        api_args+=("$@")
+    fi
+}
+api_option CAPTURE_NO_UPDATES_STREAM --no-updates-stream
+api_option CAPTURE_NO_EVIDENCE --no-evidence
+api_option CAPTURE_CHANGE_AFTER --change-after "${CAPTURE_CHANGE_AFTER:-}"
+api_option CAPTURE_DECISION_SCENARIO --decision-scenario "${CAPTURE_DECISION_SCENARIO:-}"
+api_option CAPTURE_IRC_CREDENTIAL --irc-credential
+api_option CAPTURE_HEADSCALE_SETTINGS --headscale-settings
+api_option CAPTURE_PHONE_PAIRING --headscale-settings --phone-pairing "${CAPTURE_PHONE_PAIRING:-}"
+api_option CAPTURE_FLEET_CHECKOUT --fleet-checkout
+api_option CAPTURE_MEMBER_MANAGEMENT --member-management
+api_option CAPTURE_INITIATIVE_SETTINGS --initiative-settings
+api_option CAPTURE_NO_MEMBERSHIPS --no-memberships
+api_option CAPTURE_DIRECT_PROJECT_ROLE --direct-project-role "${CAPTURE_DIRECT_PROJECT_ROLE:-}"
+api_option CAPTURE_INITIATIVES_DELAY --initiatives-delay "${CAPTURE_INITIATIVES_DELAY:-}"
+api_option CAPTURE_FLEET --fleet
+api_option CAPTURE_CHANNEL_STATUS --channel-status
+api_option CAPTURE_SHARED_FLEETS --shared-fleets
+api_option CAPTURE_SECONDARY_FLEET_IRC_PORT --secondary-fleet-irc-port "${CAPTURE_SECONDARY_FLEET_IRC_PORT:-}"
+api_option CAPTURE_MANAGED_IRC --managed-irc "${CAPTURE_MANAGED_IRC:-}" --fleet --irc-credential
+# The fixture reads this one itself.
+api_option CAPTURE_RELATIONS_UNAVAILABLE
 if [ -n "${CAPTURE_SAMPLE_DATA:-}" ]; then
-    refused="${api_args[*]:$base_api_args}"
-    # The Subspace API fixture reads this one itself.
-    if [ -n "${CAPTURE_RELATIONS_UNAVAILABLE:-}" ]; then refused+=" CAPTURE_RELATIONS_UNAVAILABLE"; fi
     case "${CAPTURE_CREW_DETAIL_MODE:-}" in
         # Scripted for the aurora fleet.
-        over-cap | checkout-update) refused+=" CAPTURE_CREW_DETAIL_MODE=$CAPTURE_CREW_DETAIL_MODE" ;;
+        over-cap | checkout-update) api_options+=("CAPTURE_CREW_DETAIL_MODE=$CAPTURE_CREW_DETAIL_MODE") ;;
     esac
-    if [ -n "$refused" ]; then
-        echo "CAPTURE_SAMPLE_DATA shows other data than the fixtures' own, so it cannot take: ${refused# }" >&2
+    if [ "${#api_options[@]}" -gt 0 ]; then
+        echo "CAPTURE_SAMPLE_DATA shows other data than the fixtures' own, so it cannot take: ${api_options[*]}" >&2
         exit 2
     fi
     # mise gives Node to the web app's project, not to this one.
@@ -227,10 +229,14 @@ else
     config_dir="$home/.config/subspace"
 fi
 mkdir -p "$state_dir" "$config_dir" "$fixture/gh" "$fixture/bin" "$home/.config" "$home/.local/share" "$home/.local/state" "$home/.cache"
+# The GitHub logins. The sample data signs in as Ada, and the GitHub and
+# Fleet API fixtures tell its story too.
+login=octo-dev work_login=octo-dev_acme story_args=()
+if [ -n "${CAPTURE_SAMPLE_DATA:-}" ]; then login=ada work_login=ada_work story_args=(--sample-data); fi
 # A terminal session's default prompt names the real user and host; the
-# fixture shells say octo-dev@fixture instead.
-printf '%s\n' "PROMPT='octo-dev@fixture %1~ %# '" >"$home/.zshrc"
-printf '%s\n' "PS1='octo-dev@fixture \\W \\$ '" >"$home/.bashrc"
+# fixture shells name the login instead.
+printf '%s\n' "PROMPT='$login@fixture %1~ %# '" >"$home/.zshrc"
+printf '%s\n' "PS1='$login@fixture \\W \\$ '" >"$home/.bashrc"
 
 # The loopback address a fixture server reports in its log.
 server_address() {
@@ -246,9 +252,6 @@ server_address() {
 if [[ "${CAPTURE_CHANNEL_STATUS:-0}" == 1 ]]; then
     export CAPTURE_OVERLAY_MERGED="$fixture/overlay-merged"
 fi
-# The GitHub and Fleet API fixtures tell the sample data's story too.
-story_args=()
-if [ -n "${CAPTURE_SAMPLE_DATA:-}" ]; then story_args=(--sample-data); fi
 python3 -u "$root/scripts/github_test_server.py" --port 0 --runs-delay "${CAPTURE_RUNS_DELAY:-0}" \
     --item-delay "${CAPTURE_ITEM_DELAY:-0}" ${story_args[@]+"${story_args[@]}"} \
     >"$fixture/github.log" 2>&1 &
@@ -300,36 +303,30 @@ if [ -n "${CAPTURE_MANAGED_IRC:-}" ]; then
 fi
 
 if [ -z "${CAPTURE_NO_GH:-}" ]; then
-    cat >"$fixture/gh/hosts.yml" <<'EOF'
+    cat >"$fixture/gh/hosts.yml" <<EOF
 github.com:
     users:
-        octo-dev:
-        octo-dev_acme:
+        $login:
+        $work_login:
     git_protocol: https
-    user: octo-dev
+    user: $login
 EOF
 fi
-cat >"$fixture/bin/gh" <<'EOF'
+cat >"$fixture/bin/gh" <<EOF
 #!/bin/sh
-# Fixture gh: `gh auth token ... --user <login>` prints fixture-<login>.
-[ "$1 $2" = "auth token" ] || exit 1
-user=octo-dev
-while [ $# -gt 0 ]; do
-    [ "$1" = "--user" ] && user=$2
+# Fixture gh: gh auth token ... --user <login> prints fixture-<login>.
+[ "\$1 \$2" = "auth token" ] || exit 1
+user=$login
+while [ \$# -gt 0 ]; do
+    [ "\$1" = "--user" ] && user=\$2
     shift
 done
-case "$user" in
-    octo-dev|octo-dev_acme) echo "fixture-$user" ;;
+case "\$user" in
+    $login|$work_login) echo "fixture-\$user" ;;
     *) exit 1 ;;
 esac
 EOF
 chmod 755 "$fixture/bin/gh"
-if [ -n "${CAPTURE_SAMPLE_DATA:-}" ]; then
-    # Ada is the person the sample data signs in as.
-    for file in "$fixture/bin/gh" "$fixture/gh/hosts.yml"; do
-        if [ -f "$file" ]; then perl -pi -e 's/octo-dev_acme/ada_work/g; s/octo-dev/ada/g' "$file"; fi
-    done
-fi
 
 if [ -n "${CAPTURE_AGENTSVIEW_CONFIG:-}" ]; then
     mkdir -m 700 "$config_dir/agentsview"

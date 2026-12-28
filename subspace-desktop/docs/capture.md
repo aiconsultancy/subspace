@@ -89,7 +89,7 @@ make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_THEME="Twilight Two" OUT=dist/capture
 ```
 
 It serves the web app's mock API on loopback in place of the Subspace API
-fixture below, so it needs that project's tools and dependencies: run
+fixture below, so it needs that project's Node and packages: run
 `mise install` and `mise run deps` in `subspace-web/` first. Use it for every
 capture that the shared data can show. The options that change the Subspace
 API fixture, such as `CAPTURE_DECISION_SCENARIO` or `CAPTURE_FLEET`, do not
@@ -129,18 +129,25 @@ belongs to the data, and connect as `ada`, whom the data signs in:
 export IRC_TEST_LISTEN=127.0.0.1:16701
 scripts/irc-test-server.sh &
 python3 -B scripts/irc-history-fixture.py --server "$IRC_TEST_LISTEN" --sample-data --thread --reactions --status &
+```
+
+The fixture waits for the server, then takes about 40 seconds. When it has
+printed `played 2 threads in #example-beacon`, capture:
+
+```bash
 mkdir -p dist
 cat > dist/irc.json <<'JSON'
 {"networks": [{"id": "local", "name": "Example fleet", "host": "127.0.0.1", "port": 16701, "tls": false,
   "nickname": "ada", "channels": ["#example-starbase", "#example-beacon"]}]}
 JSON
-make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_FLEET_IRC_PORT=16701 CAPTURE_IRC_CONFIG=dist/irc.json \
-  OUT=dist/capture STEPS='wait:14000;click:75,385;wait:2500;click:384,121;wait:3500;shot:channels'
+make capture CAPTURE_SAMPLE_DATA=1 CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_IRC_PORT=16701 \
+  CAPTURE_IRC_CONFIG=dist/irc.json OUT=dist/capture \
+  STEPS='wait:14000;click:75,385;wait:2500;click:384,121;wait:3500;shot:channels'
 ```
 
 The clicks open Beacon's channel and its **Messages** tab. Without them the
-picture shows the server's welcome text. Capture once the fixture has printed
-`played 2 threads in #example-beacon`.
+picture shows the server's welcome text. Restart the server and the fixture
+before each capture.
 
 ## Isolation and options
 

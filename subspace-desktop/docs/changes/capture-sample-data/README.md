@@ -21,12 +21,15 @@ one set, so a reader meets the same names wherever they look.
   the fleet's Fleet API.
 - Options that only change the Subspace API fixture, and the crew detail
   modes that belong to the aurora fleet, are refused with it, by name and
-  before the build. So is a checkout whose `subspace-web/` has no tools or
-  dependencies.
+  before the build. So is a checkout without the packages of `subspace-web/`.
+  mise fetches that project's Node when it is missing.
 - `irc-history-fixture.py --sample-data` plays the data's Channels
   conversation, with its threads, reactions and Status, to a loopback server.
-- The aurora conversation moves unchanged to a module of its own, beside the
-  new one.
+  An option that this conversation has nothing for is refused. The fixture now
+  waits up to a minute for a server that is still starting.
+- The aurora conversation moves to a module of its own, beside the new one.
+  Both are a `Conversation` (`scripts/irc_conversation.py`), and aurora's data
+  is unchanged.
 - Without the option, a capture is as before. The app does not change.
 
 This came in two pull requests: Channels, Projects, Documents and Issues
@@ -39,15 +42,17 @@ first, then Fleet Console and pull requests.
 Checked on macOS, with its Bash 3.2, through `make capture` and so with the
 terminal in the build:
 
-- `scripts/test-capture.sh` covers the refusals. The project's checks ran in
-  the pre-push hook.
-- `scripts/test-sample-data.py` compares the fleet, the pull requests and the
-  conversation with the web app's data. It needs `subspace-web/`'s
-  dependencies and skips itself without them.
+- `scripts/test-capture.sh` covers the refusals, and a start with a stand-in
+  for the web app's server: its options, the address, account and repositories
+  the app gets, and that it stops. It passed under Bash 3.2 and 5.3.
+- `scripts/test-sample-data.py` starts the real server and compares the fleet,
+  the pull requests and the conversation with the web app's data. Without the
+  packages of `subspace-web/` it skips that part.
+- The project's checks ran in the pre-push hook.
 - An Issues capture without the option, taken with the old scripts and with
   the new ones from the same build, gave the same PNG, byte for byte.
-- The constants, channels and roles of the aurora conversation are the same
-  before and after the move.
+- The lines, threads, channels and roles of the aurora conversation compared
+  equal before and after the move.
 - Each picture below was read for names or data that are not the sample's.
 
 Before is the Subspace API fixture and after is the sample data, in Twilight

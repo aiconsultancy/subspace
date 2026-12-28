@@ -1,30 +1,69 @@
 #!/usr/bin/env python3
-"""Checks that the capture fixtures tell the web app's sample data as it is.
+"""Checks the conversations that the IRC fixture plays, and that the capture
+fixtures tell the web app's sample data as it is.
 
-It asks `subspace-web/scripts/serve-mock-api.ts` for every issue, decision,
-document and pull request that the Fleet API, GitHub and IRC fixtures name
-with `--sample-data`. Skipped before `mise run deps` in that project.
+For that it asks `subspace-web/scripts/serve-mock-api.ts` for every issue,
+decision, document and pull request that the Fleet API, GitHub and IRC
+fixtures name with `--sample-data`. Skipped before `mise run deps` in that
+project.
 """
 
+import importlib.util
 import json
 import re
+import socket
 import subprocess
 import sys
+import threading
 import unittest
+from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
 
 import fleet_api_test_server
-import irc_sample_conversation
 from fleet_sample_data import EXAMPLE, FLEET_ID
 from github_sample_data import MARSH, SAMPLE_TIME
+from irc_aurora_conversation import AURORA
+from irc_sample_conversation import SAMPLE
 
-WEB = Path(__file__).resolve().parents[2] / 'subspace-web'
+IRC_FIXTURE = SCRIPTS / 'irc-history-fixture.py'
+WEB = SCRIPTS.parents[1] / 'subspace-web'
 KEY = re.compile(r'(?<![\w-])(?:D-\d{5}-(?:WEB|PLAT|MOB)|(?:WEB|PLAT|MOB)-(?:DOC-)?\d+)(?![\w-])')
+
+
+class IrcFixtureTests(unittest.TestCase):
+    def test_only_people_and_agents_who_are_there_speak(self):
+        for talk in (AURORA, SAMPLE):
+            replies = [reply for thread in talk.threads for reply in thread.replies]
+            said = talk.lines + talk.late + talk.comms + talk.repeats + talk.late_repeats
+            nicks = {nick for nick, *_ in (*said, *replies)} | {nick for _, nick, _ in talk.reactions}
+            self.assertLessEqual(nicks | {talk.captain, talk.asker} | set(talk.ship_channels), set(talk.speakers))
+            for nick in nicks:
+                self.assertIn(talk.channel, talk.channels_for(nick), nick)
+            self.assertEqual(talk.ship_channels[talk.captain], talk.channel)
+            self.assertLess(max(index for index, _, _ in talk.reactions), len(talk.lines))
+
+    def test_the_sample_data_refuses_what_its_conversation_lacks(self):
+        flags = ['--late-after', '1', '--comms', '--repeats', '--attributed', '--decision']
+        result = subprocess.run([sys.executable, '-B', IRC_FIXTURE, '--sample-data', *flags], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('has nothing for --late-after, --comms, --repeats, --attributed, --decision', result.stderr)
+
+    def test_the_fixture_waits_for_a_server_that_is_still_starting(self):
+        spec = importlib.util.spec_from_file_location('irc_history_fixture', IRC_FIXTURE)
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with socket.socket() as server:
+            server.bind(('127.0.0.1', 0))
+            starting = threading.Timer(0.5, server.listen)
+            starting.start()
+            self.addCleanup(starting.join)
+            fixture.dial(f'127.0.0.1:{server.getsockname()[1]}').close()
 
 
 @unittest.skipUnless((WEB / 'node_modules').exists(), "the web app's packages are not installed")
@@ -33,7 +72,7 @@ class SampleDataTests(unittest.TestCase):
     def setUpClass(cls):
         # mise gives Node to the web app's project, not to this one.
         cls.server = subprocess.Popen(['mise', 'exec', '--', 'node', 'scripts/serve-mock-api.ts', '--port', '0',
-                                       '--fleet-api-url', 'http://127.0.0.1:9'],
+                                       '--fleet-irc-port', '16701', '--fleet-api-url', 'http://127.0.0.1:9'],
                                       cwd=WEB, stdout=subprocess.PIPE, text=True)
         cls.addClassCleanup(cls.stop)
         cls.origin = re.search(r'http://[\d.:]+', cls.server.stdout.readline())[0]
@@ -52,9 +91,7 @@ class SampleDataTests(unittest.TestCase):
             return json.load(response)
 
     def test_every_record_named_exists(self):
-        talk = irc_sample_conversation
-        said = json.dumps([self.fleet.snapshot(), EXAMPLE.pool, EXAMPLE.activity, MARSH['PR_BODIES'], talk.TOPICS,
-                           talk.LINES, talk.THREADS, talk.STATUS])
+        said = json.dumps([self.fleet.snapshot(), EXAMPLE.pool, EXAMPLE.activity, MARSH['PR_BODIES'], asdict(SAMPLE)])
         named = set(KEY.findall(said))
         self.assertGreaterEqual(len(named), 15)
         for key in sorted(named):
@@ -93,6 +130,19 @@ class SampleDataTests(unittest.TestCase):
             (ship['id'], ship['captain']['name'], ship['name']) for ship in overview['ships']}
         self.assertEqual((overview['name'], officers),
                          (listed['name'], {(agent['ircNick'], agent['name'], agent['ship']) for agent in listed['agents']}))
+
+    def test_the_channels_are_the_example_fleets(self):
+        fleet = next(fleet for fleet in self.read('fleets')['items'] if fleet['id'] == FLEET_ID)
+        self.assertEqual((fleet['ircHost'], fleet['ircPort']), ('127.0.0.1', 16701))
+        captains = {agent['ircNick']: agent['shipChannel'] for agent in fleet['agents'] if agent['shipChannel']}
+        self.assertEqual(SAMPLE.ship_channels, captains)
+        self.assertEqual(set(SAMPLE.topics), {fleet['starbaseChannel'], fleet['commandChannel'], *captains.values()})
+        agents = {nick for nick in SAMPLE.speakers if SAMPLE.is_agent(nick)}
+        self.assertEqual(agents, {agent['ircNick'] for agent in fleet['agents']})
+
+    def test_the_people_are_in_the_data(self):
+        people = {person['displayName'].split()[0].lower() for person in self.read('users?limit=100')['items']}
+        self.assertLessEqual({nick for nick in SAMPLE.speakers if not SAMPLE.is_agent(nick)}, people)
 
     def test_agents_run_on_the_model_that_the_web_app_names(self):
         theirs = {decision['madeByAgentModel'] for decision in self.read('decisions?limit=100')['items']} - {None}
