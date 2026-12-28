@@ -44,6 +44,9 @@ describe("the actions search offers", () => {
 
     const { user, input } = await openSearch();
 
+    await user.click(screen.getByRole("button", { name: "Projects" }));
+    expect(searchRows("Actions")).toStrictEqual([]);
+    await user.click(screen.getByRole("button", { name: "All" }));
     expect(searchGroups()).toStrictEqual(["Go to", "Actions"]);
     await user.type(input, "issue");
     await screen.findByRole("option", { name: /PLAT-2$/u });
@@ -161,6 +164,7 @@ describe("New issue from search", () => {
 
   it.each([
     ["/issues/MOB-3", /^MOB/u],
+    ["/inbox?project=mob", /^MOB/u],
     ["/decisions/D-00009-MOB", /^MOB/u],
     ["/documents/WEB-DOC-1", /^WEB/u],
   ])("starts in the project of the page at %s", async (path, project) => {
@@ -190,6 +194,8 @@ describe("New issue from search", () => {
     const search = await openSearch();
     const drawer = await newIssue(search);
 
+    // Only another page closes it, not a new filter on this one.
+    await act(async () => router.navigate({ href: "/decisions?project=MOB" }));
     await search.user.type(
       drawer.getByRole("textbox", { name: "Title" }),
       "Draft",
