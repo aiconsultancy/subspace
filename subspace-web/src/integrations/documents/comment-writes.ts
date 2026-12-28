@@ -81,8 +81,7 @@ async function writeComment(
 /**
  * Everything read about a document is read again after a write about it: a
  * comment also follows the document, and a refusal means that what the page
- * shows is out of date. A first read that is still running is stopped, since
- * it began before the write and may answer without it.
+ * shows is out of date.
  */
 function useRefreshDocument(documentId: string) {
   const { queryClient } = useServices();
@@ -93,7 +92,9 @@ function useRefreshDocument(documentId: string) {
         queryKey.includes(documentId),
     };
 
-    await queryClient.cancelQueries(about);
+    // Else a first read that began before the write goes on, and may answer
+    // without it. A read with nothing on the page, such as the inbox's, stays.
+    await queryClient.cancelQueries({ ...about, type: "active" });
     await queryClient.invalidateQueries(about);
   };
 }
