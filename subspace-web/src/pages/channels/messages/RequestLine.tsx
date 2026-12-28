@@ -47,7 +47,7 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
     <ThreadLink
       thread={id}
       className={cn(
-        "mt-1 inline-flex min-h-6.5 max-w-full items-center gap-2 rounded-md text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11",
+        "mt-1 inline-flex min-h-[26px] max-w-full items-center gap-2 rounded-md text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11",
         isWaiting ? "text-warning" : "text-muted-foreground",
       )}
     >
