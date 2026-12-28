@@ -41,13 +41,14 @@ export function useOpenNotification(
     problem:
       read.error && problemMessage(toApiError(read.error), "linked record"),
     reset: read.reset,
-    open: (item: NotificationItem, newTab: boolean) => {
+    /** `wanted` tells, once the record is read, whether to go on. */
+    open: (item: NotificationItem, newTab: boolean, wanted = () => true) => {
       const session = services.accessResets.scope();
 
       write.reset();
       read.mutate(item, {
         onSuccess: (link) => {
-          if (!session.current) return;
+          if (!session.current || !wanted()) return;
 
           // The read-only demo would refuse it, and the person did not ask.
           if (!item.isRead && !import.meta.env.DEMO) void markRead(item.id);

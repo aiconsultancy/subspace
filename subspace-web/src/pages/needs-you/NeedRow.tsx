@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Icon } from "@/components/patterns/Icon.tsx";
@@ -13,10 +14,16 @@ import type { Need } from "./needs.ts";
 export function NeedRow({
   need,
   clicks,
+  busy = false,
+  problem = null,
 }: {
   readonly need: Need;
   /** For a row that does more than follow its link. */
   readonly clicks?: ReturnType<typeof openOnClick> | undefined;
+  /** While it opens. */
+  readonly busy?: boolean;
+  /** Why it did not open. */
+  readonly problem?: string | null;
 }) {
   const { about, at, detail, kind, title } = need;
   const { icon, label } = needKinds[kind];
@@ -25,7 +32,13 @@ export function NeedRow({
   const { to, params = {}, search = {}, hash = "" }: LinkProps = need.link;
 
   return (
-    <li className="border-t border-line first:border-t-0">
+    <li
+      aria-busy={busy}
+      className={cn(
+        "border-t border-line first:border-t-0",
+        busy && "opacity-50",
+      )}
+    >
       <Link
         to={to}
         params={params}
@@ -50,6 +63,11 @@ export function NeedRow({
           <DateText value={at} format="age" />
         </p>
       </Link>
+      {problem === null ? null : (
+        <p role="alert" className="px-4 pb-3.5 text-sm text-danger md:px-5">
+          {problem}
+        </p>
+      )}
     </li>
   );
 }
