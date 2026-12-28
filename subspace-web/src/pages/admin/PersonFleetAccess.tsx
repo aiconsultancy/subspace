@@ -1,7 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-
-import { useServices } from "@/app/services-context.ts";
-import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
+import { useShownFleets } from "@/integrations/fleets/shown-fleets.ts";
 import { supportsFleetAccess } from "@/integrations/fleets/support.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -16,10 +13,9 @@ export function PersonFleetAccess({
   person,
   panel,
 }: Pick<PersonFleetProps, "person" | "panel">) {
-  const { api } = useServices();
   const { me } = useIdentity();
   const enabled = supportsFleetAccess(me);
-  const read = useQuery({ ...fleetDirectoryQuery(api), enabled });
+  const read = useShownFleets([], enabled);
   const { data: fleets, error } = read;
 
   if (!enabled || fleets?.length === 0 || isApiError(error, "notFound"))

@@ -54,6 +54,9 @@ export function InitiativeFleetSettings({
           With no direct assignment, this initiative inherits its nearest
           ancestor’s fleets.
         </p>
+        {fleets.data?.length === 0 ? (
+          <p className="text-sm">No fleets are available.</p>
+        ) : null}
         {fleets.data?.map((fleet) => (
           <label
             key={fleet.id}

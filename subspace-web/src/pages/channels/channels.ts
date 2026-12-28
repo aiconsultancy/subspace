@@ -1,3 +1,5 @@
+import { shownFleets } from "@/integrations/fleets/shown-fleets.ts";
+
 import type { FleetStatuses } from "@/integrations/channels/queries.ts";
 import type {
   ChannelRequest,
@@ -188,13 +190,13 @@ export const channelsOf = ({
   ...ships,
 ];
 
-/** The fleets of `directory` that the person operates, as the pages show them. */
+/** The fleets of `directory` that are set up and that the person operates, as the pages show them. */
 export const operatedChannels = (
   directory: readonly Fleet[],
   operated: readonly Pick<FleetChannels, "canMessage" | "id">[],
   statuses: ReadonlyMap<string, FleetStatuses>,
 ) =>
-  directory.flatMap((fleet) => {
+  shownFleets(directory).flatMap((fleet) => {
     const own = operated.find(({ id }) => id === fleet.id);
 
     return own === undefined

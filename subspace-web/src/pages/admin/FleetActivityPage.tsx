@@ -82,7 +82,7 @@ export function FleetActivityPage() {
         ) : null}
         {fleets.data?.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No fleets are registered.
+            No fleets are available.
           </p>
         ) : null}
         {activity.data && rows.length === 0 ? (

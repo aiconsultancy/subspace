@@ -1,17 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 
-import { useServices } from "@/app/services-context.ts";
-import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
+import { useShownFleets } from "@/integrations/fleets/shown-fleets.ts";
 
 /** Pin the initial choice once and only read fleets still in the directory. */
 export function useFleetSelection(
   from: "/admin/fleet-access" | "/admin/fleet-activity",
   selected: string | undefined,
 ) {
-  const { api } = useServices();
-  const fleets = useQuery(fleetDirectoryQuery(api));
+  const fleets = useShownFleets(selected === undefined ? [] : [selected]);
   const navigate = useNavigate({ from });
 
   const fleetId =
