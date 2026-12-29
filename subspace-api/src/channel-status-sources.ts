@@ -465,6 +465,16 @@ export function channelStatusSources(
     return {
       complete,
       readers,
+      // Personal actions can target the recipient's own issues. Use the same
+      // fleet and officer visibility as the channel, only on demand.
+      personalTargets(references: string[]) {
+        if (!references.length || !visible.length) return Effect.succeed([]);
+        return read<{ id: string; projectId: string; reference: string; assigneeId: string }>(sql`
+          select id, project_id as "projectId", identifier as reference, assignee_id as "assigneeId"
+          from issues where organisation_id=${actor.organisationId} and archived_at is null and type='issue'
+            and project_id in (${ids(visible.map((p) => p.id))}) and identifier in (${ids(references)})
+            and assignee_id is not null`);
+      },
       // Authority generations fence stale drafts. Request ownership survives
       // reactivation only for the original officer in the same assignment.
       requestOwner(id: string) {
