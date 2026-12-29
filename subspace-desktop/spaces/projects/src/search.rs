@@ -3,7 +3,7 @@
 //! becomes available.
 use std::collections::HashSet;
 
-use gpui_kit::Context;
+use gpui_kit::{App, Context};
 use subspace_api_client::{
     documents::{DocumentHomeKind, ProjectDocument},
     projects::PlanningProject,
@@ -118,20 +118,29 @@ impl Projects {
 
     /// Wait for the directory before choosing a reference. A project outside
     /// the current scope needs an initiative the picker can select.
-    fn project_of(&self, location: &Location) -> Option<&PlanningProject> {
+    fn project_of(&self, location: &Location, cx: &App) -> Option<&PlanningProject> {
         match location {
             Location::Home(home) => self.project_for_home(home),
-            Location::References(ids) => self
-                .directory_projects()
-                .filter(|project| ids.contains(&project.id))
-                .filter(|project| self.in_scope(project) || project.initiative_id.is_some())
-                .min_by_key(|project| {
-                    (
-                        !self.in_scope(project),
-                        project.archived,
-                        self.selected.as_ref() != Some(&project.id),
-                    )
-                }),
+            Location::References(ids) => {
+                let catalog = self.initiatives.read(cx);
+                let pickable = |id: &str| {
+                    !catalog.memberships_known()
+                        || catalog.memberships().iter().any(|item| item.id == id)
+                };
+                self.directory_projects()
+                    .filter(|project| ids.contains(&project.id))
+                    .filter(|project| {
+                        self.in_scope(project)
+                            || project.initiative_id.as_deref().is_some_and(pickable)
+                    })
+                    .min_by_key(|project| {
+                        (
+                            !self.in_scope(project),
+                            project.archived,
+                            self.selected.as_ref() != Some(&project.id),
+                        )
+                    })
+            }
         }
     }
 
@@ -167,7 +176,7 @@ impl Projects {
         if destination.account != signed_in_generation() {
             return;
         }
-        let found = self.project_of(&destination.location).map(|project| {
+        let found = self.project_of(&destination.location, cx).map(|project| {
             let initiative = project.initiative_id.clone();
             (project.id.clone(), self.in_scope(project), initiative)
         });
@@ -212,7 +221,7 @@ impl Projects {
     pub(super) fn miss_linked_document(&mut self, cx: &mut Context<Self>) {
         let missing = self.search_destination.as_ref().is_some_and(|destination| {
             matches!(destination.then, Then::Document(..))
-                && self.project_of(&destination.location).is_none()
+                && self.project_of(&destination.location, cx).is_none()
         });
         if missing {
             self.search_destination = None;
@@ -223,5 +232,33 @@ impl Projects {
                 message,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use subspace_framework::dashboard::icon_button::IconButtonSize;
+
+    use super::Location;
+    use crate::view::tests::{Page, wide, writable_record};
+
+    #[gpui_kit::test]
+    fn a_reference_outside_scope_needs_an_initiative_the_person_can_pick(cx: &mut TestAppContext) {
+        let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+        board.update(view, |board, cx| {
+            let reachable = writable_record().project;
+            let mut other = reachable.clone();
+            other.id = "other-project".into();
+            other.initiative_id = Some("unavailable".into());
+            board.initiative_id = Some("another-initiative".into());
+            board.selected = None;
+            assert!(!board.in_scope(&reachable) && !board.in_scope(&other));
+            let ids = [other.id.clone(), reachable.id.clone()];
+            let location = Location::References(ids.into_iter().collect());
+            board.projects = Some(Ok(vec![other, reachable]));
+            let chosen = board.project_of(&location, cx).unwrap();
+            assert_eq!(chosen.id, "project-sub");
+        });
     }
 }

@@ -176,6 +176,7 @@ fn a_link_to_a_shared_page_without_a_home_leaves_the_old_revision(cx: &mut TestA
             let projects = board.projects.as_mut().unwrap().as_mut().unwrap();
             let mut outside = projects[0].clone();
             board.initiative_id.clone_from(&outside.initiative_id);
+            assert!(!outside.directly_accessible());
             outside.initiative_id = None;
             outside.id = "outside".into();
             projects.insert(0, outside);
