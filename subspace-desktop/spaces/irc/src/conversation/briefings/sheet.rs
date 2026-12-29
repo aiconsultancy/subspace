@@ -4,7 +4,7 @@ use super::sources::source_strip;
 use super::{Conversation, Route, detail};
 use crate::hub::briefings::{Coverage, order};
 use gpui_kit::component::{Sizable as _, Size, h_flex, v_flex};
-use gpui_kit::{App, Context, Div, FontWeight, ParentElement as _, Styled as _, div};
+use gpui_kit::{Context, Div, FontWeight, ParentElement as _, Styled as _, div};
 use subspace_api_client::channel_status::{Action, ChannelStatus};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::{Tokens, Tone};
@@ -18,25 +18,38 @@ pub(super) fn current(
 ) -> Div {
     let mut actions: Vec<_> = status.actions.iter().collect();
     actions.sort_by(|a, b| order(a, b));
-    let primary = actions.first().copied();
-    let mut page = v_flex().gap_6().w_full();
+    let mut page = v_flex().gap_4().w_full();
     if let Some(item) = &status.current {
         page = page.child(detail::officer(item, key, cx));
     }
-    page = page
-        .child(summary_text(conversation, key, status, primary, cx))
-        .child(controls(conversation, key, status, primary, cx));
-    if actions.len() > 1 {
-        page = page.child(other_requests(conversation, key, &actions, cx));
+    page = page.child(summary_text(conversation, key, status, cx));
+    if !actions.is_empty() {
+        page = page.child(requests(conversation, key, &actions, cx));
     }
-    page.child(source_strip(conversation, key, status, primary, cx))
+    if let Some(item) = &status.current
+        && !item.next_step.is_empty()
+    {
+        page = page.child(conversation.row_context(cx).literal(
+            format!("brief-{}-next", item.revision),
+            &item.next_step,
+            Tone::Fg,
+            cx,
+        ));
+    }
+    page.child(controls(conversation, status, cx))
+        .child(source_strip(
+            conversation,
+            key,
+            status,
+            actions.first().copied(),
+            cx,
+        ))
 }
 
 fn summary_text(
     conversation: &Conversation,
     key: &Route,
     status: &ChannelStatus,
-    primary: Option<&Action>,
     cx: &Context<Conversation>,
 ) -> Div {
     let t = Tokens::current(cx);
@@ -45,24 +58,12 @@ fn summary_text(
         .read(cx)
         .channel_coverage(&conversation.buffer, key, status);
     let mut text = attention_header(coverage, status.actions.len(), &t);
-    if let Some(action) = primary {
-        text = text.child(request_title(action, true, cx));
-    }
     if let Some(item) = &status.current {
-        if primary.is_none() {
-            text = text.child(headline(&item.headline, &t));
-        }
-        let context = conversation.row_context(cx);
-        for (ix, value) in [&item.headline, &item.body, &item.next_step]
-            .into_iter()
-            .enumerate()
-        {
-            if value.is_empty() || (ix == 0 && primary.is_none()) {
-                continue;
-            }
-            text = text.child(context.literal(
-                format!("brief-{}-{ix}", item.revision),
-                value,
+        text = text.child(headline(&item.headline, &t));
+        if !item.body.is_empty() {
+            text = text.child(conversation.row_context(cx).literal(
+                format!("brief-{}-body", item.revision),
+                &item.body,
                 Tone::Fg,
                 cx,
             ));
@@ -84,27 +85,15 @@ fn attention_header(coverage: Coverage, count: usize, t: &Tokens) -> Div {
                 .child(label),
         );
     }
-    if count > 1 {
-        text = text.child(
-            div()
-                .text_color(t.muted)
-                .child(format!("{} requests", count)),
-        );
-    }
     text
 }
 
 fn controls(
     conversation: &Conversation,
-    key: &Route,
     status: &ChannelStatus,
-    primary: Option<&Action>,
     cx: &Context<Conversation>,
 ) -> Div {
     let mut row = h_flex().gap_3().flex_wrap();
-    if let Some(item) = primary {
-        row = row.child(open_request(conversation, key, item, Intent::Primary, cx));
-    }
     if let Some(nick) = crate::compose::ask::agent(&conversation.roster, &conversation.buffer) {
         let revision = status.current.as_ref().map(|b| b.revision);
         let name = status.current.as_ref().map_or(nick, |item| &item.author);
@@ -122,40 +111,49 @@ fn controls(
     row
 }
 
-const INLINE_REQUESTS: usize = 3;
-
-fn other_requests(
+fn requests(
     conversation: &Conversation,
     key: &Route,
     items: &[&Action],
     cx: &Context<Conversation>,
 ) -> Div {
-    let expanded = items.len() <= INLINE_REQUESTS || conversation.brief.expanded;
-    let label = if expanded {
-        "Show fewer".to_owned()
-    } else {
-        format!("View all ({})", items.len())
-    };
-    let mut list = v_flex().gap_4();
-    if items.len() > INLINE_REQUESTS {
-        list = list.child(h_flex().child(
-            action_button("brief-all", Intent::Quiet, Some(IconName::Inbox), label).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.brief.expanded = !this.brief.expanded;
-                    cx.notify();
-                }),
-            ),
-        ));
-    }
-    if expanded {
-        for item in items.iter().skip(1) {
-            list = list.child(
-                v_flex()
-                    .gap_2()
-                    .child(request_title(item, false, cx))
-                    .child(open_request(conversation, key, item, Intent::Neutral, cx)),
-            );
-        }
+    let t = Tokens::current(cx);
+    let mut list = v_flex().gap_3().w_full().child(
+        div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.fg_strong)
+            .child(format!("Waiting on you · {}", items.len())),
+    );
+    for item in items {
+        let subject = match item.kind.as_str() {
+            "merge" => format!("Merge · {}", item.reference),
+            "review" => format!("Review · {}", item.reference),
+            _ if item.reference == "channel" => "In channel".to_owned(),
+            _ => item.reference.clone(),
+        };
+        let reference = if item.urgent {
+            format!("Urgent · {subject}")
+        } else {
+            subject
+        };
+        let request = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_color(t.accent)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(reference),
+            )
+            .child(div().child(item.title.clone()));
+        list = list.child(
+            h_flex()
+                .gap_3()
+                .w_full()
+                .flex_wrap()
+                .child(request)
+                .child(open_request(conversation, key, item, cx)),
+        );
     }
     list
 }
@@ -170,35 +168,6 @@ fn headline(value: &str, t: &Tokens) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.fg_strong)
         .child(value.to_owned())
-}
-
-fn request_title(item: &Action, primary: bool, cx: &App) -> Div {
-    let t = Tokens::current(cx);
-    let tag = match (item.urgent, item.kind.as_str()) {
-        (true, _) => "Urgent",
-        (_, "decision") => "Your decision",
-        (_, "review") => "Review requested",
-        (_, "merge") => "Merge requested",
-        (_, "approval") => "Approval requested",
-        (_, "question") => "Your answer",
-        _ => "Needs you",
-    };
-    let title = if primary {
-        headline(&item.title, &t)
-    } else {
-        div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(item.title.clone())
-    };
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_color(t.accent)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{tag} · {}", item.reference)),
-        )
-        .child(title)
 }
 
 fn coverage_colour(coverage: Coverage, t: &Tokens) -> gpui_kit::Hsla {

@@ -1,0 +1,10 @@
+{
+  "title": "The officer update leads the channel",
+  "description": "All five requests stay visible below the update, with one destination each. Comms counts each request once.",
+  "layout": "side-by-side",
+  "crop": [245, 100, 990, 788],
+  "panels": [
+    { "image": "briefing-before.png", "label": "Before" },
+    { "image": "briefing-after.png", "label": "After" }
+  ]
+}

@@ -114,10 +114,18 @@ fn status_opens_without_inspector_and_ask_is_explicit(cx: &mut gpui_kit::TestApp
     hub.update(cx, |hub, cx| {
         hub.briefings.scope = Scope::read(hub, cx);
         assert!(hub.briefings.scope.is_some());
-        hub.briefings.items.insert(
-            "aurora".into(),
-            vec![fixture(Some("s-lark")), fixture(None)],
-        );
+        let mut ship = fixture(Some("s-lark"));
+        ship.actions = (1..=5)
+            .map(|i| subspace_api_client::channel_status::Action {
+                id: format!("request-{i}"),
+                title: format!("Answer {i}"),
+                urgent: i == 5,
+                ..ship.actions[0].clone()
+            })
+            .collect();
+        hub.briefings
+            .items
+            .insert("aurora".into(), vec![ship, fixture(None)]);
         cx.notify();
     });
     let front = board.read_with(cx, |board, _| {
@@ -139,6 +147,23 @@ fn status_opens_without_inspector_and_ask_is_explicit(cx: &mut gpui_kit::TestApp
             assert!(!view::inspector_open(board, cx));
         });
         let text = tooltip_text("channel-status", cx);
+        cx.update(|window, _| {
+            let rows = [
+                "brief-open-request-5",
+                "brief-open-request-1",
+                "brief-open-request-2",
+                "brief-open-request-3",
+                "brief-open-request-4",
+                "brief-ask",
+            ]
+            .map(|id| {
+                let button = window.find(id);
+                assert!(button.visible(), "{id}");
+                button.bounds().origin.y
+            });
+            assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+        });
+        assert!(text.contains("Review the release"), "{text}");
         assert!(text.contains(role), "{text}");
         assert!(!text.contains("Morning, Lark."), "{text}");
     }
