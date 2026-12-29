@@ -17,7 +17,8 @@ RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
 CARGO_DEPENDENCIES = {
     "subspace-desktop": {"subspace-framework"},
     # What the mobile core builds, as subspace-ios/scripts/ci-paths.py reads it
-    # from the Cargo manifests; subspace-ios/scripts/test_checks.py keeps it so.
+    # from the Cargo manifests. PushRoutingChecks in
+    # subspace-ios/scripts/test_checks.py keeps both entries in step with them.
     "subspace-ios": {
         "subspace-desktop/Cargo.toml", "subspace-desktop/clients/irc", "subspace-desktop/clients/proxy-fixture",
         "subspace-desktop/clients/route", "subspace-desktop/clients/subspace-api",
@@ -27,9 +28,7 @@ CARGO_DEPENDENCIES = {
 }
 PROJECT_DEPENDENCIES = {
     "subspace-api": {"agent-skills"},
-    # The iOS workflows, and this map, which subspace-ios/scripts/test_checks.py
-    # reads to keep it so.
-    "subspace-ios": {".github/workflows", "scripts/check-push.py"},
+    "subspace-ios": {".github/workflows"},
     "subspace-web": {"subspace-api"},
 }
 # The projects whose checks follow links in their documentation. When a

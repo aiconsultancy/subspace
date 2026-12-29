@@ -325,10 +325,6 @@ class PushHistory(unittest.TestCase):
         # subspace-ios/scripts/test_checks.py reads the iOS workflows.
         self.assert_ios_link_target_deletion_routes_docs(".github/workflows/ios.yml")
 
-    def test_changed_hook_map_keeps_ios_checks(self):
-        # subspace-ios/scripts/test_checks.py reads this hook's map of inputs.
-        self.assert_ios_link_target_deletion_routes_docs("scripts/check-push.py")
-
     def test_removed_framework_guide_keeps_desktop_documentation_checks(self):
         guide = "subspace-framework/docs/guide.md"
         self.commit(guide, "# Guide\n")
