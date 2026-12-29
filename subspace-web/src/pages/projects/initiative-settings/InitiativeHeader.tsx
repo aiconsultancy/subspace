@@ -2,7 +2,7 @@ import { Link, useLocation } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { InitiativeFleetSettings } from "@/pages/admin/InitiativeFleetSettings.tsx";
+import { InitiativeFleetSettings } from "./InitiativeFleetSettings.tsx";
 
 import { ChannelsEditor } from "./ChannelsEditor.tsx";
 import { DetailsEditor } from "./DetailsEditor.tsx";

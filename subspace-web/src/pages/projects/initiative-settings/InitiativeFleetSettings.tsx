@@ -5,7 +5,7 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
-import { useInitiativeSetting } from "@/pages/projects/initiative-settings/initiative-draft-context.ts";
+import { useInitiativeSetting } from "./initiative-draft-context.ts";
 import { useInitiativeFleetSettings } from "./use-initiative-fleet-settings.ts";
 import { useRepositoryUsage } from "./use-repository-usage.ts";
 

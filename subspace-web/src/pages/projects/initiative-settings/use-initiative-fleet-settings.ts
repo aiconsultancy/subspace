@@ -6,7 +6,7 @@ import { writeProblem } from "@/lib/api/messages.ts";
 import {
   useInitiativeSetting,
   useInitiativeWrites,
-} from "@/pages/projects/initiative-settings/initiative-draft-context.ts";
+} from "./initiative-draft-context.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
