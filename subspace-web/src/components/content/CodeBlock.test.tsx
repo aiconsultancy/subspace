@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 
 import { CodeBlock } from "./CodeBlock.tsx";
 import { renderContent } from "./content-test-render.tsx";
@@ -56,6 +56,32 @@ describe("CodeBlock", () => {
     ["Before.\r\n\r\n~~~ts\r\nconst a = 1\r\n~~~", "const a = 1\r\n"],
     ["~~~ts\nfoo\r\nbar\n~~~", "foo\r\nbar\n"],
     ["~~~~\n~~~\n~~~~", "~~~\n"],
+    ["~~~\n\n~~~", "\n"],
+    ["> ~~~\n> foo\n>\n> ~~~", "foo\n\n"],
+    ["~~~diff\n@@ -1,2 +1,2 @@\n-a\n+b\n\n~~~", "@@ -1,2 +1,2 @@\n-a\n+b\n\n"],
+    ["> ~~~ts\r\n> foo\n> bar\r\n> ~~~", "foo\nbar\r\n"],
+    ["- ~~~ts\r\n  foo\n  bar\r  ~~~", "foo\nbar\r"],
+    ["- ~~~diff\r\n  +line \t\r\n", "+line \t\r\n"],
+    ["- > > ~~~\r\n  > > x\r\n  > >\r\n", "x\r\n\r\n"],
+    [
+      "- - \r\n\r\n    ~~~diff\r\n    @@ -1 +1 @@\r\n     \tcontext\r\n    ~~~",
+      "@@ -1 +1 @@\r\n \tcontext\r\n",
+    ],
+    ["> ~~~ts\r\n> foo\n> bar\r\n", "foo\nbar\r\n"],
+    ["> ~~~ts\r\n> foo\n> bar", "foo\nbar"],
+    ["> ~~~ts\r\n> foo\n>\r\n", "foo\n\r\n"],
+    ["> ~~~ts\r\n> foo\n>\r\n>\r", "foo\n\r\n\r"],
+    ["> ~~~ts\r\n>\r\n", "\r\n"],
+    ["> ~~~ts\n> foo\r\n> ~~~\n>\n", "foo\r\n"],
+    ["> > a\nb\n>\n> ~~~ts\r\n> first\r\n> second\r> ~~~", "first\r\nsecond\r"],
+    [
+      "- ~~~diff\n  @@ -1 +1,2 @@\n   \tbuild  \t\r\n  +next\n  ~~~",
+      "@@ -1 +1,2 @@\n \tbuild  \t\r\n+next\n",
+    ],
+    [
+      "> - ~~~diff\n>   @@ -1 +1,2 @@\n>    \tbuild  \t\r\n>   +next\n>   ~~~",
+      "@@ -1 +1,2 @@\n \tbuild  \t\r\n+next\n",
+    ],
   ])(
     "copies the original Markdown payload from %j",
     async (source, original) => {
@@ -68,12 +94,75 @@ describe("CodeBlock", () => {
     },
   );
 
+  it("copies the endings of each occurrence of an identical fence", async () => {
+    const user = userEvent.setup();
+    await renderContent(
+      <Markdown
+        source={"> ~~~ts\r\n> foo\n> bar\r\n> ~~~\n\n~~~ts\nfoo\r\nbar\n~~~"}
+      />,
+    );
+    const [quoted, plain] = screen.getAllByRole("button", { name: "Copy" });
+
+    assert(quoted !== undefined);
+    assert(plain !== undefined);
+
+    await user.click(quoted);
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      "foo\nbar\r\n",
+    );
+    await user.click(plain);
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      "foo\r\nbar\n",
+    );
+  });
+
+  it("preserves literal recipe tabs in displayed and copied code", async () => {
+    const user = userEvent.setup();
+    const recipe = "target:\n\techo ok\n";
+    await renderContent(
+      <Markdown source={"- ~~~makefile\n  target:\n  \techo ok\n  ~~~"} />,
+    );
+
+    const code = block().firstElementChild;
+    const selection = document.getSelection();
+
+    assert(code);
+    assert(selection);
+    selection.selectAllChildren(code);
+    expect(selection.toString()).toBe(recipe);
+    selection.removeAllRanges();
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      recipe,
+    );
+  });
+
+  it("shows a combined Git diff as selectable plain text", async () => {
+    const source =
+      "diff --cc file\n@@@ -1,2 -1,2 +1,2 @@@\n- oldA\n -oldB\n +keptA\n+ keptB\n";
+
+    await renderContent(<CodeBlock source={source} language="diff" />);
+
+    expect(block().textContent).toBe(source);
+    expect(block().querySelectorAll("*")).toHaveLength(1);
+  });
+
   it("shows all 800 lines of a fifty-file patch with their gutters", async () => {
     const file = `diff --git a/test b/test\n@@ -0,0 +1,14 @@\n${`+${"b".repeat(150)}\n`.repeat(14)}`;
     const source = file.repeat(50);
     await renderContent(<CodeBlock source={source} language="diff" />);
     expect(block().textContent).toBe(source);
     expect(block().querySelectorAll("[data-line]")).toHaveLength(700);
+  });
+
+  it("widens the diff gutter when a hunk reaches six-digit line numbers", async () => {
+    const source = "@@ -99999,2 +99999,2 @@\n one\n-two\n+three\n";
+    await renderContent(<CodeBlock source={source} language="diff" />);
+
+    expect(block().querySelectorAll('[data-line="100000"]')).toHaveLength(2);
+    expect(block().firstElementChild).toHaveStyle("--diff-gutter-width: 6ch");
+    expect(block().textContent).toBe(source);
   });
 
   it("shows a very large patch in full without a DOM node for every row", async () => {

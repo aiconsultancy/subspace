@@ -19,6 +19,7 @@ import { sanitiseMarkdownHtml } from "./sanitise.ts";
 import { placeTokens, readPositions } from "./source-positions.ts";
 
 import type { MarkdownParserOptions } from "./markdown-parser.ts";
+import type { Cut } from "./source-cuts.ts";
 import type { SourcePositions } from "./source-positions.ts";
 import type { Ref, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
 import type { Token } from "marked";
@@ -209,51 +210,57 @@ function parserFor(options: RenderMarkdownOptions) {
   });
 }
 
-/** Marked normalises line endings, then its renderer adds an LF even at EOF. */
+/** CR and CRLF endings indexed by their position in the LF-normalised source. */
+function originalEndings(source: string): ReadonlyMap<number, string> {
+  const endings = new Map<number, string>();
+  let removed = 0;
+
+  for (const { 0: ending, index } of source.matchAll(/\r\n?/gu)) {
+    endings.set(index - removed, ending);
+    removed += ending.length - 1;
+  }
+
+  return endings;
+}
+
+/** Code text with the line endings of its original source lines. */
 function codeCopies(
   parser: ReturnType<typeof parserFor>,
   tokens: Token[],
   source: string,
+  codeSources: ReadonlyMap<Token, Cut>,
 ) {
   const copies: string[] = [];
-  const endings = source.includes("\r") ? source.match(/\r\n?|\n/gu) : null;
-  const normal = endings ? passageSource(source) : "";
-  let cursor = 0;
-  let line = 0;
+  const endings = originalEndings(source);
 
   void parser.walkTokens(tokens, (token) => {
     if (token.type !== "code" || typeof token.text !== "string") return;
+
     const { raw } = token;
     const text = token.text;
+
     const fenced = token.codeBlockStyle !== "indented";
+    const written = codeSources.get(token);
 
-    // Closed fences have both an opening and a closing line around the payload.
-    const terminated =
-      raw.endsWith("\n") ||
-      (fenced && raw.split("\n").length > text.split("\n").length + 1);
+    if (written === undefined) {
+      const terminated =
+        raw.endsWith("\n") ||
+        (fenced && raw.split("\n").length > text.split("\n").length + 1);
 
-    let payload = text;
-
-    if (text && !text.endsWith("\n") && terminated) payload += "\n";
-
-    if (endings) {
-      const start = normal.indexOf(raw, cursor);
-
-      if (start !== -1) {
-        line += normal.slice(cursor, start).split("\n").length - 1;
-        cursor = start + raw.length;
-      }
-
-      let index = line + (fenced ? 1 : 0);
-      payload = payload.replaceAll(
-        "\n",
-        () => endings.at(index++) ?? endings[0],
+      copies.push(
+        text !== "" && terminated && !text.endsWith("\n") ? `${text}\n` : text,
       );
 
-      if (start !== -1) line += raw.split("\n").length - 1;
+      return;
     }
 
-    copies.push(payload);
+    copies.push(
+      written.text.replaceAll(
+        "\n",
+        (_ending, index: number) =>
+          endings.get(written.at[index] ?? -1) ?? "\n",
+      ),
+    );
   });
 
   return copies;
@@ -295,6 +302,16 @@ function finishMarkdown(
   };
 }
 
+function hasCode(parser: ReturnType<typeof parserFor>, tokens: Token[]) {
+  let found = false;
+
+  void parser.walkTokens(tokens, (token) => {
+    if (token.type === "code") found = true;
+  });
+
+  return found;
+}
+
 /** Renders Markdown from the API to sanitised HTML and what it holds. Needs a DOM. */
 export function renderMarkdown(
   source: string | null | undefined,
@@ -304,12 +321,21 @@ export function renderMarkdown(
     return EMPTY;
 
   const parser = parserFor(options);
-  const tokens = parser.lexer(source);
-  const html = parser.parser(tokens);
+  const text = passageSource(source);
+  const tokens = parser.lexer(text);
+
+  if (!hasCode(parser, tokens))
+    return {
+      ...finishMarkdown(sanitiseMarkdownHtml(parser.parser(tokens)), options),
+      codeCopies: [],
+    };
+
+  const placed = placeTokens(tokens, text, { includeText: false });
+  const html = parser.parser(placed.tokens);
 
   return {
     ...finishMarkdown(sanitiseMarkdownHtml(html), options),
-    codeCopies: codeCopies(parser, tokens, source),
+    codeCopies: codeCopies(parser, tokens, source, placed.codeSources),
   };
 }
 
@@ -332,6 +358,6 @@ export function renderPlacedMarkdown(
   return {
     ...finishMarkdown(fragment, options),
     positions,
-    codeCopies: codeCopies(parser, tokens, source),
+    codeCopies: codeCopies(parser, tokens, source, placed.codeSources),
   };
 }

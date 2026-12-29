@@ -156,14 +156,14 @@
   /* The gutter is outside the text so selections never include line numbers. */
   .code-block .diff-row[data-line] {
     position: relative;
-    padding-inline-start: 6ch;
+    padding-inline-start: calc(var(--diff-gutter-width) + 1ch);
   }
 
   .code-block .diff-row[data-line]::before {
     content: attr(data-line);
     position: absolute;
     inset-inline-start: 0;
-    width: 5ch;
+    width: var(--diff-gutter-width);
     text-align: right;
     user-select: none;
   }
