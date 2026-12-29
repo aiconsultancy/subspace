@@ -242,7 +242,14 @@ test("lets a double-click select a word before a thread can move it", async ({
 
   await expect(text).toBeInViewport();
   await page.clock.install();
-  await text.dblclick({ position: { x: 28, y: 9 } });
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+
+  const position = { x: 28, y: 9 };
+
+  await text.click({ position });
+  await page.clock.fastForward(400);
+  await expect(details(page)).toBeHidden();
+  await text.click({ position, clickCount: 2 });
   await page.clock.fastForward(500);
   expect(
     await text.evaluate(
@@ -296,7 +303,7 @@ test("resizes both panes independently, remembers the widths and resets them", a
   await expectNoViolations(page);
 });
 
-test("keeps chosen widths across narrow windows, cancelled drags and People", async ({
+test("keeps chosen widths across narrow windows and interrupted drags", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
@@ -328,6 +335,36 @@ test("keeps chosen widths across narrow windows, cancelled drags and People", as
   await page.mouse.up();
   await expect(thread).toHaveAttribute("aria-valuenow", String(chosen));
 
+  // Removing a captured divider also cancels a preview.
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + edge.width / 2 + 40, edge.y + edge.height / 2);
+  await expect(thread).toHaveAttribute("aria-valuenow", String(chosen - 40));
+  await page.setViewportSize({ width: 390, height: 740 });
+  await expect(thread).toBeHidden();
+  await page.mouse.up();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(thread).toHaveAttribute("aria-valuenow", String(chosen));
+});
+
+test("keeps Thread and People widths during a visit without storage", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(beaconMessages);
+  await answered(page).click();
+  await page.evaluate(() => {
+    Object.defineProperty(Storage.prototype, "setItem", {
+      value() {
+        throw new Error("Storage unavailable");
+      },
+    });
+  });
+
+  const thread = page.getByRole("separator", { name: "Resize thread" });
+  await thread.press("ArrowLeft");
+
+  const chosen = Number(await thread.getAttribute("aria-valuenow"));
   const panel = details(page);
   const people = page.getByRole("separator", { name: "Resize people" });
   await panel.getByRole("link", { name: "People" }).click();

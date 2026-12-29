@@ -17,7 +17,7 @@ interface PaneOptions {
 function readWidth(key: string) {
   const size = Number(readStored("local", key));
 
-  return { key, size: Number.isSafeInteger(size) && size > 0 ? size : null };
+  return Number.isSafeInteger(size) && size > 0 ? size : null;
 }
 
 /**
@@ -34,14 +34,15 @@ export function usePaneWidth({
 }: PaneOptions) {
   const [available, setAvailable] = useState(0);
 
-  const [preferred, setPreferred] = useState(() => readWidth(key));
+  const [preferred, setPreferred] = useState(
+    () => new Map([[key, readWidth(key)]]),
+  );
+
   const [preview, setPreview] = useState<number | null>(null);
 
-  // The same space can show different tools with independent widths.
-  if (preferred.key !== key) {
-    setPreferred(readWidth(key));
-    setPreview(null);
-  }
+  // Preserve choices for the entire visit even when the browser refuses storage.
+  if (!preferred.has(key))
+    setPreferred(new Map(preferred).set(key, readWidth(key)));
 
   const ref = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
@@ -68,7 +69,7 @@ export function usePaneWidth({
     Math.max(min, Math.min(Math.round(size), limit));
 
   const fallback = typeof initial === "number" ? initial : initial(available);
-  const current = clamp(preferred.size ?? fallback);
+  const current = clamp(preferred.get(key) ?? fallback);
   const width = preview === null ? current : clamp(preview);
 
   const resize = (size: number | null) => {
@@ -79,7 +80,7 @@ export function usePaneWidth({
     // Pressing against a temporary window limit must not make it permanent.
     if (next === current) return;
 
-    setPreferred({ key, size: next });
+    setPreferred(new Map(preferred).set(key, next));
     writeStored("local", key, next === null ? null : String(next));
   };
 
@@ -88,6 +89,6 @@ export function usePaneWidth({
     available,
     width,
     fits: limit >= min,
-    divider: { side, min, max: limit, width, resize, setPreview },
+    divider: { paneKey: key, side, min, max: limit, width, resize, setPreview },
   };
 }

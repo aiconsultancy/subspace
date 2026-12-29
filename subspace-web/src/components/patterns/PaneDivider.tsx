@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 
 import type { usePaneWidth } from "@/lib/hooks/use-pane-width.ts";
 import type { KeyboardEvent, PointerEvent } from "react";
@@ -18,11 +18,25 @@ const step = 16;
  */
 export function PaneDivider({
   label,
-  divider: { side, min, max, width, resize, setPreview },
+  divider: { paneKey, side, min, max, width, resize, setPreview },
   className,
 }: PaneDividerProps) {
   const drag = useRef<{ id: number; x: number; size: number } | null>(null);
   const direction = side === "left" ? 1 : -1;
+
+  // Removing a captured handle (e.g. at the narrow breakpoint) can leave
+  // no target for pointercancel. Discard its preview on removal as well.
+  const attach = useCallback(
+    (handle: HTMLDivElement | null) => {
+      if (handle === null) return;
+
+      return () => {
+        drag.current = null;
+        setPreview(null);
+      };
+    },
+    [setPreview],
+  );
 
   const reset = () => {
     resize(null);
@@ -75,6 +89,8 @@ export function PaneDivider({
   return (
     <div className={cn("relative z-10 w-0 shrink-0 self-stretch", className)}>
       <div
+        key={paneKey}
+        ref={attach}
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- An adjustable window splitter, not a thematic break.
         role="separator"
         aria-orientation="vertical"

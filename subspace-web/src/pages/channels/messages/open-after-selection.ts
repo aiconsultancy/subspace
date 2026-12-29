@@ -59,5 +59,5 @@ export function openAfterSelection(event: MouseEvent, open: () => void) {
       document.getSelection()?.isCollapsed !== false
     )
       open();
-  }, 300);
+  }, 500);
 }

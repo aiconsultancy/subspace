@@ -64,6 +64,14 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
     return (
       <span role="note" aria-label="Request status" className={className}>
         {summary}
+        {reports.length > 0 && !conversation.fleet.canMessage ? (
+          <ThreadLink
+            thread={id}
+            className="inline-flex min-h-8 items-center rounded-sm font-semibold text-link hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11"
+          >
+            View request
+          </ThreadLink>
+        ) : null}
       </span>
     );
 
