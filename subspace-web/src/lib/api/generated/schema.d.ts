@@ -21255,6 +21255,7 @@ export interface operations {
                 assigneeId?: string;
                 assignedToMe?: "true";
                 project?: string;
+                projectIds?: string[];
                 status?: string[];
                 madeByType?: string;
                 tag?: string;
@@ -21508,6 +21509,7 @@ export interface operations {
                 assigneeId?: string;
                 assignedToMe?: "true";
                 project?: string;
+                projectIds?: string[];
                 madeByType?: string;
                 tag?: string;
                 q?: string;

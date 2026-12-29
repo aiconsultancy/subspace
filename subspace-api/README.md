@@ -3818,6 +3818,11 @@ such as `D-00042-EXA` matches that reference only. `D-00042` matches the same
 decision number across projects, and `D-0004` matches the start of a reference.
 Follow `nextCursor` to read the next page of the same query.
 
+On the list and `GET /api/v1/decisions/counts`, repeat `projectIds` with
+one UUID per project to limit results to a set of projects. This filter
+combines with `project` and applies before counting or paging. It cannot
+grant access to projects outside the caller's scope.
+
 Every decision has a server-assigned `identifier` such as `D-00042-EXA`.
 The number increments within its project, padded to at least five digits.
 The suffix is the project key at assignment. List, detail, write responses,
