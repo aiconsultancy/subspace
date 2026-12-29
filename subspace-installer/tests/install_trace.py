@@ -139,12 +139,8 @@ elif name == "systemctl" and verb == "is-active":
     print(state)
     sys.exit(0 if state == "active" else 3)
 elif name == "systemctl" and args == ["start", "--", "subspace-fleet-usage-collect.service"]:
-    # The first quota reading after an install (TRACE_COLLECT: fail, or hang past install.sh's bound).
-    collect = os.environ.get("TRACE_COLLECT", "")
-    if collect == "hang":
-        import time
-        time.sleep(600)
-    if collect == "fail":
+    # The first quota reading after an install (TRACE_COLLECT=fail fails it).
+    if os.environ.get("TRACE_COLLECT") == "fail":
         print("collector output, never shown", flush=True)
         print("Job for subspace-fleet-usage-collect.service failed.", file=sys.stderr)
         sys.exit(1)

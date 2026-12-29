@@ -5154,13 +5154,13 @@ class PayloadInstallTests(unittest.TestCase):
                 program = (f"set -euo pipefail\nscratch={folder} app={folder} inputs={folder} no_systemd=false\n"
                            "prune_secrets=false activated=false collector_retirement_failed=false\n"
                            "die() { echo \"$*\" >&2; exit 1; }; python3() { :; }; remove_unstaged_credentials() { :; }\n"
-                           "start_services() { echo cutover; }\n"
+                           "start_services() { echo cutover; }; check_usage_collection() { echo usage-check; }\n"
                            f"systemctl() {{ echo \"systemctl $*\"; return {rc}; }}\n"
                            + script[start:end] + "echo installed\n")
                 result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = ["cutover", *(["systemctl --no-block start subspace-fleet-engineer-survey.service"] if enabled else []),
-                            "installed"]
+                survey = ["systemctl --no-block start subspace-fleet-engineer-survey.service"] if enabled else []
+                expected = ["cutover", "usage-check", *survey, "installed"]
                 self.assertEqual(result.stdout.splitlines(), expected)
                 self.assertEqual("the Chief Engineer survey did not start" in result.stderr, rc != 0)
 
