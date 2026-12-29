@@ -339,6 +339,7 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       expect((yield* read()).current?.phase).toBe("unavailable");
       yield* check(true);
       expect((yield* read()).current?.phase).toBe("started");
+      yield* verifyPersonalVisibility(f, officer, project.id, prerequisite.id);
     } finally {
       setSystemTime();
       yield* change(f.issue.id, f.issue.stateId, new Date());
@@ -348,6 +349,72 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       yield* alter(sql`delete from channel_statuses returning revision`);
       yield* alter(sql`delete from channel_requests returning channel_key`);
     }
+  });
+}
+
+// The prerequisite project starts outside this fleet. Its issue is assigned
+// to the recipient throughout each attempt, so only project visibility changes.
+function verifyPersonalVisibility(
+  f: ReturnType<typeof fixture>,
+  officer: Member,
+  projectId: string,
+  issueId: string,
+) {
+  return Effect.gen(function* () {
+    const fleet = f.fleet.id;
+    const org = f.organisation.id;
+    const reader = {
+      ...f.owner,
+      id: crypto.randomUUID(),
+      subject: "scoped-reader",
+      role: "member" as const,
+    };
+    const ask = (assigneeId: string) =>
+      Effect.gen(function* () {
+        const view = yield* channelStatus(officer, fleet, {});
+        return yield* reconcileChannelStatus(officer, fleet, {
+          intervalMinutes: 240,
+          briefing: {
+            ...fence(view),
+            headline: "",
+            body: "",
+            nextStep: "",
+            confirmed: false,
+            issueReferences: ["LIB-1"],
+            actions: [
+              {
+                kind: "question",
+                id: crypto.randomUUID(),
+                title: "Can we release?",
+                reference: "LIB-1",
+                assigneeId,
+              },
+            ],
+          },
+        });
+      });
+    const grant = (id: string) =>
+      alter(sql`insert into project_memberships (organisation_id, project_id, user_id, role)
+        values (${org}, ${id}, ${reader.id}, 'viewer') returning user_id`);
+
+    yield* alter(sql`update issues set assignee_id=${f.owner.id} where id=${issueId} returning id`);
+    expect(yield* Effect.flip(ask(f.owner.id))).toMatchObject({ status: 400 });
+    yield* alter(
+      sql`update projects set initiative_id=${f.initiative.id} where id=${projectId} returning id`,
+    );
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.users).values(reader),
+      sqlite: ({ db }) => db.insert(sqlite.users).values(reader),
+    });
+    yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+      values (${org}, ${fleet}, ${reader.id}, 'admiral') returning user_id`);
+    yield* grant(f.project.id);
+    yield* alter(sql`update issues set assignee_id=${reader.id} where id=${issueId} returning id`);
+    expect(yield* Effect.flip(ask(reader.id))).toMatchObject({ status: 400 });
+    yield* grant(projectId);
+    expect(yield* ask(reader.id)).toMatchObject({ changed: false });
+    yield* alter(sql`update issues set assignee_id=null where id=${issueId} returning id`);
+    yield* alter(sql`delete from users where id=${reader.id} returning id`);
   });
 }
 
@@ -963,7 +1030,6 @@ function verifyIssueCorrection(
     });
     yield* reject({ actions: [{ ...corrected, assigneeId: other.id }] });
     yield* reject({ headline: "WEB-2 needs review." });
-    yield* reject({ actions: [{ ...corrected, kind: "merge", reference: "example/app#9" }] });
     yield* reject({
       issueReferences: ["WEB-99"],
       actions: [{ ...corrected, reference: "WEB-99" }],
@@ -1124,6 +1190,13 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
         actions,
         resolve,
       });
+    // The question can cite the recipient's own issue. That same key
+    // cannot authorise a merge, even when the open PR is linked to it.
+    yield* alter(sql`update issues set assignee_id=${owner.id} returning id`);
+    expect(
+      yield* Effect.flip(changeRequests([{ ...question(), reference: "WEB-1" }, merge])),
+    ).toMatchObject({ status: 400 });
+    yield* alter(sql`update issues set assignee_id=${captain.id} returning id`);
     yield* changeRequests([merge, ...questions]);
     const [stored] = yield* alter<{ requests: string }>(
       sql`select requests from channel_requests where channel_key=${shipId}`,

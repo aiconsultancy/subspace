@@ -4078,7 +4078,9 @@ its human recipient. Both the officer and the recipient must be able to
 see its project in this fleet. Include the key in `issueReferences` and
 the action’s `reference`. A key accepted only for a personal request cannot
 support a shared citation or a pull request. It stays out of the shared
-briefing’s issue list.
+briefing’s issue list. The API checks the assignment when you register
+or edit the request. Reassigning the issue later leaves the request open
+for the original recipient. Resolve it explicitly when it no longer applies.
 
 To correct a mislinked question during the current turn, verify the issue
 and recipient on a fresh signed read. Send one private update with empty

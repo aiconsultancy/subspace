@@ -845,7 +845,7 @@ export function reconcile(
           org,
           fleet,
           readers: sources.readers,
-          visibleProjectIds: sources.visibleProjectIds,
+          personalTargets: sources.personalTargets,
           origin: sources.requestOwner(member.id),
           decisions: source.decisions,
           work: source.work,

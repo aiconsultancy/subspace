@@ -4,7 +4,7 @@ import {
   channelAdmin,
   channelRecipient,
   digest,
-  personalIssueTargets,
+  type channelStatusSources,
   pullBinding,
   type SourceTx,
 } from "../channel-status-sources";
@@ -203,7 +203,7 @@ export function prepare(
     org,
     fleet,
     readers,
-    visibleProjectIds,
+    personalTargets,
     origin,
     decisions,
     work,
@@ -216,7 +216,7 @@ export function prepare(
     origin: string;
     decisions: readonly { identifier: string }[];
     readers: Map<string, Set<string>> | null;
-    visibleProjectIds: string[];
+    personalTargets: Effect.Success<ReturnType<typeof channelStatusSources>>["personalTargets"];
     work: readonly Task[];
     authoredPulls: readonly Pull[];
     capacityPulls: readonly Pull[];
@@ -248,14 +248,14 @@ export function prepare(
       !fits(input) ||
       decisionKeys.some((k) => !decisions.some((d) => d.identifier === k)) ||
       restrictedProse.test(prose) ||
-      (input.actions ?? []).some((a) => restrictedProse.test(a.title)) ||
+      updates.some((a) => restrictedProse.test(a.title)) ||
       pullReferences.size !== new Set(citedPulls.map((p) => p.reference)).size ||
       (!input.headline.trim() &&
         (input.confirmed ||
           input.headline ||
           input.body ||
           input.nextStep ||
-          !(input.actions?.length || input.resolve?.length))) ||
+          !(updates.length || input.resolve?.length))) ||
       new Set(input.issueReferences).size !== input.issueReferences.length ||
       cited.some((ref) => !references.has(ref)) ||
       personal.some(
@@ -303,10 +303,7 @@ export function prepare(
       )
     )
       return yield* invalid();
-    if (personal.length && !visibleProjectIds.length) return yield* invalid();
-    const targets = personal.length
-      ? yield* personalIssueTargets(tx, org, visibleProjectIds, personal)
-      : [];
+    const targets = yield* personalTargets(personal);
     // A closure can be reversed and an approval can expire. Only a merge is final.
     const actions = new Map(
       saved
