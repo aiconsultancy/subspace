@@ -180,6 +180,7 @@ LONG_CONTEXT_MODELS = {
 OPENCODE_PDF_MODELS = {
     ("claude", "claude-fable-5-2"),
     ("claude", "claude-opus-5-5"),
+    ("claude", "claude-opus-5-6"),
     ("claude", "claude-sonnet-5-5"),
     ("codex", "gpt-6.2-sol"),
 }
