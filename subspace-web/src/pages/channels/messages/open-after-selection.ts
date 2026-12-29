@@ -1,3 +1,4 @@
+import type { RouterHistory } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
 
 /** A paragraph can fill the row even where there is no text. */
@@ -28,7 +29,11 @@ function onText({ target, clientX, clientY }: MouseEvent) {
  * word. Moving the channel under the pointer would spoil that selection.
  * Touch and clicks in the rest of the row need no delay.
  */
-export function openAfterSelection(event: MouseEvent, open: () => void) {
+export function openAfterSelection(
+  event: MouseEvent,
+  open: () => void,
+  history: RouterHistory,
+) {
   const { currentTarget, nativeEvent } = event;
 
   if (
@@ -45,13 +50,14 @@ export function openAfterSelection(event: MouseEvent, open: () => void) {
   const options = { capture: true, signal: pending.signal };
 
   const cancel = () => {
+    clearTimeout(timer);
     pending.abort();
+    unsubscribe();
   };
 
-  document.addEventListener("pointerdown", cancel, options);
-  document.addEventListener("keydown", cancel, options);
-  globalThis.setTimeout(() => {
-    if (pending.signal.aborted) return;
+  const unsubscribe = history.subscribe(cancel);
+
+  const timer = globalThis.setTimeout(() => {
     cancel();
 
     if (
@@ -60,4 +66,7 @@ export function openAfterSelection(event: MouseEvent, open: () => void) {
     )
       open();
   }, 500);
+
+  document.addEventListener("pointerdown", cancel, options);
+  document.addEventListener("keydown", cancel, options);
 }

@@ -60,18 +60,12 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
     </>
   );
 
-  if (replies === 0)
+  const viewOnly = reports.length > 0 && !conversation.fleet.canMessage;
+
+  if (replies === 0 && !viewOnly && !isWaiting)
     return (
       <span role="note" aria-label="Request status" className={className}>
         {summary}
-        {reports.length > 0 && !conversation.fleet.canMessage ? (
-          <ThreadLink
-            thread={id}
-            className="inline-flex min-h-8 items-center rounded-sm font-semibold text-link hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11"
-          >
-            View request
-          </ThreadLink>
-        ) : null}
       </span>
     );
 
@@ -80,9 +74,20 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
       thread={id}
       className={`${className} hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11`}
     >
-      <ReplySummary officers={conversation.fleet.officers} answers={answers} />
+      {replies === 0 ? null : (
+        <ReplySummary
+          officers={conversation.fleet.officers}
+          answers={answers}
+        />
+      )}
       {summary}
-      <span className="sr-only">Open the thread</span>
+      {replies === 0 ? (
+        <span className="font-semibold text-link">
+          {isWaiting ? "Review unsent replies" : "View request"}
+        </span>
+      ) : (
+        <span className="sr-only">Open the thread</span>
+      )}
     </ThreadLink>
   );
 }

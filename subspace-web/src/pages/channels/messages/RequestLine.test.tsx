@@ -138,11 +138,14 @@ describe("RequestLine", () => {
 
     await reply({ status: "unconfirmed" });
 
-    const note = screen.getByRole("note", { name: "Request status" });
-    expect(note).toHaveTextContent("1 reply not confirmed");
+    const link = screen.getByRole("link", { name: /Review unsent replies/u });
+    expect(link).toHaveTextContent("1 reply not confirmed");
     await reply({ status: "refused", reason: "Too long." });
-    expect(note).toHaveTextContent("1 reply not sent · 1 reply not confirmed");
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(link).toHaveTextContent("1 reply not sent · 1 reply not confirmed");
+    expect(link).toHaveAttribute(
+      "href",
+      expect.stringContaining("thread=message-1"),
+    );
     opened.chat.close();
   });
 

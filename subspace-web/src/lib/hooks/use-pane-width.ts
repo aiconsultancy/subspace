@@ -14,7 +14,13 @@ interface PaneOptions {
   readonly reserve: number;
 }
 
+// These keys identify panel types only. Keep an unsaved preference across
+// channel changes when storage is disabled for this browser tab.
+const unsavedWidths = new Map<string, number | null>();
+
 function readWidth(key: string) {
+  if (unsavedWidths.has(key)) return unsavedWidths.get(key) ?? null;
+
   const size = Number(readStored("local", key));
 
   return Number.isSafeInteger(size) && size > 0 ? size : null;
@@ -81,7 +87,10 @@ export function usePaneWidth({
     if (next === current) return;
 
     setPreferred(new Map(preferred).set(key, next));
-    writeStored("local", key, next === null ? null : String(next));
+
+    if (writeStored("local", key, next === null ? null : String(next)))
+      unsavedWidths.delete(key);
+    else unsavedWidths.set(key, next);
   };
 
   return {

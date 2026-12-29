@@ -2,13 +2,14 @@ import { cn } from "cn";
 import { useCallback, useRef } from "react";
 
 import type { usePaneWidth } from "@/lib/hooks/use-pane-width.ts";
-import type { KeyboardEvent, PointerEvent } from "react";
+import type { KeyboardEvent, PointerEvent, Ref } from "react";
 
 export interface PaneDividerProps {
   readonly label: string;
   readonly controls?: string;
   readonly divider: ReturnType<typeof usePaneWidth>["divider"];
   readonly className?: string;
+  readonly ref?: Ref<HTMLDivElement>;
 }
 
 const step = 16;
@@ -22,6 +23,7 @@ export function PaneDivider({
   controls,
   divider: { paneKey, side, min, max, width, resize, setPreview },
   className,
+  ref,
 }: PaneDividerProps) {
   const drag = useRef<{ id: number; x: number; size: number } | null>(null);
   const direction = side === "left" ? 1 : -1;
@@ -89,7 +91,10 @@ export function PaneDivider({
   if (max <= min) return null;
 
   return (
-    <div className={cn("relative z-10 w-0 shrink-0 self-stretch", className)}>
+    <div
+      ref={ref}
+      className={cn("relative z-10 w-0 shrink-0 self-stretch", className)}
+    >
       <div
         key={paneKey}
         ref={attach}

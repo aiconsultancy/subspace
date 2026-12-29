@@ -9,7 +9,7 @@ import { PeoplePanel } from "./PeoplePanel.tsx";
 import { ThreadPanel } from "./ThreadPanel.tsx";
 import { usePanelFocus } from "./use-panel-focus.ts";
 
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, Ref, RefCallback } from "react";
 import type { Conversation } from "./conversation.ts";
 
 export interface DetailsPanelProps {
@@ -21,6 +21,8 @@ export interface DetailsPanelProps {
   /** When no width fits, the panel takes the whole conversation. */
   readonly width: number | undefined;
   readonly toggleExpanded: (() => void) | undefined;
+  readonly closeRef: Ref<HTMLAnchorElement>;
+  readonly retainFocus: RefCallback<HTMLElement>;
 }
 
 const route = getRouteApi("/_shell/channels/$fleet/$channel");
@@ -32,6 +34,8 @@ export function DetailsPanel({
   hasThread,
   width,
   toggleExpanded,
+  closeRef,
+  retainFocus,
 }: DetailsPanelProps) {
   const navigate = route.useNavigate();
   const panel = useRef<HTMLElement>(null);
@@ -68,6 +72,8 @@ export function DetailsPanel({
         Channel details
       </h2>
       <DetailsHeader
+        closeRef={closeRef}
+        retainFocus={retainFocus}
         shown={opened === undefined ? "people" : "thread"}
         hasThread={hasThread}
         expanded={width === undefined}

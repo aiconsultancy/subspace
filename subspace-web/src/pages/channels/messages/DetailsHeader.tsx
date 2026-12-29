@@ -8,6 +8,8 @@ import { Button, buttonVariants } from "@/components/ui/button.tsx";
 
 import { withoutDetails } from "./details-search.ts";
 
+import type { Ref, RefCallback } from "react";
+
 export interface DetailsHeaderProps {
   readonly shown: "people" | "thread";
   /** Whether there is a thread to go back to. */
@@ -15,6 +17,8 @@ export interface DetailsHeaderProps {
   readonly expanded: boolean;
   readonly toggleExpanded: (() => void) | undefined;
   readonly place: string;
+  readonly closeRef: Ref<HTMLAnchorElement>;
+  readonly retainFocus: RefCallback<HTMLElement>;
 }
 
 const labels = { thread: "Thread", people: "People" } as const;
@@ -26,6 +30,8 @@ export function DetailsHeader({
   expanded,
   toggleExpanded,
   place,
+  closeRef,
+  retainFocus,
 }: DetailsHeaderProps) {
   const sizeLabel = expanded ? "Restore split view" : `Expand ${shown}`;
 
@@ -65,6 +71,7 @@ export function DetailsHeader({
           variant="ghost"
           size="icon"
           className="text-muted-foreground"
+          ref={retainFocus}
           title={sizeLabel}
           aria-label={sizeLabel}
           onClick={toggleExpanded}
@@ -74,6 +81,7 @@ export function DetailsHeader({
       ) : null}
       <Link
         to="."
+        ref={closeRef}
         search={withoutDetails}
         aria-label="Close details"
         className={buttonVariants({
