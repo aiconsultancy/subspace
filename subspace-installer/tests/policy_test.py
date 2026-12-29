@@ -584,8 +584,7 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(migrated["fleetRead"], fleet["sites"][1]["fleetRead"])
         self.assertEqual(validate(installed, private, check_files=False)["sites"][1], fleet["sites"][1])
         changed_api = {**installed, "api": {**installed["api"], "url": "https://new-api.example.com"}}
-        with self.assertRaisesRegex(Invalid, "same HTTPS API origin as api.url"):
-            validate(changed_api, private, check_files=False)
+        self.assertEqual(validate(changed_api, private, check_files=False)["sites"][1]["fleetRead"], migrated["fleetRead"])
         installed["officerCode"] = {**officer, "fleetId": "00000000-0000-4000-8000-000000000022"}
         with self.assertRaisesRegex(Invalid, "same fleet UUID and HTTPS API origin"):
             validate(installed, private, check_files=False)

@@ -115,6 +115,7 @@ class Context:
     static: Path
     panel: str | None
     nett_hash: str | None = None
+    stargate_cors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -303,9 +304,6 @@ def config(value, ports, reserved, officer_hosts=(), protected={}, *, fleet_api=
                 # The session-check origin may be an alias distinct from the officer signing API.
                 require(peers == {identity}, f"Site {site['name']} fleetRead must use the same fleet UUID and "
                         "HTTPS API origin as the other managed fleet services.")
-            else:
-                require(not signing_origin or options["apiOrigin"] == signing_origin,
-                        f"Site {site['name']} fleetRead must use the same HTTPS API origin as api.url.")
     return sites
 
 
@@ -339,8 +337,9 @@ def migrate_stargate_read(site, entry, peers, signing_origin, published):
                     "or an explicit fleetRead configuration.")
         options = {"fleetId": fleet_id, "apiOrigin": api_origin, "origin": origin, "credential": legacy["credential"]}
     paths = site.get("paths", ["/api/v1/"])
-    site["paths"] = ["/api/v1/"] if any("/api/v1/".startswith(path) for path in paths) else [
-        path for path in paths if path.startswith("/api/v1/")]
+    require(any("/api/v1/".startswith(path) for path in paths),
+            f"{label} needs GET access to /api/v1/ to migrate to fleetRead.")
+    site["paths"] = ["/api/v1/"]
     site["fleetRead"] = fleet_read(options, site, label)
 
 
@@ -447,12 +446,9 @@ def fleet_read(value, site, label):
         valid = origin == base or (port and int(port[1]) != 443 and int(port[1]) <= 65535)
     require(valid, f"{label} fleetRead origin must be the canonical HTTPS origin of its single host.")
     if site["upstream"] == "stargate":
-        paths = site.setdefault("paths", ["/api/v1/"])
-        require(all(path.startswith("/api/v1/") for path in paths),
-                f"{label} fleetRead serves Stargate paths under /api/v1/ only.")
-        require("GET" in site.get("methods", ["GET"]) and all(
-            any(route.startswith(path) for path in paths) for route in ("/api/v1/fleet", "/api/v1/ships/")),
-            f"{label} fleetRead needs GET access to the fleet and ship routes under /api/v1/.")
+        require(site.setdefault("paths", ["/api/v1/"]) == ["/api/v1/"],
+                f"{label} fleetRead needs the /api/v1/ path prefix for Stargate fleet, ship and event reads.")
+        require("GET" in site.get("methods", ["GET"]), f"{label} fleetRead needs GET access to /api/v1/.")
         if (methods := site.get("methods")) and "OPTIONS" not in methods:
             methods.append("OPTIONS")
     return {**session_options(value, f"{label} fleetRead"), "origin": origin,
@@ -915,6 +911,12 @@ def fleet_read_route(site, context, target, host):
         respond 403"""
 
 
+def stargate_cors_matcher(origins):
+    # Match the Fleet API's origin patterns, including its whole-label wildcard.
+    alternatives = "|".join(re.escape(origin).replace(r"\*", "[a-z0-9-]+") for origin in origins)
+    return f'@fleetCors header_regexp Origin "^(?:{alternatives})$"'
+
+
 def site_block(site, context):
     """One operator site's block."""
     hosts = ", ".join("https://" + host + ("" if site["port"] == 443 else f":{site['port']}")
@@ -998,6 +1000,11 @@ def site_block(site, context):
             header_up -X-API-Key
             header_down -Set-Cookie
         }}""")
+            if context.stargate_cors:
+                matchers.append(stargate_cors_matcher(context.stargate_cors))
+                # Set after proxying so a successful read does not get a duplicate origin header.
+                handlers.append("header @fleetCors >Access-Control-Allow-Origin {http.request.header.Origin}")
+                handlers.append("header +Vary Origin")
         matchers.extend((f"@fleetWrite not method {methods}", "@fleetUpgrade header Upgrade *",
                          "@fleetAllowed vars fleet_read_allowed yes"))
         handlers.append(fleet_read_route(site, context, target, host))
@@ -1045,11 +1052,13 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
         panel = panel_path(management_key)
     wanted.update((f"{TOKENS_FOLDER}/{name}", token) for name, token in tokens.items())
     handlers = mockups.files(layout.previews)
+    stargate_cors = tuple(((cfg.get("stargate") or {}).get("api") or {}).get("corsOrigins", ()))
     for site in cfg["sites"]:
         copies = {kind: f"tls/site-{site[kind]}" for kind in ("certificate", "key")}
         wanted.update((copy, files[site[kind]].decode("ascii")) for kind, copy in copies.items())
         context = Context(layout.settings / copies["certificate"], layout.settings / copies["key"],
-                          layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel)
+                          layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel,
+                          stargate_cors=stargate_cors)
         if "nettAccess" in site:
             context = replace(context, nett_hash=nett_install.password_hash(site, files))
         blocks.append(site_block(site, context))
