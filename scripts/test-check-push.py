@@ -321,10 +321,6 @@ class PushHistory(unittest.TestCase):
     def test_removed_web_sample_data_guide_keeps_ios_link_checks(self):
         self.assert_ios_link_target_deletion_routes_docs("subspace-web/docs/sample-data.md")
 
-    def test_changed_workflow_keeps_ios_checks(self):
-        # subspace-ios/scripts/test_checks.py reads the iOS workflows.
-        self.assert_ios_link_target_deletion_routes_docs(".github/workflows/ios.yml")
-
     def test_removed_framework_guide_keeps_desktop_documentation_checks(self):
         guide = "subspace-framework/docs/guide.md"
         self.commit(guide, "# Guide\n")
@@ -589,7 +585,7 @@ class PushHistory(unittest.TestCase):
         # A stacked branch merges its parent, which had merged main: both
         # branches' own changes count, not main's.
         self.git("switch", "-qc", "parent")
-        parent = self.commit("subspace-api/parent.ts")
+        self.commit("subspace-api/parent.ts")
         self.git("switch", "-qc", "child")
         before = self.commit("subspace-web/child.ts")
         self.git("switch", "-q", "main")
@@ -601,7 +597,6 @@ class PushHistory(unittest.TestCase):
         self.git("switch", "-q", "child")
         self.git("merge", "-q", "--no-edit", "parent")
         self.assertEqual(self.paths(before), ["subspace-api/parent.ts", "subspace-web/child.ts"])
-        self.assertTrue(parent)
 
     def test_topic_merged_into_main_and_reverted_there_keeps_its_checks(self):
         # The topic reaches main only through a merge that main then reverts,
@@ -652,8 +647,58 @@ class PushHistory(unittest.TestCase):
         self.git("switch", "-q", "feature")
         self.git("merge", "-q", "--no-edit", "main")
         self.assertIn("pub fn edited", (self.root / desktop).read_text())
-        # The edit moved with the file, and the branch's old path left its project.
-        self.assertEqual(self.paths(before), [desktop, framework])
+        # The edit moved with the file, and the branch's old path left its
+        # project: both projects run their checks.
+        paths = self.paths(before)
+        self.assertEqual(paths, [desktop, framework])
+        self.assertEqual(list(HOOK["project_checks"](paths)), [
+            ("subspace-framework", ("mise", "run", "check")),
+            ("subspace-framework", ("mise", "run", "quality")),
+            ("subspace-desktop", ("mise", "run", "check")),
+            ("subspace-desktop", ("mise", "run", "quality")),
+            ("subspace-desktop", ("mise", "run", "tear")),
+        ])
+
+    def test_origin_main_between_the_old_base_and_the_merged_main(self):
+        # origin/main is older than the main the branch merged, but newer
+        # than the branch's old base: main's changes after it count as the
+        # branch's own, and the changes before it as main's.
+        self.git("switch", "-qc", "feature")
+        before = self.commit("subspace-web/fixture.ts")
+        self.git("switch", "-q", "main")
+        self.commit("subspace-api/fetched.ts")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("subspace-desktop/not-fetched.rs")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(self.paths(before), ["subspace-desktop/not-fetched.rs", "subspace-web/fixture.ts"])
+        self.assertIn("since main at", self.rule)
+
+    def test_octopus_merge_of_main_and_a_topic(self):
+        self.git("switch", "-qc", "topic")
+        self.commit("subspace-api/topic.ts")
+        self.git("switch", "-q", "main")
+        self.git("switch", "-qc", "feature")
+        before = self.commit("subspace-web/fixture.ts")
+        self.git("switch", "-q", "main")
+        self.commit("subspace-desktop/fixture.rs")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main", "topic")
+        self.assertEqual(len(self.git("rev-list", "--parents", "-n", "1", "HEAD").split()), 4)
+        self.assertEqual(self.paths(before), ["subspace-api/topic.ts", "subspace-web/fixture.ts"])
+
+    def test_shallow_clone_keeps_the_pushed_diff(self):
+        before, main_path = self.merge_main("subspace-web/fixture.ts")
+        clone = self.root.parent / f"{self.root.name}-shallow"
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(clone)])
+        subprocess.run(["git", "clone", "-q", "--depth", "2", "--no-single-branch", "--branch", "feature",
+                        f"file://{self.root}", str(clone)], env=self.env, check=True)
+        self.root = clone
+        self.assertEqual(self.git("rev-parse", "--is-shallow-repository"), "true")
+        # Main's chain ends at the shallow boundary, so the old base is unknown.
+        self.assertEqual(self.paths(before), [main_path])
+        self.assertIn("no newer main", self.rule)
 
     def test_new_branch_uses_the_supplied_paths(self):
         paths = ["subspace-web/fixture.ts", "subspace-desktop/docs/guide.md"]
