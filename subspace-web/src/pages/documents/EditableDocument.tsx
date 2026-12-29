@@ -53,6 +53,12 @@ interface EditableDocumentProps {
   readonly children: ReactNode;
 }
 
+function draftActionLabel(state: DraftState, restoring: boolean) {
+  if (restoring) return "Restore as draft";
+
+  return state.draft ? "Resume draft" : "Edit document";
+}
+
 /** The draft endpoint also checks access to every source of a shared document. */
 export function EditableDocument({
   hidden,
@@ -138,9 +144,6 @@ export function EditableDocument({
 
   if (hidden) return null;
 
-  const editLabel = state?.draft ? "Resume draft" : "Edit document";
-  const label = restoring ? "Restore as draft" : editLabel;
-
   return (
     <>
       <PageHeader
@@ -158,7 +161,7 @@ export function EditableDocument({
                   else setEditing(true);
                 }}
               >
-                {label}
+                {draftActionLabel(state, restoring)}
               </Button>
             ) : null}
           </>
