@@ -168,7 +168,7 @@ fn archiving_a_page_with_pages_below_it_needs_a_choice(cx: &mut TestAppContext) 
     click("confirm-action", view);
     assert_eq!(
         service.writes(),
-        ["POST /documents/handbook/archive?children=archive"]
+        ["POST /documents/handbook/archive?children=archive&version=1"]
     );
     assert_eq!(tree(&board, view), ["- Runbook", "- Checklist"]);
     menu("checklist", view);

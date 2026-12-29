@@ -130,7 +130,7 @@ pub(super) fn button(
     document: &CoreDocument,
     cx: &Context<Projects>,
 ) -> Option<IconButton> {
-    if !this.may_archive_document(document) {
+    if !this.may_archive_document(document, cx) {
         return None;
     }
     let target = Target::from(document);

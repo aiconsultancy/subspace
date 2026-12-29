@@ -88,9 +88,11 @@ impl Start {
         self.types.iter().find(|row| row.choice.id == *id)
     }
 
-    pub(super) fn type_is_retired(&self, template: &DocumentTemplateRow) -> bool {
-        let kind = self.kind(template);
-        kind.is_some_and(|row| !row.choice.is_active)
+    pub(super) fn copy_type(&self, template: &DocumentTemplateRow) -> Option<String> {
+        template
+            .document_type_id
+            .clone()
+            .filter(|_| self.kind(template).is_none_or(|row| row.choice.is_active))
     }
 
     /// Which type the copy gets, and that it is only a copy.
@@ -135,10 +137,12 @@ impl Projects {
             |this, offered, cx| {
                 this.documents.task = None;
                 let form = this.documents.form.as_mut();
-                if let (Some(start), Ok(offered)) =
-                    (form.and_then(|form| form.start.as_mut()), offered)
-                {
-                    start.follow(offered);
+                if let (Some(form), Ok(offered)) = (form, offered) {
+                    if offered.templates.is_none() {
+                        form.start = None;
+                    } else if let Some(start) = form.start.as_mut() {
+                        start.follow(offered);
+                    }
                 }
                 cx.notify();
             },

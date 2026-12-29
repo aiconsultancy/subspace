@@ -167,7 +167,7 @@ impl Client {
                 current: Box::new(current),
             });
         }
-        let query = if let Some(children) = children {
+        let mut query = if let Some(children) = children {
             if !self.supports_document_nesting()? {
                 return Err(Error::Unsupported.into());
             }
@@ -179,6 +179,11 @@ impl Client {
         } else {
             vec![]
         };
+        // The shared preflight also serves older backends. Subspace checks
+        // the version again inside the archive transaction.
+        if self.service() == Backend::Subspace {
+            query.push(("version".into(), version.to_string()));
+        }
         let result = self.write_documents(
             Request {
                 path: vec!["documents", document, action.path()],
@@ -230,7 +235,7 @@ impl Client {
     fn read_after_conflict(&self, document: &str) -> Result<CoreDocument, Error> {
         match self.service() {
             Backend::Subspace => self.read_core_document(document),
-            Backend::Nett => self.nett_get_afresh(&["documents", document]),
+            Backend::Nett => self.nett_get_afresh(&["documents", document], &[]),
         }
     }
 }

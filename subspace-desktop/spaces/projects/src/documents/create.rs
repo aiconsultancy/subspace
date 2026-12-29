@@ -23,7 +23,7 @@ fn send(
         type_id,
         template,
     } = text;
-    if let Some((id, retired)) = template {
+    if let Some((id, copy_type)) = template {
         let target = match &place {
             Place::Under(p) => TemplateTarget::Child {
                 home: p.home.as_ref(),
@@ -35,7 +35,7 @@ fn send(
             },
         };
         return client
-            .create_document_from_template(target, &title, &id, retired)
+            .create_document_from_template(target, &title, &id, copy_type.as_deref())
             .map(drop);
     }
     match place {

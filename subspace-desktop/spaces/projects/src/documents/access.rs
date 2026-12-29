@@ -1,6 +1,7 @@
 //! What the person may do with a document, which its home decides, and what
 //! that home is called.
 
+use gpui_kit::App;
 use subspace_api_client::{
     documents::{CoreDocument, DocumentHome, DocumentHomeKind},
     projects::PlanningProject,
@@ -25,7 +26,21 @@ impl Projects {
     }
 
     /// Archiving and unarchiving are for those who manage the home.
-    pub(super) fn may_archive_document(&self, document: &CoreDocument) -> bool {
+    pub(super) fn may_archive_document(&self, document: &CoreDocument, cx: &App) -> bool {
+        if let Some(home) = document
+            .home
+            .as_ref()
+            .filter(|h| h.kind == DocumentHomeKind::Initiative)
+        {
+            return self
+                .initiatives
+                .read(cx)
+                .memberships()
+                .iter()
+                .find(|item| item.id == home.id)
+                .and_then(|item| item.access.as_ref())
+                .is_some_and(|access| access.can_manage_documents());
+        }
         self.home_project(document)
             .is_none_or(PlanningProject::can_manage_settings)
     }

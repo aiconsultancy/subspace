@@ -87,16 +87,15 @@ impl Client {
         target: TemplateTarget<'_>,
         title: &str,
         template: &str,
-        without_type: bool,
+        type_id: Option<&str>,
     ) -> Result<CoreDocument, DocumentWriteError> {
         let mut body = json!({"title": title, "home": target.home(), "templateId": template});
         if let TemplateTarget::Project { id, version } = target {
             body["referenceContext"] =
                 json!({"target":{"kind":"project","id":id},"version":version});
         }
-        if without_type {
-            body["documentTypeId"] = serde_json::Value::Null;
-        }
+        // Keep the type shown in the form, including an explicit no type.
+        body["documentTypeId"] = json!(type_id);
         if let TemplateTarget::Child { parent, .. } = target {
             if !self.supports_document_nesting()? {
                 return Err(Error::Unsupported.into());

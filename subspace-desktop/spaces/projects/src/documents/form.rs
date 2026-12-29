@@ -70,7 +70,7 @@ impl Place {
 
 /// What the person has typed and chosen.
 pub(super) struct Text {
-    pub(super) template: Option<(String, bool)>,
+    pub(super) template: Option<(String, Option<String>)>,
     pub(super) title: String,
     pub(super) content: String,
     pub(super) type_id: Option<String>,
@@ -167,7 +167,7 @@ impl Form {
             .map(|start| {
                 start
                     .template()
-                    .map(|row| row.map(|row| (row.id.clone(), start.type_is_retired(row))))
+                    .map(|row| row.map(|row| (row.id.clone(), start.copy_type(row))))
             })
             .transpose()?
             .flatten();

@@ -146,7 +146,7 @@ fn a_copy_takes_the_text_and_type_of_its_template(cx: &mut TestAppContext) {
         assert_eq!(sent.get("content"), None);
         assert_eq!(sent["referenceContext"]["target"]["kind"], "project");
         assert!(sent["referenceContext"]["version"].is_number());
-        assert_eq!(sent.get("documentTypeId"), None, "the service copies it");
+        assert_eq!(sent["documentTypeId"], "guide");
     }
 }
 

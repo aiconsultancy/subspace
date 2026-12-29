@@ -74,14 +74,7 @@ impl Projects {
                 .can_manage_settings()
                 .then(|| Home::Project(home.id.clone())),
             DocumentHomeKind::Initiative => self
-                .initiatives
-                .read(cx)
-                .memberships()
-                .iter()
-                .find(|item| item.id == home.id)?
-                .access
-                .as_ref()?
-                .can_manage_documents()
+                .may_archive_document(document, cx)
                 .then(|| Home::Initiative(home.id.clone())),
             _ => None,
         }

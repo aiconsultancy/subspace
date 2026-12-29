@@ -19,7 +19,7 @@ fn row() -> Value {
 }
 
 fn chosen() -> Value {
-    json!({"title":TITLE, "home":{"kind":"initiative","initiativeId":PROJECT},"templateId":TEMPLATE})
+    json!({"title":TITLE, "home":{"kind":"initiative","initiativeId":PROJECT},"templateId":TEMPLATE,"documentTypeId":TYPE})
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn template_date_is_required() {
 }
 
 #[test]
-fn creating_from_a_template_uses_server_defaults_at_the_top_or_under_a_parent() {
+fn creating_from_a_template_keeps_the_chosen_type_at_the_top_or_under_a_parent() {
     for service in SHARED {
         let mut exchanges = capability(service, &[FEATURE, "documentNesting"]);
         let saved = json!({"document":core::document(1, 1, "Template text"),"outcome":"created"});
@@ -97,7 +97,7 @@ fn creating_from_a_template_uses_server_defaults_at_the_top_or_under_a_parent() 
             ] {
                 assert_eq!(
                     client
-                        .create_document_from_template(target, TITLE, TEMPLATE, false)
+                        .create_document_from_template(target, TITLE, TEMPLATE, Some(TYPE))
                         .unwrap()
                         .content,
                     "Template text"
@@ -125,7 +125,7 @@ fn refusals_and_unconfirmed_copies_return_distinct_results() {
         ]);
         run(service, exchanges, |client| {
             assert!(
-                matches!(client.create_document_from_template(TemplateTarget::Initiative(PROJECT), TITLE, TEMPLATE, false),
+                matches!(client.create_document_from_template(TemplateTarget::Initiative(PROJECT), TITLE, TEMPLATE, Some(TYPE)),
                 Err(DocumentWriteError::Refused(refusal)) if refusal.errors.contains_key("templateId"))
             );
             assert!(matches!(
@@ -133,7 +133,7 @@ fn refusals_and_unconfirmed_copies_return_distinct_results() {
                     TemplateTarget::Initiative(PROJECT),
                     TITLE,
                     TEMPLATE,
-                    false
+                    Some(TYPE)
                 ),
                 Err(DocumentWriteError::Unconfirmed)
             ));
@@ -155,7 +155,7 @@ fn missing_template_capability_never_calls_template_routes() {
                     TemplateTarget::Initiative(PROJECT),
                     TITLE,
                     TEMPLATE,
-                    false
+                    Some(TYPE)
                 ),
                 Err(DocumentWriteError::Read(Error::Unsupported))
             ));

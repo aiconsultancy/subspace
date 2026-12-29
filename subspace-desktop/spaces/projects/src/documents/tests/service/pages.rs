@@ -116,8 +116,11 @@ impl Stored {
         if let Some(refusal) = self.refusal.take() {
             return Some(refusal);
         }
-        // Archiving names no version.
-        let version = body.get("version").and_then(Value::as_u64);
+        let version = body.get("version").and_then(Value::as_u64).or_else(|| {
+            query
+                .split('&')
+                .find_map(|part| part.strip_prefix("version=")?.parse().ok())
+        });
         if version.is_some_and(|version| version != u64::from(self.pages[at].version)) {
             return Some((409, json!({"detail": "Someone else saved this document."})));
         }
