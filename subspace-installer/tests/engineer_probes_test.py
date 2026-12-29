@@ -11,6 +11,13 @@ from engineer_fakes import FleetVM  # noqa: E402
 from engineer_model import APP, SUDO  # noqa: E402
 
 
+class TargetsTest(unittest.TestCase):
+    def test_a_planned_restart_s_boot_unit_is_never_repaired(self):
+        """It waits for the installer locks, which a repair would hold while waiting for it."""
+        self.assertEqual(probes.targets(["subspace-fleet-resume.service", "subspace-fleet-proxy.service"]),
+                         ("subspace-fleet-proxy.service",))
+
+
 class OfficerRouteTest(unittest.TestCase):
     def test_officer_route_and_probe_agree_for_each_configuration(self):
         vm = FleetVM(Path("/example"))

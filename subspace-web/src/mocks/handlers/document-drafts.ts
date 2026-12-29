@@ -11,6 +11,8 @@ import {
   savedTitle,
 } from "./documents-store.ts";
 
+import { needsReview } from "./document-reviews-store.ts";
+
 import type { Draft, Params, Target } from "./documents-store.ts";
 
 const path = "*/api/v1/projects/:project/document-drafts/:kind/:documentId";
@@ -62,9 +64,25 @@ function discard(key: string, latestRevision: number) {
   return HttpResponse.json({ latestRevision, draft: null });
 }
 
-function publish(target: Target, draft: Draft | undefined) {
+function publish(
+  target: Target,
+  draft: Draft | undefined,
+  documentVersion: unknown,
+) {
+  if (
+    !target.record &&
+    documentVersion !== undefined &&
+    documentVersion !== target.current.version
+  )
+    return problem(409, "The document version is stale.", {
+      currentVersion: target.current.version,
+    });
+
   if (draft?.baseRevision !== target.latestRevision)
     return stale(target.latestRevision);
+
+  if (!target.record && needsReview(target.current.id))
+    return problem(409, "Save a shared draft for review before publishing.");
 
   return discard(target.key, appendRevision(target, draft));
 }
@@ -93,7 +111,8 @@ function route(action: "read" | "save" | "publish" | "discard") {
 
     if (action === "save") return save(target, draft, input);
 
-    if (action === "publish") return publish(target, draft);
+    if (action === "publish")
+      return publish(target, draft, input["documentVersion"]);
 
     return discard(target.key, target.latestRevision);
   });

@@ -3501,7 +3501,8 @@ cooperating writers are the host's payload receiver and the `subspace-setup`
 launcher (`vm/receive-payload.sh`, `vm/setup-launcher.sh`), setup itself
 (`vm/setup_inputs.py`), the installer (`install.sh`, including the lock it
 inherits on descriptor 9 from a reapply or a prepared apply), the maintenance
-timers (`runtime.py maintenance`) and the Chief Engineer's lease broker
+timers (`runtime.py maintenance`), [planned restarts](#planned-restarts-and-reboots)
+(`lib/fleet_restart.py`) and the Chief Engineer's lease broker
 (`lib/engineer_reapply_unit.py`, which passes both locks to the deploy
 executor).
 
@@ -4351,6 +4352,86 @@ timer, or use a systemd calendar expression. Inspect the schedule with
 `systemctl list-timers 'subspace-fleet-*'` and service logs with
 `journalctl --namespace=subspace-fleet`.
 
+### Planned restarts and reboots
+
+A service keeps using an old shared library until it restarts, and a restart
+cuts off whatever its agents are doing. These commands go ahead only when
+nobody is working:
+
+```sh
+sudo subspace-fleetctl restart --wait 60
+sudo subspace-fleetctl restart subspace-fleet-engine-ouzel.service
+sudo subspace-fleetctl reboot --wait 60
+```
+
+`restart` takes the running fleet services you name, or all of them if you
+name none. It leaves out units that only run a setup step, such as the
+firewall's. The Stargate gateways always restart too. `reboot` restarts the
+VM. Both commands:
+
+1. Take both [installer locks](#installer-locks), so no installation,
+   maintenance job or repair runs at the same time.
+2. Check that the fleet is idle. An active or queued fleet job, a working
+   officer or crew member, a Chief Engineer session, an active OpenCode
+   session, an open form or permission prompt, or a reply still being
+   delivered counts as work. So does a service that does not answer.
+3. Hold new work for the gateways and every officer, then check again.
+4. Stop the gateways.
+
+`restart` then restarts the other services in their systemd order, and checks
+that they stay up and that every engine answers. Last, it starts the gateways,
+checks them and the Fleet API's ships, and lets work in again. After a
+`reboot`, the same checks run once the VM is back.
+
+If the fleet is busy, the command changes nothing, says why and exits with
+status 75. With `--wait` it tries again for that many minutes first. Someone
+typing directly into an OpenCode session is not held, so ask people to stay
+out of attached sessions during a restart.
+
+If a running service does not stay up while it is checked beforehand, the
+command also changes nothing, but exits with status 1 and does not try again.
+A service that has already stopped, or is between crashes, may be left out, so
+look for one first:
+
+```sh
+systemctl list-units --all --state=failed,activating 'subspace-*'
+```
+
+**If a check fails once the gateways are stopped**, they stay stopped so that
+no new requests reach agents on a broken fleet. A running engine can still tell
+its captain that crew work has finished, which may start a turn. The file
+`/var/lib/subspace-fleet/restart.json` lists the units to check. While it
+exists, even after a reboot, no gateway starts, except while `restart` or
+`resume` is checking it. Fix the service the command named, then run:
+
+```sh
+sudo subspace-fleetctl resume
+```
+
+`resume` starts whatever is still stopped, repeats the checks and lets work in.
+It restarts nothing that is already running, so if the restart itself was
+refused or interrupted, run `restart` or `reboot` again afterwards. Running the
+installer again also works, because the installer restarts and checks the fleet
+itself. By default, that also moves Stargate to its
+[latest release](#stargate-pin). The Chief Engineer, when enabled, sees the
+stopped gateways as a fault and may reapply the installer. To start the fleet
+without the checks, delete `restart.json` and start the gateway units listed in
+`/etc/subspace-fleet/units`.
+
+**After a reboot**, `subspace-fleet-resume.service` runs `resume` for you. The
+gateways stay stopped until it passes. Follow it with
+`journalctl -u subspace-fleet-resume.service`. A reboot you start another way
+is not held or checked.
+
+On Ubuntu, `needrestart` normally restarts services by itself after a package
+update. The installer adds `/etc/needrestart/conf.d/subspace-fleet.conf`, which
+stops it doing so for units whose names start with `subspace-`. It still lists
+them as needing a restart (`sudo needrestart -r l`), and other services are
+unaffected. Check that list after library updates, because a listed service
+runs the old library until you restart it. `subspace-fleetctl restart` covers
+the services of this fleet. Restart any other `subspace-` unit with
+`systemctl`, or reboot.
+
 ## Dispatch, upgrade and uninstall
 
 Create an inventory like [inventory.example.json](inventory.example.json).
@@ -4796,6 +4877,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_push_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
+`python3 -B subspace-installer/tests/fleet_restart_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
 `python3 -B subspace-installer/tests/medical_test.py`,

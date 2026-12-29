@@ -11,6 +11,7 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { fetchPendingAccess, fetchUserBatch, fetchUsers } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
 
+import type { DocumentHome } from "@/integrations/documents/types.ts";
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
@@ -93,6 +94,27 @@ export function useDecisionAssignees(projectKey: string, enabled: boolean) {
     }),
     select: humans,
     enabled,
+  });
+}
+
+/** Decisions and reviews require the same active human project contributors.
+ * An initiative needs its own scope, even when it contains projects. */
+export function useDocumentReviewers(
+  home: NonNullable<DocumentHome>,
+  enabled: boolean,
+) {
+  const { api } = useServices();
+
+  const scope: UserQuery =
+    home.kind === "project"
+      ? { project: home.id, decisionAssignees: "true" }
+      : { reviewInitiative: home.id };
+
+  return useQuery({
+    ...usersQuery(api, scope),
+    select: humans,
+    enabled,
+    staleTime: 0,
   });
 }
 

@@ -30,12 +30,13 @@ pub enum Feature {
     /// Pages have parents, sibling order and an archive choice for children.
     DocumentNesting,
     DocumentComments,
+    DocumentReviews,
     DocumentTemplates,
     DocumentFavourites,
 }
 
 impl Feature {
-    pub(super) const ALL: [Self; 12] = [
+    pub(super) const ALL: [Self; 13] = [
         Self::InitiativeChannels,
         Self::ChatUploads,
         Self::Attachments,
@@ -46,6 +47,7 @@ impl Feature {
         Self::NotificationInbox,
         Self::DocumentNesting,
         Self::DocumentComments,
+        Self::DocumentReviews,
         Self::DocumentTemplates,
         Self::DocumentFavourites,
     ];
@@ -63,6 +65,7 @@ impl Feature {
             Self::NotificationInbox => "notificationInbox",
             Self::DocumentNesting => "documentNesting",
             Self::DocumentComments => "documentComments",
+            Self::DocumentReviews => "documentReviews",
             Self::DocumentTemplates => "documentTemplates",
             Self::DocumentFavourites => "documentFavourites",
         }

@@ -1,0 +1,13 @@
+{
+  "title": "Review in a narrow pane",
+  "description": "Read the changes, then scroll to approve or ask for changes.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "narrow.png"
+    },
+    {
+      "image": "actions.png"
+    }
+  ]
+}

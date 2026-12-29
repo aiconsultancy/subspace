@@ -58,6 +58,7 @@ mapfile -t units < "$etc/units"
 systemd-analyze verify "${units[@]/#//etc/systemd/system/}"
 grep -Fxq 'subspace-fleet-crew-mapping.socket' "$etc/units"
 test -x "$app/bin/subspace-crew-mapping"
+grep -Fq '{override_rc}->{qr(^subspace-)} = 0;' /etc/needrestart/conf.d/subspace-fleet.conf
 python3 /installer/tests/fixture.py check_shape "$work" uncommissioned
 python3 /installer/tests/fixture.py officer_file_tools "$work"
 # Every Stargate source marker the installer probes is in the pinned release. A probe that finds nothing
@@ -89,6 +90,7 @@ fi
 python3 -B /installer/tests/agentsview_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py
+python3 -B /installer/tests/fleet_restart_test.py
 python3 -B /installer/tests/engineer_inventory_test.py
 python3 -B /installer/tests/engineer_inventory_gateway_test.py
 python3 -B /installer/tests/engineer_inventory_docker_payload_test.py
@@ -379,6 +381,7 @@ test -f "$cloud/user-owned"
 test ! -e "$state/agents/atlas/.config/subspace/github-app.pem"
 test ! -e "$etc/github-apps/atlas/github-app.pem"
 "$installer" uninstall --no-systemd
+test ! -e /etc/needrestart/conf.d/subspace-fleet.conf
 test ! -e "$app"
 test ! -e "$etc/units"
 test ! -e /etc/systemd/system/subspace-fleet-repo-refresh.socket

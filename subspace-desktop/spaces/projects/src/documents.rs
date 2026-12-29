@@ -16,6 +16,7 @@ pub(crate) mod pages;
 mod prepared;
 mod published;
 mod recent;
+mod review;
 mod row;
 pub(crate) mod settings;
 mod start;

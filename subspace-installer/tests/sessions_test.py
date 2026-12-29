@@ -803,7 +803,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         served, unit = self.gateway()
         # Unpinned, the captain is left out of the shared gateway, which still serves the rear admiral.
         self.assertEqual(list(served), ["atlas"])
-        self.assertNotIn("ConditionPathExists", unit)
+        self.assertNotIn(str(marker), unit)
         self.assertNotIn("plugins", json.loads((self.etc / "opencode-ouzel.json").read_text()))
         self.assertFalse(marker.exists())
 

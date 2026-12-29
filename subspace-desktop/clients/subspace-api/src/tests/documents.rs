@@ -17,6 +17,7 @@ mod older;
 mod pages;
 mod reads;
 mod refusals;
+mod reviews;
 mod templates;
 mod writes;
 
@@ -72,6 +73,7 @@ impl Service {
                     "issueDocuments",
                     "documentNesting",
                     "documentComments",
+                    "documentReviews",
                     "documentTemplates",
                     "documentFavourites"
                 ])

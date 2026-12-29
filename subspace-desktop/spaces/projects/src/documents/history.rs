@@ -196,6 +196,7 @@ pub(super) fn render(
     v_flex()
         .min_w_0()
         .gap_4()
+        .children(super::review::read_error(this, document, tokens, cx))
         .child(notice(this, document, older, tokens, cx))
         .child(text)
 }
@@ -216,18 +217,25 @@ fn notice(
     let may_restore = !drafting && this.may_edit(document);
     let mut actions = Vec::new();
     if may_restore {
-        message += &format!(
-            " Restoring it makes revision {}; nothing is lost.",
-            latest + 1
-        );
+        let label = if document.requires_review() {
+            message +=
+                " A shared draft will replace any current review. Publication requires approval.";
+            format!("Propose revision {number}")
+        } else {
+            message += &format!(
+                " Restoring it makes revision {}; nothing is lost.",
+                latest + 1
+            );
+            format!("Restore revision {number}")
+        };
         actions.push(
             action_button(
                 "document-restore",
                 Intent::Primary,
                 Some(IconName::RotateCcw),
-                format!("Restore revision {number}"),
+                label,
             )
-            .disabled(older.reading() || this.editing_held())
+            .disabled(older.reading() || this.editing_held() || !document.review_ready())
             .on_click(cx.listener(|this, _, window, cx| this.restore_revision(window, cx))),
         );
     }

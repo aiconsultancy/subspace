@@ -1,3 +1,4 @@
+import { DocumentReview } from "@/pages/documents/reviews/DocumentReview.tsx";
 import { Markdown } from "@/components/content/index.ts";
 import { BesideText } from "@/pages/documents/BesideText.tsx";
 import { SideColumn } from "@/pages/documents/SideColumn.tsx";
@@ -46,6 +47,7 @@ export function DocumentColumns({
       }
     >
       {children}
+      {latest ? <DocumentReview key={document.id} document={document} /> : null}
       <ProjectDocumentText
         title={shown.title}
         empty={shown.content.trim() === ""}

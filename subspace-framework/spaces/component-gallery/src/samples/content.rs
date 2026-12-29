@@ -33,7 +33,8 @@ const RICH_WIDTH: f32 = 360.;
 const LONG_TEXT: &str =
     "A long fixture title that does not fit in the narrow sample box and is shortened";
 const MARKDOWN: &str = "**Bold**, *italic*, `code` and a [link](https://example.com/component-gallery).\n\n- First point\n- Second point";
-const MARKED: &str = "This text has a **first** passage that is marked, and a second one.";
+const MARKED: &str =
+    "This text has a **first** passage that is marked, and a second one. [Copy Markdown](#copy)";
 const HTML: &str = "\
 <p><b>Bold</b> HTML with <code>code</code>.</p>\
 <table><tr><th>Before</th><th>After</th></tr><tr>\
@@ -284,6 +285,13 @@ fn marked_text() -> rich::RichText {
         "gallery-sample:rich-passages",
         rich::prepare_markdown_safe(MARKED),
     )
+    .claim_links(|url, _, cx| {
+        if url != "#copy" {
+            return false;
+        }
+        subspace_dashboard::links::copy(MARKED, cx);
+        true
+    })
     .passages(
         rich::Passages::default()
             .marks(marks, |_, _, _| {})

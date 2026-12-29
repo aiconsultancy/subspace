@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from engineer_model import (MODEL_WORKER, APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault, Transition, UnitAssessment, number, runs)
-from fleet_sections import UNITS
+from fleet_sections import RESUME_UNIT, UNITS
 from fleet_validate import PROBE_TIMEOUT, PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit, queued_job
@@ -219,9 +219,10 @@ def live_units(text):
 
 def targets(units):
     """The runnable units among units the Engineer supports and may repair: never a bare template (name@.service),
-    which only its instances run, nor its own units (SELF). The live and startup inventories both go through it."""
-    return tuple(unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit) and unit not in SELF
-                 and not unit.rsplit(".", 1)[0].endswith("@"))
+    which only its instances run, nor its own units (SELF), nor RESUME_UNIT, which waits for the installer locks that
+    a repair holds. The live and startup inventories both go through it."""
+    return tuple(unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)
+                 and unit not in SELF | {RESUME_UNIT} and not unit.rsplit(".", 1)[0].endswith("@"))
 
 
 @dataclass(frozen=True)

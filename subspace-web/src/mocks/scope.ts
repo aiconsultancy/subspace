@@ -51,6 +51,7 @@ export const features = [
   "documentIssueLinks",
   "issueDocuments",
   "documentComments",
+  "documentReviews",
   "documentTemplates",
   "documentFavourites",
 ];
