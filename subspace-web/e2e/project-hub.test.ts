@@ -228,32 +228,95 @@ test("a decision links back to the filtered project log after refresh and in a n
   await expect(newTab).toHaveURL(log);
 });
 
+const issueBreadcrumb = (page: Page) =>
+  page.getByRole("navigation", { name: "Breadcrumb" });
+
 for (const layout of ["list", "board"]) {
-  test(`an issue retains its project ${layout} filters through reload`, async ({
+  test(`linked issues retain the project ${layout} filters through reload`, async ({
     page,
   }) => {
-    await page.goto(`/projects/PLAT/issues?layout=${layout}&q=live&${asAdmin}`);
+    await page.addInitScript((stored) => {
+      globalThis.localStorage.setItem("subspace.issues.layout", stored);
+    }, layout);
+    await page.goto(`/projects/plat/issues?q=live&${asAdmin}`);
 
     const issue = page
       .getByRole("link", { name: /Live updates for the web app/u })
       .first();
 
     await issue.click();
-
-    const back = page
-      .getByRole("navigation", { name: "Breadcrumb" })
-      .getByRole("link", { name: "Issues", exact: true });
-
-    await expect(back).toBeVisible();
+    await page
+      .getByRole("link", { name: /Stream issue changes to the web app/u })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "PLAT-31", exact: true }),
+    ).toBeVisible();
     await page.reload();
+
+    const back = issueBreadcrumb(page).getByRole("link", {
+      name: "Issues",
+      exact: true,
+    });
+
+    const projectReturn = `/projects/PLAT/issues?q=live&layout=${layout}`;
+
+    await expect(back).toHaveAttribute("href", projectReturn);
+    await issueBreadcrumb(page).getByRole("link", { name: "PLAT-1" }).click();
+    await expect(
+      page.getByRole("heading", { name: "PLAT-1", exact: true }),
+    ).toBeVisible();
+    await page.reload();
+    await expect(back).toHaveAttribute("href", projectReturn);
     await back.click();
     await expect(issue).toBeVisible();
-    const url = new URL(page.url());
-    expect(url.pathname).toBe("/projects/PLAT/issues");
-    expect(url.searchParams.get("layout")).toBe(layout);
-    expect(url.searchParams.get("q")).toBe("live");
+    await expect(page).toHaveURL(projectReturn);
   });
 }
+
+test("issue references carry only the project return filters", async ({
+  page,
+}) => {
+  await page.goto(
+    `/issues/PLAT-31?project=plat&q=live&layout=board&${asAdmin}`,
+  );
+
+  const reference = page
+    .getByRole("region", { name: "Description" })
+    .getByRole("link", { name: "PLAT-12", exact: true });
+
+  await expect(reference).toHaveAttribute(
+    "href",
+    "/issues/PLAT-12?project=PLAT&q=live&layout=board",
+  );
+  await reference.click();
+  await page.reload();
+  await expect(
+    issueBreadcrumb(page).getByRole("link", { name: "Issues", exact: true }),
+  ).toHaveAttribute("href", "/projects/PLAT/issues?q=live&layout=board");
+});
+
+test("a new issue carries the project view it was created from", async ({
+  page,
+}) => {
+  await page.goto(`/projects/PLAT/issues?q=live&${asAdmin}`);
+  await page.getByRole("button", { name: "New issue", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "New issue" });
+
+  await drawer
+    .getByRole("textbox", { name: "Title" })
+    .fill("Show who is typing");
+  await drawer
+    .getByRole("textbox", { name: "Summary" })
+    .fill("Show when a reply is coming.");
+  await drawer.getByRole("button", { name: "Create issue" }).click();
+
+  await expect(page).toHaveURL(
+    /\/issues\/PLAT-\d+\?project=PLAT&q=live&layout=list$/u,
+  );
+  await expect(
+    issueBreadcrumb(page).getByRole("link", { name: "Issues", exact: true }),
+  ).toHaveAttribute("href", "/projects/PLAT/issues?q=live&layout=list");
+});
 
 test("a reference between decisions preserves the project log on reload", async ({
   page,

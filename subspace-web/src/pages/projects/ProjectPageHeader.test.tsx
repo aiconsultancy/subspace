@@ -84,6 +84,13 @@ describe("a project's tabs", () => {
     await expect(links()).resolves.toHaveLength(pages.length);
   });
 
+  it("hides tabs for a project missing from the directory", async () => {
+    await renderApp("/projects/GONE/issues");
+
+    await screen.findByRole("heading", { name: "Project not found" });
+    expect(screen.queryByRole("navigation", { name: "GONE pages" })).toBeNull();
+  });
+
   it("keeps the available tabs on a deep link to an archived project", async () => {
     await renderApp("/projects/LEG/issues");
 
@@ -210,8 +217,8 @@ describe("a project's tabs", () => {
       await waitFor(() => {
         expect(hub()).toBeNull();
         expect(
-          screen.getByRole("navigation", { name: "PLAT pages" }),
-        ).toBeVisible();
+          screen.queryByRole("navigation", { name: "PLAT pages" }),
+        ).toBeNull();
       });
     },
   );
