@@ -40,7 +40,7 @@ export function StatusOfficer({
               Last checked <DateText value={checkedAt} format="datetime" />
               {unchanged &&
               Date.parse(checkedAt) > Date.parse(briefing.updatedAt)
-                ? " · No changes"
+                ? " · Briefing unchanged"
                 : null}
             </span>
           )}

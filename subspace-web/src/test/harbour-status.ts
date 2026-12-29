@@ -71,7 +71,24 @@ async function changeStatus(fields: Partial<ChannelStatus>) {
 
 /** Harbour's status no longer counts, for example when its captain changes. */
 export async function withdrawStatus() {
-  await changeStatus({ current: null });
+  await changeStatus({
+    current: null,
+    freshness: "unverified",
+    confirmed: false,
+    actions: [],
+  });
+}
+
+/** Simulate a response from an API that predates the channel check time. */
+export async function omitCheckTime() {
+  const { body } = await call<{ items: ChannelStatus[] }>(
+    `${fleetPath}/channel-statuses`,
+  );
+
+  for (const item of body.items) delete item.checkedAt;
+  server.use(
+    http.get(`*${fleetPath}/channel-statuses`, () => HttpResponse.json(body)),
+  );
 }
 
 /** Harbour's captain has never posted a status. */

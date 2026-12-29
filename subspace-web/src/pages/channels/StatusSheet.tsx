@@ -31,7 +31,9 @@ export function StatusSheet({
   const coverage = coverageOf(status, read);
 
   if (coverage === "empty" && lead === undefined)
-    return <NoStatus channel={channel} />;
+    return (
+      <NoStatus channel={channel} initial={status.freshness === "empty"} />
+    );
 
   return (
     <article className="flex flex-col gap-5">

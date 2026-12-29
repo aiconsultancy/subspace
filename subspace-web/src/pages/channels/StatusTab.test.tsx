@@ -12,7 +12,11 @@ import {
   openChannels,
   refreshStatuses,
 } from "@/test/channels-page.ts";
-import { forgetStatus } from "@/test/harbour-status.ts";
+import {
+  forgetStatus,
+  omitCheckTime,
+  withdrawStatus,
+} from "@/test/harbour-status.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
@@ -27,8 +31,30 @@ describe("Status", () => {
   it("shows separate publication and unchanged check times", async () => {
     await openChannels(channelPath(ships.beacon));
     await findHeadline("Rotate agent API tokens every 30 days");
+    expect(
+      within(main().getByText(/^Updated/u)).getByRole("time"),
+    ).toHaveAttribute("datetime", "2026-12-03T17:20:00Z");
+    expect(
+      within(main().getByText(/^Last checked.*Briefing unchanged/u)).getByRole(
+        "time",
+      ),
+    ).toHaveAttribute("datetime", "2026-12-03T17:21:00.000Z");
+  });
+
+  it("does not substitute publication time for an unknown check", async () => {
+    await omitCheckTime();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("The comment limit is holding under load");
     expect(main().getByText(/^Updated/u)).toBeVisible();
-    expect(main().getByText(/^Last checked.*No changes/u)).toBeVisible();
+    expect(main().queryByText(/^Last checked/u)).toBeNull();
+  });
+
+  it("distinguishes a withdrawn briefing from a first report", async () => {
+    await withdrawStatus();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("No briefing available");
+    expect(main().queryByText("Waiting for the first briefing")).toBeNull();
+    expect(main().getByText("Status unverified")).toBeVisible();
   });
 
   it("leads with the request, then the officer's words", async () => {

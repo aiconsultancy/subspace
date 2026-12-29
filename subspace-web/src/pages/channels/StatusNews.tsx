@@ -30,9 +30,7 @@ export function StatusNews({
   return (
     <>
       {lead === undefined ? (
-        <StatusHeadline
-          text={briefing?.headline ?? "Waiting for the first briefing"}
-        />
+        <StatusHeadline text={briefing?.headline ?? "No briefing available"} />
       ) : (
         <RequestHeading request={lead} lead />
       )}

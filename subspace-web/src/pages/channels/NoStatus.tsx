@@ -6,14 +6,26 @@ import { StatusHeadline } from "./StatusHeadline.tsx";
 
 import type { Channel } from "./channels.ts";
 
-/** A channel whose officer has not written yet. */
-export function NoStatus({ channel }: { readonly channel: Channel }) {
+/** The channel has no report available to this reader. */
+export function NoStatus({
+  channel,
+  initial = false,
+}: {
+  readonly channel: Channel;
+  readonly initial?: boolean;
+}) {
   return (
     <div className="flex flex-col gap-3">
-      <StatusHeadline text="Waiting for the first briefing" />
+      <StatusHeadline
+        text={
+          initial ? "Waiting for the first briefing" : "No briefing available"
+        }
+      />
       <p>
-        No report has arrived from {channel.officer ?? channel.name}. Check
-        messages for recent activity.
+        {initial
+          ? `No report has arrived from ${channel.officer ?? channel.name}. `
+          : null}
+        Check messages for recent activity.
       </p>
       <Link
         to="."
