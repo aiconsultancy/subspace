@@ -98,6 +98,7 @@ export function DecisionsPage() {
       >
         <DecisionList
           filters={filters}
+          returnSearch={log.returnSearch}
           projectName={log.project?.name}
           projectMissing={log.projectMissing}
           decisions={countsError === null ? decisions : undefined}
@@ -131,6 +132,7 @@ export function DecisionsPage() {
         <LogDecisionDrawer
           projects={log.loggable}
           initialProject={filters.project}
+          returnSearch={log.returnSearch}
           onClose={() => {
             setLogging(false);
           }}

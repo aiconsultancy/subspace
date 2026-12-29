@@ -1,7 +1,6 @@
-import { linkOptions, useNavigate, useSearch } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 
 import { useListProject } from "@/pages/projects/use-list-project.ts";
-import { useRecordListReturn } from "@/components/patterns/use-list-return.ts";
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 import { defaultStatus, readFilters, searchFor } from "./filters.ts";
@@ -27,17 +26,10 @@ export function useDecisionFilters() {
     project: requested,
   });
 
-  const { project, ...applied } = searchFor(filters);
-  useRecordListReturn("/_shell/decisions/$decisionId", {
-    label: "Decisions",
-    ...(inProject && project
-      ? linkOptions({
-          to: "/projects/$projectKey/decisions",
-          params: { projectKey: project },
-          search: applied,
-        })
-      : linkOptions({ to: "/decisions", search: { project, ...applied } })),
-  });
+  const returnSearch = {
+    ...searchFor(filters),
+    projectLog: inProject || undefined,
+  };
 
   function change(
     next: Partial<DecisionFilters>,
@@ -63,6 +55,7 @@ export function useDecisionFilters() {
   return {
     inProject,
     filters,
+    returnSearch,
     /** The list is exactly the proposed decisions assigned to the person. */
     onlyWaiting,
     search,

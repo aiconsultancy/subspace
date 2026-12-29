@@ -67,17 +67,20 @@ describe("the decisions log", () => {
       },
     );
 
-    it("links direct visits back to the global log", async () => {
-      await renderApp("/decisions/D-00042-PLAT");
+    it.each(["", "?projectLog=true&project=%20"])(
+      "links direct visits with search %j back to the global log",
+      async (search) => {
+        await renderApp("/decisions/D-00042-PLAT" + search);
 
-      const trail = await screen.findByRole("navigation", {
-        name: "Breadcrumb",
-      });
+        const trail = await screen.findByRole("navigation", {
+          name: "Breadcrumb",
+        });
 
-      expect(
-        within(trail).getByRole("link", { name: "Decisions" }),
-      ).toHaveAttribute("href", "/decisions");
-    });
+        expect(
+          within(trail).getByRole("link", { name: "Decisions" }),
+        ).toHaveAttribute("href", "/decisions");
+      },
+    );
 
     it("opens on Proposed with counts and rows", async () => {
       const { container } = await renderApp("/decisions");

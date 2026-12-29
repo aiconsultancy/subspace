@@ -1,11 +1,14 @@
+import { linkOptions } from "@tanstack/react-router";
+
 import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
 import {
-  useListReturn,
+  useIssueOrigin,
   useProjectIssueReturn,
-} from "@/components/patterns/use-list-return.ts";
+} from "@/pages/issues/use-issue-return.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -25,7 +28,8 @@ export function IssueNotices({
   viewer,
   notice,
 }: IssueNoticesProps) {
-  const origin = useListReturn();
+  const search = useIssueReturnSearch();
+  const origin = useIssueOrigin(search);
   const saved = useProjectIssueReturn(issue.projectKey);
 
   const showProjectView =
@@ -68,7 +72,11 @@ export function IssueNotices({
             ? [
                 {
                   label: issue.parent.identifier,
-                  to: `/issues/${issue.parent.identifier}`,
+                  ...linkOptions({
+                    to: "/issues/$issueKey",
+                    params: { issueKey: issue.parent.identifier },
+                    search: { ...search },
+                  }),
                 },
               ]
             : []),
