@@ -87,8 +87,7 @@ export function InitiativeScope({
         })}
         {scope.selected ? (
           <RailItem
-            to="/projects"
-            search={{ initiative: scope.selected.id }}
+            to={`/initiatives/${scope.selected.id}`}
             label="Open overview"
             icon="initiative"
             active={false}

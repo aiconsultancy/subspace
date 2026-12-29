@@ -17,7 +17,7 @@ interface RailSectionsProps {
  * an administration page, Admin.
  */
 export function RailSections({ collapsed, onNavigate }: RailSectionsProps) {
-  const { adminPages, pending } = useRailAccess();
+  const { identity, adminPages, pending } = useRailAccess();
   const { items, shown } = useRailFavourites();
   const { pathname } = useLocation();
   const [adminPage] = adminPages;

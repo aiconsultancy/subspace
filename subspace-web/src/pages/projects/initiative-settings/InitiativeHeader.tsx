@@ -1,4 +1,3 @@
-import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { Link, useLocation } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
@@ -55,7 +54,6 @@ export function InitiativeHeader({
           ) : null
         }
       />
-      <OutsideInitiative initiativeId={initiative.id} />
       {initiative.description ? (
         <p className="mb-3 max-w-prose whitespace-pre-wrap break-words text-sm">
           {initiative.description}

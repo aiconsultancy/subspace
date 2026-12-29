@@ -113,7 +113,12 @@ describe("the initiative work filter", () => {
     await renderApp("/projects");
     await user.click(await screen.findByRole("button", { name: "Research" }));
     await screen.findByRole("heading", { name: "No projects yet" });
-    await user.click(screen.getByRole("link", { name: "Open overview" }));
+    const overview = screen.getByRole("link", { name: "Open overview" });
+    expect(overview).toHaveAttribute(
+      "href",
+      `/initiatives/${initiativeIds.research}`,
+    );
+    await user.click(overview);
     await screen.findByRole("heading", { name: "Research", level: 1 });
     expect(screen.getByRole("button", { name: "Research" })).toHaveAttribute(
       "aria-pressed",
