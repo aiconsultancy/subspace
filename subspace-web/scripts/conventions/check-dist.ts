@@ -33,8 +33,12 @@ import type { Finding } from "./shared.ts";
  * it from about 121,500 to about 121,950 bytes, mostly with the rules that
  * stack issue and decision rows by their own width. Any edit can move it by
  * some 130 bytes, as the entry lists the hashed name of every lazy file.
+ * Raised to 125,500 on 29 December 2026: project navigation and the new
+ * responsive workspace, thread and document styles bring the combined
+ * entry to 124,689 bytes after keeping reference scanning and crew queries
+ * out of the initial route imports. The views still load on demand.
  */
-export const entryBudgetBytes = 123_000;
+export const entryBudgetBytes = 125_500;
 
 /** Strings that exist only in mock code (see src/mocks/markers.ts). */
 export const mockMarkers = ["subspace-web-mock-api", "example.test"];
