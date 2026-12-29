@@ -188,12 +188,16 @@ class FirstUsageCollection(unittest.TestCase):
             self.assertEqual(self.check(self.write())[1], directory(self.root))
         subprocess.run(["rm", "-rf", "--", str(state.parent)], check=True)
         symlink()
-        with self.subTest("lstat raises PermissionError"):
-            self.state.chmod(0o600)  # No search permission: looking at usage-guard fails.
-            try:
-                self.assertEqual(self.check(self.write()), (True, ""))
-            finally:
-                self.state.chmod(0o755)
+        real_lstat = Path.lstat
+
+        def denied(path):
+            # As for an account that cannot look into the state directory, whoever runs the test.
+            if path == state.parent:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_lstat(path)
+
+        with self.subTest("lstat raises PermissionError"), patch.object(Path, "lstat", denied):
+            self.assertEqual(self.check(self.write()), (True, ""))
         with self.subTest("no gateway record"), patch.object(runtime, "gateway_record", return_value=None):
             self.assertEqual(self.check(self.write()), (True, ""))
         with self.subTest("no collector"):
