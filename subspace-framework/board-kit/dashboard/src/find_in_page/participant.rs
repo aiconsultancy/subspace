@@ -9,28 +9,43 @@ pub(super) enum Native {
     Rich(WeakEntity<TextViewState>),
     Plain(WeakEntity<PlainState>),
 }
-type Painted = (Snapshot, Vec<(Range<usize>, gpui_kit::Hsla)>);
+pub(super) type Colors = Vec<(Range<usize>, gpui_kit::Hsla)>;
+/// The text, with the marks and the matches that were painted on it.
+type Painted = (Snapshot, Colors, Colors);
 pub(super) struct Entry {
     pub(super) id: Arc<str>,
     pub(super) element: gpui_kit::ElementId,
     pub(super) native: Native,
     pub(super) identity: Option<gpui_kit::SharedString>,
     pub(super) rank: usize,
+    /// Passages of its Markdown source that its owner marks.
+    pub(super) marks: Colors,
     painted: std::cell::RefCell<Option<Painted>>,
     _observer: Subscription,
     _release: Subscription,
 }
 impl Entry {
-    pub(super) fn highlight(&self, colors: Vec<(Range<usize>, gpui_kit::Hsla)>, cx: &mut App) {
+    /// Paints `matches`, and the marks where there is no match.
+    pub(super) fn highlight(&self, matches: Colors, cx: &mut App) {
         let Some(text) = self.native.snapshot(cx) else {
             return;
         };
-        let current = (text, colors);
+        let current = (text, self.marks.clone(), matches);
         if self.painted.borrow().as_ref() == Some(&current) {
             return;
         }
-        self.native.highlight(current.1.clone(), cx);
+        let (text, marks, matches) = &current;
+        self.native.highlight(text.colors(marks, matches), cx);
         self.painted.replace(Some(current));
+    }
+    #[cfg(test)]
+    pub(super) fn painted(&self) -> Colors {
+        self.painted
+            .borrow()
+            .as_ref()
+            .map_or_else(Colors::new, |(text, marks, matches)| {
+                text.colors(marks, matches)
+            })
     }
     pub(super) fn new(
         element: gpui_kit::ElementId,
@@ -46,6 +61,7 @@ impl Entry {
             native,
             identity,
             rank: usize::MAX,
+            marks: Colors::new(),
             painted: Default::default(),
             _observer: observer,
             _release: release,
@@ -98,7 +114,7 @@ impl Native {
             }
         }
     }
-    pub(super) fn highlight(&self, ranges: Vec<(Range<usize>, gpui_kit::Hsla)>, cx: &mut App) {
+    pub(super) fn highlight(&self, ranges: Colors, cx: &mut App) {
         match self {
             Self::Rich(state) => {
                 _ = state.update(cx, |state, cx| {
@@ -140,6 +156,33 @@ impl Snapshot {
             Self::Rich(text) => text.as_str(),
             Self::Plain(_, text) => text.as_ref(),
         }
+    }
+    /// The backgrounds of `matches`, and of the marked passages except where a
+    /// match covers them, so that it looks the same on a mark as beside it.
+    fn colors(&self, marks: &Colors, matches: &Colors) -> Colors {
+        let mut shown = matches.clone();
+        let Self::Rich(text) = self else {
+            return shown;
+        };
+        for (passage, color) in marks {
+            let Some(mark) = text.range_for_source(passage.clone()) else {
+                continue;
+            };
+            let mut start = mark.start;
+            for (hit, _) in matches {
+                if hit.end <= start || mark.end <= hit.start {
+                    continue;
+                }
+                if start < hit.start {
+                    shown.push((start..hit.start, *color));
+                }
+                start = hit.end;
+            }
+            if start < mark.end {
+                shown.push((start..mark.end, *color));
+            }
+        }
+        shown
     }
 }
 

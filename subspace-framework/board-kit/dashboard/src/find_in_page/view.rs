@@ -24,7 +24,7 @@ impl Global for Bound {}
 
 pub struct FindInPage {
     child: Option<AnyView>,
-    pub(super) session: Entity<Session>,
+    pub(crate) session: Entity<Session>,
     input: Entity<InputState>,
     return_to: Option<FocusHandle>,
     toolbar_search: Option<ToolbarSearch>,
