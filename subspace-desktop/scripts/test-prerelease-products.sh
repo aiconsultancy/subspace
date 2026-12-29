@@ -204,22 +204,45 @@ check_daemon_lock() {
     local version="$1" target=aarch64-apple-darwin
     python3 - "$fixture" "$version" "$target" <<'PY'
 import fcntl
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 fixture, version, target = sys.argv[1:]
-daemon = subprocess.Popen(
-    ["sleep", "60"], stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-)
+control = Path(tempfile.mkdtemp(prefix="daemon-", dir=fixture))
+fifo = control / "pipe"
+started = control / "started"
+stopped = control / "stopped"
+os.mkfifo(fifo)
+pipe_fd = os.open(fifo, os.O_RDWR)
+
+
+def wait_for(path, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return path.exists()
+
+
 try:
+    env = {
+        **os.environ,
+        "FIXTURE_DAEMON_PIPE": str(fifo),
+        "FIXTURE_DAEMON_STARTED": str(started),
+        "FIXTURE_DAEMON_STOPPED": str(stopped),
+    }
     subprocess.run(
         ["bash", f"{fixture}/scripts/package-release.sh", target, version],
-        check=True,
+        env=env, check=True,
     )
-    if daemon.poll() is not None:
-        sys.exit("the fixture daemon stopped before the lock check")
+    if not wait_for(started, 5):
+        sys.exit("the fixture daemon did not start")
     cache = Path(f"{fixture}/release-cache.log").read_text().splitlines()[-1]
     with open(f"{cache}/.package.lock", "rb") as lock:
         try:
@@ -227,13 +250,10 @@ try:
         except BlockingIOError:
             sys.exit("package-release left its lock held")
 finally:
-    if daemon.poll() is None:
-        daemon.terminate()
-    try:
-        daemon.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        daemon.kill()
-        daemon.wait(timeout=5)
+    os.close(pipe_fd)
+    if started.exists() and not wait_for(stopped, 5):
+        sys.exit("the fixture daemon did not stop after its pipe closed")
+    shutil.rmtree(control, ignore_errors=True)
 PY
 }
 

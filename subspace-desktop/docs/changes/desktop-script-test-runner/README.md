@@ -31,10 +31,13 @@ checks even though most fixtures are independent.
   PID and program before detaching, and the fixture stops and waits for owned
   jobs before removing its folder. Its cleanup grace stays below the runner's
   two-second grace so a stopped job cannot outlive an outer interruption.
-- `product-fixture.sh` does not detach a daemon or trust a stale PID file:
-  `check_daemon_lock` runs a Python supervisor with a live child handle for
-  the lock check and stops that child directly. `release-files.py` already
-  stops its process groups on interruption.
+- `product-fixture.sh` spawns the long-lived daemon from fake Cargo while the
+  package lock is held, preserving inherited descriptors without a fixed
+  descriptor number or stale PID kill. Its lifetime is controlled by a FIFO
+  pipe held by the `check_daemon_lock` supervisor: the daemon blocks on the
+  read end, the supervisor checks the lock is free, closes its writer and
+  waits for the daemon to stop. `release-files.py` already stops its process
+  groups on interruption.
 
 ## Delivery
 
@@ -55,6 +58,9 @@ checks even though most fixtures are independent.
   removal with bounded waits.
 - Importing the fixture with `signal.SIGHUP` removed and with simulated
   Windows attributes skips all seven tests without an import error.
+- An isolated product-fixture copy that passes the package lock descriptor to
+  Cargo fails `check_daemon_lock` with `package-release left its lock held`,
+  while the clean fixture run and cancellation stop its daemon.
 - The real script fixtures and `mise run check` pass.
 
 ## Tasks

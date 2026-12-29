@@ -297,6 +297,18 @@ BINARY
             jq -nc --arg package "$package" --arg executable "$directory/$package$exe" \
                 '{reason:"compiler-artifact",target:{name:$package,kind:["bin"]},executable:$executable,fresh:true}'
         fi
+        if [[ -n "${FIXTURE_DAEMON_PIPE:-}" ]]; then
+            python3 - "${FIXTURE_DAEMON_PIPE:?}" "${FIXTURE_DAEMON_STARTED:?}" \
+                "${FIXTURE_DAEMON_STOPPED:?}" >/dev/null 2>&1 <<'PY' &
+import os, sys
+pipe, started, stopped = sys.argv[1:]
+fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+os.set_blocking(fd, True)
+open(started, "w").close()
+os.read(fd, 1)
+open(stopped, "w").close()
+PY
+        fi
         if [[ -n "${FIXTURE_BUILD_GATE:-}" ]]; then
             touch "$FIXTURE_BUILD_GATE/built"
             for ((waited = 0; waited < 300; waited++)); do
