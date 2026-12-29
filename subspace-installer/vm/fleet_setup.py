@@ -453,7 +453,7 @@ def parse_args(argv):
     parser.add_argument("--stargate-repo", metavar="URL",
                         help="Stargate HTTPS Git repository (keeps the installed repository; defaults to public Stargate)")
     parser.add_argument("--stargate-ref", help="a full commit SHA to pin, or 'latest' for the public repository "
-                        "(the default on a fresh public install; reruns keep the installed pin)")
+                        "(the default on a fresh public install and on subsequent upgrades until explicitly pinned)")
     parser.add_argument("--captain-peer-messages", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable cross-ship messages between pinned crew-hosting captains.")
     parser.add_argument("--agent-dispatch", dest="agent_dispatch", action="store_true", default=None,
@@ -547,7 +547,7 @@ def yes_no(label, default, interactive):
     return str(answer).lower().startswith("y")
 
 
-def gather(args, saved):
+def gather(args, saved, *, renaming=False):
     interactive = sys.stdin.isatty() and not args.non_interactive
     answers = dict(saved)
     fresh = new_fleet(saved)
@@ -929,14 +929,16 @@ def gather(args, saved):
         answers.pop("fleetApiUrl", None)
     elif args.fleet_api_url is not None:
         answers["fleetApiUrl"] = args.fleet_api_url
-    # The installed fleet definition is authoritative for Stargate: keep the pin that is running.
+    # An explicit ref pins a fleet. A resolvedRef records the last install and follows latest on the next one.
     prior_fleet = prefer_installed_fleet(inputs_fleet)
     legacy_ref = answers.pop("stargateRef", None)
     prior_source = prior_fleet.get("stargate", {}) if prior_fleet else answers.get("stargate", {"ref": legacy_ref})
-    # The request (which may name the latest release) is this run's alone; "stargate" keeps what is saved: the request
-    # until a real run resolves it, then the resolved pin.
+    # Keep the request in the answers even after this run has selected an immutable commit.
     answers["stargateRequest"] = stargate_request(args.stargate_repo, args.stargate_ref, prior_source)
     answers["stargate"] = answers["stargateRequest"].saved()
+    if renaming and answers["stargateRequest"].ref is None and "resolvedRef" in prior_source:
+        # A rename checks and reapplies the installed revision. Preserve "latest" for the next normal upgrade.
+        answers["stargateRequest"] = stargate_request(None, prior_source["resolvedRef"], prior_source)
     answers["operator"] = args.operator or answers.get("operator") or os.environ.get("SUDO_USER") or ""
     answers["access"] = args.access or answers.get("access", "ssh")
     if args.ssh_from is not None:
@@ -1693,6 +1695,8 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
     operators = previous.get("operatorUsers", [])
     config["operatorUsers"] = list(dict.fromkeys([answers["operator"], *operators]))
     config["usageGuard"] = runtime.usage_guard_config(answers.get("usageGuard", {}))
+    if answers.get("stargate", {}).get("ref") == runtime.STARGATE_DEFAULT:
+        stargate_pin = {"repo": stargate_pin["repo"], "resolvedRef": stargate_pin["ref"]}
     config["stargate"] = stargate_pin
     if stargate_api:
         config["stargate"]["api"] = {"port": STARGATE_API_PORT}
@@ -2522,14 +2526,12 @@ def stargate_request(repo_override, ref_override, prior_source):
         raise SetupError(str(error)) from None
 
 
-def resolve_stargate(request, *, dispatch=False):
+def resolve_stargate(request):
     """The choice a request makes: a pinned commit (a StargatePin), whose release is looked up when it is staged
     (stage_pin), or the latest release (a StargateSelection, with its tag)."""
     if request.ref is not None:
         return stargate_source.StargatePin(request.repo, request.ref)
     release, ref = latest_stargate()
-    if dispatch and (dispatch_ref := runtime.shared_fleet_dispatch_ref(release, ref)) != ref:
-        ref, release = dispatch_ref, ""
     return stargate_source.StargateSelection(request.repo, ref, release)
 
 
@@ -2755,8 +2757,7 @@ class Scratch:
 
 def select(answers, members, *, real, scratch, renaming=False):
     """Stage the selected source in the run's scratch, then plan or prepare this run's inputs against it."""
-    stargate = stage_selected(answers["stargateRequest"], dispatch=bool(answers.get("agentDispatch")),
-                              directory=scratch.stargate)
+    stargate = stage_selected(answers["stargateRequest"], directory=scratch.stargate)
     features = runtime.stargate_features(stargate.path)
     say(f"installing {stargate.describe()} from {stargate.repo}")
     mode = api_mode(answers)
@@ -3162,11 +3163,11 @@ def require_names(problems):
             "there, then run setup again. Nothing was changed.")
 
 
-def stage_selected(request, *, dispatch, directory):
+def stage_selected(request, *, directory):
     """Check for Git, resolve once and stage the verified source for setup and the installer."""
     try:
         stargate_source.require_git()
-        choice = resolve_stargate(request, dispatch=dispatch)
+        choice = resolve_stargate(request)
         return stargate_source.stage_pin(runtime.APP, choice, directory, runtime.stargate_fetch_hint(choice.repo),
                                          runtime.installed_stargate())
     except runtime.Invalid as error:
@@ -4976,7 +4977,6 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None, ins
     teams_user = plan.teams_user
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
-        answers["stargate"] = checked.prepared.source.pin()  # The resolved pin is saved; the request was this run's.
         if installer is None:
             prove_sudo_inclusion(checked.config)
         # The installer lock, from here until the apply has finished: a rename hands over the one it acquired.
@@ -5486,7 +5486,7 @@ def check_switch(answers, scratch, *, dry_run, certificates=None):
             write_private(path, bundle.read_text())
         try:
             args = parse_args(["--non-interactive"])
-            switch = gather(args, copy.deepcopy(answers))  # A private copy: gather fills it in.
+            switch = gather(args, copy.deepcopy(answers), renaming=True)  # A private copy: gather fills it in.
             rear, captains = check_answers(switch)
             members = roster(switch, rear, captains)
             update_toolchains(args, switch)

@@ -1,7 +1,4 @@
-// Fleet Console: page wiring. Resolves the fleets (the Settings fleet, the
-// page's own, later the Subspace API's) or sample mode, feeds each fleet's
-// events through its reducer, draws frames on demand with WebGL2 (or
-// Canvas 2D), and keeps the inspector, chrome and Subspace in step.
+// Fleet Console wires fleet sources, scene and inspector rendering, and the Subspace bridge.
 
 import { connectBridge } from "./bridge.js";
 import { createApiClient, DEFAULT_ROOM_BYTES, normalizeEndpoint } from "./api.js";
@@ -38,7 +35,7 @@ import { createInspectorView, selectionSignature, waitingPanel } from "./panel.j
 import { ambientFps, createGovernor, LEVELS } from "./quality.js";
 import { createFrameStats, createPerfReadout, createPerfToggle, isPerfToggleKey } from "./perf.js";
 import { createFleetManager, createSampleFleetManager } from "./fleet-manager.js";
-import { fleetName, resolveFleets } from "./fleet-sources.js";
+import { fleetName, resolveFleets, trackFleetLookup } from "./fleet-sources.js";
 import { browserStorage, createFleetStore } from "./fleet-store.js";
 import { addBlocker, addFleetBar, fleetConnectionDisplay, fleetSection, landscapePanel, landscapeTooltip, unreadableFleetPanel } from "./fleet-panel.js";
 import { createFleetForm } from "./fleet-form.js";
@@ -344,9 +341,9 @@ function fleetClick(target) {
 
 const notifier = createNotifier({ send: (message) => app.bridge.notify(message), universe: () => app.universe });
 /** One alert watcher per fleet and address, naming the fleet when there are several. */
-const watchers = createWatcherSet((fleet) =>
+const watchers = createWatcherSet((fleet, current) =>
   createAlertWatcher({
-    push: (alerts) => notifier.push(landscape() ? alerts.map((alert) => ({ ...alert, title: `${fleetName(app.manager.get(fleet.id)?.entry, app.manager.get(fleet.id)?.state.fleet)}: ${alert.title}` })) : alerts),
+    push: (alerts) => notifier.push(landscape() ? alerts.map((alert) => ({ ...alert, title: `${fleetName(app.manager.get(fleet.id)?.entry, app.manager.get(fleet.id)?.state.fleet)}: ${alert.title}` })) : alerts, current),
   }, () => app.universe),
 );
 
@@ -722,7 +719,7 @@ const activity = createActivityController({
   budget,
   inspector: chrome.el.inspector,
   doc: document,
-  watch: (agent, hooks) => app.manager.watchActivity?.(app.manager.active, agent, hooks),
+  watch: (agent, hooks) => app.manager?.watchActivity?.(app.manager.active, agent, hooks),
   live: (subscribed) => app.sample || (subscribed && activeFleet()?.connection.status === "connected"),
   toast: (words) => chrome.toast(words),
   announce: (words) => chrome.announce(words),
@@ -745,7 +742,7 @@ const diff = createDiffController({
   budget,
   inspector: chrome.el.inspector,
   doc: document,
-  open: (hooks) => app.manager.openDiff?.(app.manager.active, hooks),
+  open: (hooks) => app.manager?.openDiff?.(app.manager.active, hooks),
   ships: () => app.state.ships,
   toast: (words) => chrome.toast(words),
   announce: (words) => chrome.announce(words),
@@ -812,11 +809,12 @@ function openIssue(id) {
 
 // ---------- configuration ----------
 
-const configure = coalesce((retry) => applyConfig(retry));
+const configure = coalesce(applyConfig);
+const fleetLookup = trackFleetLookup(normalizeEndpoint);
 
 /**
  * Re-read settings, secrets and the fleet list; switch or update the fleets.
- * Calls made while one runs share it, and a Retry among them runs once more.
+ * A Retry or fleet change queues another read if one is already running.
  */
 function reconfigure(retry = false) {
   if (!app.bridge) return Promise.resolve();
@@ -831,7 +829,7 @@ async function readConfig(retry = false) {
   const capabilities = bridge.capabilities();
   const settings = allowed.settings ? ((await bridge.settings()) ?? {}) : {};
   const secrets = allowed.secrets ? ((await bridge.secrets()) ?? {}) : {};
-  const api = allowed.secrets && capabilities.fleets ? ((await bridge.fleets(retry)) ?? []) : [];
+  const api = fleetLookup(allowed.secrets && capabilities.fleets ? await bridge.fleets(retry) : null);
   const headscale = api.some((fleet) => fleet.headscale);
   app.blocker = (universe) => headscale
     ? `${universeOf(universe).words.fleet} access is provided through Settings › ${universeOf(universe).words.fleets}.`
@@ -839,19 +837,25 @@ async function readConfig(retry = false) {
   return resolveFleets({ present: bridge.present, allowed, capabilities, settings, secrets, list: store.load(), api, normalizeEndpoint });
 }
 
-async function startManager(mode, fleets, selectedFleet = null) {
+async function startManager(mode, fleets, selectedFleet, current) {
   activity.close(false);
   diff.close(false);
   app.manager?.stop();
-  app.mode = mode;
-  app.sample = mode === "sample";
+  app.manager = null;
+  app.mode = null;
+  syncActive();
   watchers.clear();
   app.contextKey = "";
+  const sample = mode === "sample";
+  await issues.setup(sample);
+  if (!current()) return;
+  app.mode = mode;
+  app.sample = sample;
   app.manager =
     mode === "live"
       ? createFleetManager({
           entries: fleets,
-          createClient: (entry) => createApiClient({ endpoint: entry.endpoint, token: entry.token, fetch: globalThis.fetch.bind(globalThis) }),
+          createClient: (entry) => createApiClient({ ...entry, fetch: globalThis.fetch.bind(globalThis) }),
           createLive: (options) => createLiveSource(options),
           onChange: onFleetChange,
         })
@@ -865,7 +869,6 @@ async function startManager(mode, fleets, selectedFleet = null) {
     setBadge(null);
     app.bridge.setContext(null);
   }
-  await issues.setup(app.sample);
   const first = selectedFleet ?? app.manager.list().find((fleet) => fleet.entry.headscale || fleet.entry.token || app.sample)?.id ?? app.manager.list()[0]?.id ?? null;
   if (first) app.manager.activate(first);
   syncActive();
@@ -876,8 +879,9 @@ async function startManager(mode, fleets, selectedFleet = null) {
   applyData();
 }
 
-async function applyConfig(retry) {
+async function applyConfig(retry, current) {
   const config = await readConfig(retry);
+  if (!current()) return;
   app.motionSetting = config.motion ?? "Full";
   root.dataset.motion = reduced() ? "reduced" : "full";
   perfToggle.setSetting(config.perfReadout);
@@ -885,7 +889,7 @@ async function applyConfig(retry) {
   if (config.mode === "sample") {
     app.initiativeFleet = null;
     app.reason = config.reason;
-    if (app.mode !== "sample") await startManager("sample", []);
+    if (app.mode !== "sample") await startManager("sample", [], null, current);
     else updateConnection();
     return;
   }
@@ -893,7 +897,7 @@ async function applyConfig(retry) {
   const changedFleet = app.initiativeFleet !== config.selectedFleet;
   app.initiativeFleet = config.selectedFleet;
   if (app.mode !== "live") {
-    await startManager("live", config.fleets, config.selectedFleet);
+    await startManager("live", config.fleets, config.selectedFleet, current);
     return;
   }
   app.manager.update(config.fleets);
@@ -933,7 +937,6 @@ function applyPerf() {
   perfReadout.show(on);
 }
 
-
 // ---------- start ----------
 
 async function start() {
@@ -942,7 +945,7 @@ async function start() {
     const theme = await app.bridge.theme();
     applyTheme(theme);
     app.bridge.onTheme(applyTheme);
-    app.bridge.onFleetsChanged(() => reconfigure());
+    app.bridge.onFleetsChanged(() => notifier.holdUntil(configure(false, true)));
     app.bridge.issues.onChanged(async () => {
       if (app.sample) return;
       const scope = await app.bridge.issues.scope();

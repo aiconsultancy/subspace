@@ -30,7 +30,7 @@ use crate::transcript::select_turns;
 
 const TEST_NOW_MS: i64 = 1_750_000_000_000;
 
-fn counting_live_mock(
+pub(super) fn counting_live_mock(
     diff_calls: Arc<AtomicUsize>,
     refuse_events: Option<Arc<AtomicBool>>,
 ) -> Mock {
@@ -72,7 +72,7 @@ fn counting_live_mock(
     })
 }
 
-fn has_bearer_request(mock: &Mock, prefix: &str, token: &str) -> bool {
+pub(super) fn has_bearer_request(mock: &Mock, prefix: &str, token: &str) -> bool {
     let header = ("authorization".to_owned(), format!("Bearer {token}"));
     mock.requests()
         .iter()

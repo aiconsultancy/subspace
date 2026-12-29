@@ -73,8 +73,8 @@ def stage_fixture_source(repo, ref, directory, release=None):
         raise fleet_setup.SetupError(str(error)) from None
 
 
-def select(repo, ref, prior, *, dispatch=False):
-    return fleet_setup.resolve_stargate(fleet_setup.stargate_request(repo, ref, prior), dispatch=dispatch)
+def select(repo, ref, prior):
+    return fleet_setup.resolve_stargate(fleet_setup.stargate_request(repo, ref, prior))
 
 
 REAL_PRIVACY_AUDIT = host_upload.HostResults.privacy_audit  # setup_stubs replaces it for every other test.
@@ -945,6 +945,19 @@ class StargateRepositoryTests(setup_stubs.OfflineStargateTest):
         self.latest.assert_not_called()
         self.assertEqual(select(None, None, answers["stargate"]).release, "v0.60.0")
 
+    def test_resolved_public_release_tracks_latest_until_explicitly_pinned(self):
+        saved = {"stargate": {"repo": runtime.STARGATE_REPO, "ref": "latest"}}
+        args = fleet_setup.parse_args(self.argv)
+        self.assertEqual(fleet_setup.gather(args, saved)["stargate"], saved["stargate"])
+        prior = {"repo": runtime.STARGATE_REPO, "resolvedRef": "a" * 40}
+        (self.installed / "fleet.json").write_text(json.dumps({"stargate": prior}))
+        answers = fleet_setup.gather(args, saved)
+        self.assertEqual(answers["stargate"], saved["stargate"])
+        self.assertEqual(fleet_setup.resolve_stargate(answers["stargateRequest"]).ref, "b" * 40)
+        pinned = fleet_setup.parse_args([*self.argv, "--stargate-ref", "c" * 40])
+        self.assertEqual(fleet_setup.gather(pinned, saved)["stargate"]["ref"], "c" * 40)
+        self.latest.assert_called_once()
+
     def test_private_repo_reaches_fetch_and_plan_and_fetch_failure_has_no_fallback(self):
         ref = "a" * 40
         args = fleet_setup.parse_args([*self.argv, "--stargate-repo", PRIVATE_STARGATE, "--stargate-ref", ref])
@@ -1561,6 +1574,8 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         cfg = validate(config, secrets, check_files=False)
         self.assertEqual(cfg["stargate"]["api"]["port"], 8484)
         self.assertEqual(cfg["stargate"]["ref"], "b" * 40)
+        self.assertEqual(config["stargate"]["resolvedRef"], "b" * 40)
+        self.assertNotIn("ref", config["stargate"])
         _, _, _, again, _ = self.generate(argv)
         self.assertEqual(secrets["ircPasswords"], again["ircPasswords"])
         self.assertEqual(secrets["proxyKey"], again["proxyKey"])
@@ -2552,16 +2567,6 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             self.assertNotIn(fleet_setup.fleet_initiative("t", "Example Fleet", "example-fleet", gone),
                              (gone, adopted))
 
-    def test_dispatch_selects_a_compatible_source_before_the_next_release(self):
-        older = ("v0.54.0", "a" * 40)
-        current = ("v0.54.1", "b" * 40)
-        with patch.object(fleet_setup, "latest_stargate", return_value=older):
-            self.assertEqual(select(None, None, {}, dispatch=True).ref,
-                             runtime.SHARED_FLEET_DISPATCH_REF)
-            self.assertEqual(select(None, None, {}).ref, older[1])
-        with patch.object(fleet_setup, "latest_stargate", return_value=current):
-            self.assertEqual(select(None, None, {}, dispatch=True).ref, current[1])
-
     def test_adopting_an_initiative_preserves_other_fleets(self):
         initiative = "00000000-0000-4000-8000-0000000000a1"
         row = {"id": initiative, "name": "Shared work", "fleetId": None, "fleetIds": [],
@@ -3314,7 +3319,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         # The compatible commit has the Fleet API server, so auto turns it on in the plan.
         with tempfile.TemporaryDirectory() as work, patch.object(fleet_setup, "say"):
             stage = setup_stubs.staged_files(runtime, {"src/observability/dashboard/api/v1/server.ts"})
-            stargate = stage(runtime.STARGATE_REPO, runtime.SHARED_FLEET_DISPATCH_REF, Path(work))
+            stargate = stage(runtime.STARGATE_REPO, "b" * 40, Path(work))
             stargate_api = fleet_setup.fleet_api_choice(answers["stargateApi"], stargate, runtime.stargate_features(stargate.path))
         self.assertIs(stargate_api, True)
         config, secrets = fleet_setup.planned_run_inputs(
@@ -7343,7 +7348,8 @@ class OutboundTests(unittest.TestCase):
         self.assertNotIn("the npm registry", labels({"api": False, "irc": "local"}))
 
     def test_the_release_lookup_says_why_it_failed(self):
-        with patch.object(stargate_source, "git", side_effect=subprocess.TimeoutExpired("git", 60)), \
+        with patch("engineer_releases.GitHubReleases.latest", return_value="v1.0.0"), \
+                patch.object(stargate_source, "git", side_effect=subprocess.TimeoutExpired("git", 60)), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "Could not look up.*--stargate-ref"):
             latest_stargate()
 

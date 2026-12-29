@@ -188,6 +188,12 @@ links from Subspace open the configured origins in a separate Google Chrome
 window using the app's private connection. Keep Subspace open while using
 that window. The ordinary browser profile keeps its own network settings.
 
+For Stargate's [managed read route](../../../docs/headscale.md#fleet-service-access),
+keep its registered HTTPS origin in `operator_https` and remove that origin from
+`headscale_service_auth`. Desktop obtains and renews a fleet read session through
+your Subspace account. The origin registered on the API host determines where
+Desktop can send the session.
+
 ### More than one fleet
 
 Put service origins on the coordinator that reaches them. Add HTTPS origins

@@ -63,6 +63,17 @@ test("the client sends the bearer token, asks for no caching, and raises HttpErr
   for (const call of calls) assert.equal(call.init.redirect, "error", "a redirect never carries the token elsewhere");
 });
 
+test("a managed bearer past its deadline is refused before a request or stream opens", async () => {
+  const client = createApiClient({
+    endpoint: "https://fleet.example.com",
+    token: "expired",
+    sessionExpiresAt: Date.now() - 1,
+    fetch: async () => assert.fail("an expired session reached fetch"),
+  });
+  await assert.rejects(client.fleet(), { status: 401 });
+  await assert.rejects(client.events(), { status: 401 });
+});
+
 function harness(fetchImpl) {
   const events = [];
   const states = [];

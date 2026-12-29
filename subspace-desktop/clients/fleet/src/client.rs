@@ -4,7 +4,7 @@
 
 use std::io::{self, BufReader, Read};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
 use subspace_framework::core::Secret;
@@ -15,6 +15,9 @@ use crate::crew::CrewDetail;
 use crate::diff::{DiffFilePage, DiffTarget, V1Diff, V1DiffFilePage};
 use crate::model::{FleetOverview, ShipDetail};
 use crate::{Error, FleetAddress};
+
+mod renewal;
+pub(crate) use renewal::SessionRenewal;
 
 /// Stargate ends its reads one second before its 20 s request deadline.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -65,6 +68,8 @@ pub fn crew_detail_json_limit(roster_contexts: usize) -> u64 {
 pub struct FleetClient {
     address: FleetAddress,
     token: Option<Secret>,
+    session: Option<(Option<u64>, SystemTime)>,
+    renewal: Option<(SessionRenewal, u64)>,
 }
 
 impl FleetClient {
@@ -74,6 +79,8 @@ impl FleetClient {
         Self {
             address,
             token: Some(token),
+            session: None,
+            renewal: None,
         }
     }
 
@@ -81,7 +88,20 @@ impl FleetClient {
         Self {
             address,
             token: None,
+            session: None,
+            renewal: None,
         }
+    }
+
+    pub(crate) fn with_session(
+        address: FleetAddress,
+        token: Secret,
+        account: Option<u64>,
+        expires: SystemTime,
+    ) -> Self {
+        let mut client = Self::new(address, token);
+        client.session = Some((account, expires));
+        client
     }
 
     pub fn address(&self) -> &FleetAddress {
@@ -90,6 +110,24 @@ impl FleetClient {
 
     pub(crate) fn token(&self) -> Option<&Secret> {
         self.token.as_ref()
+    }
+
+    pub(crate) fn authorization(&self) -> Result<Option<&Secret>, Error> {
+        if self.session.is_some_and(|(account, expires)| {
+            account != subspace_api_client::signed_in_generation() || SystemTime::now() >= expires
+        }) {
+            return Err(Error::TokenRefused);
+        }
+        Ok(self.token())
+    }
+
+    pub(crate) fn session_expiry(&self) -> Option<SystemTime> {
+        self.session.map(|(_, expires)| expires)
+    }
+
+    pub(crate) fn same_session_scope(&self, next: &Self) -> bool {
+        self.address == next.address
+            && matches!((self.session, next.session), (Some((account, _)), Some((next, _))) if account == next)
     }
 
     /// `GET /api/v1/fleet`: the fleet, its rear admiral, ships and host.
@@ -141,7 +179,7 @@ impl FleetClient {
         cursor: Option<&str>,
     ) -> Result<Option<V1Diff>, Error> {
         let url = target.list_url(self.address(), cursor)?;
-        match self.get_json(&url, MAX_DIFF_BYTES, Error::InvalidResponse) {
+        match self.diff_json(&url, MAX_DIFF_BYTES) {
             Ok(page) => Ok(Some(page)),
             Err(Error::NotFound) if cursor.is_none() => Ok(None),
             Err(Error::NotFound | Error::UnexpectedStatus(409)) => Err(Error::StaleDiff),
@@ -157,7 +195,7 @@ impl FleetClient {
         request: DiffFilePage<'_>,
     ) -> Result<V1DiffFilePage, Error> {
         let url = target.file_url(self.address(), request)?;
-        self.get_json(&url, MAX_FILE_BYTES, Error::InvalidResponse)
+        self.diff_json(&url, MAX_FILE_BYTES)
             .map_err(|error| match error {
                 Error::UnexpectedStatus(409) => Error::StaleDiff,
                 other => other,
@@ -184,7 +222,7 @@ impl FleetClient {
             .get(url.as_str())
             .header("Accept", "application/json")
             .header("Cache-Control", "no-store");
-        if let Some(token) = &self.token {
+        if let Some(token) = self.authorization()? {
             request = request.header("Authorization", format!("Bearer {}", token.expose()));
         }
         let mut response = check_status(request.call().map_err(|_| Error::Unreachable)?)?;

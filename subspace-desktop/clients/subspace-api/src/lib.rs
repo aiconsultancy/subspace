@@ -66,7 +66,7 @@ pub use embedded_proxy::{
 pub use fixture::fixture_from_env;
 pub use irc_credential::{HeadquartersServer, IrcCredential};
 pub use list::{ListQuery, ListTab};
-pub use management::ManagementSession;
+pub use management::{ManagementSession, StargateSession};
 #[cfg(feature = "gpui")]
 pub use native::use_native_account;
 pub use native::{

@@ -23,7 +23,7 @@ import sessions_test  # noqa: E402
 MANIFEST = ".render.json"
 GOLDEN = json.loads((TESTS / "golden/default-render.json").read_text())
 # The golden fixture's own generation, which the preview's --stargate checkout stands in for.
-GENERATION = ("/opt/subspace-fleet/src/stargate-285c439bd97948526bcecdc73c878e65df4dca3a-"
+GENERATION = ("/opt/subspace-fleet/src/stargate-9e99375e94ca858f136aaec3af888f2e39ede340-"
               "9ba0e117cfd97ae9071e24059455bdca86350a621abed947b329f308b8a11515-fixture")
 # The golden harness's flat layout, and where each directory installs.
 LAYOUT = {"etc/": "etc/subspace-fleet/", "state/": "var/lib/subspace-fleet/", "systemd/": "etc/systemd/system/",

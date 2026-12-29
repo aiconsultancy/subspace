@@ -47,13 +47,17 @@ function retryAfter(response) {
 }
 
 /**
- * @param {{endpoint: string, token: string|null, fetch: typeof fetch}} options
+ * @param {{endpoint: string, token: string|null, sessionExpiresAt?: number|null, fetch: typeof fetch}} options
  */
-export function createApiClient({ endpoint, token, fetch: fetchImpl }) {
+export function createApiClient({ endpoint, token, sessionExpiresAt, fetch: fetchImpl }) {
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
   const url = (path) => `${endpoint}/api/v1${path}`;
+  const checkSession = () => {
+    if (Number.isFinite(sessionExpiresAt) && Date.now() >= sessionExpiresAt) throw new HttpError(401);
+  };
 
   async function getJson(path, signal, maxBytes = 0) {
+    checkSession();
     const response = await fetchImpl(url(path), { headers: { ...headers, Accept: "application/json" }, signal, cache: "no-store", credentials: "omit", redirect: "error" });
     if (!response.ok) throw new HttpError(response.status, retryAfter(response));
     return maxBytes ? readJsonCapped(response, maxBytes) : response.json();
@@ -89,6 +93,7 @@ export function createApiClient({ endpoint, token, fetch: fetchImpl }) {
      * registration IDs, one repeated `agent` parameter each.
      */
     async events(signal, lastEventId, agents = []) {
+      checkSession();
       const params = new URLSearchParams();
       for (const agent of agents) params.append("agent", agent);
       const search = params.toString();

@@ -897,6 +897,8 @@ def prepared_stage(config_path, secrets_path):
 
 def local():
     config = json.loads((WORK / "fleet.json").read_text())
+    # The handoff below imports the installed generation and needs the same resolved commit.
+    config["stargate"] = json.loads(Path("/etc/subspace-fleet/fleet.json").read_text())["stargate"]
     config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
                      "compose": {"operator": "operator", "ref": "0" * 40, "channels": ["#initiative"]}}
     config["captains"][0]["channel"] = "#example-fleet-ouzel"

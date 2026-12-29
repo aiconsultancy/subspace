@@ -1,6 +1,5 @@
 //! `fleets.get`: the fleets the Subspace API assigns to the person's
-//! initiatives, with the address it records for each and, only for that
-//! address, the token saved in **Settings › Fleets**
+//! initiatives, with an endpoint and its managed session or saved token
 //! (`subspace_client_fleet::FleetApi`). Only the app's own built-in Fleet
 //! Console, under its board ID and marked `builtIn`, may ask, and only with
 //! its `secrets` grant: no other web Space sees the fleets or their tokens.
@@ -33,7 +32,9 @@ pub(crate) fn current(retry: bool, cx: &mut App) -> Value {
     if retry {
         service.update(cx, |service, cx| service.reload_unreadable(cx));
     }
-    let fleets = service.read(cx).shared_fleets();
+    let service = service.read(cx);
+    let fleets = service.shared_fleets();
+    let blocked = service.blocked_standalone_endpoints();
     let selected = crate::fleet_sites::follows_fleet()
         .then(|| Catalog::shared(cx))
         .and_then(|catalogue| catalogue.read(cx).selected()?.fleet_id.clone());
@@ -59,20 +60,28 @@ pub(crate) fn current(retry: bool, cx: &mut App) -> Value {
                 }
                 entry
             })
+            .chain(
+                blocked
+                    .into_iter()
+                    .map(|endpoint| json!({"blockedEndpoint": endpoint})),
+            )
             .collect(),
     )
 }
 
-/// One fleet: `{id, name, endpoint, token, problem}`, with `token` only
-/// when it was saved for `endpoint`.
+/// One fleet, with its credential scoped to `endpoint`.
 pub(crate) fn fleet_json(fleet: &SharedFleet) -> Value {
     json!({
         "id": fleet.id,
         "name": fleet.name,
         "endpoint": fleet.endpoint,
         "token": fleet.token.as_ref().map(|token| token.expose()),
+        "sessionExpiresAt": fleet.session_expires_at,
         "problem": fleet.problem,
         "headscale": fleet.headscale,
+        "managed": fleet.managed,
+        "recordedEndpoint": fleet.recorded_endpoint,
+        "scopeRevision": fleet.scope_revision.to_string(),
     })
 }
 
