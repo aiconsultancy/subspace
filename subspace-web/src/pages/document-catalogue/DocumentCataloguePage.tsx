@@ -22,13 +22,13 @@ export function DocumentCataloguePage() {
   return (
     <>
       <ProjectPageHeader
-        project={page.inProject ? project : null}
         current="Documents"
         title="Documents"
         actions={
           selection.status === "selected" ? (
             <NewDocumentAction
               key={selection.project.key}
+              inProject={page.inProject}
               project={selection.project}
               projects={
                 page.inProject ? [selection.project] : selection.projects

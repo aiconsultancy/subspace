@@ -1,5 +1,7 @@
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { linkOptions, useNavigate, useSearch } from "@tanstack/react-router";
 
+import { useListProject } from "@/pages/projects/use-list-project.ts";
+import { useRecordListReturn } from "@/components/patterns/use-list-return.ts";
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 import { defaultStatus, readFilters, searchFor } from "./filters.ts";
@@ -8,8 +10,7 @@ import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 
 /** The applied address filters and the search text still being edited. */
 export function useDecisionFilters() {
-  const { projectKey: pathKey } = useParams({ strict: false });
-  const inProject = pathKey !== undefined;
+  const { inProject, requested } = useListProject();
 
   const params = useSearch({
     from: inProject
@@ -23,7 +24,19 @@ export function useDecisionFilters() {
 
   const filters = readFilters({
     ...params,
-    project: pathKey ?? params.project,
+    project: requested,
+  });
+
+  const { project, ...applied } = searchFor(filters);
+  useRecordListReturn("/_shell/decisions/$decisionId", {
+    label: "Decisions",
+    ...(inProject && project
+      ? linkOptions({
+          to: "/projects/$projectKey/decisions",
+          params: { projectKey: project },
+          search: applied,
+        })
+      : linkOptions({ to: "/decisions", search: { project, ...applied } })),
   });
 
   function change(

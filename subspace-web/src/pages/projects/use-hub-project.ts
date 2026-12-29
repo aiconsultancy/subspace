@@ -1,3 +1,5 @@
+import { useParams } from "@tanstack/react-router";
+
 import {
   projectByKey,
   useProjectDirectory,
@@ -6,19 +8,20 @@ import { unlessGone } from "@/lib/api/errors.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
 
-/**
- * The project for the tabs of a page that reads it by key: as that read has
- * it or, while it loads or after it failed, as the directory lists it. None
- * once the project is gone.
- */
-export function useHubProject(
-  projectKey: string,
-  {
-    data,
-    error,
-  }: { readonly data: Project | undefined; readonly error: unknown },
-) {
+export interface ProjectRead {
+  readonly data: Project | undefined;
+  readonly error: unknown;
+}
+
+/** The path fixes the tabs immediately. Use the directory for names, even on archived tabs. */
+export function useHubProject(query?: ProjectRead) {
+  const { projectKey } = useParams({ strict: false });
+  const key = projectKey?.trim().toUpperCase();
   const { data: projects = [] } = useProjectDirectory();
 
-  return unlessGone(data ?? projectByKey(projects, projectKey), error);
+  const project = key
+    ? unlessGone(query?.data ?? projectByKey(projects, key), query?.error)
+    : undefined;
+
+  return { key, project };
 }

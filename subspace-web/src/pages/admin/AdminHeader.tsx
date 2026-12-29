@@ -47,6 +47,7 @@ export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
   return (
     <PageHeader
       title={title}
+      width={title === "Organisation" ? "narrow" : "full"}
       description={description}
       actions={actions}
       tabs={

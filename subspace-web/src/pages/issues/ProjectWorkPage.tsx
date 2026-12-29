@@ -52,7 +52,6 @@ export function ProjectWorkPage({
   return (
     <>
       <ProjectPageHeader
-        project={inProject ? project : undefined}
         current="Issues"
         title={trackersOnly ? "Trackers" : "Issues"}
         width="full"

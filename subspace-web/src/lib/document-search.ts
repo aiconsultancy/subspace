@@ -1,9 +1,10 @@
-import { readString } from "./search-params.ts";
+import { readBoolean, readString } from "./search-params.ts";
 
 /** A revision and the optional catalogue view that opened the reader. */
 export interface DocumentSearch {
   readonly revision?: number | string | undefined;
   readonly catalogueProject?: string | undefined;
+  readonly catalogueInProject?: boolean | undefined;
   readonly catalogueQ?: string | undefined;
   readonly catalogueCursor?: string | undefined;
 }
@@ -26,6 +27,7 @@ export function readDocumentSearch(
         ? search["revision"]
         : readString(search["revision"]),
     catalogueProject: readString(catalogue["catalogueProject"]),
+    catalogueInProject: readBoolean(search["catalogueInProject"]),
     catalogueQ: readString(catalogue["catalogueQ"])?.slice(0, 200),
     catalogueCursor: readString(catalogue["catalogueCursor"]),
   };
@@ -40,6 +42,7 @@ export function revisionSearch(previous: DocumentSearch, revision?: number) {
   return {
     revision,
     catalogueProject: previous.catalogueProject,
+    catalogueInProject: previous.catalogueInProject,
     catalogueQ: previous.catalogueQ,
     catalogueCursor: previous.catalogueCursor,
   };

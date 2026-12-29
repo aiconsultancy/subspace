@@ -8,9 +8,11 @@ import type { Project } from "@/integrations/projects/types.ts";
 export function NewDocumentAction({
   project,
   projects,
+  inProject,
 }: {
   readonly project: Project;
   readonly projects: readonly Project[];
+  readonly inProject: boolean;
 }) {
   const identity = useIdentity();
 
@@ -20,5 +22,7 @@ export function NewDocumentAction({
     canManageProjectPages(identity, item),
   );
 
-  return <NewDocumentButton target={{ kind: "top", project, homes }} />;
+  return (
+    <NewDocumentButton target={{ kind: "top", project, homes, inProject }} />
+  );
 }
