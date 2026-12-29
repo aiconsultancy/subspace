@@ -4,7 +4,9 @@
 
 Start here before pushing a committed change. The project ability uses the
 repository's `prek` configuration. It runs the same routing rules as the
-push hook, including checks for deleted files. It does not push or merge.
+push hook, including checks for deleted files. It checks the current branch
+name as the destination. If you push under a different name, only the actual
+push hook checks that name. Use a named branch, not a detached HEAD.
 
 From the root, install the pinned CLI with Bun 1.5.0. Review the
 [ability](../.agents/abilities/check-subspace-branch) before trusting it.
@@ -28,7 +30,8 @@ suco_local run check-subspace-branch --input '{"approval":{"base":"BASE_SHA","he
 ```
 
 Only `passed` means the local hooks succeeded. For `failed`, run the
-returned command in a terminal with `prek` on `PATH` to see the diagnostics.
+returned command with `prek` on `PATH` and
+`PRE_COMMIT_REMOTE_BRANCH="$(git symbolic-ref HEAD)"` in its environment.
 For `dirty` or `stale`, check the working tree and preview again. `empty`
 means there is no file difference from the merge base. No checks ran.
 

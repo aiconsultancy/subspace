@@ -11,11 +11,13 @@ const git = (...args: string[]) =>
   }).pipe(Effect.map(({ stdout }) => stdout));
 
 const revision = Effect.gen(function* () {
+  const branch = (yield* git("symbolic-ref", "--quiet", "HEAD")).trimEnd();
   const head = (yield* git("rev-parse", "--verify", "HEAD")).trim();
   const base = (yield* git("merge-base", "refs/remotes/origin/main", head)).trim();
-  return yield* Schema.decodeUnknownEffect(Revision)({ base, head }).pipe(
+  const commits = yield* Schema.decodeUnknownEffect(Revision)({ base, head }).pipe(
     Effect.mapError(() => new BranchUnavailable({ operation: "resolve revision" })),
   );
+  return { ...commits, branch };
 });
 
 const dirty = git("status", "--porcelain=v1", "--untracked-files=normal").pipe(
@@ -28,7 +30,7 @@ export const CheckSubspaceBranchLive = CheckSubspaceBranch.live(
       if ((yield* git("rev-parse", "--show-prefix")).trim() !== "") {
         return yield* new BranchUnavailable({ operation: "run from repository root" });
       }
-      const { base, head } = yield* revision;
+      const { base, head, branch } = yield* revision;
       const diff = yield* git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", base, head, "--");
       const files = diff.split("\0").filter(Boolean);
       const command = ["prek", "run", "--stage", "pre-push", "--from-ref", base, "--to-ref", head];
@@ -43,12 +45,12 @@ export const CheckSubspaceBranchLive = CheckSubspaceBranch.live(
       const passed = yield* Effect.tryPromise({
         try: (signal) => execute("prek", command.slice(1), {
           signal, timeout: 3_600_000, maxBuffer: 32 * 1024 * 1024,
-          env: { ...process.env, SKIP: "", PREK_SKIP: "" },
+          env: { ...process.env, SKIP: "", PREK_SKIP: "", PRE_COMMIT_REMOTE_BRANCH: branch },
         }),
         catch: () => new BranchUnavailable({ operation: "pre-push" }),
       }).pipe(Effect.isSuccess);
       const current = yield* revision;
-      if (current.base !== base || current.head !== head || (yield* dirty)) {
+      if (current.branch !== branch || current.base !== base || current.head !== head || (yield* dirty)) {
         return { ...result, status: "stale" as const };
       }
       return { ...result, status: passed ? "passed" as const : "failed" as const };

@@ -29,6 +29,7 @@ test("branch checks run only for the previewed clean revision", () => {
     git("commit", "-qm", "base");
     const base = git("rev-parse", "HEAD");
     git("update-ref", "refs/remotes/origin/main", base);
+    git("switch", "-qc", "feat/check");
     cli("trust", name);
     expect(run({}).status).toBe("empty");
     writeFileSync(join(cwd, "README.md"), "change");
@@ -37,7 +38,11 @@ test("branch checks run only for the previewed clean revision", () => {
     const head = git("rev-parse", "HEAD");
     const approval = { base, head };
     const marker = join(home, "ran");
-    writeFileSync(join(home, "prek"), '#!/bin/sh\necho "$*" >> "$HOME/ran"\nexit "${CODE:-0}"\n', { mode: 0o755 });
+    writeFileSync(join(home, "prek"), `#!/bin/sh
+echo "$*" >> "$HOME/ran"
+test "$PRE_COMMIT_REMOTE_BRANCH" = refs/heads/feat/check || exit 2
+exit "\${CODE:-0}"
+`, { mode: 0o755 });
     expect(run({})).toMatchObject({ status: "preview", base, head, files: ["README.md"] });
     expect(run({ approval: { base, head: base } }).status).toBe("stale");
     writeFileSync(join(cwd, "extra"), "dirty");
