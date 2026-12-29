@@ -1,11 +1,9 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 
 import { useListProject } from "@/pages/projects/use-list-project.ts";
-import { useRecordListReturn } from "@/components/patterns/use-list-return.ts";
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 import { defaultStatus, readFilters, searchFor } from "./filters.ts";
-import { decisionLogCrumb } from "./decision-return.ts";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 
@@ -32,11 +30,6 @@ export function useDecisionFilters() {
     ...searchFor(filters),
     projectLog: inProject || undefined,
   };
-
-  useRecordListReturn(
-    "/_shell/decisions/$decisionId",
-    decisionLogCrumb(returnSearch),
-  );
 
   function change(
     next: Partial<DecisionFilters>,

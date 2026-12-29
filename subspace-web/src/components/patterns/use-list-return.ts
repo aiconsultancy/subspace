@@ -51,7 +51,7 @@ export function useProjectIssueReturn(projectKey: string) {
 
 /** Only the router key lives in browser history, never a copy of the filters. */
 export function useRecordListReturn(
-  detail: "/_shell/issues/$issueKey" | "/_shell/decisions/$decisionId",
+  detail: "/_shell/issues/$issueKey",
   trail: Crumb | undefined,
   projectKey?: string,
 ) {

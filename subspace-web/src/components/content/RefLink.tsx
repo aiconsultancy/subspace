@@ -83,6 +83,13 @@ export function RefLink({
           ref={linkRef}
           to="/decisions/$decisionId"
           params={{ decisionId: refKey }}
+          search={(previous) =>
+            router.state.matches.some(
+              ({ routeId }) => routeId === "/_shell/decisions/$decisionId",
+            )
+              ? previous
+              : {}
+          }
           className={className}
           aria-describedby={describedBy}
           tabIndex={tabIndex}

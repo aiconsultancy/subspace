@@ -227,3 +227,48 @@ test("a decision links back to the filtered project log after refresh and in a n
   await returnLink(newTab).click();
   await expect(newTab).toHaveURL(log);
 });
+
+for (const layout of ["list", "board"]) {
+  test(`an issue retains its project ${layout} filters through reload`, async ({
+    page,
+  }) => {
+    await page.goto(`/projects/PLAT/issues?layout=${layout}&q=live&${asAdmin}`);
+
+    const issue = page
+      .getByRole("link", { name: /Live updates for the web app/u })
+      .first();
+
+    await issue.click();
+
+    const back = page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Issues", exact: true });
+
+    await expect(back).toBeVisible();
+    await page.reload();
+    await back.click();
+    await expect(issue).toBeVisible();
+    const url = new URL(page.url());
+    expect(url.pathname).toBe("/projects/PLAT/issues");
+    expect(url.searchParams.get("layout")).toBe(layout);
+    expect(url.searchParams.get("q")).toBe("live");
+  });
+}
+
+test("a reference between decisions preserves the project log on reload", async ({
+  page,
+}) => {
+  await page.goto(`/projects/WEB/decisions?status=accepted&${asAdmin}`);
+  await page.getByRole("link", { name: /^D-00022-WEB: /u }).click();
+  await page
+    .getByRole("link", { name: /D-00019-WEB/u })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/decisions\/D-00019-WEB/u);
+  await page.reload();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Decisions" }),
+  ).toHaveAttribute("href", "/projects/WEB/decisions?status=accepted");
+});

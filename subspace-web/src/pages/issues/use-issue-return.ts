@@ -1,8 +1,38 @@
-import { useRecordListReturn } from "@/components/patterns/use-list-return.ts";
-import { linkOptions } from "@tanstack/react-router";
+import {
+  useListReturn,
+  useRecordListReturn,
+} from "@/components/patterns/use-list-return.ts";
+import { linkOptions, useMatch, useSearch } from "@tanstack/react-router";
 
 import type { Crumb } from "@/components/patterns/Breadcrumbs.tsx";
+import { readIssuesSearch } from "./issue-search.ts";
 import type { IssuesSearch } from "./issue-search.ts";
+import { PROJECT_KEY_PATTERN } from "@/lib/refs/ref-pattern.ts";
+
+/** Project rows can be opened in a new tab, outside this visit's history. */
+export function readIssueReturn(search: Record<string, unknown>): IssuesSearch {
+  const validated = readIssuesSearch(search);
+
+  return validated.project && PROJECT_KEY_PATTERN.test(validated.project)
+    ? validated
+    : {};
+}
+
+export function useProjectIssueSearch() {
+  const list = useMatch({
+    from: "/_shell/projects/$projectKey/issues",
+    shouldThrow: false,
+  });
+
+  return list ? { ...list.search, project: list.params.projectKey } : {};
+}
+
+export function useIssueOrigin() {
+  const search = useSearch({ from: "/_shell/issues/$issueKey" });
+  const remembered = useListReturn();
+
+  return search.project ? issueReturnCrumb(search, false, true) : remembered;
+}
 
 /** The search has already been validated by the Issues or Trackers route. */
 export function issueReturnCrumb(
