@@ -341,9 +341,9 @@ function fleetClick(target) {
 
 const notifier = createNotifier({ send: (message) => app.bridge.notify(message), universe: () => app.universe });
 /** One alert watcher per fleet and address, naming the fleet when there are several. */
-const watchers = createWatcherSet((fleet) =>
+const watchers = createWatcherSet((fleet, current) =>
   createAlertWatcher({
-    push: (alerts) => notifier.push(landscape() ? alerts.map((alert) => ({ ...alert, title: `${fleetName(app.manager.get(fleet.id)?.entry, app.manager.get(fleet.id)?.state.fleet)}: ${alert.title}` })) : alerts),
+    push: (alerts) => notifier.push(landscape() ? alerts.map((alert) => ({ ...alert, title: `${fleetName(app.manager.get(fleet.id)?.entry, app.manager.get(fleet.id)?.state.fleet)}: ${alert.title}` })) : alerts, current),
   }, () => app.universe),
 );
 

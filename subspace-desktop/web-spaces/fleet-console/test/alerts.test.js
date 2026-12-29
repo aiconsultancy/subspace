@@ -127,3 +127,25 @@ test("switching accounts on the same fleet and endpoint starts a silent baseline
   const ships = withMember(state, "galactica", "gaeta", (member) => (member.activity = "uncertain"));
   assert.deepEqual(next.observe(state.fleet, ships), []);
 });
+
+test("pending notifications drop retired watchers and keep current fleets", async () => {
+  const timers = [];
+  const sent = [];
+  const notifier = createNotifier({ send: (message) => sent.push(message.title), setTimer: (fn) => timers.push(fn) });
+  const watchers = createWatcherSet((fleet, current) => ({
+    queue: (title) => notifier.push([{ title, body: fleet.id }], current),
+  }));
+  const first = { id: "lab", entry: { scopeRevision: "a" } };
+  const next = { id: "lab", entry: { scopeRevision: "b" } };
+  watchers.for(first).queue("old");
+  watchers.retain([next]);
+  watchers.for(next).queue("new");
+  timers.shift()();
+  await Promise.resolve();
+  watchers.for(next).queue("before logout");
+  timers.shift()();
+  watchers.clear();
+  watchers.for(next);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["new"]);
+});

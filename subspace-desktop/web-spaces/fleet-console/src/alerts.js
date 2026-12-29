@@ -76,18 +76,21 @@ export function createNotifier({ send, now = Date.now, setTimer = setTimeout, un
   function flush() {
     timer = null;
     if (pending.length === 0) return;
-    const message = mergeAlerts(pending, universe());
+    const batches = pending;
     pending = [];
     lastSent = now();
     Promise.resolve()
-      .then(() => send(message))
+      .then(() => {
+        const alerts = batches.flatMap((batch) => batch.current() ? batch.alerts : []);
+        if (alerts.length) return send(mergeAlerts(alerts, universe()));
+      })
       .catch(() => {});
   }
 
   return {
-    push(alerts) {
+    push(alerts, current = () => true) {
       if (!alerts.length) return;
-      pending.push(...alerts);
+      pending.push({ alerts, current });
       if (timer !== null) return;
       const wait = Math.max(0, lastSent + NOTIFY_SPACING_MS - now());
       timer = setTimer(flush, wait);
@@ -124,7 +127,7 @@ export function createAlertWatcher(notifier, universe = () => "space") {
 }
 
 /**
- * One watcher per account, fleet and address, made by `make(fleet)`: a fleet whose
+ * One watcher per account, fleet and address, made by `make(fleet, current)`: a fleet whose
  * address changed starts a new baseline, and `retain(fleets)` forgets
  * fleets that are gone.
  */
@@ -136,7 +139,7 @@ export function createWatcherSet(make) {
       const key = keyOf(fleet);
       let watcher = watchers.get(key);
       if (!watcher) {
-        watcher = make(fleet);
+        watcher = make(fleet, () => watchers.get(key) === watcher);
         watchers.set(key, watcher);
       }
       return watcher;
