@@ -124,13 +124,13 @@ export function createAlertWatcher(notifier, universe = () => "space") {
 }
 
 /**
- * One watcher per fleet and address, made by `make(fleet)`: a fleet whose
+ * One watcher per account, fleet and address, made by `make(fleet)`: a fleet whose
  * address changed starts a new baseline, and `retain(fleets)` forgets
  * fleets that are gone.
  */
 export function createWatcherSet(make) {
   const watchers = new Map();
-  const keyOf = (fleet) => `${fleet.id}\n${fleet.entry?.endpoint ?? ""}`;
+  const keyOf = (fleet) => `${fleet.id}\n${fleet.entry?.endpoint ?? ""}\n${fleet.entry?.scopeRevision ?? ""}`;
   return {
     for(fleet) {
       const key = keyOf(fleet);

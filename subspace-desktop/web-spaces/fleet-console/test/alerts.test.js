@@ -112,3 +112,18 @@ test("watchers are kept per fleet and address, and pruned with the fleets", () =
   watchers.retain([]);
   assert.equal(watchers.size, 0);
 });
+
+test("switching accounts on the same fleet and endpoint starts a silent baseline", async () => {
+  const state = await loadedState();
+  const watchers = createWatcherSet(() => createAlertWatcher({ push: () => assert.fail("unexpected alert") }));
+  const fleet = (scopeRevision) => ({ id: "lab", entry: { endpoint: "https://lab.example.com", scopeRevision } });
+  const first = watchers.for(fleet(1));
+  assert.equal(first, watchers.for(fleet(1)));
+  first.observe(state.fleet, state.ships);
+  watchers.retain([fleet(2)]);
+  assert.equal(watchers.size, 0);
+  const next = watchers.for(fleet(2));
+  assert.notEqual(first, next);
+  const ships = withMember(state, "galactica", "gaeta", (member) => (member.activity = "uncertain"));
+  assert.deepEqual(next.observe(state.fleet, ships), []);
+});
