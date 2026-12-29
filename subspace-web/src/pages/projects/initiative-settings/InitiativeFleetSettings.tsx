@@ -1,12 +1,11 @@
-import { useState } from "react";
 import { RemoveRepositoryDialog } from "./RemoveRepositoryDialog.tsx";
-import type { Removal } from "./RemoveRepositoryDialog.tsx";
 import { RepositoryRow } from "./RepositoryRow.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
-import type { Initiative } from "@/integrations/initiatives/types.ts";
+import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
+import { useInitiativeSetting } from "./initiative-draft-context.ts";
 import { useInitiativeFleetSettings } from "./use-initiative-fleet-settings.ts";
 import { useRepositoryUsage } from "./use-repository-usage.ts";
 
@@ -16,11 +15,12 @@ const repositoryPattern = /^[a-z\d-]{1,39}\/[a-z\d_.-]{1,100}$/u;
 export function InitiativeFleetSettings({
   initiative,
 }: {
-  readonly initiative: Initiative;
+  readonly initiative: InitiativeDetail;
 }) {
   const {
     fleets,
     catalogue,
+    catalogueVersion,
     draft,
     direct,
     selected,
@@ -40,7 +40,7 @@ export function InitiativeFleetSettings({
     Boolean(catalogue.data?.items.length),
   );
 
-  const [removal, setRemoval] = useState<Removal | null>(null);
+  const [removal, setRemoval] = useInitiativeSetting("repositoryRemoval");
 
   const cannotRemove =
     busy || usage.failed || usage.checking || catalogue.isError;
@@ -73,15 +73,39 @@ export function InitiativeFleetSettings({
             {selected[0] === fleet.id ? " (primary)" : ""}
           </label>
         ))}
+        {draft ? (
+          <div className="space-y-1 text-sm">
+            <p>
+              Saving replaces the current fleet assignment with your selection.
+            </p>
+            {direct.length === 0 ? (
+              <p>There are no directly assigned fleets.</p>
+            ) : (
+              <ol
+                aria-label="Currently assigned fleets"
+                className="list-decimal pl-5"
+              >
+                {direct.map((id) => (
+                  <li key={id}>
+                    {fleets.data?.find((fleet) => fleet.id === id)?.name ??
+                      "Unavailable fleet"}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        ) : null}
         <Button
           type="button"
           size="sm"
           variant="outline"
           disabled={
-            draft === null || stale || selected.join(",") === direct.join(",")
+            draft === undefined ||
+            stale ||
+            selected.join(",") === direct.join(",")
           }
           onClick={() => {
-            if (draft !== null) write.mutate(draft);
+            if (draft !== undefined) write.mutate(draft);
           }}
         >
           Save fleets
@@ -102,8 +126,13 @@ export function InitiativeFleetSettings({
         onSubmit={(event) => {
           event.preventDefault();
 
-          if (repositoryPattern.test(repository))
-            write.mutate({ repository, enable: false });
+          if (!busy && repositoryPattern.test(repository))
+            write.mutate({
+              repository,
+              enable: false,
+              version: catalogueVersion,
+              input: name,
+            });
         }}
       >
         <label
@@ -161,7 +190,11 @@ export function InitiativeFleetSettings({
               busy={busy}
               cannotRemove={cannotRemove}
               onCheckout={(enable) => {
-                write.mutate({ repository: item.repository, enable });
+                write.mutate({
+                  repository: item.repository,
+                  enable,
+                  version: catalogueVersion,
+                });
               }}
               onRemove={() => {
                 setRemoval({
@@ -180,11 +213,11 @@ export function InitiativeFleetSettings({
           linked={usage.links.has(removal.repository.toLowerCase())}
           disabled={cannotRemove}
           onCancel={() => {
-            setRemoval(null);
+            setRemoval(undefined);
           }}
           onConfirm={() => {
             write.mutate({ ...removal, remove: true });
-            setRemoval(null);
+            setRemoval(undefined);
           }}
         />
       ) : null}

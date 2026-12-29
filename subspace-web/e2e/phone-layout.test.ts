@@ -62,7 +62,7 @@ const pages: readonly (readonly [
   [`/admin/people?${asAdmin}`, "People", "People table"],
   [
     `/admin/access?api=organisation&${asAdmin}`,
-    "Initiatives and access",
+    "Access",
     "Members of Mobile client",
   ],
   [`/admin/fleet-access?${asAdmin}`, "Fleet access", "Current fleet grants"],
@@ -399,7 +399,7 @@ test.describe("where a table starts to stack", () => {
     [`/admin/people?${asAdmin}`, "People", "People table", 784],
     [
       `/admin/access?api=organisation&${asAdmin}`,
-      "Initiatives and access",
+      "Access",
       "Members of Mobile client",
       504,
     ],
@@ -618,7 +618,7 @@ test.describe("with long names", () => {
     await open(
       page,
       `/admin/access?initiative=${payments}&${asAdmin}`,
-      "Initiatives and access",
+      "Access",
     );
     await lengthenNames(page);
 

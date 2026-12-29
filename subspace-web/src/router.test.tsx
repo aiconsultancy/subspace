@@ -26,6 +26,8 @@ const pages = [
     "/_shell/project-evidence/",
     "Project evidence",
   ],
+  ["/initiatives", "/_shell/initiatives/", "Initiatives"],
+  ["/initiatives/core", "/_shell/initiatives/$id", "Projects"],
   ["/projects?initiative=core", "/_shell/projects/", "Projects"],
   ["/documents", "/_shell/documents/", "Documents"],
   [
@@ -63,11 +65,7 @@ const pages = [
   ["/decisions?status=open", "/_shell/decisions/", "Decisions"],
   ["/decisions/D-00042-PLAT", "/_shell/decisions/$decisionId", "D-00042-PLAT"],
   ["/admin/people", "/_shell/admin/people", "People"],
-  [
-    "/admin/access?initiative=core",
-    "/_shell/admin/access",
-    "Initiatives and access",
-  ],
+  ["/admin/access?initiative=core", "/_shell/admin/access", "Access"],
   ["/admin/fleet-access", "/_shell/admin_/fleet-access", "Fleet access"],
   ["/admin/fleet-activity", "/_shell/admin/fleet-activity", "Fleet activity"],
   ["/admin/document-types", "/_shell/admin/document-types", "Organisation"],

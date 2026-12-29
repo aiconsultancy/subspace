@@ -51,7 +51,6 @@ test("uses the initiative repository catalogue and protects linked repositories"
 }) => {
   await page.goto(`/projects?initiative=${platform}&as=admin&latency=0`);
   await page.getByRole("button", { name: "Initiative settings" }).click();
-  await page.getByRole("link", { name: "Fleets and repositories" }).click();
 
   const settings = page.getByRole("region", {
     name: "Fleets and repositories",
