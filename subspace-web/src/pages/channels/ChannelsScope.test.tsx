@@ -11,8 +11,12 @@ import {
   main,
   openChannels,
 } from "@/test/channels-page.ts";
-import { addArchivedGrandchild } from "@/test/initiative-fleets.ts";
+import {
+  addArchivedGrandchild,
+  observeTrainingFleet,
+} from "@/test/initiative-fleets.ts";
 import { renderLive } from "@/test/live-transport.ts";
+import { failReads } from "@/test/person-fleets.ts";
 
 const scopeKey = `subspace.initiative.${people.ada.id}`;
 
@@ -47,6 +51,62 @@ describe("initiative scope in Channels", () => {
       screen.queryByRole("button", { name: "Payment reporting" }),
     ).toBeNull();
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("keeps crew diffs in Comms when switching to an initiative with only an observed fleet", async () => {
+    const user = userEvent.setup();
+    addArchivedGrandchild();
+    localStorage.setItem(
+      `subspace.initiative.${people.rui.id}`,
+      initiativeIds.platform,
+    );
+    await observeTrainingFleet();
+
+    await renderLive("/channels/comms", { persona: "contributor" });
+    await screen.findByRole("region", { name: "Example fleet" });
+    await screen.findByRole("region", { name: "Training fleet crew" });
+    expect(
+      screen.queryByRole("region", { name: "Example fleet crew" }),
+    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "Training fleet" })).toBeNull();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Mobile client" }),
+    );
+    expect(screen.queryByRole("region", { name: "Example fleet" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Comms" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Skiff" }));
+    const dialog = within(screen.getByRole("dialog", { name: /Crew diffs/u }));
+    await expect(
+      dialog.findByText("No readable crew checkouts."),
+    ).resolves.toBeVisible();
+  });
+
+  it("retries the saved initiative before showing an observer's crew diffs", async () => {
+    const user = userEvent.setup();
+    const reads = failReads("/initiatives");
+
+    localStorage.setItem(
+      `subspace.initiative.${people.noor.id}`,
+      initiativeIds.platform,
+    );
+    await renderLive("/channels", { persona: "viewer" });
+
+    await screen.findByRole("heading", {
+      name: "This channel list did not load",
+    });
+    expect(
+      main().queryByText("No crew checkouts in this initiative."),
+    ).toBeNull();
+    reads.recover();
+    await user.click(main().getByRole("button", { name: "Try again" }));
+
+    await expect(
+      main().findByRole("region", { name: "Example fleet crew" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Platform launch" }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   it("uses a legacy Channels bookmark only before a scope is saved", async () => {

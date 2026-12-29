@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { operatedFleetsQuery } from "@/integrations/fleets/queries.ts";
+import { useObservedFleets } from "@/pages/channels/crew/use-observed-fleets.ts";
 import {
   inboxReadDenied,
   unreadCountsQuery,
@@ -43,14 +43,14 @@ export function useSearchPages(identity: Identity): readonly PageOffer[] {
 
   // The menu reads these two. Reading them again would forget that Inbox was
   // refused, and show it in the menu until the next answer.
-  const fleets = useQuery({ ...operatedFleetsQuery(api), enabled: false });
+  const { hasEntry } = useObservedFleets(me.userId, false);
   const unread = useQuery({ ...unreadCountsQuery(api), enabled: false });
 
   // Home and two menu items decide this for themselves. Tests compare them.
   const hidden: Partial<Record<WorkPage["id"], boolean>> = {
     needsYou: !opensNeedsYou(identity, useProjectDirectory().data),
     inbox: inboxReadDenied(unread.error),
-    channels: (fleets.data ?? []).length === 0,
+    channels: !hasEntry,
   };
 
   const work = workPages(me).filter(({ id }) => hidden[id] !== true);

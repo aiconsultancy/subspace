@@ -2,14 +2,23 @@ import { cn } from "cn";
 import { useRef } from "react";
 
 import { countComms } from "./comms-count.ts";
+import { ObservedCrewList } from "./crew/ObservedCrewList.tsx";
 import { CommsLink } from "./CommsLink.tsx";
 import { FleetGroup } from "./FleetGroup.tsx";
 import { useChannels } from "./use-channels.ts";
 import { useCommsMessages } from "./use-comms.ts";
 import { useReturnFocus } from "./use-return-focus.ts";
 
+import type { Fleet } from "@/integrations/fleets/types.ts";
+
 /** Every channel the person can open, by fleet, with what each needs from them. */
-export function ChannelList({ className }: { readonly className?: string }) {
+export function ChannelList({
+  className,
+  observers,
+}: {
+  readonly className?: string;
+  readonly observers: readonly Fleet[];
+}) {
   const { listed = [], requests, filter } = useChannels();
 
   const list = useRef<HTMLElement>(null);
@@ -26,7 +35,7 @@ export function ChannelList({ className }: { readonly className?: string }) {
         className,
       )}
     >
-      {listed.length === 0 && !filter.pending ? (
+      {listed.length === 0 && observers.length === 0 && !filter.pending ? (
         <p className="p-2 text-sm text-muted-foreground">
           {filter.error
             ? "Initiative unavailable."
@@ -41,6 +50,7 @@ export function ChannelList({ className }: { readonly className?: string }) {
           messages={messages.filter((message) => message.fleet.id === fleet.id)}
         />
       ))}
+      <ObservedCrewList fleets={observers} />
     </nav>
   );
 }

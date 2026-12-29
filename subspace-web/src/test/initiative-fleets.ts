@@ -1,8 +1,27 @@
 import { HttpResponse, http } from "msw";
 import { readableInitiatives } from "@/mocks/handlers/admin.ts";
+import { send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { trainingFleet } from "@/mocks/fixtures/fleets.ts";
-import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
+
+/** Allows the contributor to read a crew roster on the training fleet. */
+export async function observeTrainingFleet() {
+  const grant = await send(
+    "PUT",
+    `/fleets/${trainingFleet.id}/access/${people.rui.id}`,
+    { version: 0, role: "observer", pairing: false, providers: false },
+  );
+
+  if (!grant.ok)
+    throw new Error("Could not grant Training fleet observer access.");
+
+  server.use(
+    http.get(`*/api/v1/fleets/${trainingFleet.id}/ships/skiff/checkouts`, () =>
+      HttpResponse.json({ items: [], partial: false }),
+    ),
+  );
+}
 
 export function addArchivedGrandchild() {
   server.use(

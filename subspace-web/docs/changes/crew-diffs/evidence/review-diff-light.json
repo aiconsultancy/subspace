@@ -1,0 +1,11 @@
+{
+  "title": "Review a crew checkout · light",
+  "description": "Lynx’s portal branch shows the comparison, changed files and a wrapped patch.",
+  "issue": "SUB-236",
+  "crop": [246, 84, 1194, 815],
+  "panels": [
+    {
+      "image": "diff-light.png"
+    }
+  ]
+}
