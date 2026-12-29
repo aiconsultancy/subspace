@@ -2,8 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AppContext as _, Context, Task};
-use subspace_api_client::{Backend, Client, Error, StargateSession, signed_in_generation};
+use gpui_kit::{AppContext as _, Context, Entity, Task};
+use subspace_api_client::{
+    Backend, Client, Error, StargateSession, initiatives::Catalog, signed_in_generation,
+};
 use subspace_framework::core::Secret;
 use url::Url;
 
@@ -171,7 +173,7 @@ impl FleetApi {
         self.reads
             .sessions
             .retain(|id, _| fleets.iter().any(|fleet| &fleet.id == id));
-        if self._catalog.is_none() || subspace_api_client::backend() != Backend::Subspace {
+        if self.catalogue.is_none() || subspace_api_client::backend() != Backend::Subspace {
             return;
         }
         for fleet in fleets {
@@ -208,6 +210,27 @@ impl FleetApi {
         }
         self.changed(cx);
     }
+}
+
+/// A fleet-only window can outlive the account without any tracker Space open.
+pub(super) fn track_account(catalogue: Entity<Catalog>, cx: &mut Context<FleetApi>) -> Task<()> {
+    let mut account = signed_in_generation();
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(super::follow::TICK).await;
+            let current = signed_in_generation();
+            if std::mem::replace(&mut account, current) != current
+                && this
+                    .update(cx, |this, cx| {
+                        this.set_fleets(Vec::new(), cx);
+                        catalogue.update(cx, |catalogue, cx| catalogue.refresh(cx));
+                    })
+                    .is_err()
+            {
+                break;
+            }
+        }
+    })
 }
 
 fn watch(fleet: String, cx: &mut Context<FleetApi>) -> Read {

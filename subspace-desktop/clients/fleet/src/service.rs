@@ -45,6 +45,11 @@ use follow::{Followed, Interest};
 struct Session(Entity<FleetApi>);
 impl Global for Session {}
 
+struct Catalogue {
+    _changes: Subscription,
+    _account: Option<Task<()>>,
+}
+
 /// The least time between two reads of one fleet's token after the secret
 /// store could not read it, whoever asks: a locked macOS keychain may ask
 /// the person to unlock it on every read.
@@ -133,7 +138,7 @@ pub struct FleetApi {
     connection_revisions: BTreeMap<String, u64>,
     /// Whether the timer that checks followed fleets runs.
     ticking: bool,
-    _catalog: Option<Subscription>,
+    catalogue: Option<Catalogue>,
 }
 
 impl FleetApi {
@@ -147,9 +152,16 @@ impl FleetApi {
         load_initiatives(&catalog, cx);
         let service = cx.new(|cx| {
             let mut service = Self::new(Arc::new(TokenStore::system()));
-            service._catalog = Some(cx.observe(&catalog, |this: &mut Self, catalog, cx| {
+            let changes = cx.observe(&catalog, |this: &mut Self, catalog, cx| {
                 this.set_fleets(directory::fleets_of(catalog.read(cx).memberships()), cx);
-            }));
+            });
+            let account = (subspace_api_client::backend()
+                == subspace_api_client::Backend::Subspace)
+                .then(|| sessions::track_account(catalog.clone(), cx));
+            service.catalogue = Some(Catalogue {
+                _changes: changes,
+                _account: account,
+            });
             service.set_fleets(directory::fleets_of(catalog.read(cx).memberships()), cx);
             service
         });
@@ -200,7 +212,7 @@ impl FleetApi {
             directory_revision: 0,
             connection_revisions: BTreeMap::new(),
             ticking: false,
-            _catalog: None,
+            catalogue: None,
         }
     }
 
