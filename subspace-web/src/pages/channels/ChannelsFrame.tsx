@@ -9,6 +9,7 @@ import { ChannelList } from "./ChannelList.tsx";
 import type { FleetChannels } from "./channels.ts";
 
 export interface ChannelsFrameProps {
+  readonly initiative: string | undefined;
   readonly fleets: readonly FleetChannels[];
   /** When the person's roles in the fleets were read. */
   readonly readAt: number;
@@ -20,7 +21,12 @@ export interface ChannelsFrameProps {
  * The list beside the open channel, and the fleets' chats that fill both; or,
  * for someone whose fleets are not set up, why there is no list.
  */
-export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
+export function ChannelsFrame({
+  fleets,
+  readAt,
+  atList,
+  initiative,
+}: ChannelsFrameProps) {
   useFleetChats(
     fleets.flatMap(({ chat }) => chat ?? []),
     readAt,
@@ -30,8 +36,9 @@ export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
     return (
       <div className="p-4 sm:p-6">
         <EmptyState framed heading="No channels yet">
-          None of your fleets has been set up. A fleet’s channels show here once
-          it is.
+          {initiative
+            ? `No fleets you operate are linked to ${initiative} or its sub-initiatives. Choose another initiative or All initiatives.`
+            : "None of your fleets has been set up. A fleet’s channels show here once it is."}
         </EmptyState>
       </div>
     );

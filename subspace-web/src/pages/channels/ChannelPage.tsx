@@ -3,6 +3,7 @@ import { Link, getRouteApi } from "@tanstack/react-router";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { channelsOf } from "./channels.ts";
 import { OpenChannel } from "./OpenChannel.tsx";
 import { useChannels } from "./use-channels.ts";
@@ -12,7 +13,7 @@ const route = getRouteApi("/_shell/channels/$fleet/$channel");
 /** The channel the address names. */
 export function ChannelPage() {
   const params = route.useParams();
-  const { fleets } = useChannels();
+  const { fleets, filter } = useChannels();
   const fleet = fleets?.find(({ id }) => id === params.fleet);
 
   const channel =
@@ -39,12 +40,23 @@ export function ChannelPage() {
       </div>
     );
 
+  const matches = filter.scope.allInitiatives.filter((item) =>
+    item.effectiveFleetIds?.includes(fleet.id),
+  );
+
   return (
-    <OpenChannel
-      // Every fleet has a channel with the ID `starbase`.
-      key={`${fleet.id}:${channel.id}`}
-      fleet={fleet}
-      channel={channel}
-    />
+    <>
+      {filter.includes(fleet) ? null : (
+        <OutsideInitiative
+          initiativeId={matches.length === 1 ? matches[0]?.id : null}
+        />
+      )}
+      <OpenChannel
+        // Every fleet has a channel with the ID `starbase`.
+        key={`${fleet.id}:${channel.id}`}
+        fleet={fleet}
+        channel={channel}
+      />
+    </>
   );
 }

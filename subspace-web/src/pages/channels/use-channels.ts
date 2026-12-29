@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi } from "@tanstack/react-router";
+import { useParams } from "@tanstack/react-router";
 
 import { useServices } from "@/app/services-context.ts";
 import { useChannelStatuses } from "@/integrations/channels/queries.ts";
@@ -7,7 +7,7 @@ import {
   fleetDirectoryQuery,
   operatedFleetsQuery,
 } from "@/integrations/fleets/queries.ts";
-import { useIdentity } from "@/integrations/identity/queries.ts";
+import { useFleetScope } from "./use-fleet-scope.ts";
 
 import { operatedChannels, requestChannel } from "./channels.ts";
 import { openRequests } from "./requests.ts";
@@ -32,21 +32,21 @@ export const fleetRequests = (fleets: readonly FleetChannels[]) =>
     })),
   );
 
-const route = getRouteApi("/_shell/channels");
-
 /** While Channels is open, its statuses are read this often. */
 const refreshMs = 15_000;
 
 /** The fleets the person operates, with their channels and statuses, for every Channels page. */
 export function useChannels() {
   const { api } = useServices();
-  const { initiatives } = useIdentity();
-  const { initiative: selected } = route.useSearch();
+  const filter = useFleetScope();
+  const { fleet: open } = useParams({ strict: false });
   const directory = useQuery(fleetDirectoryQuery(api));
   const operated = useQuery(operatedFleetsQuery(api));
 
   const statuses = useChannelStatuses(
-    operated.data?.map(({ id }) => id) ?? [],
+    operated.data
+      ?.filter((item) => filter.includes(item) || item.id === open)
+      .map(({ id }) => id) ?? [],
     refreshMs,
   );
 
@@ -56,36 +56,34 @@ export function useChannels() {
     directory.data &&
     operatedChannels(directory.data, operated.data, statuses);
 
-  // An initiative names fleets, not ships, so it can narrow the list only by fleet.
-  const filters =
-    fleets === undefined || fleets.length < 2
-      ? []
-      : initiatives.filter((initiative) =>
-          fleets.some((fleet) =>
-            initiative.effectiveFleetIds?.includes(fleet.id),
-          ),
-        );
+  const listed = fleets?.filter((item) => filter.includes(item));
 
-  const filter = filters.find((initiative) => initiative.id === selected);
+  // A direct channel link can keep one more chat open without including it in Comms.
+  const connected = fleets?.filter(
+    (item) => filter.includes(item) || item.id === open,
+  );
 
-  const listed =
-    filter === undefined
-      ? fleets
-      : fleets?.filter((fleet) => filter.effectiveFleetIds?.includes(fleet.id));
+  const needsScope =
+    open === undefined && (filter.pending || filter.error !== null);
 
   return {
     /** Known to operate no fleet, so Channels is closed to the person. */
     closed: operated.data?.length === 0,
-    failure: operated.error ?? directory.error,
-    retry: async () => Promise.all([operated.refetch(), directory.refetch()]),
+    failure: operated.error ?? directory.error ?? filter.error,
+    retry: async () =>
+      Promise.all([
+        operated.refetch(),
+        directory.refetch(),
+        filter.scope.retry(),
+      ]),
     fleets,
+    connected: needsScope ? undefined : connected,
     /** When the person's roles were last read, which an access change repeats. */
     readAt: operated.dataUpdatedAt,
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
     requests: fleetRequests(listed ?? []),
-    filters,
     filter,
   };
 }

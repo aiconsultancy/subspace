@@ -15,7 +15,9 @@ import { useChannels } from "./use-channels.ts";
  * narrow window they are separate screens, and `/channels` is the list.
  */
 export function ChannelsPage() {
-  const { closed, failure, fleets, readAt, retry } = useChannels();
+  const { closed, failure, fleets, connected, filter, readAt, retry } =
+    useChannels();
+
   const { fleet: fleetId } = useParams({ strict: false });
 
   const atList =
@@ -36,11 +38,13 @@ export function ChannelsPage() {
       <PageHeader
         title="Channels"
         description={
-          fleets?.find(({ id }) => id === fleetId)?.name ?? "All fleets"
+          fleets?.find(({ id }) => id === fleetId)?.name ??
+          filter.scope.selected?.name ??
+          "All fleets"
         }
         width="fill"
       />
-      {fleets === undefined ? (
+      {connected === undefined ? (
         <div className="p-4 sm:p-6">
           {failure === null ? (
             <Skeleton variant="rows" count={6} label="Loading channels" />
@@ -55,7 +59,12 @@ export function ChannelsPage() {
           )}
         </div>
       ) : (
-        <ChannelsFrame fleets={fleets} readAt={readAt} atList={atList} />
+        <ChannelsFrame
+          fleets={connected}
+          initiative={filter.scope.selected?.name}
+          readAt={readAt}
+          atList={atList}
+        />
       )}
     </>
   );

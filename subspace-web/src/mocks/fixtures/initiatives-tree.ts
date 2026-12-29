@@ -13,6 +13,7 @@ export interface FixtureTreeInitiative {
   readonly id: string;
   readonly name: string;
   readonly channels: string;
+  readonly fleetIds?: readonly string[];
   readonly parentId: string | null;
   readonly status: "planned" | "active" | "completed" | "canceled";
   readonly ownerId: string;
@@ -25,7 +26,11 @@ export interface FixtureTreeInitiative {
 function shared(id: string) {
   const found = initiatives.find((initiative) => initiative.id === id);
 
-  return { name: found?.name ?? id, channels: found?.channels ?? "" };
+  return {
+    name: found?.name ?? id,
+    channels: found?.channels ?? "",
+    fleetIds: found?.fleetIds ?? [],
+  };
 }
 
 export const initiativeTree: readonly FixtureTreeInitiative[] = [
