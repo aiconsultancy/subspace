@@ -2,10 +2,11 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
+import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -44,6 +45,74 @@ describe("an initiative's page", () => {
     expect(
       screen.getByRole("button", { name: "Retry project links" }),
     ).toBeVisible();
+
+    const children = await screen.findByRole("region", {
+      name: "Sub-initiatives",
+    });
+
+    expect(
+      within(children).getByRole("link", { name: "Payments" }),
+    ).toHaveAttribute("href", `/initiatives/${initiativeIds.payments}`);
+  });
+
+  it("restores unsaved settings after an initiative created elsewhere triggers an access recheck", async () => {
+    const user = userEvent.setup();
+    const path = `/initiatives/${initiativeIds.platform}`;
+    const { live, services } = await renderLive(path);
+    const finishRecheck = Promise.withResolvers<void>();
+    onTestFinished(() => finishRecheck.resolve());
+
+    await user.click(
+      await screen.findByRole("button", { name: "Initiative settings" }),
+    );
+    await user.type(
+      await screen.findByRole("textbox", { name: "Description" }),
+      " Keep this edit.",
+    );
+
+    const description = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Description",
+    }).value;
+
+    await user.click(screen.getByRole("button", { name: "Add stakeholder" }));
+    const stakeholder = screen.getByRole("form", { name: "Add stakeholder" });
+    await user.type(
+      within(stakeholder).getByRole("textbox", { name: "Name" }),
+      "New stakeholder",
+    );
+
+    await waitFor(() => expect(services.live.getStatus()).toBe("live"));
+
+    const saved = await services.api.client.POST("/api/v1/initiatives", {
+      body: {
+        name: "A new initiative",
+        ownerId: people.ada.id,
+        parentId: null,
+      },
+    });
+
+    expect(saved.response.status).toBe(201);
+    server.use(
+      http.get(`*/api/v1${path}`, async () => {
+        await finishRecheck.promise;
+      }),
+    );
+
+    act(() => live.accessChanged());
+    await screen.findByText("Loading initiative");
+    expect(screen.queryByRole("textbox", { name: "Description" })).toBeNull();
+    finishRecheck.resolve();
+
+    await expect(
+      screen.findByRole("textbox", { name: "Description" }),
+    ).resolves.toHaveValue(description);
+    expect(
+      within(screen.getByRole("form", { name: "Add stakeholder" })).getByRole(
+        "textbox",
+        { name: "Name" },
+      ),
+    ).toHaveValue("New stakeholder");
+    expect(screen.getByRole("button", { name: "Save details" })).toBeEnabled();
   });
 
   it("sets the overview tab title on a cold load and after a rename", async () => {
@@ -207,6 +276,7 @@ describe("an initiative's page", () => {
   it("keeps settings open while the parent choices wait for a hierarchy retry", async () => {
     const user = userEvent.setup();
     server.use(http.get("*/api/v1/initiatives", failWith(503)));
+    server.use(http.get("*/api/v1/projects", failWith(503)));
     await renderApp(platform);
 
     await user.click(
@@ -219,11 +289,20 @@ describe("an initiative's page", () => {
 
     expect(parent).toBeDisabled();
 
-    const retry = await screen.findByRole("button", { name: "Try again" });
+    const retry = await screen.findByRole("button", {
+      name: "Retry parent choices",
+    });
 
-    server.resetHandlers();
+    server.use(
+      http.get("*/api/v1/initiatives", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
     await user.click(retry);
     await waitFor(() => expect(parent).toBeEnabled());
+    expect(
+      screen.getByRole("heading", { name: "This project list did not load" }),
+    ).toBeVisible();
   });
 
   it("lists the initiative's projects and sets the tab title", async () => {

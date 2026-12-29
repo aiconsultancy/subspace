@@ -78,10 +78,12 @@ export function InitiativeFleetSettings({
           size="sm"
           variant="outline"
           disabled={
-            draft === null || stale || selected.join(",") === direct.join(",")
+            draft === undefined ||
+            stale ||
+            selected.join(",") === direct.join(",")
           }
           onClick={() => {
-            if (draft !== null) write.mutate(draft);
+            if (draft !== undefined) write.mutate(draft);
           }}
         >
           Save fleets

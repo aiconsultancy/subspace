@@ -15,7 +15,7 @@ const training = { name: "Training fleet" };
 const path = `/initiatives/${initiativeIds.payments}`;
 
 /** Gives Payments these fleets, until others are saved. */
-function assign(initial: readonly string[]) {
+function assign(initial: readonly string[], failRefresh = false) {
   const saved = mockInitiativeDetail(initiativeIds.payments);
   assert.isDefined(saved);
 
@@ -26,7 +26,11 @@ function assign(initial: readonly string[]) {
   }
 
   server.use(
-    http.get(`*/api/v1${path}`, () => HttpResponse.json(detail)),
+    http.get(`*/api/v1${path}`, () =>
+      failRefresh && detail.version > saved.version
+        ? HttpResponse.json({ detail: "Read failed." }, { status: 503 })
+        : HttpResponse.json(detail),
+    ),
     http.put<never, { fleetIds: string[]; version: number }>(
       `*/api/v1${path}/fleets`,
       async ({ request }) => {
@@ -97,5 +101,25 @@ describe("the fleets assigned to an initiative", () => {
       expect(fleets.queryByRole("checkbox", local)).toBeNull();
     });
     expect(fleets.getByRole("checkbox", training)).toBeChecked();
+  });
+
+  it("keeps the saved fleet assignment when the detail refresh fails", async () => {
+    assign([], true);
+    const user = userEvent.setup();
+    const fleets = await openFleets();
+    const trainingFleet = await fleets.findByRole("checkbox", training);
+    const save = fleets.getByRole("button", { name: "Save fleets" });
+
+    await waitFor(() => expect(trainingFleet).toBeEnabled());
+    await user.click(trainingFleet);
+    await user.click(save);
+
+    await expect(
+      screen.findByText(/Showing what was last read/u),
+    ).resolves.toBeVisible();
+    expect(
+      fleets.getByRole("checkbox", { name: "Training fleet (primary)" }),
+    ).toBeChecked();
+    expect(save).toBeDisabled();
   });
 });

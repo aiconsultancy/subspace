@@ -96,9 +96,9 @@ export function useCreateInitiative() {
       ownerId: string;
       parentId: string | null;
     }) => api.unwrap(api.client.POST("/api/v1/initiatives", { body })),
-    onSuccess: async (saved) => {
+    onSuccess: (saved) => {
       queryClient.setQueryData(initiativeKeys.detail(saved.id), saved);
-      await refreshInitiativeSettings(queryClient, saved.id);
+      void refreshInitiativeSettings(queryClient, saved.id);
     },
   });
 }

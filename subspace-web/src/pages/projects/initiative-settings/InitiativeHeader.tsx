@@ -1,5 +1,4 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -9,6 +8,7 @@ import { ChannelsEditor } from "./ChannelsEditor.tsx";
 import { DetailsEditor } from "./DetailsEditor.tsx";
 import { InitiativeArchive } from "./InitiativeArchive.tsx";
 import { InitiativePeople } from "./InitiativePeople.tsx";
+import { useInitiativeSetting } from "./initiative-draft-context.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
@@ -25,8 +25,9 @@ export function InitiativeHeader({
     select: ({ hash }) => hash === "initiative-settings",
   });
 
-  const [settings, setSettings] = useState(linked);
-  const [visited, setVisited] = useState(linked);
+  const [panel, setPanel] = useInitiativeSetting("panel");
+  const settings = panel?.open ?? linked;
+  const visited = panel?.visited ?? linked;
 
   const editable = !initiative.archived && !initiative.ancestorArchived;
   const archivedParent = initiative.path.find(({ archived }) => archived);
@@ -45,8 +46,7 @@ export function InitiativeHeader({
               aria-expanded={settings}
               aria-controls={visited ? "initiative-settings" : undefined}
               onClick={() => {
-                setVisited(true);
-                setSettings(!settings);
+                setPanel({ visited: true, open: !settings });
               }}
             >
               Initiative settings

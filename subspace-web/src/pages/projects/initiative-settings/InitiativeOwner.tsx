@@ -21,7 +21,7 @@ export function InitiativeOwner({
 }) {
   const id = useId();
   const picker = useRef<HTMLSelectElement>(null);
-  const draft = useInitiativeDraft<{ ownerId: string }>(initiative);
+  const draft = useInitiativeDraft(initiative, "owner");
   const [confirming, setConfirming] = useState(false);
   const ownerId = draft.values?.ownerId ?? "";
   const eligible = people.filter((person) => person.id !== initiative.ownerId);

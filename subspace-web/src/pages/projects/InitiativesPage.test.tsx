@@ -5,7 +5,7 @@ import { HttpResponse, http } from "msw";
 import { assert, describe, expect, it, onTestFinished } from "vitest";
 
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -121,11 +121,76 @@ describe("Initiatives", () => {
     expect(name).toHaveValue("Live access follow-up");
     expect(screen.getByRole("button", { name: "Creating…" })).toBeDisabled();
     finishPost.resolve();
-    finishDirectory.resolve();
 
     await expect(
       screen.findByRole("heading", { name: "Live access follow-up" }),
     ).resolves.toBeVisible();
+    finishDirectory.resolve();
+  });
+
+  it("explains when a refreshed parent or owner choice is no longer available", async () => {
+    const user = userEvent.setup();
+    const { services } = await renderApp("/initiatives?create=true");
+
+    const name = await screen.findByRole("textbox", {
+      name: "Initiative name",
+    });
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+    const parent = screen.getByRole("combobox", { name: "Parent initiative" });
+    const submit = screen.getByRole("button", { name: "Create initiative" });
+
+    await user.type(name, "Workspace improvements");
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.selectOptions(owner, people.rui.id);
+    await user.selectOptions(parent, initiativeIds.platform);
+    server.use(
+      http.get("*/api/v1/initiatives", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+      http.get("*/api/v1/users", () =>
+        HttpResponse.json({ items: [people.ada], nextCursor: null }),
+      ),
+    );
+    await act(async () => services.queryClient.invalidateQueries());
+
+    expect(name).toHaveValue("Workspace improvements");
+    await waitFor(() => {
+      expect(parent).toHaveDisplayValue("Unavailable parent");
+      expect(owner).toHaveDisplayValue("Unavailable owner");
+    });
+    expect(parent).toHaveAccessibleDescription(/Choose another parent/u);
+    expect(owner).toHaveAccessibleDescription(/Choose another owner/u);
+    expect(submit).toBeDisabled();
+    await user.selectOptions(parent, "");
+    await user.selectOptions(owner, people.ada.id);
+    expect(submit).toBeEnabled();
+  });
+
+  it("keeps loaded owner choices and submission available after a failed refresh", async () => {
+    const user = userEvent.setup();
+    const { services } = await renderApp("/initiatives?create=true");
+
+    const name = await screen.findByRole("textbox", {
+      name: "Initiative name",
+    });
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+    const submit = screen.getByRole("button", { name: "Create initiative" });
+
+    await user.type(name, "Workspace improvements");
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.selectOptions(owner, people.rui.id);
+    server.use(
+      http.get("*/api/v1/users", () => HttpResponse.json({}, { status: 503 })),
+    );
+    await act(async () => services.queryClient.invalidateQueries());
+
+    await expect(
+      screen.findByText(/Showing what was last read/u),
+    ).resolves.toBeVisible();
+    expect(owner).toHaveValue(people.rui.id);
+    expect(submit).toBeEnabled();
   });
 
   it.each([

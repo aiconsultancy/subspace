@@ -1,13 +1,12 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { useState } from "react";
 
-import { FormField } from "@/components/patterns/FormField.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { Input, NativeSelect } from "@/components/ui/input.tsx";
 import { useCreateInitiative } from "@/integrations/initiatives/settings.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { NewInitiativeFields } from "./NewInitiativeFields.tsx";
 import { useInitiativeOwners } from "./use-initiative-owners.ts";
 
 import type { Initiative } from "@/integrations/initiatives/types.ts";
@@ -21,13 +20,17 @@ export function NewInitiative({
   readonly ownerId: string;
   readonly directoryReady: boolean;
 }) {
-  const id = useId();
   const navigate = useNavigate();
   const people = useInitiativeOwners();
   const write = useCreateInitiative();
-  const [name, setName] = useState("");
-  const [owner, setOwner] = useState(ownerId);
-  const [parent, setParent] = useState("");
+
+  const [values, setValues] = useState({
+    name: "",
+    owner: ownerId,
+    parent: "",
+  });
+
+  const { name, owner, parent } = values;
 
   const parents = initiatives.filter(
     (item) =>
@@ -37,13 +40,18 @@ export function NewInitiative({
       (item.status === "active" || item.status === "planned"),
   );
 
+  const ownerAvailable =
+    people.data?.some((person) => person.id === owner) ?? false;
+
+  const parentAvailable =
+    parent === "" || parents.some((item) => item.id === parent);
+
   const ready =
     directoryReady &&
     !write.isPending &&
-    !people.isError &&
     name.trim() !== "" &&
-    people.data?.some((person) => person.id === owner) &&
-    (parent === "" || parents.some((item) => item.id === parent));
+    ownerAvailable &&
+    parentAvailable;
 
   return (
     <Panel title="New initiative" headingLevel={2} className="mb-4 max-w-xl">
@@ -68,72 +76,18 @@ export function NewInitiative({
           );
         }}
       >
-        <fieldset disabled={write.isPending} className="min-w-0 space-y-3">
-          <FormField id={id} label="Initiative name">
-            <Input
-              required
-              id={id}
-              value={name}
-              maxLength={120}
-              onChange={(event) => {
-                setName(event.target.value);
-              }}
-            />
-          </FormField>
-          <FormField id={`${id}-owner`} label="Owner">
-            <NativeSelect
-              required
-              id={`${id}-owner`}
-              value={owner}
-              onChange={(event) => {
-                setOwner(event.target.value);
-              }}
-            >
-              <option value="">
-                {people.isPending ? "Loading people…" : "Choose an owner"}
-              </option>
-              {people.data?.map((person) => (
-                <option key={person.id} value={person.id}>
-                  {person.displayName}
-                </option>
-              ))}
-            </NativeSelect>
-          </FormField>
-          {people.isError ? (
-            <p role="alert">
-              Could not load owners.{" "}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  void people.refetch();
-                }}
-              >
-                Retry
-              </Button>
-            </p>
-          ) : null}
-          <FormField id={`${id}-parent`} label="Parent initiative">
-            <NativeSelect
-              id={`${id}-parent`}
-              value={parent}
-              disabled={!directoryReady}
-              onChange={(event) => {
-                setParent(event.target.value);
-              }}
-            >
-              <option value="">No parent</option>
-              {parents.map((item) => (
-                <option value={item.id} key={item.id}>
-                  {[...item.path.map((part) => part.name), item.name].join(
-                    " / ",
-                  )}
-                </option>
-              ))}
-            </NativeSelect>
-          </FormField>
-        </fieldset>
+        <NewInitiativeFields
+          pending={write.isPending}
+          directoryReady={directoryReady}
+          people={people}
+          parents={parents}
+          ownerAvailable={ownerAvailable}
+          parentAvailable={parentAvailable}
+          values={values}
+          onChange={(changes) => {
+            setValues((current) => ({ ...current, ...changes }));
+          }}
+        />
         {write.error ? (
           <p role="alert">
             {toApiError(write.error).problem?.detail ??

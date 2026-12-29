@@ -1,3 +1,5 @@
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+
 import { DailyUpdates } from "./components/DailyUpdates.tsx";
 import { InitiativeCrumbs } from "./components/InitiativeCrumbs.tsx";
 import { RoleLine } from "./components/RoleLine.tsx";
@@ -26,6 +28,7 @@ export function InitiativeContent({
 
   return (
     <>
+      <RefreshNotice failed={page.refreshFailed} />
       <InitiativeHeader
         initiative={initiative}
         admin={admin}

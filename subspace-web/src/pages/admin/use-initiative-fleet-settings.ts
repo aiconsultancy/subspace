@@ -1,18 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-
 import { useServices } from "@/app/services-context.ts";
 import { useShownFleets } from "@/integrations/fleets/shown-fleets.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import {
-  initiativeRepositoriesQuery,
   removeInitiativeRepository,
   setInitiativeFleets,
   setInitiativeRepository,
+  useInitiativeRepositories,
 } from "@/integrations/initiatives/repositories.ts";
 import { refreshInitiativeSettings } from "@/integrations/initiatives/settings.ts";
+import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
+import { useInitiativeSetting } from "@/pages/projects/initiative-settings/initiative-draft-context.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
@@ -22,16 +21,12 @@ type Change =
   | { repository: string; remove: true; version: number };
 
 export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
-  const { api } = useServices();
-  const client = useQueryClient();
-  const catalogue = useQuery(initiativeRepositoriesQuery(api, initiative.id));
+  const { api, sessionResets, queryClient: client } = useServices();
+  const catalogue = useInitiativeRepositories(api, initiative.id);
 
-  const [draft, setDraft] = useState<{
-    fleetIds: string[];
-    version: number;
-  } | null>(null);
-
-  const [name, setName] = useState("");
+  const [draft, setDraft] = useInitiativeSetting("fleets");
+  const [repositoryInput, setName] = useInitiativeSetting("repository");
+  const name = repositoryInput ?? "";
   const direct = initiative.fleetIds ?? [];
   const selected = draft?.fleetIds ?? direct;
   // One that is assigned stays in the list, so that it can be taken away.
@@ -39,7 +34,7 @@ export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
   const repository = name.trim().toLowerCase();
   const editable = !initiative.archived && !initiative.ancestorArchived;
 
-  const write = useMutation({
+  const write = useSessionMutation(sessionResets, {
     mutationFn: async (change: Change) => {
       const version = catalogue.data?.version ?? initiative.version;
 
@@ -65,17 +60,24 @@ export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
         fleetCheckoutEnabled: change.enable,
       });
     },
-    onSuccess: async (_result, change) => {
+    onSuccess: async (result, change) => {
+      if ("fleetIds" in change && "name" in result) {
+        client.setQueryData<InitiativeDetail>(
+          initiativeKeys.detail(initiative.id),
+          (current) =>
+            current && current.version <= result.version ? result : current,
+        );
+        setDraft(undefined);
+      }
+
       await refreshInitiativeSettings(
         client,
         initiative.id,
         "repository" in change,
       );
 
-      if ("fleetIds" in change) setDraft(null);
-
       if ("repository" in change && change.repository === repository)
-        setName("");
+        setName(undefined);
     },
     onError: async () => {
       await client.invalidateQueries({ queryKey: initiativeKeys.all });
@@ -97,7 +99,7 @@ export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
 
   const stale =
     error?.kind === "versionConflict" &&
-    draft !== null &&
+    draft !== undefined &&
     draft.version !== initiative.version;
 
   function reviewFleetDraft() {

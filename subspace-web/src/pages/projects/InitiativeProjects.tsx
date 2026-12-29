@@ -23,40 +23,48 @@ export function InitiativeProjects({
 }: InitiativeProjectsProps) {
   const { directory, hierarchy, nameOf, projects } = page;
 
-  if (directory.data === undefined)
-    return directory.error ? (
-      <ProblemState
-        error={toApiError(directory.error)}
-        what="project list"
-        onRetry={() => {
-          void directory.refetch();
-        }}
-      />
+  const missingProjects = directory.error ? (
+    <ProblemState
+      error={toApiError(directory.error)}
+      what="project list"
+      onRetry={() => {
+        void directory.refetch();
+      }}
+    />
+  ) : (
+    <Skeleton variant="block" height={240} label="Loading projects" />
+  );
+
+  const projectRows =
+    projects.length === 0 ? (
+      <EmptyState framed level={3} heading="No projects yet">
+        {`Projects added to ${initiative.name} appear here.`}
+      </EmptyState>
     ) : (
-      <Skeleton variant="block" height={240} label="Loading projects" />
+      <ProjectsTable
+        projects={projects}
+        initiativeName={(id) => (id === null ? undefined : nameOf(id))}
+        progress={page.rowProgress}
+      />
     );
+
+  const missingHierarchy = hierarchy.error ? (
+    <ProblemState
+      error={toApiError(hierarchy.error)}
+      what="initiative list"
+      onRetry={() => {
+        void hierarchy.refetch();
+      }}
+    />
+  ) : (
+    <Skeleton variant="block" height={80} label="Loading sub-initiatives" />
+  );
 
   return (
     <>
-      {projects.length === 0 ? (
-        <EmptyState framed level={3} heading="No projects yet">
-          {`Projects added to ${initiative.name} appear here.`}
-        </EmptyState>
-      ) : (
-        <ProjectsTable
-          projects={projects}
-          initiativeName={(id) => (id === null ? undefined : nameOf(id))}
-          progress={page.rowProgress}
-        />
-      )}
-      {hierarchy.data === undefined && hierarchy.error ? (
-        <ProblemState
-          error={toApiError(hierarchy.error)}
-          what="initiative list"
-          onRetry={() => {
-            void hierarchy.refetch();
-          }}
-        />
+      {directory.data === undefined ? missingProjects : projectRows}
+      {hierarchy.data === undefined ? (
+        missingHierarchy
       ) : (
         <SubInitiatives
           parent={initiative}
