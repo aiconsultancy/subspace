@@ -63,6 +63,7 @@ describe("initiative scope in Channels", () => {
     for (const name of [/^starbase\b/u, /^command\b/u, /^Skiff\b/u])
       expect(training.getByRole("link", { name })).toBeVisible();
     expect(main().getByRole("region", { name: "Example fleet" })).toBeVisible();
+    await screen.findByRole("button", { name: "Platform launch" });
     expect(
       screen.queryByRole("button", { name: "Payment reporting" }),
     ).toBeNull();
@@ -87,7 +88,7 @@ describe("initiative scope in Channels", () => {
     expect(localStorage.getItem(scopeKey)).toBeNull();
 
     await userEvent.click(
-      screen.getByRole("button", { name: "All initiatives" }),
+      await screen.findByRole("button", { name: "All initiatives" }),
     );
     await main().findByRole("region", { name: "Example fleet" });
     expect(router.state.location.search).toMatchObject({
