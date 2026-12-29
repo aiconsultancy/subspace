@@ -506,7 +506,7 @@ until the clients support the exchange.
    A changed replacement invalidates OpenCode pairings.
 6. Remove the migrated origins from `headscale_service_auth` in Desktop
    profiles. That setting selects legacy network-only access. Open the fleet
-   with a client that supports fleet grants. Check both services with an
+   with a client that supports fleet grants. Check each migrated service with an
    observer, with an enrolled member who has no grant, and again after
    revoking the observer's grant.
 
