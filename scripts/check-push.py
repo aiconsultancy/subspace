@@ -9,11 +9,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
-# What each project's checks read outside the project, as path prefixes: a
-# path is an input when it is a prefix or lies below one. The Cargo map holds
-# Cargo path dependencies, whose code counts but not their documentation; the
-# other map the files the checks read, every path of them. Anything else a
-# project reads outside itself has to be added here.
+# What each project's checks read outside the project when a branch brings in
+# main, as path prefixes: a path is an input when it is a prefix or lies below
+# one. The Cargo map holds Cargo path dependencies, whose code counts but not
+# their documentation; the other map the folders the checks read, every path
+# of them. project_checks routes two reads itself: the API's openapi.json to
+# the web app, and the web app's sample data to the desktop's comparison.
 CARGO_DEPENDENCIES = {
     "subspace-desktop": {"subspace-framework"},
     # What the mobile core builds, as subspace-ios/scripts/ci-paths.py reads it
@@ -34,7 +35,6 @@ PROJECT_DEPENDENCIES = {
 # The projects whose checks follow links in their documentation. When a
 # branch changes documentation, they check what main changed in theirs.
 DOCUMENTED = {"subspace-framework", "subspace-desktop", "subspace-ios"}
-MAIN = "refs/remotes/origin/main"
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
 
@@ -51,16 +51,15 @@ def diff(before, after):
     return path_set(git("diff", *PATH_DIFF, before, after, "--"))
 
 
-def main_base(commit):
-    """The newest commit on origin/main's first-parent chain that `commit`
-    contains (None if there is none), and how many commits the chain has
-    after it. A topic that main merged and reverted is not main's, even when
-    the branch merged it too."""
-    newer = git("rev-list", "--first-parent", MAIN, f"^{commit}", "--").split()
+def main_base(main, commit):
+    """The newest commit on main's first-parent chain that `commit` contains
+    (None if there is none), and how many commits the chain has after it. A
+    topic that main merged and reverted is not main's, even when the branch
+    merged it too."""
+    newer = git("rev-list", "--first-parent", "--parents", main, f"^{commit}", "--").decode().splitlines()
     if not newer:
-        return git("rev-parse", MAIN).decode().strip(), 0
-    first = git("rev-list", "--parents", "-n", "1", newer[-1].decode()).split()[1:2]
-    return (first[0].decode() if first else None), len(newer)
+        return main, 0
+    return (newer[-1].split() + [None])[1], len(newer)
 
 
 def documentation(file):
@@ -85,22 +84,26 @@ def dependents(paths):
                if any(within(path, inputs) for path in sources)})
 
 
-def branch_paths(before, after, pushed):
-    """The branch's own paths and the rule that chose them; None for the paths
-    when the push's diff applies."""
+def range_paths(before, after):
+    """The paths to route for the range, and the rule that chose them."""
+    # Keep deleted paths and both sides of a rename, so moving code across
+    # projects checks both of them.
+    pushed = diff(before, after)
     if os.environ.get("PRE_COMMIT_REMOTE_NAME", "origin") != "origin":
-        return None, "the push's diff, because it goes to another remote than origin"
-    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{MAIN}^{{commit}}"], cwd=ROOT,
-                      stdout=subprocess.DEVNULL).returncode:
-        return None, "the push's diff, because there is no origin/main"
+        return pushed, "the range's diff, because the push goes to another remote than origin"
+    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"],
+                           cwd=ROOT, stdout=subprocess.PIPE)
+    if found.returncode:
+        return pushed, "the range's diff, because there is no origin/main"
+    main = found.stdout.decode().strip()
     # A base that is not on the chain has its whole length after it.
-    (old, old_age), (new, new_age) = main_base(before), main_base(after)
+    (old, old_age), (new, new_age) = main_base(main, before), main_base(main, after)
     if old is None or new_age >= old_age:
-        return None, "the push's diff, because it brings in no newer main"
-    # What differs from main now, what this push changes that the branch had
-    # changed before, and what the push's own commits touch.
+        return pushed, "the range's diff, because it brings in no newer main"
+    # What differs from main now, what the range changes that the branch had
+    # changed before, and what the range's own commits touch.
     commits = git("log", "--format=", "--no-show-signature", *PATH_DIFF,
-                  f"{before}..{after}", "--not", MAIN, "--")
+                  f"{before}..{after}", "--not", main, "--")
     own = diff(new, after) | (pushed & diff(old, before)) | path_set(commits)
     readers = dependents(own)
     documented = DOCUMENTED if any(documentation(PurePosixPath(path)) for path in own) else set()
@@ -113,14 +116,11 @@ def changed_paths():
     before = os.environ.get("PRE_COMMIT_FROM_REF")
     after = os.environ.get("PRE_COMMIT_TO_REF")
     if not before or not after:
-        print("check-push: paths from prek, for a push without a base", flush=True)
+        print("check-push: the paths prek passed, as for a new branch or a run without a range", flush=True)
         return sys.argv[1:]
-    # Keep deleted paths and both sides of a rename, so moving code across
-    # projects checks both of them.
-    pushed = diff(before, after)
-    own, rule = branch_paths(before, after, pushed)
+    paths, rule = range_paths(before, after)
     print(f"check-push: paths from {rule}", flush=True)
-    return sorted(pushed if own is None else own)
+    return sorted(paths)
 
 
 def project_checks(paths):
@@ -128,11 +128,7 @@ def project_checks(paths):
     if any(file.parts[0] == "agent-skills" and file.suffix.lower() != ".md" for file in files):
         yield "agent-skills", ("mise", "exec", "node@22", "--", "node", "--test", "tests/*.test.mjs")
 
-    if any(
-        file.parts[0] == "subspace-ios"
-        and file != PurePosixPath("subspace-ios", "prek.toml")
-        for file in files
-    ):
+    if any(file.parts[0] == "subspace-ios" and file != PurePosixPath("subspace-ios", "prek.toml") for file in files):
         yield "subspace-ios", ("make", "lint-checks")
     if any(file.parts[:2] == ("subspace-ios", "core") and is_code(file) for file in files):
         yield "subspace-ios", ("make", "core-tear")
@@ -149,12 +145,8 @@ def project_checks(paths):
         if code:
             fully_checked.add(project)
             yield project, ("mise", "run", "check")
-            if any(
-                file.suffix == ".rs"
-                or file in {PurePosixPath(project, "rustqual.toml"),
-                            PurePosixPath(project, "rustqual-baseline.json")}
-                for file in code
-            ):
+            quality = {PurePosixPath(project, "rustqual.toml"), PurePosixPath(project, "rustqual-baseline.json")}
+            if any(file.suffix == ".rs" or file in quality for file in code):
                 yield project, ("mise", "run", "quality")
             if project == "subspace-desktop":
                 # The Tear models drive the hub's paging and the IRC login
@@ -165,13 +157,8 @@ def project_checks(paths):
 
     if any(file.parts[0] == "subspace-api" and file.suffix.lower() != ".md" for file in files):
         package = json.loads((ROOT / "subspace-api" / "package.json").read_text(encoding="utf-8"))
-        for args in (
-            ("install", "--frozen-lockfile"),
-            ("run", "typecheck"),
-            ("run", "lint"),
-            ("test",),
-            ("run", "test:tear"),
-        ):
+        for args in (("install", "--frozen-lockfile"), ("run", "typecheck"), ("run", "lint"), ("test",),
+                     ("run", "test:tear")):
             yield "subspace-api", ("mise", "exec", package["packageManager"], "--", "bun", *args)
 
     # The web app's API types are generated from the API's OpenAPI document, so a change to it
