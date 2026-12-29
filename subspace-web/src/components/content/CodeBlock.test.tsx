@@ -1,0 +1,87 @@
+import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { describe, expect, it } from "vitest";
+
+import { CodeBlock } from "./CodeBlock.tsx";
+import { renderContent } from "./content-test-render.tsx";
+import { Markdown } from "./Markdown.tsx";
+
+const block = () => screen.getByRole("group", { name: "Code block" });
+
+describe("CodeBlock", () => {
+  it("wraps a four-tilde patch, toggles it and copies the original text without the gutter", async () => {
+    const user = userEvent.setup();
+
+    const patch = [
+      "diff --git a/lib.ts b/lib.ts",
+      "@@ -18 +18 @@",
+      "-old",
+      `+<button>PLAT-1 & ${"a".repeat(200)}</button>`,
+      "",
+    ].join("\n");
+
+    const { container } = await renderContent(
+      <Markdown source={`~~~~patch\n${patch}~~~~`} />,
+    );
+
+    expect(block().textContent).toBe(patch);
+    expect(screen.queryByRole("button", { name: /PLAT-1/u })).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Wrap", pressed: true }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Wrap", pressed: false }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      patch,
+    );
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("copies a checkout diff without adding a missing final newline", async () => {
+    const user = userEvent.setup();
+    const source = "@@ -18 +18 @@\n-\told  \n+\tnew  ";
+    await renderContent(<CodeBlock source={source} language="diff" />);
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      source,
+    );
+  });
+
+  it.each([
+    ["~~~~ts\nconst a = 1", "const a = 1"],
+    ["~~~ts\nconst a = 1\n", "const a = 1\n"],
+    ["Before.\r\n\r\n~~~ts\r\nconst a = 1\r\n~~~", "const a = 1\r\n"],
+    ["~~~ts\nfoo\r\nbar\n~~~", "foo\r\nbar\n"],
+    ["~~~~\n~~~\n~~~~", "~~~\n"],
+  ])(
+    "copies the original Markdown payload from %j",
+    async (source, original) => {
+      const user = userEvent.setup();
+      await renderContent(<Markdown source={source} />);
+      await user.click(screen.getByRole("button", { name: "Copy" }));
+      await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+        original,
+      );
+    },
+  );
+
+  it("shows all 800 lines of a fifty-file patch with their gutters", async () => {
+    const file = `diff --git a/test b/test\n@@ -0,0 +1,14 @@\n${`+${"b".repeat(150)}\n`.repeat(14)}`;
+    const source = file.repeat(50);
+    await renderContent(<CodeBlock source={source} language="diff" />);
+    expect(block().textContent).toBe(source);
+    expect(block().querySelectorAll("[data-line]")).toHaveLength(700);
+  });
+
+  it("shows a very large patch in full without a DOM node for every row", async () => {
+    const source =
+      "@@ -0,0 +1,26000 @@\n" + "+a very long line\n".repeat(26_000);
+
+    await renderContent(<CodeBlock source={source} language="patch" />);
+    expect(block().textContent).toBe(source);
+    expect(block().querySelectorAll("*")).toHaveLength(1);
+  });
+});
