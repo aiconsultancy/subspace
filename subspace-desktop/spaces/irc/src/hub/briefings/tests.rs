@@ -255,6 +255,8 @@ fn older_pages_survive_network_errors_but_never_refusals_or_a_changed_head() {
     next.current = None;
     assert_eq!(history_page(Ok(next), previous), None);
     first.enabled = false;
+    assert_eq!(history_page(Ok(first.clone()), None), Some(first.clone()));
+    first.actions.clear();
     assert_eq!(history_page(Ok(first), None), None);
 }
 

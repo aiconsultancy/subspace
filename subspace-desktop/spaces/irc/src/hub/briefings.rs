@@ -154,7 +154,7 @@ pub(crate) fn history_page(
     previous: Option<ChannelStatus>,
 ) -> Option<ChannelStatus> {
     let mut page = match result {
-        Ok(page) if page.enabled => page,
+        Ok(page) if page.enabled || !page.actions.is_empty() => page,
         Ok(_) => return None,
         Err(error) => return if transient(&error) { previous } else { None },
     };
