@@ -98,6 +98,7 @@ const ship = Schema.Struct({
             Schema.NullOr(
               Schema.Struct({
                 branch: Schema.optional(text),
+                fingerprint: Schema.optional(Schema.String),
                 head: Schema.optional(text),
                 changedFiles: Schema.optional(Schema.NullOr(Schema.Int)),
                 error: Schema.optional(Schema.String),
@@ -162,6 +163,8 @@ function read<A>(
       catch: unavailable,
     });
     if (!response.ok) {
+      if (response.status === 500)
+        return yield* Effect.fail(problem(500, "The gateway could not compute these changes."));
       if (response.status === 409) return yield* Effect.fail(changed());
       if (response.status === 404 && (values.page !== undefined || values.at !== undefined))
         return yield* Effect.fail(changed());
@@ -193,7 +196,9 @@ export function checkouts(access: Access, captain: string) {
       for (const context of contexts) {
         const { git } = context;
         if (!git || git.error !== undefined) continue;
-        if (context.project != null && !Schema.is(project)(context.project)) {
+        // The gateway can report Git metadata for older captains that
+        // cannot serve diffs. Only a diff-capable checkout carries a fingerprint.
+        if (!git.fingerprint || (context.project != null && !Schema.is(project)(context.project))) {
           partial = true;
           continue;
         }

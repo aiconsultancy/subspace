@@ -18,7 +18,7 @@ const access = { origin: gateway.url.origin, session: "test-read-session" };
 const target = { captain: "example-ship", member: "worker" };
 const options = { project: "portal", mode: "branch" };
 const feature = { gateway: { features: [{ key: "api.crewDiffs", enabled: true }] } };
-const git = { branch: "feat/docs", head: "abcd123", changedFiles: 1 };
+const git = { fingerprint: "a".repeat(32), branch: "feat/docs", head: "abcd123", changedFiles: 1 };
 const detail = {
   id: target.captain,
   available: true,
@@ -65,7 +65,16 @@ test("a capable gateway returns only readable checkout labels and marks partial 
   const result = await Effect.runPromise(checkouts(access, target.captain));
   expect(result).toEqual({
     partial: true,
-    items: [{ ...git, member: "worker", name: "Worker", project: null }],
+    items: [
+      {
+        branch: git.branch,
+        head: git.head,
+        changedFiles: git.changedFiles,
+        member: "worker",
+        name: "Worker",
+        project: null,
+      },
+    ],
   });
   expect(requests.slice(-2).map((r) => new URL(r.url).pathname)).toEqual([
     "/api/v1/fleet",
@@ -107,7 +116,11 @@ test("one incompatible project does not hide a readable default checkout", async
         {
           id: target.member,
           name: "Worker",
-          contexts: [{ git: { branch: git.branch } }, { project: "?", git }],
+          contexts: [
+            { git: { branch: git.branch, fingerprint } },
+            { project: "?", git },
+            { project: "legacy", git: { branch: git.branch, source: "gateway" } },
+          ],
         },
       ],
     }),
@@ -236,4 +249,32 @@ test("refuse mixed snapshots, incorrect identities, redirects and withdrawn acce
   expect((await summaryFailure()).status).toBe(409);
   expect((await summaryFailure()).status).toBe(503);
   expect((await summaryFailure()).status).toBe(403);
+});
+
+test("an older captain cannot serve diffs and computation failures are distinct from timeouts", async () => {
+  replies.push(
+    Response.json(feature),
+    Response.json({
+      ...detail,
+      crew: null,
+      crewMembers: [
+        {
+          id: target.member,
+          name: "Worker",
+          contexts: [{ git: { source: "gateway", branch: "main" } }],
+        },
+      ],
+    }),
+    new Response("private Git output", { status: 500 }),
+    new Response(null, { status: 503 }),
+  );
+  expect(await Effect.runPromise(checkouts(access, target.captain))).toEqual({
+    items: [],
+    partial: true,
+  });
+  for (const status of [500, 503] as const) {
+    const error = await Effect.runPromise(Effect.flip(changes(access, target, options)));
+    expect(error.status).toBe(status);
+    expect(JSON.stringify(error)).not.toContain("private Git output");
+  }
 });
