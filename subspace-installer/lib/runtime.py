@@ -6534,6 +6534,22 @@ def write_prepare_stage(stage, cfg, config, private, inputs):
         write_private(stage / "irc-certs" / f"{member_id}.pem", bundle.encode("ascii"))
 
 
+def captain_merge_lines(cfg, source):
+    """The plan's lines for captain squash merges, with the selected Stargate's rule when it has peer_merge: it
+    merges only another captain's pull request and checks no approval (stargate#496, #497)."""
+    rule = (" A captain can merge only another captain's pull request, and Stargate no longer checks for a human "
+            "approval: require reviews in GitHub's branch rules if a person must approve."
+            if source.has("peer_merge") else "")
+    lines = []
+    if repos := cfg["captainMergeRepositories"]:
+        lines.append(f"Captain squash merges enabled for {', '.join(repos)}. "
+                     "Each captain needs a GitHub App with Contents write." + rule)
+    for repo, branch in cfg["captainMergeTargets"].items():
+        lines.append(f"Captain squash merges enabled for {repo} into {branch}. "
+                     "Each captain needs a GitHub App with Contents write." + rule)
+    return lines
+
+
 def print_plan(cfg, saved_config, bundles, source, managed):
     count = sum(len(person["crew"]) for person in cfg["members"])
     print(f"Fleet {cfg['slug']} has {len(cfg['members']) - 1} captains, {count} crew and one rear admiral. "
@@ -6586,16 +6602,8 @@ def print_plan(cfg, saved_config, bundles, source, managed):
         print(line)
     if line := captain_tools_line(cfg):
         print(line)
-    # This Stargate merges only another captain's pull request and checks no approval (stargate#496, #497).
-    peer_rule = (" A captain can merge only another captain's pull request, and Stargate no longer checks for a "
-                 "human approval: require reviews in GitHub's branch rules if a person must approve."
-                 if source.has("peer_merge") else "")
-    if repos := cfg["captainMergeRepositories"]:
-        print(f"Captain squash merges enabled for {', '.join(repos)}. "
-              "Each captain needs a GitHub App with Contents write." + peer_rule)
-    for repo, branch in cfg["captainMergeTargets"].items():
-        print(f"Captain squash merges enabled for {repo} into {branch}. "
-              "Each captain needs a GitHub App with Contents write." + peer_rule)
+    for line in captain_merge_lines(cfg, source):
+        print(line)
     for repo, authors in cfg.get("peerMergeAuthors", {}).items():
         print(f"Trusted remote captain Apps for {repo}: {', '.join(author['app'] for author in authors)}.")
     for person in cfg["members"]:
@@ -7482,6 +7490,11 @@ def install_prepare(options):
     with boundary:
         checked = checked_install(options, preparing=True, **restore)
     require(checked.inputs is not None, "Prepare needs verified host inputs.")
+    if not options.read_only and not restore and checked.features.has("peer_merge"):
+        # A real install or upgrade shows no plan, so the operator learns the selected Stargate's merge rule here.
+        # Guided setup's prepare (read-only) and its apply follow the plan that said it; a restore says nothing new.
+        for line in captain_merge_lines(checked.cfg, checked.features):
+            print(line)
     write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
     if checked.cfg["engineer"]:
         (options.stage / "engineer-enabled").touch()

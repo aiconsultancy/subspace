@@ -4534,6 +4534,47 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
                 lines = [line for line in text.splitlines() if line.startswith("Captain squash merges enabled")]
                 self.assertEqual(lines, [enabled + (rule if supported else "")])
 
+    def test_a_real_run_says_the_peer_merge_rule_once_the_stargate_is_known(self):
+        """install_prepare, as install.sh install and upgrade run it, prints the merge lines only for a fleet whose
+        captains merge and a selected Stargate with peer_merge; guided setup's read-only prepare and a restore don't."""
+        merging = {"captainMergeRepositories": ["example/project"], "captainMergeTargets": {"example/site": "main"}}
+        rule = (" A captain can merge only another captain's pull request, and Stargate no longer checks for a human "
+                "approval: require reviews in GitHub's branch rules if a person must approve.")
+        expected = [f"Captain squash merges enabled for example/project. Each captain needs a GitHub App with "
+                    f"Contents write.{rule}",
+                    f"Captain squash merges enabled for example/site into main. Each captain needs a GitHub App with "
+                    f"Contents write.{rule}"]
+
+        class Stop(Exception):
+            pass
+
+        def prepared(cfg, features, *, read_only=False, restore=None):
+            options = SimpleNamespace(read_only=read_only, reapply=bool(restore), restore=restore,
+                                      payload_manifest=Path("/payload.sha256"), stage=Path("/stage"))
+            checked = SimpleNamespace(cfg=cfg, features=features, inputs=object(), config={}, private={})
+            output = io.StringIO()
+            with patch.object(runtime, "checked_install", return_value=checked), \
+                    patch.object(runtime.engineer_admission, "close_on_failure",
+                                 return_value=contextlib.nullcontext()), \
+                    patch.object(runtime.stargate_source_tools, "file_digest", return_value="a" * 64), \
+                    patch("install_restore.check", return_value={"stargate": {}}), \
+                    patch.object(runtime, "write_prepare_stage", side_effect=Stop), \
+                    contextlib.redirect_stdout(output), self.assertRaises(Stop):
+                runtime.install_prepare(options)
+            return output.getvalue().splitlines()
+
+        none = {"captainMergeRepositories": [], "captainMergeTargets": {}}
+        cases = {  # name: (fleet, features, options, lines)
+            "a real run with peer_merge": (merging, stargate_with("peer_merge"), {}, expected),
+            "a real run without peer_merge": (merging, stargate_with(), {}, []),
+            "a fleet without captain merges": (none, stargate_with("peer_merge"), {}, []),
+            "guided setup's prepare after its plan": (merging, stargate_with("peer_merge"), {"read_only": True}, []),
+            "a restore": (merging, stargate_with("peer_merge"), {"restore": Path("/restore.json")}, []),
+        }
+        for name, (fleet, features, options, lines) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(prepared(fleet, features, **options), lines)
+
     def test_github_app_officer_wrapper_selects_shared_cli_and_keeps_checkout_policy(self):
         cfg = {
             "members": [{"id": "ouzel", "role": "captain", "delegatesCoding": True,
