@@ -761,10 +761,11 @@ function contract(harness: Harness) {
         expect(identifiers(yield* reads.list({ projectIds: [] }))).toEqual([]);
         const both = { projectIds: [ids.nav, ids.old, ids.nav] };
         expect(yield* reads.count(both)).toMatchObject({ total: 5 });
-        const first = yield* reads.list({ ...both, limit: 2 });
-        const rest = yield* reads.list({ ...both, cursor: first.nextCursor! });
+        const subset = { projectIds: [ids.nav, ids.foreignProject] };
+        const first = yield* reads.list({ ...subset, limit: 2 });
+        const rest = yield* reads.list({ ...subset, cursor: first.nextCursor! });
         expect([...identifiers(first), ...identifiers(rest)]).toEqual(
-          identifiers(yield* reads.list({})),
+          identifiers(yield* reads.list({ project: "NAV" })),
         );
         expect(identifiers(yield* reads.list({ project: ids.nav.toUpperCase() }))).toEqual([
           "D-00004-NAV",
