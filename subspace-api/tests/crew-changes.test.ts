@@ -78,6 +78,12 @@ test("a capable gateway returns only readable checkout labels and marks partial 
 });
 
 test("old and stale gateways do not report an empty working tree", async () => {
+  for (const old of [{}, { gateway: {} }]) {
+    replies.push(Response.json(old));
+    expect(await Effect.runPromise(Effect.flip(checkouts(access, target.captain)))).toMatchObject({
+      status: 404,
+    });
+  }
   replies.push(
     Response.json({ gateway: { features: [] } }),
     Response.json(feature),
@@ -89,6 +95,66 @@ test("old and stale gateways do not report an empty working tree", async () => {
   expect(await Effect.runPromise(Effect.flip(checkouts(access, target.captain)))).toMatchObject({
     status: 503,
   });
+});
+
+test("one incompatible project does not hide a readable default checkout", async () => {
+  replies.push(
+    Response.json(feature),
+    Response.json({
+      ...detail,
+      crew: null,
+      crewMembers: [
+        {
+          id: target.member,
+          name: "Worker",
+          contexts: [{ git: { branch: git.branch } }, { project: "?", git }],
+        },
+      ],
+    }),
+  );
+  expect(await Effect.runPromise(checkouts(access, target.captain))).toEqual({
+    items: [
+      {
+        member: target.member,
+        name: "Worker",
+        project: null,
+        branch: git.branch,
+        head: null,
+        changedFiles: null,
+      },
+    ],
+    partial: true,
+  });
+});
+
+test("a full escaped inline budget and a longer fingerprint fit a list page", async () => {
+  const files = Array.from({ length: 64 }, (_, index) => ({
+    ...file,
+    path: `file-${index}`,
+    patch: "\\".repeat(65536),
+  }));
+  replies.push(
+    Response.json({ ...snapshot, total: files.length, files, fingerprint: fingerprint.repeat(2) }),
+  );
+  const result = await Effect.runPromise(changes(access, target, options));
+  expect(result.files).toHaveLength(64);
+  expect(result.fingerprint).toBe(fingerprint.repeat(2));
+});
+
+test("refresh expired cursors and vanished files, and reject unaddressable paths", async () => {
+  for (const status of [400, 404]) {
+    replies.push(new Response(null, { status }), new Response(null, { status }));
+    expect(
+      await Effect.runPromise(
+        Effect.flip(changes(access, target, { ...options, page: "expired" })),
+      ),
+    ).toMatchObject({ status: 409 });
+    expect(
+      await Effect.runPromise(
+        Effect.flip(filePatch(access, target, { ...options, at: fingerprint, path: file.path })),
+      ),
+    ).toMatchObject({ status: status === 404 ? 409 : 400 });
+  }
 });
 
 test("a branch summary and its next patch page use an exact checkout and fingerprint", async () => {

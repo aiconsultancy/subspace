@@ -11,9 +11,9 @@ const memberParams = { ...shipParams, member: registration };
 const mode = Schema.Literals(["branch", "committed", "working"]);
 const project = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,47}$/u));
 const cursor = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,512}$/u));
-const fingerprint = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u));
+const fingerprint = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u));
 const query = { project: Schema.optional(project), mode, page: Schema.optional(cursor) };
-const path = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
+const path = Schema.String.check(Schema.isBetweenCodePoints(1, 4096));
 const text = Schema.NullOr(Schema.String);
 const checkout = Schema.Struct({
   member: registration,
@@ -73,9 +73,13 @@ export const crewPatch = HttpApiEndpoint.get("crewPatch", `${diff}/file`, {
 });
 
 const fleet = Schema.Struct({
-  gateway: Schema.Struct({
-    features: Schema.Array(Schema.Struct({ key: Schema.String, enabled: Schema.Boolean })),
-  }),
+  gateway: Schema.optional(
+    Schema.Struct({
+      features: Schema.optional(
+        Schema.Array(Schema.Struct({ key: Schema.String, enabled: Schema.Boolean })),
+      ),
+    }),
+  ),
 });
 const ship = Schema.Struct({
   id: registration,
@@ -88,14 +92,16 @@ const ship = Schema.Struct({
       name: Schema.String,
       contexts: Schema.Array(
         Schema.Struct({
-          project: Schema.NullOr(project),
-          git: Schema.NullOr(
-            Schema.Struct({
-              branch: text,
-              head: text,
-              changedFiles: Schema.NullOr(Schema.Int),
-              error: Schema.optional(Schema.String),
-            }),
+          project: Schema.optional(text),
+          git: Schema.optional(
+            Schema.NullOr(
+              Schema.Struct({
+                branch: Schema.optional(text),
+                head: Schema.optional(text),
+                changedFiles: Schema.optional(Schema.NullOr(Schema.Int)),
+                error: Schema.optional(Schema.String),
+              }),
+            ),
           ),
         }),
       ),
@@ -107,14 +113,18 @@ type Access = { origin: string; session: string };
 const unavailable = () => problem(503, "Crew changes are unavailable. Try again.");
 const changed = () => problem(409, "This checkout has changed. Refresh the diff.");
 
-async function boundedBody(response: Response) {
+// Match the desktop client's list budget. JSON can use six bytes per byte
+// of inline patches and per code point of either path on every file.
+const mib = 1024 * 1024;
+const listLimit = 6 * 4 * mib + 1000 * (2 * 4096 * 6 + 1024) + 64 * 1024;
+async function boundedBody(response: Response, limit: number) {
   // Limit a single decoded response, including when the gateway streams it.
   if (!response.body) throw new Error("Missing response");
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.length;
-    if (size > 8 * 1024 * 1024) throw new Error("Response too large");
+    if (size > limit) throw new Error("Response too large");
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
@@ -125,6 +135,7 @@ function read<A>(
   route: string,
   schema: Schema.Decoder<A>,
   values: Readonly<Record<string, string | undefined>> = {},
+  limit = 8 * mib,
 ) {
   const url = new URL("/api/v1/" + route, access.origin);
   for (const [key, value] of Object.entries(values)) {
@@ -144,6 +155,12 @@ function read<A>(
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       if (response.status === 409) return yield* Effect.fail(changed());
+      if (response.status === 404 && (values.page !== undefined || values.at !== undefined))
+        return yield* Effect.fail(changed());
+      if (response.status === 400) {
+        if (values.page !== undefined) return yield* Effect.fail(changed());
+        return yield* Effect.fail(problem(400, "The gateway cannot read this diff request."));
+      }
       if (response.status === 404)
         return yield* Effect.fail(problem(404, "Crew changes are unavailable for this checkout."));
       if (response.status === 401 || response.status === 403)
@@ -151,7 +168,7 @@ function read<A>(
       return yield* Effect.fail(unavailable());
     }
     return yield* Effect.tryPromise({
-      try: async () => Schema.decodeUnknownSync(schema)(await boundedBody(response)),
+      try: async () => Schema.decodeUnknownSync(schema)(await boundedBody(response, limit)),
       catch: unavailable,
     });
   });
@@ -160,28 +177,32 @@ function read<A>(
 export function checkouts(access: Access, captain: string) {
   return Effect.gen(function* () {
     const { gateway } = yield* read(access, "fleet", fleet);
-    if (!gateway.features.some((feature) => feature.key === "api.crewDiffs" && feature.enabled))
+    if (!gateway?.features?.some((feature) => feature.key === "api.crewDiffs" && feature.enabled))
       return yield* Effect.fail(problem(404, "This fleet does not support crew changes."));
     const detail = yield* read(access, `ships/${captain}`, ship);
     if (!detail.available || detail.detailStale || detail.id !== captain)
       return yield* Effect.fail(unavailable());
-    const items = detail.crewMembers.flatMap(({ id, name, contexts }) =>
-      contexts.flatMap(({ project, git }) =>
-        !git || git.error !== undefined
-          ? []
-          : [
-              {
-                member: id,
-                name,
-                project,
-                branch: git.branch,
-                head: git.head,
-                changedFiles: git.changedFiles,
-              },
-            ],
-      ),
-    );
-    return { items, partial: detail.crew?.partial ?? false };
+    const items: (typeof checkout.Type)[] = [];
+    let partial = detail.crew?.partial ?? false;
+    for (const { id, name, contexts } of detail.crewMembers) {
+      for (const context of contexts) {
+        const { git } = context;
+        if (!git || git.error !== undefined) continue;
+        if (context.project != null && !Schema.is(project)(context.project)) {
+          partial = true;
+          continue;
+        }
+        items.push({
+          member: id,
+          name,
+          project: context.project ?? null,
+          branch: git.branch ?? null,
+          head: git.head ?? null,
+          changedFiles: git.changedFiles ?? null,
+        });
+      }
+    }
+    return { items, partial };
   });
 }
 
@@ -190,7 +211,7 @@ type Options = { project?: string | undefined; mode: string; page?: string | und
 const route = ({ captain, member }: Target) => `ships/${captain}/crew/${member}/diff`;
 export function changes(access: Access, target: Target, options: Options) {
   return Effect.gen(function* () {
-    const result = yield* read(access, route(target), summary, options);
+    const result = yield* read(access, route(target), summary, options, listLimit);
     if (
       result.ship !== target.captain ||
       result.member !== target.member ||

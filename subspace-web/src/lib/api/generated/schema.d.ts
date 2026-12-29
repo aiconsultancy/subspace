@@ -40090,7 +40090,7 @@ export interface operations {
                         additions: number;
                         deletions: number;
                         files: {
-                            path: string;
+                            path: string & (unknown & unknown);
                             previousPath: string | null;
                             /** @enum {string} */
                             status: "added" | "removed" | "modified" | "renamed";
@@ -40186,7 +40186,7 @@ export interface operations {
                 project?: string;
                 mode: "branch" | "committed" | "working";
                 page?: string;
-                path: string;
+                path: string & (unknown & unknown);
                 at: string;
             };
             header?: never;
@@ -40208,7 +40208,7 @@ export interface operations {
                     "application/json": {
                         fingerprint: string;
                         file: {
-                            path: string;
+                            path: string & (unknown & unknown);
                             previousPath: string | null;
                             /** @enum {string} */
                             status: "added" | "removed" | "modified" | "renamed";

@@ -67822,7 +67822,7 @@
                     },
                     "fingerprint": {
                       "type": "string",
-                      "pattern": "^[a-f0-9]{32}$"
+                      "pattern": "^[a-zA-Z0-9_-]{1,128}$"
                     },
                     "unstable": {
                       "type": "boolean"
@@ -67892,8 +67892,14 @@
                         "properties": {
                           "path": {
                             "type": "string",
-                            "minLength": 1,
-                            "maxLength": 4096
+                            "allOf": [
+                              {
+                                "minLength": 1
+                              },
+                              {
+                                "maxLength": 4096
+                              }
+                            ]
                           },
                           "previousPath": {
                             "anyOf": [
@@ -68191,8 +68197,14 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
+              "allOf": [
+                {
+                  "minLength": 1
+                },
+                {
+                  "maxLength": 4096
+                }
+              ]
             },
             "required": true
           },
@@ -68201,7 +68213,7 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "pattern": "^[a-f0-9]{32}$"
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$"
             },
             "required": true
           }
@@ -68221,15 +68233,21 @@
                   "properties": {
                     "fingerprint": {
                       "type": "string",
-                      "pattern": "^[a-f0-9]{32}$"
+                      "pattern": "^[a-zA-Z0-9_-]{1,128}$"
                     },
                     "file": {
                       "type": "object",
                       "properties": {
                         "path": {
                           "type": "string",
-                          "minLength": 1,
-                          "maxLength": 4096
+                          "allOf": [
+                            {
+                              "minLength": 1
+                            },
+                            {
+                              "maxLength": 4096
+                            }
+                          ]
                         },
                         "previousPath": {
                           "anyOf": [

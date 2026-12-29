@@ -2186,6 +2186,10 @@ nick and the member ID returned by the checkout list.
 - `GET /crew/{member}/diff/file` takes the same mode and project, the file
   `path`, the diff fingerprint as `at` and the file's `patchNextPage` as `page`.
   A 409 means the checkout changed. Discard the old pages and read it again.
+  A 400 means the gateway cannot address the requested file. Finish reading
+  the file list before fetching a patch by path. If multiple rows share a
+  display path, show only their inline patches and mark incomplete patches.
+  The gateway cannot distinguish those rows in a file request.
 
 The API uses the configured service origin and a fresh observer read session
 for each request. The gateway checks the grant again before serving data.
