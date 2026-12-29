@@ -220,7 +220,6 @@ fn slow_officer_streams() -> (FleetAddress, Arc<Mutex<Vec<String>>>, Gates) {
             let allow_close = Arc::clone(&allow_close);
             std::thread::spawn(move || {
                 let target = request_target(&stream);
-                let headers = EVENT_STREAM;
                 if target.starts_with("/api/v1/agents/") {
                     seen.lock().unwrap().push("snapshot".to_owned());
                     let body = r#"{"agent":{"id":"example-lark","role":"captain","backend":"opencode","collected":true},"turns":[],"cursor":{"generation":"g1","seq":0}}"#;
@@ -235,11 +234,11 @@ fn slow_officer_streams() -> (FleetAddress, Arc<Mutex<Vec<String>>>, Gates) {
                     arrived_tx.send(()).unwrap();
                     allow_headers.lock().unwrap().recv().unwrap();
                     seen.lock().unwrap().push("headers".to_owned());
-                    let _ = stream.write_all(headers.as_bytes());
+                    let _ = stream.write_all(EVENT_STREAM.as_bytes());
                     headers_sent_tx.send(()).unwrap();
                     allow_close.lock().unwrap().recv().unwrap();
                 } else {
-                    let _ = stream.write_all(headers.as_bytes());
+                    let _ = stream.write_all(EVENT_STREAM.as_bytes());
                     std::thread::sleep(Duration::from_secs(30));
                 }
             });
@@ -302,8 +301,12 @@ fn the_snapshot_waits_for_the_officer_streams_headers_at_first_and_on_reconnect(
 
     // The first officer stream withholds its headers; no snapshot may start.
     wait(&gates.arrived);
-    step(&mut join, &mut fetches);
-    assert_eq!(fetches, 0, "a snapshot before the first stream's headers");
+    let before_headers = std::time::Instant::now() + Duration::from_millis(300);
+    while std::time::Instant::now() < before_headers {
+        step(&mut join, &mut fetches);
+        assert_eq!(fetches, 0, "a snapshot before the first stream's headers");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     gates.allow_headers.send(()).unwrap();
     wait(&gates.headers_sent);
     while fetches < 1 && std::time::Instant::now() < deadline {
@@ -315,8 +318,12 @@ fn the_snapshot_waits_for_the_officer_streams_headers_at_first_and_on_reconnect(
     // The stream closes; the reconnected one withholds its headers too.
     gates.allow_close.send(()).unwrap();
     wait(&gates.arrived);
-    step(&mut join, &mut fetches);
-    assert_eq!(fetches, 1, "a snapshot before the reconnect's headers");
+    let before_headers = std::time::Instant::now() + Duration::from_millis(300);
+    while std::time::Instant::now() < before_headers {
+        step(&mut join, &mut fetches);
+        assert_eq!(fetches, 1, "a snapshot before the reconnect's headers");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     gates.allow_headers.send(()).unwrap();
     wait(&gates.headers_sent);
     while fetches < 2 && std::time::Instant::now() < deadline {
