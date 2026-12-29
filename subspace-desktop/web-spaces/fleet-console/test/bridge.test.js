@@ -204,5 +204,6 @@ test("the page asks for a re-read only from its Retry button", async () => {
   assert.deepEqual(calls.filter((argument) => argument !== "" && argument !== "retry = false"), ["true"]);
   assert.match(main, /retry\.addEventListener\("click", \(\) => \{\s*reconfigure\(true\);/);
   assert.match(main, /onFleetsChanged\(\(\) => configure\(false, true\)\)/);
+  assert.match(main, /await issues\.setup\(sample\);\s*if \(!current\(\)\) return;/);
   assert.match(main, /bridge\.fleets\(retry\)/);
 });

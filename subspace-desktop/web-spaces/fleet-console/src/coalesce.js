@@ -6,15 +6,17 @@
 // then no further run starts, so a queued rerun never issues I/O after close.
 
 /**
- * @param {(flag: boolean) => Promise<void>} task
+ * @param {(flag: boolean, current: () => boolean) => Promise<void>} task
  * @param {{cancelled?: () => boolean}} [options]
  * @returns {(flag?: boolean, invalidated?: boolean) => Promise<void>}
  */
 export function coalesce(task, { cancelled = () => false } = {}) {
   let running = null;
   let wanted;
+  let revision = 0;
   return function run(flag = false, invalidated = false) {
     if (cancelled()) return Promise.resolve();
+    if (invalidated) revision++;
     if (running) {
       if (flag || invalidated) wanted = flag || wanted === true;
       return running;
@@ -27,7 +29,8 @@ export function coalesce(task, { cancelled = () => false } = {}) {
           break;
         }
         try {
-          await task(next);
+          const started = revision;
+          await task(next, () => started === revision && !cancelled());
         } catch (error) {
           if (wanted === undefined) throw error;
         }

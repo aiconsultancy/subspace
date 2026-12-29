@@ -147,7 +147,7 @@ fn fetch_details(
 }
 
 fn spawn_details_task(
-    target: DetailFetch,
+    mut target: DetailFetch,
     client: subspace_client_fleet::FleetClient,
     cx: &mut Context<SessionFlow>,
 ) -> gpui_kit::Task<()> {
@@ -172,13 +172,20 @@ fn spawn_details_task(
                 {
                     return None;
                 }
+                #[cfg(test)]
+                if let Some(before_diff) = this.live.before_session_diff.take() {
+                    before_diff(cx);
+                }
                 fresh_client_for(this, &target.fleet_id, &target.access, cx)
             })
             .ok()
             .flatten();
 
         let diff = match diff_client {
-            Some(diff_client) => {
+            Some((diff_client, access)) => {
+                // Only a successful transcript reaches this point, so a
+                // refusal can only be for the credential used by the diff.
+                target.access = access;
                 let sid_diff = target.session_id.clone();
                 cx.background_spawn(async move { diff_client.session_diff(&sid_diff) })
                     .await

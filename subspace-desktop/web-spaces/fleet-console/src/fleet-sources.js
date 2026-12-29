@@ -61,9 +61,9 @@ export function apiFleets(list = [], normalizeEndpoint) {
     const problem = headscale || token ? null : typeof item.problem === "string" && item.problem ? item.problem : "no-token";
     const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : null;
     const managed = item.managed === true
-      ? { managed: true, scopeRevision: item.scopeRevision, sessionExpiresAt: item.sessionExpiresAt }
+      ? { managed: true, sessionExpiresAt: item.sessionExpiresAt }
       : {};
-    return [{ id: `api_${item.id}`, name, endpoint: endpoint.url, origin: "api", tokenKey: null, token, ...(headscale ? { headscale } : {}), ...managed, problem }];
+    return [{ id: `api_${item.id}`, name, endpoint: endpoint.url, origin: "api", tokenKey: null, token, scopeRevision: item.scopeRevision, ...(headscale ? { headscale } : {}), ...managed, problem }];
   });
 }
 

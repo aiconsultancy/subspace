@@ -190,6 +190,19 @@ test("a Headscale fleet opens without using a saved token", () => {
   assert.equal(config.canStore, false);
 });
 
+test("a same-endpoint Headscale account change resets the stream and diff", () => {
+  const entry = { id: "fleet", endpoint: "https://gateway.example.com", headscale: true };
+  const { manager, streams } = harness({ entries: apiFleets([{ ...entry, scopeRevision: "1" }], normalizeEndpoint) });
+  let resets = 0;
+  manager.activate("api_fleet");
+  manager.openDiff("api_fleet", { onReset: () => { resets++; } });
+  manager.update(apiFleets([{ ...entry, scopeRevision: "2" }], normalizeEndpoint));
+  assert.equal(streams.length, 2);
+  assert.equal(streams[0].stopped, true);
+  assert.equal(resets, 1);
+  manager.stop();
+});
+
 test("an assigned managed fleet uses its session and does not fall back to a saved token", () => {
   const endpoint = "https://gateway.example.com";
   const base = { present: true, allowed: allowedAll, capabilities: caps, settings: { endpoint }, secrets: { token: "saved" }, list: [], normalizeEndpoint };
@@ -230,7 +243,8 @@ test("a logout during Console setup is applied and a bridge timeout keeps its en
   const lookup = trackFleetLookup(normalizeEndpoint);
   let directory = [managed];
   const received = [];
-  const refresh = coalesce(async (retry) => {
+  const opened = [];
+  const refresh = coalesce(async (retry, current) => {
     const config = resolveFleets({
       present: true,
       allowed: allowedAll,
@@ -244,6 +258,7 @@ test("a logout during Console setup is applied and a bridge timeout keeps its en
     received.push([retry, config.fleets.map(({ token }) => token)]);
     before.resolve();
     await setup.promise;
+    if (current()) opened.push(config.fleets.map(({ token }) => token));
   });
   const first = refresh();
   await before.promise;
@@ -258,6 +273,7 @@ test("a logout during Console setup is applied and a bridge timeout keeps its en
     [false, ["standalone"]],
     [false, ["standalone"]],
   ]);
+  assert.deepEqual(opened, [["standalone"], ["standalone"]]);
 });
 
 test("the initiative selects the same Stargate endpoint when settings already list that fleet", () => {

@@ -10764,6 +10764,7 @@ version = "0.20.1"
 dependencies = [
  "gpui-flow",
  "gpui-kit",
+ "subspace-api-client",
  "subspace-client-fleet",
  "subspace-framework",
 ]

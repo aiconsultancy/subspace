@@ -10,7 +10,7 @@ use crate::SessionFlow;
 use crate::live::{age_to_wire, from_session_flow, now_epoch_ms};
 use crate::live_details;
 use crate::live_snapshot::from_fleet_snapshot;
-use crate::live_state::{handle_auth_refusal, has_live_access};
+use crate::live_state::{PendingThread, handle_auth_refusal, has_live_access};
 use crate::live_sync;
 use crate::model::{AgeFilter, FleetSource, GraphScope};
 use crate::records::{FleetData, find_thread_by_ref};
@@ -18,7 +18,7 @@ use crate::records::{FleetData, find_thread_by_ref};
 const FALLBACK_BANNER_TITLE: &str = "Topology fallback";
 const FALLBACK_BANNER_DETAIL: &str = "This Stargate gateway does not enable api.sessionFlow. Showing live fleet topology; enable api.sessionFlow on Stargate for durable transcripts, diffs, and correlated threads.";
 
-struct FlowFetchTarget {
+pub(crate) struct FlowFetchTarget {
     generation: u64,
     access: FleetAccess,
     fleet_id: String,
@@ -95,6 +95,11 @@ pub(crate) fn start_flow_fetch(
     };
     let age_wire = age_to_wire(key.1);
     board.live.loaded_flow_key = Some(key);
+    #[cfg(test)]
+    if let Some(hold) = board.live.hold_flow_fetch.take() {
+        hold(target);
+        return;
+    }
 
     board.live.flow_task = Some(cx.spawn(async move |weak, cx| {
         let result = cx
@@ -166,16 +171,9 @@ fn finish_flow_fetch(
 #[cfg(test)]
 pub(crate) fn refuse_test_flow_fetch(
     board: &mut SessionFlow,
-    fleet_id: &str,
-    access: FleetAccess,
+    target: FlowFetchTarget,
     cx: &mut Context<SessionFlow>,
 ) {
-    let target = FlowFetchTarget {
-        generation: board.live.flow_generation,
-        access,
-        fleet_id: fleet_id.to_owned(),
-        fleet_name: fleet_id.to_owned(),
-    };
     finish_flow_fetch(board, target, Err(Error::TokenRefused), cx);
 }
 
@@ -196,7 +194,7 @@ pub(crate) fn open_thread(
             fleet_id: target_id.clone(),
         };
         if board.view.selected_source != target_source {
-            board.live.pending_thread = Some(request);
+            board.live.pending_thread = Some(PendingThread::new(request));
             live_sync::select_live_fleet(board, &target_id, cx);
             return true;
         }
@@ -205,7 +203,7 @@ pub(crate) fn open_thread(
             isolate_external_thread(board, found, cx);
             return true;
         }
-        board.live.pending_thread = Some(request);
+        board.live.pending_thread = Some(PendingThread::new(request));
         live_sync::reload(board, cx);
         return true;
     }
@@ -241,14 +239,14 @@ fn resolve_pending_thread(board: &mut SessionFlow, cx: &mut Context<SessionFlow>
         board.live.pending_thread = None;
         return;
     };
-    if *fleet_id != pending.fleet {
+    if *fleet_id != pending.request.fleet || !pending.is_current() {
         board.live.pending_thread = None;
         return;
     }
     let Some(data) = board.live.data.as_ref() else {
         return;
     };
-    if let Some(found) = matching_thread_id(data, &pending) {
+    if let Some(found) = matching_thread_id(data, &pending.request) {
         board.live.pending_thread = None;
         board.view.set_scope(GraphScope::Thread(found));
     } else if board.view.age_filter != AgeFilter::All {

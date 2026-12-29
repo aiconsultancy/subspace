@@ -13,6 +13,10 @@ use crate::live_watch;
 use crate::model::FleetSource;
 
 pub(crate) fn refresh(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
+    board
+        .live
+        .pending_thread
+        .take_if(|pending| !pending.is_current());
     let Some(api) = board.live.api.clone() else {
         return;
     };
@@ -39,6 +43,10 @@ pub(crate) fn refresh(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
 }
 
 pub(crate) fn follow(board: &mut SessionFlow, fleet_id: &str, cx: &mut Context<SessionFlow>) {
+    board
+        .live
+        .pending_thread
+        .take_if(|pending| pending.request.fleet != fleet_id || !pending.is_current());
     let Some(api) = board.live.api.clone() else {
         return;
     };

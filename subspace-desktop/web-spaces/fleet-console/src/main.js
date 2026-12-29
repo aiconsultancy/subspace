@@ -1,7 +1,4 @@
-// Fleet Console: page wiring. Resolves the fleets (the Settings fleet, the
-// page's own, later the Subspace API's) or sample mode, feeds each fleet's
-// events through its reducer, draws frames on demand with WebGL2 (or
-// Canvas 2D), and keeps the inspector, chrome and Subspace in step.
+// Fleet Console wires fleet sources, scene and inspector rendering, and the Subspace bridge.
 
 import { connectBridge } from "./bridge.js";
 import { createApiClient, DEFAULT_ROOM_BYTES, normalizeEndpoint } from "./api.js";
@@ -722,7 +719,7 @@ const activity = createActivityController({
   budget,
   inspector: chrome.el.inspector,
   doc: document,
-  watch: (agent, hooks) => app.manager.watchActivity?.(app.manager.active, agent, hooks),
+  watch: (agent, hooks) => app.manager?.watchActivity?.(app.manager.active, agent, hooks),
   live: (subscribed) => app.sample || (subscribed && activeFleet()?.connection.status === "connected"),
   toast: (words) => chrome.toast(words),
   announce: (words) => chrome.announce(words),
@@ -745,7 +742,7 @@ const diff = createDiffController({
   budget,
   inspector: chrome.el.inspector,
   doc: document,
-  open: (hooks) => app.manager.openDiff?.(app.manager.active, hooks),
+  open: (hooks) => app.manager?.openDiff?.(app.manager.active, hooks),
   ships: () => app.state.ships,
   toast: (words) => chrome.toast(words),
   announce: (words) => chrome.announce(words),
@@ -812,7 +809,7 @@ function openIssue(id) {
 
 // ---------- configuration ----------
 
-const configure = coalesce((retry) => applyConfig(retry));
+const configure = coalesce(applyConfig);
 const fleetLookup = trackFleetLookup(normalizeEndpoint);
 
 /**
@@ -840,14 +837,20 @@ async function readConfig(retry = false) {
   return resolveFleets({ present: bridge.present, allowed, capabilities, settings, secrets, list: store.load(), api, normalizeEndpoint });
 }
 
-async function startManager(mode, fleets, selectedFleet = null) {
+async function startManager(mode, fleets, selectedFleet, current) {
   activity.close(false);
   diff.close(false);
   app.manager?.stop();
-  app.mode = mode;
-  app.sample = mode === "sample";
+  app.manager = null;
+  app.mode = null;
+  syncActive();
   watchers.clear();
   app.contextKey = "";
+  const sample = mode === "sample";
+  await issues.setup(sample);
+  if (!current()) return;
+  app.mode = mode;
+  app.sample = sample;
   app.manager =
     mode === "live"
       ? createFleetManager({
@@ -866,7 +869,6 @@ async function startManager(mode, fleets, selectedFleet = null) {
     setBadge(null);
     app.bridge.setContext(null);
   }
-  await issues.setup(app.sample);
   const first = selectedFleet ?? app.manager.list().find((fleet) => fleet.entry.headscale || fleet.entry.token || app.sample)?.id ?? app.manager.list()[0]?.id ?? null;
   if (first) app.manager.activate(first);
   syncActive();
@@ -877,8 +879,9 @@ async function startManager(mode, fleets, selectedFleet = null) {
   applyData();
 }
 
-async function applyConfig(retry) {
+async function applyConfig(retry, current) {
   const config = await readConfig(retry);
+  if (!current()) return;
   app.motionSetting = config.motion ?? "Full";
   root.dataset.motion = reduced() ? "reduced" : "full";
   perfToggle.setSetting(config.perfReadout);
@@ -886,7 +889,7 @@ async function applyConfig(retry) {
   if (config.mode === "sample") {
     app.initiativeFleet = null;
     app.reason = config.reason;
-    if (app.mode !== "sample") await startManager("sample", []);
+    if (app.mode !== "sample") await startManager("sample", [], null, current);
     else updateConnection();
     return;
   }
@@ -894,7 +897,7 @@ async function applyConfig(retry) {
   const changedFleet = app.initiativeFleet !== config.selectedFleet;
   app.initiativeFleet = config.selectedFleet;
   if (app.mode !== "live") {
-    await startManager("live", config.fleets, config.selectedFleet);
+    await startManager("live", config.fleets, config.selectedFleet, current);
     return;
   }
   app.manager.update(config.fleets);
@@ -933,7 +936,6 @@ function applyPerf() {
   });
   perfReadout.show(on);
 }
-
 
 // ---------- start ----------
 
