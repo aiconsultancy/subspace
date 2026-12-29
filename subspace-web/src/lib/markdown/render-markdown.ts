@@ -21,6 +21,7 @@ import { placeTokens, readPositions } from "./source-positions.ts";
 import type { MarkdownParserOptions } from "./markdown-parser.ts";
 import type { SourcePositions } from "./source-positions.ts";
 import type { Ref, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
+import type { Token } from "marked";
 
 /**
  * Renders the API's Markdown to sanitised HTML for the UI to place, and
@@ -69,6 +70,8 @@ export interface MarkdownFile {
 export interface RenderedMarkdown {
   /** Sanitised HTML. */
   readonly html: string;
+  /** Original code payloads in document order, independent of the displayed LF offsets. */
+  readonly codeCopies?: readonly string[];
   /** The people mentioned, each once, in order. */
   readonly mentions: readonly MarkdownMention[];
   /** The keys, each once, in order. */
@@ -206,6 +209,56 @@ function parserFor(options: RenderMarkdownOptions) {
   });
 }
 
+/** Marked normalises line endings, then its renderer adds an LF even at EOF. */
+function codeCopies(
+  parser: ReturnType<typeof parserFor>,
+  tokens: Token[],
+  source: string,
+) {
+  const copies: string[] = [];
+  const endings = source.includes("\r") ? source.match(/\r\n?|\n/gu) : null;
+  const normal = endings ? passageSource(source) : "";
+  let cursor = 0;
+  let line = 0;
+
+  void parser.walkTokens(tokens, (token) => {
+    if (token.type !== "code" || typeof token.text !== "string") return;
+    const { raw } = token;
+    const text = token.text;
+    const fenced = token.codeBlockStyle !== "indented";
+
+    // Closed fences have both an opening and a closing line around the payload.
+    const terminated =
+      raw.endsWith("\n") ||
+      (fenced && raw.split("\n").length > text.split("\n").length + 1);
+
+    let payload = text;
+
+    if (text && !text.endsWith("\n") && terminated) payload += "\n";
+
+    if (endings) {
+      const start = normal.indexOf(raw, cursor);
+
+      if (start !== -1) {
+        line += normal.slice(cursor, start).split("\n").length - 1;
+        cursor = start + raw.length;
+      }
+
+      let index = line + (fenced ? 1 : 0);
+      payload = payload.replaceAll(
+        "\n",
+        () => endings.at(index++) ?? endings[0],
+      );
+
+      if (start !== -1) line += raw.split("\n").length - 1;
+    }
+
+    copies.push(payload);
+  });
+
+  return copies;
+}
+
 /** Marks the keys and files in sanitised HTML and says what it holds. */
 function finishMarkdown(
   fragment: DocumentFragment,
@@ -250,9 +303,14 @@ export function renderMarkdown(
   if (source === null || source === undefined || source.trim() === "")
     return EMPTY;
 
-  const html = parserFor(options).parse(source, { async: false });
+  const parser = parserFor(options);
+  const tokens = parser.lexer(source);
+  const html = parser.parser(tokens);
 
-  return finishMarkdown(sanitiseMarkdownHtml(html), options);
+  return {
+    ...finishMarkdown(sanitiseMarkdownHtml(html), options),
+    codeCopies: codeCopies(parser, tokens, source),
+  };
 }
 
 export interface PlacedMarkdown extends RenderedMarkdown {
@@ -266,9 +324,14 @@ export function renderPlacedMarkdown(
 ): PlacedMarkdown {
   const parser = parserFor(options);
   const text = passageSource(source);
-  const placed = placeTokens(parser.lexer(text), text);
+  const tokens = parser.lexer(text);
+  const placed = placeTokens(tokens, text);
   const fragment = sanitiseMarkdownHtml(parser.parser(placed.tokens));
   const positions = readPositions(fragment, placed, text);
 
-  return { ...finishMarkdown(fragment, options), positions };
+  return {
+    ...finishMarkdown(fragment, options),
+    positions,
+    codeCopies: codeCopies(parser, tokens, source),
+  };
 }

@@ -6,7 +6,7 @@ export interface DiffLine {
 }
 
 /** Git and unified diffs, including patches without file headers. */
-export function diffLines(source: string) {
+export function diffLines(source: string, limit: number) {
   const rows: DiffLine[] = [];
   let old = 0;
   let next = 0;
@@ -17,6 +17,8 @@ export function diffLines(source: string) {
   for (const { 0: text, index: start } of source.matchAll(
     /[^\n]*\n|[^\n]+$/gu,
   )) {
+    if (rows.length >= limit) return null;
+
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(text);
 
     if (hunk) {
@@ -32,7 +34,9 @@ export function diffLines(source: string) {
     } else if (
       text.startsWith("+") ||
       text.startsWith("-") ||
-      text.startsWith(" ")
+      text.startsWith(" ") ||
+      // Git's diff.suppressBlankEmpty omits the space on blank context lines.
+      (remaining > 0 && (text === "\n" || text === "\r\n"))
     ) {
       let kind: DiffLine["kind"] = "context";
 

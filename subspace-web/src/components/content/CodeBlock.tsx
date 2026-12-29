@@ -12,6 +12,8 @@ import "./content.css";
 
 export interface CodeBlockProps {
   readonly source: string;
+  /** Markdown normalises line endings for passage positions, but Copy keeps the original. */
+  readonly copySource?: string | undefined;
   readonly language?: string;
   /** Draw a passage at its offset in the code, before any highlighting. */
   readonly renderText?:
@@ -34,9 +36,13 @@ function plain(text: string) {
   return text;
 }
 
+// A large preview must not mount tens of thousands of React elements in one turn.
+const MAX_PARTS = 4096;
+
 /** Source text from a Markdown code fence or a checkout patch, with optional passage marks. */
 export function CodeBlock({
   source,
+  copySource = source,
   language = "",
   renderText = plain,
 }: CodeBlockProps) {
@@ -45,8 +51,12 @@ export function CodeBlock({
   const diff = name === "diff" || name === "patch";
 
   const content = useMemo(() => {
-    if (diff)
-      return diffLines(source).map(({ start, text, kind, number }) => (
+    if (diff) {
+      const rows = diffLines(source, MAX_PARTS);
+
+      if (!rows) return renderText(source, 0);
+
+      return rows.map(({ start, text, kind, number }) => (
         <span
           key={start}
           className="diff-row"
@@ -56,10 +66,11 @@ export function CodeBlock({
           {renderText(text, start)}
         </span>
       ));
+    }
 
     const spans = codeSpans(source, name);
 
-    if (spans === null) return renderText(source, 0);
+    if (!spans || spans.length > MAX_PARTS) return renderText(source, 0);
 
     return spans.map(({ start, text, style }) => (
       <span key={start} className={style}>
@@ -93,7 +104,7 @@ export function CodeBlock({
             variant="ghost"
             size="sm"
             onClick={() => {
-              void copyCode(source);
+              void copyCode(copySource);
             }}
           >
             <Copy aria-hidden="true" />

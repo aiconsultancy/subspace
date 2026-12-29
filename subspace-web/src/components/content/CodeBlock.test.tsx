@@ -49,4 +49,39 @@ describe("CodeBlock", () => {
       source,
     );
   });
+
+  it.each([
+    ["~~~~ts\nconst a = 1", "const a = 1"],
+    ["~~~ts\nconst a = 1\n", "const a = 1\n"],
+    ["Before.\r\n\r\n~~~ts\r\nconst a = 1\r\n~~~", "const a = 1\r\n"],
+    ["~~~ts\nfoo\r\nbar\n~~~", "foo\r\nbar\n"],
+    ["~~~~\n~~~\n~~~~", "~~~\n"],
+  ])(
+    "copies the original Markdown payload from %j",
+    async (source, original) => {
+      const user = userEvent.setup();
+      await renderContent(<Markdown source={source} />);
+      await user.click(screen.getByRole("button", { name: "Copy" }));
+      await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+        original,
+      );
+    },
+  );
+
+  it("shows all 800 lines of a fifty-file patch with their gutters", async () => {
+    const file = `diff --git a/test b/test\n@@ -0,0 +1,14 @@\n${`+${"b".repeat(150)}\n`.repeat(14)}`;
+    const source = file.repeat(50);
+    await renderContent(<CodeBlock source={source} language="diff" />);
+    expect(block().textContent).toBe(source);
+    expect(block().querySelectorAll("[data-line]")).toHaveLength(700);
+  });
+
+  it("shows a very large patch in full without a DOM node for every row", async () => {
+    const source =
+      "@@ -0,0 +1,26000 @@\n" + "+a very long line\n".repeat(26_000);
+
+    await renderContent(<CodeBlock source={source} language="patch" />);
+    expect(block().textContent).toBe(source);
+    expect(block().querySelectorAll("*")).toHaveLength(1);
+  });
 });

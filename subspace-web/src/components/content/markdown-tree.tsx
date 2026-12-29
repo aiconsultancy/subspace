@@ -27,6 +27,7 @@ import type { RefKind } from "@/lib/refs/ref-pattern.ts";
  */
 
 export interface MarkdownTreeActions {
+  readonly codeCopies?: readonly string[] | undefined;
   /** Opens the viewer on the text's file at `index`. */
   readonly openFile: (index: number, opener: HTMLElement) => void;
   /** Without it the text is plain text. */
@@ -49,6 +50,7 @@ export interface TextRuns {
 }
 
 interface TreeContext extends MarkdownTreeActions {
+  readonly copies: ReadonlyMap<Element, string>;
   /** Where each text node starts in the text of the whole. */
   readonly starts: ReadonlyMap<Node, number>;
   readonly linked: boolean;
@@ -300,6 +302,7 @@ function convertElement(
       <CodeBlock
         key={key}
         source={code.textContent}
+        copySource={context.copies.get(code)}
         language={code.className.replace(/^language-/u, "")}
         renderText={codeRenderer(code, context)}
       />
@@ -364,11 +367,23 @@ export function markdownTree(
 
   // Sanitised by renderMarkdown; a template's content is inert.
   template.innerHTML = html;
+  const copies = new Map<Element, string>();
+
+  if (actions.codeCopies?.length) {
+    const blocks = template.content.querySelectorAll("pre > code");
+
+    for (const [index, code] of blocks.entries()) {
+      const source = actions.codeCopies[index];
+
+      if (source !== undefined) copies.set(code, source);
+    }
+  }
 
   return convertChildren(
     template.content,
     {
       ...actions,
+      copies,
       starts: actions.runs ? textStarts(template.content) : new Map(),
       linked: false,
     },
