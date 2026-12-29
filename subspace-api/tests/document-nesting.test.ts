@@ -329,6 +329,30 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await stack.post(`${path(doc.id)}/archive`);
     });
 
+    test("a stale archive or unarchive leaves the moved branch alone", async () => {
+      const area = await home("VRS");
+      const parent = await stack.create(area, "Folder");
+      const branch = await stack.create(area, "Notes");
+      const leaf = await child(branch, "Detail");
+      await reparent(branch, parent);
+      const current = await get(branch.id);
+      expect(current.version).toBeGreaterThan(branch.version);
+      const url = path(branch.id);
+      await stack.post(
+        url + "/archive?children=archive&version=" + branch.version,
+        undefined,
+        stack.admin,
+        409,
+      );
+      expect(await get(branch.id)).toEqual(current);
+      expect((await get(leaf.id)).archivedAt).toBeNull();
+      const archived = await archive(current, "?children=archive&version=" + current.version);
+      await stack.post(url + "/unarchive?version=" + current.version, undefined, stack.admin, 409);
+      expect(await get(branch.id)).toEqual(archived);
+      const restored = await stack.post<Doc>(url + "/unarchive?version=" + archived.version);
+      expect(restored.archivedAt).toBeNull();
+    });
+
     test("requires an archive choice, restores one page, and lifts children in order", async () => {
       const area = await home("ARC");
       const outer = await stack.create(area, "Outer");

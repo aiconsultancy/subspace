@@ -23678,6 +23678,7 @@ export interface operations {
         parameters: {
             query?: {
                 children?: "archive" | "moveUp";
+                version?: string;
             };
             header?: never;
             path: {
@@ -23792,7 +23793,9 @@ export interface operations {
     };
     "documents.restore": {
         parameters: {
-            query?: never;
+            query?: {
+                version?: string;
+            };
             header?: never;
             path: {
                 reference: string;
