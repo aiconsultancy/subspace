@@ -394,3 +394,6 @@ record. [Change records](changes/README.md) explains the convention.
 - [Twilight Two for new installs](changes/default-twilight-two/README.md): a
   new install opens in Twilight Two, recorded at its first start, while an
   existing install keeps the theme it shows.
+- [Parallel desktop script fixtures](changes/desktop-script-test-runner/README.md):
+  four parallel fixture groups that keep coverage, platform skips and failure
+  reporting.
