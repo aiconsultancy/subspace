@@ -14,6 +14,7 @@ import {
   refreshStatuses,
 } from "@/test/channels-page.ts";
 import {
+  expireStatus,
   forgetStatus,
   generateStatus,
   omitCheckTime,
@@ -213,7 +214,7 @@ describe("Status", () => {
     await forgetStatus();
     await receiveRequest();
     const { container } = await openChannels(channelPath(ships.harbour));
-    await findHeadline("No briefing available");
+    await findHeadline("Waiting for the first briefing");
     expect(
       main().getByRole("heading", { name: "Waiting on you · 1" }),
     ).toBeVisible();
@@ -224,6 +225,20 @@ describe("Status", () => {
     );
     expect(main().queryByText("Nothing needed from you")).toBeNull();
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("keeps the request and its briefing visible when the check expires", async () => {
+    await receiveRequest();
+    await expireStatus();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("The comment limit is holding under load");
+    expect(main().getByText("Status unverified")).toBeVisible();
+    expect(main().getByText("Keep the new comment limit?")).toBeVisible();
+    expect(main().getByRole("link", { name: "View issue" })).toHaveAttribute(
+      "href",
+      "/issues/PLAT-14",
+    );
+    expect(main().queryByText("Nothing needed from you")).toBeNull();
   });
 
   it("counts a request without a briefing and opens its ship from Comms", async () => {

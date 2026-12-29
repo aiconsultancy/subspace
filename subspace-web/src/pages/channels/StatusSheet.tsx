@@ -1,11 +1,11 @@
+import { AskOfficer } from "./AskOfficer.tsx";
 import { coverageOf } from "./coverage.ts";
 import { NoStatus } from "./NoStatus.tsx";
 import { openRequests } from "./requests.ts";
-import { AskOfficer } from "./AskOfficer.tsx";
 import { StatusNews } from "./StatusNews.tsx";
 import { StatusRequests } from "./StatusRequests.tsx";
-import { StatusText } from "./StatusText.tsx";
 import { StatusSource } from "./StatusSource.tsx";
+import { StatusText } from "./StatusText.tsx";
 
 import type { ChannelStatus } from "@/integrations/channels/types.ts";
 import type { Channel, FleetChannels } from "./channels.ts";

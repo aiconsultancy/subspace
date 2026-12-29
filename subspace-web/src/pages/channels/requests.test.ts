@@ -7,7 +7,7 @@ import {
   openRequests,
   requestCount,
   requestKicker,
-  requestLabels,
+  requestSubject,
   requestTarget,
 } from "./requests.ts";
 
@@ -70,18 +70,18 @@ describe("requestKicker", () => {
   });
 });
 
-describe("requestLabels", () => {
+describe("requestSubject", () => {
   it.each([
     ["review", "marsh/tracker#4", "Review · marsh/tracker#4"],
     ["merge", "marsh/tracker#4", "Merge · marsh/tracker#4"],
     ["question", "PLAT-4", "PLAT-4"],
     ["approval", "channel", "In channel"],
   ] as const)(
-    "keeps the compact subject of a %s even when urgent",
+    "keeps the compact subject for %s even when urgent",
     (kind, reference, subject) => {
-      expect(
-        requestLabels(requestOf({ kind, reference, urgent: true })),
-      ).toMatchObject({ priority: "Urgent", subject });
+      expect(requestSubject(requestOf({ kind, reference, urgent: true }))).toBe(
+        subject,
+      );
     },
   );
 });

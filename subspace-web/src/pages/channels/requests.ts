@@ -34,18 +34,22 @@ export function requestCount(count: number) {
   return `${count} ${count === 1 ? "request" : "requests"}`;
 }
 
-interface RequestTag {
-  readonly label: string;
-  readonly action?: string;
-}
+const pullRequestActions = { review: "Review", merge: "Merge" };
 
-const tags: Partial<Record<string, RequestTag>> = {
-  decision: { label: "Your decision" },
-  review: { label: "Review requested", action: "Review" },
-  merge: { label: "Merge requested", action: "Merge" },
-  approval: { label: "Approval requested" },
-  question: { label: "Your answer" },
+const tags: Partial<Record<string, string>> = {
+  decision: "Your decision",
+  review: `${pullRequestActions.review} requested`,
+  merge: `${pullRequestActions.merge} requested`,
+  approval: "Approval requested",
+  question: "Your answer",
 };
+
+/** What is asked, and about what: "Your decision · D-00042-PLAT". */
+export function requestKicker({ kind, reference, urgent }: ChannelRequest) {
+  const tag = urgent ? "Urgent" : (tags[kind] ?? "Needs you");
+
+  return `${tag} · ${reference}`;
+}
 
 /** A question or approval answered in the channel itself, not on a page. */
 export function answeredInChannel({ kind, reference }: ChannelRequest) {
@@ -54,26 +58,15 @@ export function answeredInChannel({ kind, reference }: ChannelRequest) {
   );
 }
 
-/**
- * Comms names the kind of request. Status groups requests under one heading,
- * keeping an action only where the same pull request could need review or merge.
- */
-export function requestLabels(request: ChannelRequest) {
-  const { kind, reference, urgent } = request;
-  const tag = tags[kind];
-  const priority = urgent ? "Urgent" : null;
-  const record = tag?.action ? `${tag.action} · ${reference}` : reference;
+/** Status only needs the action to distinguish review and merge on the same PR. */
+export function requestSubject(request: ChannelRequest) {
+  if (answeredInChannel(request)) return "In channel";
 
-  return {
-    priority,
-    subject: answeredInChannel(request) ? "In channel" : record,
-    kicker: `${priority ?? tag?.label ?? "Needs you"} · ${reference}`,
-  };
-}
+  const { kind, reference } = request;
 
-/** What is asked, and about what: "Your decision · D-00042-PLAT". */
-export function requestKicker(request: ChannelRequest) {
-  return requestLabels(request).kicker;
+  return kind === "review" || kind === "merge"
+    ? `${pullRequestActions[kind]} · ${reference}`
+    : reference;
 }
 
 export interface RequestTarget {

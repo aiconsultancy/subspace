@@ -9,7 +9,7 @@ import type { Coverage } from "./coverage.ts";
 
 export interface StatusNewsProps {
   readonly channel: Channel;
-  readonly status: ChannelStatus;
+  readonly status: Pick<ChannelStatus, "current" | "checkedAt" | "freshness">;
   readonly coverage: Coverage;
   readonly requestCount: number;
 }
@@ -34,10 +34,11 @@ export function StatusNews({
         />
       )}
       <div className="flex flex-col gap-3">
-        {coverage === "empty" ? null : (
-          <StatusAttention coverage={coverage} requests={requestCount} />
-        )}
-        <StatusHeadline text={current?.headline ?? "No briefing available"} />
+        <StatusAttention coverage={coverage} requests={requestCount} />
+        <StatusHeadline
+          text={current?.headline}
+          initial={status.freshness === "empty"}
+        />
         {current === null ? null : <StatusText text={current.body} />}
       </div>
     </>

@@ -16,11 +16,7 @@ export function NoStatus({
 }) {
   return (
     <div className="flex flex-col gap-3">
-      <StatusHeadline
-        text={
-          initial ? "Waiting for the first briefing" : "No briefing available"
-        }
-      />
+      <StatusHeadline initial={initial} />
       <p>
         {initial
           ? `No report has arrived from ${channel.officer ?? channel.name}. `
