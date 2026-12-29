@@ -4855,12 +4855,18 @@ class HostedApi(BaseHTTPRequestHandler):
 
     redirect = None  # A Location to answer every request with, as a misconfigured proxy might.
     monitoring = False
+    channel_status = None
 
     def do_GET(self):
         if self.redirect:
             return self.moved()
-        if self.path == "/openapi.json" and self.monitoring:
-            return self.reply(200, {"paths": {"/api/v1/issues/idempotent": {"post": {}}}})
+        if self.path == "/openapi.json":
+            paths = {}
+            if self.monitoring:
+                paths["/api/v1/issues/idempotent"] = {"post": {}}
+            if self.channel_status is not None:
+                paths["/api/v1/fleets/{fleetId}/channel-status/reconcile"] = {"post": self.channel_status}
+            return self.reply(200, {"paths": paths})
         self.reply(200, {"status": "ok"}) if self.path == "/health" else self.reply(404, {})
 
     def moved(self):
@@ -6452,6 +6458,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         output = []
         for patcher in (patch.object(fleet_setup, "say", side_effect=output.append),
                         patch.object(fleet_setup, "hosted_call", side_effect=hosted),
+                        patch.object(fleet_setup, "hosted_checks"),
                         patch.object(fleet_setup, "GATEWAY_KEYS", keys), patch.object(fleet_setup.pwd, "getpwnam"),
                         setup_stubs.effective_uid(fleet_setup, 0), fleet_installer(self.root)):
             self.enterContext(patcher)
@@ -6995,6 +7002,166 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         self.assertIn(runtime.ENROLMENT_TOKEN, secrets)
         # The dry run left nothing on the VM: the token went only to its private copy.
         self.assertFalse((fleet_setup.INPUTS / "fleet.secrets").exists())
+
+
+    FEATURES = frozenset({"channel_status", "independent_status_fleet"})
+
+    def briefing_openapi(self):
+        spec = json.loads((Path(__file__).resolve().parents[2] / "subspace-api/openapi.json").read_text())
+        route = "/api/v1/fleets/{fleetId}/channel-status/reconcile"
+        return {"paths": {route: spec["paths"][route]}}
+
+    def test_hosted_api_checks_for_signed_briefing_schema(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HostedApi)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        probe = {"apiUrl": f"http://127.0.0.1:{server.server_port}"}
+        fleet_setup.hosted_checks(probe, None)
+        self.assertIs(probe["channelStatusSupported"], False)
+        legacy = {"requestBody": {"content": {"application/json": {"schema": {"properties": {
+            "intervalMinutes": {"type": "integer"}, "refresh": {"type": "boolean"},
+        }}}}}}
+        with patch.object(HostedApi, "channel_status", legacy):
+            fleet_setup.hosted_checks(probe, None)
+        self.assertIs(probe["channelStatusSupported"], False)
+        [operation] = self.briefing_openapi()["paths"].values()
+        post = operation["post"]
+        with patch.object(HostedApi, "channel_status", post):
+            fleet_setup.hosted_checks(probe, None)
+        self.assertIs(probe["channelStatusSupported"], True)
+
+    def hosted_plan(self, *flags, supported=True, enabled=FEATURES):
+        answers, _ = self.answers("--api-url", "https://subspace.example.com", *flags)
+        answers["channelStatusSupported"] = supported
+        with patch.object(fleet_setup.pwd, "getpwnam"):
+            rear, captains = fleet_setup.check_answers(answers)
+        members = fleet_setup.roster(answers, rear, captains)
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook={})
+        features = runtime.StargateFeatures(self.root, enabled, frozenset(), {}, runtime.APP / "bin/bun",
+                                            frozenset(runtime.STARGATE_FEATURES))
+        fleet_setup.configure_hosted_channel_status(answers, config, features)
+        return config
+
+    def save_fleet(self, config):
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
+
+    def test_rechecks_automatic_status_and_uses_the_signed_fleet_without_an_override(self):
+        self.assertNotIn("channelStatus", self.hosted_plan(supported=False)["api"])
+        self.assertNotIn("channelStatus", self.hosted_plan(enabled=frozenset({"channel_status"}))["api"])
+        config = self.hosted_plan()
+        automatic = {"automatic": True, "fleet": None}
+        self.assertEqual(config["api"]["channelStatus"], automatic)
+        settings = runtime.fleet_sections.api_config(config["api"])
+        self.assertEqual(runtime.bind_channel_status(settings, {}, "local-slug"), {"intervalMinutes": 240})
+        self.save_fleet(config)
+        paused = self.hosted_plan(supported=False)
+        self.assertEqual(paused["api"]["channelStatus"], {**automatic, "enabled": False})
+        self.assertEqual(self.hosted_plan(enabled=frozenset())["api"]["channelStatus"], paused["api"]["channelStatus"])
+        self.save_fleet(paused)
+        self.assertEqual(self.hosted_plan()["api"]["channelStatus"], automatic)
+        config["harness"] = {"type": "claude-sdk"}
+        self.save_fleet(config)
+        self.assertEqual(self.hosted_plan()["api"]["channelStatus"], paused["api"]["channelStatus"])
+
+    def test_opt_out_and_reenable_keep_fleet_identity_and_interval(self):
+        settings = {"fleet": "registered-fleet", "intervalMinutes": 90}
+        self.save_fleet({"api": {"enrolment": True, "channelStatus": settings}})
+        with self.assertRaisesRegex(fleet_setup.SetupError, "must advertise signed channel status reconciliation"):
+            self.hosted_plan(supported=False)
+        paused = self.hosted_plan("--no-channel-status")
+        self.assertNotEqual(paused["slug"], settings["fleet"])
+        self.assertEqual(paused["api"]["channelStatus"], {**settings, "automatic": False, "enabled": False})
+        parsed = runtime.fleet_sections.api_config(paused["api"])
+        self.assertIs(parsed["channelStatus"], False)
+        self.assertEqual(runtime.registered_fleet({**paused, "api": parsed, "agentDispatch": {"enabled": True}}),
+                         "registered-fleet")
+        self.save_fleet(paused)
+        self.assertEqual(self.hosted_plan()["api"]["channelStatus"], paused["api"]["channelStatus"])
+        self.assertEqual(self.hosted_plan("--channel-status")["api"]["channelStatus"], settings)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "compatible Stargate pin"):
+            self.hosted_plan("--channel-status", enabled=frozenset())
+
+    def test_compatible_dispatch_binding_does_not_need_independent_fleet_support(self):
+        self.save_fleet({"agentDispatch": {"enabled": True, "fleet": "registered-fleet"}})
+        supported = frozenset({"channel_status"})
+        config = self.hosted_plan("--agent-dispatch", enabled=supported)
+        self.assertEqual(config["api"]["channelStatus"], {"automatic": True, "fleet": None})
+        parsed = runtime.fleet_sections.api_config(config["api"])
+        self.assertEqual(runtime.bind_channel_status(parsed, config["agentDispatch"], config["slug"])["fleet"],
+                         "registered-fleet")
+        config = self.hosted_plan("--agent-dispatch", "--channel-status", enabled=supported)
+        self.assertEqual(config["api"]["channelStatus"], {"fleet": None})
+        parsed = runtime.fleet_sections.api_config(config["api"])
+        self.assertEqual(runtime.bind_channel_status(parsed, config["agentDispatch"], config["slug"])["fleet"],
+                         "registered-fleet")
+
+    def test_uuid_override_needs_a_worker_that_accepts_signed_fleet_ids(self):
+        fleet = "ABCDEF01-1234-4567-8ABC-0123456789AB"
+        self.save_fleet({"api": {"enrolment": True, "channelStatus": {"fleet": fleet}}})
+        with self.assertRaisesRegex(fleet_setup.SetupError, "compatible Stargate pin"):
+            self.hosted_plan()
+        config = self.hosted_plan(enabled=self.FEATURES | {"channel_status_uuid"})
+        api = runtime.fleet_sections.api_config(config["api"])
+        self.assertEqual(runtime.bind_channel_status(api, {}, "local-slug")["fleet"], fleet.lower())
+
+        self.save_fleet({"agentDispatch": {"enabled": True, "fleet": fleet}})
+        with self.assertRaisesRegex(fleet_setup.SetupError, "compatible Stargate pin"):
+            self.hosted_plan("--agent-dispatch", "--channel-status")
+        config = self.hosted_plan("--agent-dispatch", "--channel-status", enabled=self.FEATURES | {"channel_status_uuid"})
+        api = runtime.fleet_sections.api_config(config["api"])
+        self.assertEqual(runtime.bind_channel_status(api, config["agentDispatch"], "local-slug")["fleet"], fleet.lower())
+
+    def test_first_explicit_enable_uses_signed_assignment_even_after_initial_opt_out(self):
+        for previous in (None, self.hosted_plan("--no-channel-status")):
+            with self.subTest(initial_opt_out=previous is not None):
+                if previous is not None:
+                    self.assertIs(previous["api"]["channelStatus"], False)
+                    self.save_fleet(previous)
+                enabled = self.hosted_plan("--channel-status")
+                parsed = runtime.fleet_sections.api_config(enabled["api"])
+                self.assertEqual(runtime.bind_channel_status(parsed, {}, "local-slug"), {"intervalMinutes": 240})
+
+    def test_explicit_reenable_keeps_the_signed_binding_and_rejects_an_unsupported_api(self):
+        # A previously automatic fleet can have a local slug unlike the officer's signed assignment.
+        self.save_fleet({"api": {"enrolment": True, "channelStatus": {"automatic": True}}})
+        paused = self.hosted_plan("--no-channel-status")
+        self.assertEqual(paused["api"]["channelStatus"], {"automatic": False, "enabled": False, "fleet": None})
+        self.save_fleet(paused)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "must advertise signed channel status reconciliation"):
+            self.hosted_plan("--channel-status", supported=False)
+        enabled = self.hosted_plan("--channel-status")
+        self.assertEqual(enabled["api"]["channelStatus"], {"fleet": None})
+        parsed = runtime.fleet_sections.api_config(enabled["api"])
+        self.assertEqual(runtime.bind_channel_status(parsed, {}, "local-slug"), {"intervalMinutes": 240})
+
+    def test_rename_probes_hosted_capabilities_before_preparing_both_saved_modes(self):
+        origin = "https://subspace.example.com"
+        answers, _ = self.answers("--api-url", origin)
+        spec = self.briefing_openapi()
+
+        def open_api(request, *, timeout):
+            payload = {f"{origin}/health": {"status": "ok"}, f"{origin}/openapi.json": spec}[request.full_url]
+            return io.BytesIO(json.dumps(payload).encode())
+
+        def prepare(switch, members, *, real, scratch, renaming):
+            self.assertTrue(renaming)
+            self.assertIs(switch["channelStatusSupported"], True)
+            config = fleet_setup.fleet_config(switch, members, "a" * 40, public_stargate().pin(), hook={})
+            features = runtime.StargateFeatures(self.root, self.FEATURES, frozenset(), {}, runtime.APP / "bin/bun",
+                                                frozenset(runtime.STARGATE_FEATURES))
+            fleet_setup.configure_hosted_channel_status(switch, config, features)
+            return SimpleNamespace(plan=SimpleNamespace(crew=[]), config=config)
+
+        for saved in ({"automatic": True, "fleet": None}, {"fleet": "registered-fleet", "intervalMinutes": 90}):
+            self.save_fleet({"api": {"enrolment": True, "channelStatus": saved}})
+            before = inputs_snapshot(fleet_setup.INPUTS)
+            with self.subTest(saved=saved), patch.object(fleet_setup.pwd, "getpwnam"), \
+                    patch.object(fleet_setup, "update_toolchains"), patch.object(fleet_setup, "select", side_effect=prepare), \
+                    patch.object(fleet_setup, "build_opener", return_value=SimpleNamespace(open=open_api)):
+                prepared, _ = fleet_setup.check_switch(answers, None, dry_run=True)
+                self.assertEqual(prepared.config["api"]["channelStatus"], saved)
+            self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
 
 
 class FirstFleetTests(setup_stubs.OfflineStargateTest):

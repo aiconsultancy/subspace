@@ -4882,17 +4882,25 @@ rooms too. Each fleet retains its own dispatch, repository permissions and revie
 
 ### Channel status
 
-For a fleet with every officer on the shared OpenCode gateway, set
-`api.enrolment` to `true` and
-add `"channelStatus": {"intervalMinutes": 240}` inside `api` in the fleet
-configuration. Omit the field to leave publication off. The installer
-checks the pinned gateway for support and supplies the existing officer
-sockets. If the fleet's registered slug differs from its local slug, set
-`api.channelStatus.fleet` to the registered slug or UUID. Channel status
-uses the dispatch fleet when its own fleet is omitted. Dispatch uses the
-channel-status fleet when its own fleet is omitted. With neither set, both
-use the local slug. Channel status also works with dispatch disabled.
-Setup retains an existing opt-in when it regenerates fleet configuration.
+Guided setup enables channel status for new and existing hosted fleets
+when signed officer access is on, every officer shares the OpenCode
+gateway, and the pinned Stargate and hosted API support channel briefings.
+Setup rechecks automatic publication on each run and keeps an existing interval
+and fleet selection. Pass
+`--no-channel-status` to opt out or `--channel-status` to enable it again.
+For fleet configuration written by hand, set `api.enrolment` to `true` and
+set `api.channelStatus` to `{"intervalMinutes": 240}` to enable publication,
+or to `false` to keep it disabled on later setup runs. Use `enabled: false`
+in the settings object to keep an interval and fleet override while disabled.
+The installer checks the pin and supplies the existing officer sockets. Set
+`api.channelStatus.fleet` to a registered slug or UUID to select the fleet
+explicitly. With no override, channel status uses the configured dispatch
+fleet. If neither is set, automatic publication uses the fleet verified by
+the officer's signing socket. Setup preserves that choice as `fleet: null`
+when you opt out or re-enable publication. A hand-written enabled block with
+no fleet field uses the local slug in that case. Dispatch keeps using a
+briefing's explicit fleet override when it has no override of its own,
+including while publication is disabled.
 
 The captain maintains the ship briefing. The rear admiral maintains
 Starbase. Both read `subspace-request briefing` on ordinary work turns

@@ -810,8 +810,18 @@ def incident_monitoring_environment(watches, values):
 
 
 def registered_fleet(cfg):
-    status = (cfg.get("api") or {}).get("channelStatus") or {}
-    return (cfg.get("agentDispatch") or {}).get("fleet", status.get("fleet", cfg["slug"]))
+    api = cfg.get("api") or {}
+    status = api.get("channelStatus") or {}
+    return (cfg.get("agentDispatch") or {}).get("fleet", api.get("channelStatusFleet", status.get("fleet", cfg["slug"])))
+
+
+def bind_channel_status(api, dispatch, slug):
+    status = api.get("channelStatus")
+    # An unbound status worker uses the signed officer's assignment.
+    fleet = dispatch.get("fleet") or (None if api.get("channelStatusAssignedFleet") else slug)
+    if status and fleet:
+        status.setdefault("fleet", fleet.lower() if re.fullmatch(UUID, fleet) else fleet)
+    return status
 
 
 def incident_monitoring_settings(cfg):
@@ -1895,8 +1905,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
     dispatch_options = cfg.get("agentDispatch", {})
     dispatch = agent_dispatch_config(dispatch_options, api, agents)
-    if status := (api or {}).get("channelStatus"):
-        status.setdefault("fleet", dispatch_options.get("fleet", slug))
+    bind_channel_status(api or {}, dispatch_options, slug)
     require_reply_dispatch(dispatch)
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
@@ -2799,7 +2808,11 @@ STARGATE_FEATURES = {
         (SCHEMA, "statusRegistrations: Schema.optional("), ("src/app/cli.ts", 'briefing: ["socket", "input"]'),
         ("src/subspace/cli.ts", 'case "briefing":'), ("src/subspace/start.ts", "new BriefingOutbox("),
         ("src/subspace/briefing.ts", "workVersion: Schema.String"))),
-    "independent_status_fleet": Feature("src/subspace/start.ts", "host.expectedFleet ?? section.channelStatus?.fleet"),
+    "channel_status_uuid": Feature("src/subspace/briefing.ts", "actor.fleetId !== this.options.fleet"),
+    "independent_status_fleet": Feature("src/subspace/start.ts", "fleet: section.channelStatus.fleet", also=(
+        ("src/subspace/briefing.ts", "this.options.fleet !== undefined"),
+        ("src/subspace/briefing.ts", "actor.fleet !== this.options.fleet"),
+        ("src/subspace/briefing.ts", "/fleets/${actor.fleetId}/channel-status"))),
 }
 
 
@@ -2847,11 +2860,24 @@ def dispatch_requirements(dispatch, *, signed):
     )
 
 
+def channel_status_requirements(status, dispatch):
+    fleet = status.get("fleet") if status else None
+    by_id = bool(fleet and re.fullmatch(UUID, fleet))
+    independent = status and (not dispatch_enabled(dispatch) or not fleet or by_id
+                              or dispatch.get("fleet", fleet) != fleet)
+    return (
+        Requirement(bool(status), "channel_status", "Channel status needs a compatible Stargate revision.",
+                    "Omit api.channelStatus or choose a compatible pin."),
+        Requirement(by_id, "channel_status_uuid", "Channel status needs a Stargate revision supporting fleet UUIDs.",
+                    "Use the registered fleet slug or choose a compatible pin."),
+        Requirement(bool(independent), "independent_status_fleet", "Channel status needs a compatible Stargate revision.",
+                    "Omit api.channelStatus or choose a compatible pin."),
+    )
+
+
 def stargate_requirements(cfg):
     dispatch = cfg.get("agentDispatch") or {}
     members = cfg.get("members", [])
-    status = (cfg.get("api") or {}).get("channelStatus")
-    independent = status and (not dispatch or re.fullmatch(UUID, status.get("fleet") or ""))
     fleet_chat = cfg.get("irc", {}).get("permissionSource") == "subspace"
     crew_mismatches = [f"{person['id']} {worker['slot']}" for person in members for worker in person.get("crew", [])
                        if crew_id(worker["name"]) != worker["id"]]
@@ -2889,10 +2915,7 @@ def stargate_requirements(cfg):
                     "Signed crew publication requires a compatible Stargate revision."),
         Requirement(bool(cfg.get("peerMergeAuthors")), "peer_merge_authors",
                     "githubPolicy.peerMergeAuthors needs a Stargate adapter with trustedRemoteAuthors support."),
-        Requirement(bool(status), "channel_status", "Channel status needs a compatible Stargate revision.",
-                    "Omit api.channelStatus or choose a compatible pin."),
-        Requirement(bool(independent), "independent_status_fleet", "Channel status needs a compatible Stargate revision.",
-                    "Omit api.channelStatus or choose a compatible pin."),
+        *channel_status_requirements((cfg.get("api") or {}).get("channelStatus"), dispatch),
     )
 
 

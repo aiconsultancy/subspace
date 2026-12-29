@@ -3075,6 +3075,8 @@ class AgentDispatchTests(unittest.TestCase):
 
     def test_channel_status_requires_signed_officers_and_explicit_configuration(self):
         api = self.config["api"]
+        api["channelStatus"] = False
+        self.assertIs(validate(self.config, self.secrets)["api"]["channelStatus"], False)
         api["channelStatus"] = {}
         with self.assertRaisesRegex(Invalid, "requires signed officer access"):
             validate(self.config, self.secrets)
@@ -3101,7 +3103,11 @@ class AgentDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "shared OpenCode gateway"):
             validate(mixed, self.secrets)
         _, marker, _, also, _ = runtime.STARGATE_FEATURES["channel_status"]
-        also += (runtime.STARGATE_FEATURES["independent_status_fleet"][:2],)
+        # Mirror Stargate's signed-assignment path independently of the detection catalogue.
+        also += (("src/subspace/start.ts", "fleet: section.channelStatus.fleet,"),
+                 ("src/subspace/briefing.ts", """(this.options.fleet !== undefined &&
+        actor.fleet !== this.options.fleet)
+    const root = `/api/v1/fleets/${actor.fleetId}/channel-status`;"""))
         self.assertIn('briefing --socket "$socket" "$@"', runtime.subspace_request_script(cfg, stargate_features(cfg)))
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
