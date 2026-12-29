@@ -912,7 +912,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.equal(hasCredential(api), false);
   });
 
-  test("routes an explicit fleet by ID or slug without looking up other effective fleets", async t => {
+  test("lists and routes an explicit fleet by ID or slug without looking up other effective fleets", async t => {
     const workspace = await fixture(t);
     const server = await irc(t, { history: [{ ...question(), target: WREN }] });
     const api = await hosted(t, workspace, {
@@ -925,16 +925,22 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
       },
     });
     for (const selector of ["outside-fleet", "unknown-fleet"]) {
-      refused(await workspace.run(["history", WREN, "--fleet", selector]), /none of your initiatives has the fleet/);
+      for (const command of [["history", WREN], ["channels"]]) {
+        refused(await workspace.run([...command, "--fleet", selector]), /none of your initiatives has the fleet/);
+      }
     }
     assert.equal(server.connections, 0);
     assert.equal(hasCredential(api), false);
     for (const selector of [SECOND_FLEET.id, SECOND_FLEET.slug.toUpperCase()]) {
       assert.match(said(await workspace.run(["history", WREN, "--fleet", selector])), /question/);
+      const listed = said(await workspace.run(["channels", "--fleet", selector]));
+      assert.match(listed, /\(fleet second-fleet\)[^]*#second-fleet-wren/);
+      assert.doesNotMatch(listed, /\(fleet example-fleet\)/);
     }
     assert.equal(server.connections, 2);
+    const lookups = ["outside-fleet", "unknown-fleet", SECOND_FLEET.id, SECOND_FLEET.slug];
     assert.deepEqual(api.requests.map(({ path }) => path).filter(path => path.startsWith("/api/v1/fleets/")),
-      ["outside-fleet", "unknown-fleet", SECOND_FLEET.id, SECOND_FLEET.slug].map(id => `/api/v1/fleets/${id}`));
+      lookups.flatMap(id => [id, id]).map(id => `/api/v1/fleets/${id}`));
   });
 
   test("asks for --fleet when an initiative's channel has no fleet of its own and the servers differ", async t => {

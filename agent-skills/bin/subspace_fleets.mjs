@@ -35,11 +35,17 @@ function fleetChannels(fleet, own) {
       about: "Fleet command: officers coordinate; an officer answers only when named" },
     ...ships.flatMap(ship => {
       const assigned = captains.filter(captain => captain.shipId === ship.id);
-      const names = assigned.map(agent => `captain ${agent.ircNick}${agent.available === false ? " (inactive)" : ""}`);
-      const channels = ship.channel ? [ship.channel]
-        : assigned.filter(captain => captain.available !== false).map(captainChannel);
-      const about = `Ship ${ship.name}: ${names.join(", ") || "its captain"} answers every message`;
-      return channels.map(name => ({ name, about }));
+      const active = assigned.filter(captain => captain.available !== false);
+      const inactive = assigned.filter(captain => captain.available === false).map(captain => captain.ircNick);
+      const describe = (name, responders) => {
+        const names = responders.map(captain => `captain ${captain.ircNick}`).join(", ");
+        const answer = responders.length === 1 ? "answers" : "answer";
+        const detail = names ? `${names} ${answer} every message` : "no active captain listed";
+        const note = inactive.length ? ` (inactive: ${inactive.join(", ")})` : "";
+        return { name, about: `Ship ${ship.name}: ${detail}${note}` };
+      };
+      if (ship.channel) return [describe(ship.channel, active)];
+      return active.map(captain => describe(captainChannel(captain), [captain]));
     }),
     ...captains.filter(captain => captain.available !== false && !shipIds.has(captain.shipId))
       .map(captain => ({ name: captainChannel(captain), about: `Captain ${captain.ircNick} answers every message` })),
