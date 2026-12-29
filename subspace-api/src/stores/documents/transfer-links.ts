@@ -10,6 +10,10 @@ type Destination = { start: number; end: number; key: string };
 const route = "/documents/";
 const markdown = parser.configure(Table);
 
+function insideQuote(content: string, end: number) {
+  return content.slice(content.lastIndexOf("\n", end - 1) + 1, end).replace(/^.*> ?/u, "");
+}
+
 /** Patch only parsed Markdown destinations. Keep formatting, code, image tags, titles and fragments. */
 function destinations(content: string, resolve: (href: string) => string | undefined) {
   const links: (Destination & { label?: string })[] = [];
@@ -24,14 +28,13 @@ function destinations(content: string, resolve: (href: string) => string | undef
       if (name === "TableRow") {
         const block = node.parent?.parent;
         const mark = block?.name === "ListItem" ? block.getChild("ListMark") : null;
-        const prefix = content.slice(content.lastIndexOf("\n", from - 1) + 1, from);
-        // A list continuation starts under the item text, and a quote consumes
-        // its marker and one optional space. Neither counts as code indentation.
-        let indent = prefix.replace(/^.*> ?/u, "");
+        // A quote can have a different prefix on each line. Measure the list
+        // marker and the row independently, inside their respective quotes.
+        let indent = insideQuote(content, from);
         if (mark) {
-          const lineStart = content.lastIndexOf("\n", mark.from - 1) + 1;
+          const marker = insideQuote(content, mark.to);
           const gap = /^[ \t]+/u.exec(content.slice(mark.to, mark.to + 4));
-          indent = prefix.slice(mark.to - lineStart + (gap?.[0].length ?? 1));
+          indent = indent.slice(marker.length + (gap?.[0].length ?? 1));
         }
         if (/^(?: {4}| {0,3}\t)/u.test(indent)) return false;
       }

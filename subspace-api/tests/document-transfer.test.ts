@@ -166,6 +166,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
           "    | --- |",
           "    | [Setup](" + target + ") |",
           "        [Setup](start.md)",
+          "",
+          ">10. Steps",
+          ">",
+          ">     | Step |",
+          ">     | --- |",
+          ">        | [Setup](" + target + ") |",
+          ">         [Setup](start.md)",
         ].join("\n");
       const source = sample("start.md");
       const { items } = await send([
