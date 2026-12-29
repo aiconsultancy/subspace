@@ -50,6 +50,28 @@ test("the project evidence row, screenshot and pull request each open their own 
   await expect(heading).toBeInViewport({ ratio: 1 });
 });
 
+test("an issue and tracker return to the filtered project Evidence after reload", async ({
+  page,
+}) => {
+  const catalogue = "/projects/PLAT/evidence?state=open&q=live";
+
+  await page.goto(`${catalogue}&as=admin&latency=0`);
+
+  const back = page
+    .getByRole("navigation", { name: "Breadcrumb" })
+    .getByRole("link", { name: "Evidence", exact: true });
+
+  await page.getByRole("link", { name: /^PLAT-31 /u }).click();
+  await expect(page).toHaveURL(/\/issues\/PLAT-31.*#issue-evidence$/u);
+  await page.reload();
+  await expect(back).toHaveAttribute("href", catalogue);
+  await back.click();
+  await page.getByRole("link", { name: "Tracker evidence for PLAT-1" }).click();
+  await expect(page).toHaveURL(/\/issues\/PLAT-1.*#issue-evidence$/u);
+  await page.reload();
+  await expect(back).toHaveAttribute("href", catalogue);
+});
+
 for (const theme of ["dark", "light"] as const) {
   test(`Project evidence supports the keyboard journey in ${theme}`, async ({
     page,
@@ -96,7 +118,7 @@ for (const theme of ["dark", "light"] as const) {
     await expect(tracker).toBeFocused();
     await expect(tracker).toHaveAttribute(
       "href",
-      "/issues/PLAT-1#issue-evidence",
+      "/issues/PLAT-1?project=PLAT&fromEvidence=true#issue-evidence",
     );
     await page.keyboard.press("Shift+Tab");
     await expect(group).toBeFocused();
@@ -131,7 +153,9 @@ for (const theme of ["dark", "light"] as const) {
 
     await issue.focus();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/issues\/PLAT-31#issue-evidence$/u);
+    await expect(page).toHaveURL(
+      /\/issues\/PLAT-31\?project=PLAT&fromEvidence=true#issue-evidence$/u,
+    );
     const attachments = page.getByRole("region", { name: /^Attachments/u });
 
     await expect(

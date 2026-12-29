@@ -1,9 +1,12 @@
-import { readIssueLayout } from "@/lib/issue-layout.ts";
+import { readIssueLayout, storedIssueLayout } from "@/lib/issue-layout.ts";
 import { readIssueType } from "@/lib/issue-type.ts";
 import { PROJECT_KEY_PATTERN } from "@/lib/refs/ref-pattern.ts";
 import { readBoolean, readString } from "@/lib/search-params.ts";
 import { maxSearchLength, readIssuePriority } from "@/pages/issues/filters.ts";
 
+import { readProjectEvidenceSearch } from "@/pages/project-evidence/search.ts";
+
+import type { ProjectEvidenceSearch } from "@/pages/project-evidence/search.ts";
 import type { IssueLayout } from "@/lib/issue-layout.ts";
 import type { IssueFilters } from "@/pages/issues/filters.ts";
 
@@ -57,12 +60,39 @@ export function readIssuesSearch(
   };
 }
 
-/** Issue links can be opened in a new tab, outside this visit's history. */
-export function readIssueReturn(search: SearchInput): IssuesSearch {
-  const validated = readIssuesSearch(search);
-  const project = validated.project?.toUpperCase();
+export interface IssueReturnSearch
+  extends
+    IssuesSearch,
+    Pick<ProjectEvidenceSearch, "state" | "groupBy" | "addedBy"> {
+  readonly fromEvidence?: true | undefined;
+}
 
-  return project && PROJECT_KEY_PATTERN.test(project)
-    ? { ...validated, project }
-    : {};
+type ReturnInput = Partial<Record<keyof IssueReturnSearch, unknown>>;
+
+/** Issue links can be opened in a new tab, outside this visit's history. */
+export function readIssueReturn(search: ReturnInput): IssueReturnSearch {
+  const project = readString(search.project)?.toUpperCase();
+
+  if (!project || !PROJECT_KEY_PATTERN.test(project)) return {};
+
+  if (search.fromEvidence === true)
+    return {
+      ...readProjectEvidenceSearch(search),
+      project,
+      fromEvidence: true,
+    };
+
+  return { ...readIssuesSearch(search), project };
+}
+
+/** The project Issues view after applying its layout preference. */
+export function projectIssueReturnSearch(
+  project: string,
+  search: IssuesSearch,
+) {
+  return readIssueReturn({
+    ...search,
+    project,
+    layout: search.layout ?? storedIssueLayout(),
+  });
 }

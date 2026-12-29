@@ -318,6 +318,44 @@ test("a new issue carries the project view it was created from", async ({
   ).toHaveAttribute("href", "/projects/PLAT/issues?q=live&layout=list");
 });
 
+test("Workspace Search creation retains the project Issues view", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    globalThis.localStorage.setItem("subspace.issues.layout", "board");
+  });
+  await page.goto(`/projects/plat/issues?q=live&${asAdmin}`);
+  await page.getByRole("button", { name: "Search workspace" }).click();
+  await page.getByRole("combobox", { name: /Search issues/u }).fill("new");
+  await page.keyboard.press("Enter");
+  const drawer = page.getByRole("dialog", { name: "New issue" });
+
+  await drawer
+    .getByRole("textbox", { name: "Title" })
+    .fill("Show who is typing");
+  await drawer
+    .getByRole("textbox", { name: "Summary" })
+    .fill("Show when a reply is coming.");
+  await drawer.getByRole("button", { name: "Create issue" }).click();
+  await expect(page).toHaveURL(
+    /\/issues\/PLAT-\d+\?project=PLAT&q=live&layout=board$/u,
+  );
+});
+
+test("an open decision on the overview returns to the project log", async ({
+  page,
+}) => {
+  await page.goto(`/projects/PLAT?${asAdmin}`);
+  await page
+    .getByRole("region", { name: /Open decisions/u })
+    .getByRole("link", { name: /^D-00042-PLAT:/u })
+    .click();
+  await page.reload();
+  await expect(
+    issueBreadcrumb(page).getByRole("link", { name: "Decisions", exact: true }),
+  ).toHaveAttribute("href", "/projects/PLAT/decisions");
+});
+
 test("a reference between decisions preserves the project log on reload", async ({
   page,
 }) => {
