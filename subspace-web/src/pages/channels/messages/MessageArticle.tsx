@@ -6,7 +6,7 @@ import { ContentTabIndexContext } from "@/components/content/content-tab-index.t
 
 import { openAfterSelection, selectedRange } from "./open-after-selection.ts";
 
-import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
+import type { KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 
 export interface MessageArticleProps {
   /** Who wrote the message. */
@@ -20,6 +20,19 @@ export interface MessageArticleProps {
   readonly children: ReactNode;
 }
 
+function isRowTarget({
+  target,
+  currentTarget,
+}: Pick<MouseEvent, "target" | "currentTarget">) {
+  return (
+    target instanceof Element &&
+    currentTarget.contains(target) &&
+    target.closest(
+      "a, button, input, summary, label, textarea, select, [role=button], [role=link], [contenteditable=true], [tabindex]",
+    ) === currentTarget
+  );
+}
+
 /** The place of a message in its list, which the keyboard goes to. */
 export function MessageArticle({
   from,
@@ -31,10 +44,17 @@ export function MessageArticle({
   children,
 }: MessageArticleProps) {
   const { history } = useRouter();
-  const beforeClick = useRef<Range>(undefined);
 
-  const rememberSelection = () => {
-    beforeClick.current = selectedRange();
+  const beforeClick = useRef<{
+    readonly fromRow: boolean;
+    readonly selection: Range | undefined;
+  }>(undefined);
+
+  const rememberPress = (event: PointerEvent) => {
+    beforeClick.current = {
+      fromRow: isRowTarget(event),
+      selection: selectedRange(),
+    };
   };
 
   // The actual link remains available to Tab and assistive technology.
@@ -60,16 +80,20 @@ export function MessageArticle({
     } else if (
       event.button !== 0 ||
       event.detail > 1 ||
-      !(event.target instanceof Element) ||
-      !event.currentTarget.contains(event.target) ||
-      event.target.closest(
-        "a, button, input, summary, label, textarea, select, [role=button], [role=link], [contenteditable=true], [tabindex]",
-      ) !== event.currentTarget
+      // Releasing off a control can retarget its click to the article.
+      (event.detail > 0 && beforeClick.current?.fromRow === false) ||
+      !isRowTarget(event)
     )
       return;
 
     if ("key" in event) openReplies();
-    else openAfterSelection(event, openReplies, history, beforeClick.current);
+    else
+      openAfterSelection(
+        event,
+        openReplies,
+        history,
+        beforeClick.current?.selection,
+      );
   };
 
   return (
@@ -79,7 +103,7 @@ export function MessageArticle({
         aria-label={`Message from ${from}`}
         aria-current={selected || undefined}
         onClick={openReplies ? activate : undefined}
-        onPointerDown={openReplies ? rememberSelection : undefined}
+        onPointerDownCapture={openReplies ? rememberPress : undefined}
         onKeyDown={openReplies ? activate : undefined}
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The arrow keys go from message to message.
         tabIndex={tabIndex}

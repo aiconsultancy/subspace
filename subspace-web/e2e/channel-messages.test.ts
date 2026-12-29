@@ -246,6 +246,33 @@ test("opens an existing thread from the message, leaving controls and selections
   await expect(details(page).getByRole("textbox")).toBeFocused();
 });
 
+test("cancels a reaction press released over message padding", async ({
+  page,
+}) => {
+  await page.goto(beaconMessages);
+
+  const row = answered(page);
+  const reaction = row.getByRole("button", { name: "Thumbs up for ada" });
+
+  await row.hover();
+  await expect(reaction).toHaveAttribute("aria-pressed", "false");
+  const button = await reaction.boundingBox();
+  const article = await row.boundingBox();
+
+  if (!button || !article) throw new Error("Missing message or reaction");
+
+  await page.mouse.move(
+    button.x + button.width / 2,
+    button.y + button.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(article.x + 2, article.y + article.height / 2);
+  await page.mouse.up();
+
+  await expect(details(page)).toBeHidden();
+  await expect(reaction).toHaveAttribute("aria-pressed", "false");
+});
+
 test("lets a double-click select a word before a thread can move it", async ({
   page,
 }) => {
