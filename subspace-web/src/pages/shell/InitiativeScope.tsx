@@ -7,10 +7,10 @@ import { useInitiativeScope } from "@/lib/hooks/use-initiative-scope.ts";
 import { RailItem } from "./RailItem.tsx";
 import { railHeadingClass, railLinkClass } from "./rail-classes.ts";
 
+const issueLists = new Set(["/issues", "/issues/mine", "/trackers"]);
+
 const standaloneLists = new Set([
-  "/issues",
-  "/issues/mine",
-  "/trackers",
+  ...issueLists,
   "/documents",
   "/project-evidence",
   "/decisions",
@@ -30,6 +30,7 @@ export function InitiativeScope({
   const search = useSearch({ strict: false });
   const pathname = useLocation({ select: (location) => location.pathname });
   const navigate = useNavigate();
+  const path = pathname.replace(/\/$/u, "");
 
   const choices = [
     { id: null, name: "All initiatives" },
@@ -61,10 +62,13 @@ export function InitiativeScope({
                 )}
                 onClick={() => {
                   // A scope change starts a fresh project filter on standalone lists.
+                  // Without an explicit "all", issue lists restore the saved project.
+                  const resetIssues = id === null && issueLists.has(path);
+
                   if (
                     id !== scope.initiativeId &&
-                    standaloneLists.has(pathname.replace(/\/$/u, "")) &&
-                    search.project &&
+                    standaloneLists.has(path) &&
+                    (search.project || resetIssues) &&
                     search.project !== allProjects
                   )
                     void navigate({
@@ -72,7 +76,7 @@ export function InitiativeScope({
                       replace: true,
                       search: {
                         ...search,
-                        project: undefined,
+                        project: resetIssues ? allProjects : undefined,
                         cursor: undefined,
                       },
                     });

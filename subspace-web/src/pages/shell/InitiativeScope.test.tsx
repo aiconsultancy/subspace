@@ -147,6 +147,29 @@ describe("the initiative work filter", () => {
   });
 
   it.each(["/issues", "/issues/mine", "/trackers"])(
+    "clears a saved project when returning to All initiatives at %s",
+    async (path) => {
+      localStorage.setItem(scopeKey, initiativeIds.mobile);
+      const user = userEvent.setup();
+      const { router } = await renderApp(path);
+      const picker = await screen.findByRole("combobox", { name: "Project" });
+      await user.selectOptions(picker, "MOB");
+      await waitFor(() =>
+        expect(router.state.location.search).toMatchObject({ project: "MOB" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "All initiatives" }),
+      );
+      await screen.findByRole("option", { name: "PLAT · Platform API" });
+      await waitFor(() =>
+        expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(
+          "all",
+        ),
+      );
+    },
+  );
+
+  it.each(["/issues", "/issues/mine", "/trackers"])(
     "keeps All projects empty within a projectless scope at %s",
     async (path) => {
       localStorage.setItem(scopeKey, initiativeIds.research);
