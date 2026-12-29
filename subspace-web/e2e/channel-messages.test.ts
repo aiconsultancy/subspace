@@ -259,6 +259,33 @@ test("lets a double-click select a word before a thread can move it", async ({
   await expect(details(page)).toBeHidden();
 });
 
+test("cancels a pending click on message text on the first history change", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(beaconMessages);
+  const panel = details(page);
+  const row = answered(page);
+  await row.getByRole("link", { name: /4 replies/u }).click();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("link", { name: "Close details" }).click();
+  await expect(panel).toBeHidden();
+  const text = row.getByRole("paragraph").last();
+  await expect(text).toBeInViewport();
+
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await text.click({ position: { x: 28, y: 9 } });
+  await expect(panel).toBeHidden();
+
+  await page.goBack();
+  await expect(panel).toBeVisible();
+  await page.goForward();
+  await expect(panel).toBeHidden();
+  await page.clock.fastForward(500);
+  await expect(panel).toBeHidden();
+});
+
 test("resizes both panes independently, remembers the widths and resets them", async ({
   page,
 }) => {
@@ -446,6 +473,39 @@ test("keeps the reply box at the foot of short threads and the drafts through ex
   await expect(channel).toHaveValue("Channel draft");
   await expect(reply).toHaveValue("Thread draft");
 });
+
+for (const focusOn of ["divider", "channel composer"]) {
+  test(`moves focus into the thread when narrowing from the ${focusOn}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(starbase);
+    await messages(page)
+      .getByRole("link", { name: /1 reply/u })
+      .first()
+      .click();
+
+    const channel = page.getByRole("textbox", { name: /^Message #/u });
+    await channel.fill("Channel draft");
+
+    const focused =
+      focusOn === "divider"
+        ? page.getByRole("separator", { name: "Resize thread" })
+        : channel;
+
+    await focused.focus();
+    await expect(focused).toBeFocused();
+
+    await page.setViewportSize({ width: 390, height: 740 });
+    await expect(
+      details(page).getByRole("link", { name: "Close details" }),
+    ).toBeFocused();
+    await expect(channel).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(details(page)).toBeHidden();
+    await expect(channel).toHaveValue("Channel draft");
+  });
+}
 
 test.describe("touch", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 740 } });

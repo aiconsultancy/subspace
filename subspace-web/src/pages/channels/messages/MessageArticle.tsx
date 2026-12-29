@@ -1,3 +1,4 @@
+import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
@@ -28,6 +29,8 @@ export function MessageArticle({
   tabIndex,
   children,
 }: MessageArticleProps) {
+  const { history } = useRouter();
+
   // The actual link remains available to Tab and assistive technology.
   // Leave native controls, including links inside the text, and selections alone.
   const activate = (event: MouseEvent | KeyboardEvent) => {
@@ -61,7 +64,7 @@ export function MessageArticle({
       return;
 
     if ("key" in event) openReplies();
-    else openAfterSelection(event, openReplies);
+    else openAfterSelection(event, openReplies, history);
   };
 
   return (

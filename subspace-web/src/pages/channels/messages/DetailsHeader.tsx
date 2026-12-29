@@ -1,4 +1,3 @@
-import { useCallback, useRef } from "react";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
@@ -9,6 +8,8 @@ import { Button, buttonVariants } from "@/components/ui/button.tsx";
 
 import { withoutDetails } from "./details-search.ts";
 
+import type { Ref, RefCallback } from "react";
+
 export interface DetailsHeaderProps {
   readonly shown: "people" | "thread";
   /** Whether there is a thread to go back to. */
@@ -16,6 +17,8 @@ export interface DetailsHeaderProps {
   readonly expanded: boolean;
   readonly toggleExpanded: (() => void) | undefined;
   readonly place: string;
+  readonly closeRef: Ref<HTMLAnchorElement>;
+  readonly retainFocus: RefCallback<HTMLElement>;
 }
 
 const labels = { thread: "Thread", people: "People" } as const;
@@ -27,18 +30,9 @@ export function DetailsHeader({
   expanded,
   toggleExpanded,
   place,
+  closeRef,
+  retainFocus,
 }: DetailsHeaderProps) {
-  const close = useRef<HTMLAnchorElement>(null);
-
-  const retainFocus = useCallback((element: HTMLButtonElement | null) => {
-    if (!element) return;
-
-    return () => {
-      if (document.activeElement === element)
-        close.current?.focus({ preventScroll: true });
-    };
-  }, []);
-
   const sizeLabel = expanded ? "Restore split view" : `Expand ${shown}`;
 
   const views = hasThread
@@ -87,7 +81,7 @@ export function DetailsHeader({
       ) : null}
       <Link
         to="."
-        ref={close}
+        ref={closeRef}
         search={withoutDetails}
         aria-label="Close details"
         className={buttonVariants({

@@ -1,9 +1,4 @@
-import {
-  useLocation,
-  useNavigate,
-  useRouter,
-  useSearch,
-} from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 
 import { openThread } from "./details-search.ts";
 import { readThreads, threadOf } from "./threads.ts";
@@ -23,8 +18,6 @@ export interface MessageRowsProps {
 /** The rows in view and some around them, each in its place. */
 export function MessageRows({ conversation, rows, state }: MessageRowsProps) {
   const navigate = useNavigate();
-  const router = useRouter();
-  const visit = useLocation({ select: (location) => location.state.key });
   const { details, thread } = useSearch({ strict: false });
   const { lines } = conversation.view;
 
@@ -57,9 +50,7 @@ export function MessageRows({ conversation, rows, state }: MessageRowsProps) {
               openReplies={
                 id && replies.has(id)
                   ? () => {
-                      // A click on text can resolve after Back or Forward.
-                      if (router.state.location.state.key === visit)
-                        void navigate(openThread(id));
+                      void navigate(openThread(id));
                     }
                   : undefined
               }
