@@ -121,6 +121,15 @@ not in this plugin.
    `./install.sh tunnel --target <target> --background`, or
    `.\install.ps1 tunnel --target <target> --background` on Windows.
 
+6. **Check hosted Stargate reads.** For a hosted fleet, follow
+   `<folder>/docs/headscale.md` under “Stargate web reads”. Match the
+   installed HTTPS origin to the trusted Stargate registration on the API
+   host. Check that the API host can reach that origin over the private
+   network, is allowed by the gateway's source policy, and trusts its TLS
+   certificate. Open an actual crew diff in the signed-in web app using an
+   account with a fleet grant and verify refusal for an account without one.
+   Record the outcome before reporting the installation complete.
+
 ## 3. Sign in and save the settings
 
 Run, with the address from step 2:

@@ -1874,7 +1874,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     allocated = engine_ports() if engine_rows is None else engine_rows
     engines = {number: engine_owner(officer) for officer, number in allocated.items()}
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
-    sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
+    sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners,
+                       fleet_api=api, officer=officer_web)
     nett_access = nett_install.config(cfg.get("nettAccess"), sites, agents, web.secret_name, web.PRIVATE)
     local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
                                          reserved=reserved, officer_code_enabled=bool(officer_web))
@@ -6431,6 +6432,7 @@ def write_prepare_stage(stage, cfg, config, private, inputs):
     keys, extra, bundles, site_files = inputs.keys, inputs.extra, inputs.bundles, inputs.site_files
     if cfg["irc"]["mode"] == "local":
         config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
+    web.persist_stargate_read(config.get("sites") or [], cfg["sites"])
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
         write_private(stage / name, json_text(value).encode())
     for member_id, key in keys.items():
