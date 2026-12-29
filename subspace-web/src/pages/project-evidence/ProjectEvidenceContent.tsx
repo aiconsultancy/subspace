@@ -67,6 +67,7 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
       ) : null}
       <ProjectEvidenceResults
         project={selection.project.key}
+        inProject={page.inProject}
         filters={filters}
         results={results}
         list={list}

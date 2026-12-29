@@ -69,8 +69,10 @@ for (const theme of ["dark", "light"] as const) {
     await expectTheme(page, theme);
     const menu = page.getByRole("navigation", { name: "Main menu" });
 
+    await expect(page).toHaveURL(/\/projects\/PLAT\/evidence$/u);
+    await expect(action).toHaveAttribute("aria-current", "page");
     await expect(
-      menu.getByRole("link", { name: "Project evidence" }),
+      menu.getByRole("link", { name: "Projects", exact: true }),
     ).toHaveAttribute("aria-current", "page");
 
     const group = page.getByRole("button", {

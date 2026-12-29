@@ -39,7 +39,7 @@ export function TopBar({
   onSignOut,
 }: TopBarProps) {
   return (
-    <header className="@container sticky top-0 z-20 flex min-h-13 flex-wrap [reading-flow:flex-visual] items-center gap-2 border-b border-line bg-background px-4 py-2 pt-[max(--spacing(2),env(safe-area-inset-top))] sm:gap-3 sm:px-6">
+    <header className="@container sticky top-0 z-20 flex min-h-14 flex-wrap [reading-flow:flex-visual] items-center gap-2 border-b border-line bg-background px-4 py-2 pt-[max(--spacing(2),env(safe-area-inset-top))] sm:gap-3 sm:px-6">
       {phone ? null : (
         <button
           ref={menuRef}
@@ -53,12 +53,15 @@ export function TopBar({
           <Icon name="menu" size={20} />
         </button>
       )}
-      <div className="min-w-0 flex-1">
-        <h1 className="truncate text-[15px] font-semibold text-strong sm:text-heading">
+      <div className="flex min-w-0 flex-1 items-baseline gap-3">
+        <h1 className="max-w-full shrink-0 truncate text-[15px] font-semibold text-strong sm:text-heading">
           {title}
         </h1>
         {description === null ? null : (
-          <p className="mt-0.5 hidden truncate text-[13px] text-muted-foreground min-[720px]:block">
+          <p
+            title={description}
+            className="hidden truncate text-[13px] text-muted-foreground min-[720px]:block"
+          >
             {description}
           </p>
         )}

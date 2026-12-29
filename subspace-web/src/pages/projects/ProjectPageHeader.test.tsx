@@ -13,10 +13,10 @@ import type { Project } from "@/integrations/projects/types.ts";
 
 const pages = [
   ["Overview", "/projects/PLAT", "Platform API"],
-  ["Issues", "/issues?project=PLAT", "Issues"],
-  ["Decisions", "/decisions?project=PLAT", "Decisions"],
-  ["Documents", "/documents?project=PLAT", "Documents"],
-  ["Evidence", "/project-evidence?project=PLAT", "Project evidence"],
+  ["Issues", "/projects/PLAT/issues", "Issues"],
+  ["Decisions", "/projects/PLAT/decisions", "Decisions"],
+  ["Documents", "/projects/PLAT/documents", "Documents"],
+  ["Evidence", "/projects/PLAT/evidence", "Project evidence"],
   ["Settings", "/projects/PLAT/settings", "Project settings"],
 ] as const;
 
@@ -47,6 +47,12 @@ describe("a project's tabs", () => {
       await user.click(nav.getByRole("link", { name: label }));
       await screen.findByRole("heading", { level: 1, name: title });
       expect(router.state.location.href).toBe(href);
+      expect(
+        within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+          current: "page",
+        }),
+      ).toHaveTextContent("Projects");
+      expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
       await expect(links()).resolves.toStrictEqual(
         pages.map(([tab, to]) => [tab, to]),
       );
@@ -58,6 +64,71 @@ describe("a project's tabs", () => {
     }
 
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("shows a project’s tabs before its name loads", async () => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    server.use(
+      http.get("*/api/v1/projects", async () => {
+        await promise;
+      }),
+    );
+
+    try {
+      await renderApp("/projects/PLAT/decisions");
+      await expect(links("PLAT pages")).resolves.toHaveLength(pages.length);
+    } finally {
+      resolve(undefined);
+    }
+
+    await expect(links()).resolves.toHaveLength(pages.length);
+  });
+
+  it("keeps the available tabs on a deep link to an archived project", async () => {
+    await renderApp("/projects/LEG/issues");
+
+    await expect(links("Legacy importer pages")).resolves.toStrictEqual([
+      ["Overview", "/projects/LEG"],
+      ["Decisions", "/projects/LEG/decisions"],
+      ["Settings", "/projects/LEG/settings"],
+    ]);
+  });
+
+  it.each([
+    ["/projects/PLAT/issues", "Search issues"],
+    ["/projects/PLAT/decisions", "Search decisions"],
+    ["/projects/PLAT/documents", "Search documents"],
+    ["/projects/PLAT/evidence", "Search evidence"],
+  ])(
+    "ignores conflicting project filters on %s and removes them when searching",
+    async (path, name) => {
+      const { router } = await renderApp(path + "?project=MOB");
+      const box = await screen.findByRole("searchbox", { name });
+      await userEvent.type(box, "live{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.search.q).toBe("live");
+      });
+      expect(router.state.location.pathname).toBe(path);
+      expect(router.state.location.search.project).toBeUndefined();
+      expect(hub()).toBeVisible();
+    },
+  );
+
+  it("keeps the Issues link from Evidence inside the project", async () => {
+    const { router } = await renderApp("/projects/PLAT/evidence");
+    await userEvent.click(
+      await screen.findByRole("link", {
+        name: "1 completed issue has no evidence",
+      }),
+    );
+    await screen.findByRole("button", { name: "Remove No evidence filter" });
+    expect(router.state.location.pathname).toBe("/projects/PLAT/issues");
+    expect(router.state.location.search).toMatchObject({
+      view: "done",
+      type: "issue",
+      hasEvidence: false,
+    });
+    expect(hub()).toBeVisible();
   });
 
   it("offer a viewer the same pages, settings included", async () => {
@@ -73,7 +144,7 @@ describe("a project's tabs", () => {
 
     await expect(links("Legacy importer pages")).resolves.toStrictEqual([
       ["Overview", "/projects/LEG"],
-      ["Decisions", "/decisions?project=LEG"],
+      ["Decisions", "/projects/LEG/decisions"],
       ["Settings", "/projects/LEG/settings"],
     ]);
   });
@@ -95,7 +166,7 @@ describe("a project's tabs", () => {
     await waitFor(async () => {
       await expect(links()).resolves.toStrictEqual([
         ["Overview", "/projects/PLAT"],
-        ["Decisions", "/decisions?project=PLAT"],
+        ["Decisions", "/projects/PLAT/decisions"],
         ["Settings", "/projects/PLAT/settings"],
       ]);
     });
@@ -112,7 +183,7 @@ describe("a project's tabs", () => {
   );
 
   it.each(["/projects/PLAT", "/projects/PLAT/settings"])(
-    "stay on %s when the project did not load, but not when it is gone",
+    "keep the project name on %s when loading failed, but hide it when gone",
     async (path) => {
       server.use(http.get("*/api/v1/projects/PLAT", fail(503)));
 
@@ -127,26 +198,46 @@ describe("a project's tabs", () => {
       await userEvent.click(retry);
       await waitFor(() => {
         expect(hub()).toBeNull();
+        expect(
+          screen.getByRole("navigation", { name: "PLAT pages" }),
+        ).toBeVisible();
       });
     },
   );
 
-  it("follow the page's project picker and go when it shows every project", async () => {
-    const user = userEvent.setup();
+  it.each([
+    ["/issues", "Issues"],
+    ["/decisions", "Decisions"],
+    ["/documents", "Documents"],
+    ["/project-evidence", "Project evidence"],
+  ])("keep %s standalone when a project is chosen", async (path, title) => {
+    const { router } = await renderApp(`${path}?project=PLAT`);
+    const picker = await screen.findByRole("combobox", { name: "Project" });
 
-    await renderApp("/decisions?project=PLAT");
-    await links();
-    await user.selectOptions(screen.getByLabelText("Project"), "MOB");
-    await expect(links("Mobile app pages")).resolves.toContainEqual([
-      "Issues",
-      "/issues?project=MOB",
-    ]);
-    await user.selectOptions(screen.getByLabelText("Project"), "");
+    expect(picker).toHaveValue("PLAT");
+    await userEvent.type(
+      await screen.findByRole("searchbox", {
+        name: /^Search (issues|decisions|documents|evidence)$/u,
+      }),
+      "live{Enter}",
+    );
     await waitFor(() => {
-      expect(
-        screen.queryByRole("navigation", { name: "Mobile app pages" }),
-      ).toBeNull();
+      expect(router.state.location.search.q).toBe("live");
     });
+    expect(router.state.location.search.project).toBe("PLAT");
+    expect(hub()).toBeNull();
+    await userEvent.selectOptions(picker, "MOB");
+    await waitFor(() => {
+      expect(router.state.location.search.project).toBe("MOB");
+      expect(picker).toHaveValue("MOB");
+    });
+    const work = within(screen.getByRole("list", { name: "Work" }));
+    expect(work.getByRole("link", { current: "page" })).toHaveTextContent(
+      title,
+    );
+    expect(
+      screen.queryByRole("navigation", { name: "Mobile app pages" }),
+    ).toBeNull();
   });
 
   it.each(["/issues?project=all", "/trackers?project=PLAT"])(

@@ -17,9 +17,16 @@ export function CatalogueReturn({
   return (
     <div className="mb-3 text-sm">
       <Link
-        to="/documents"
+        to={
+          search.catalogueInProject
+            ? "/projects/$projectKey/documents"
+            : "/documents"
+        }
+        params={{ projectKey: search.catalogueProject }}
         search={{
-          project: search.catalogueProject,
+          project: search.catalogueInProject
+            ? undefined
+            : search.catalogueProject,
           tab: issue ? "issue" : undefined,
           q: search.catalogueQ,
           cursor: search.catalogueCursor,

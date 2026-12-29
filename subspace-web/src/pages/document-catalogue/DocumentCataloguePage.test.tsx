@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -47,6 +47,58 @@ describe("Documents", () => {
     expect(
       screen.getByRole("searchbox", { name: "Search documents" }),
     ).toHaveValue("session storage");
+  });
+
+  it("returns from a revision to the same issue documents tab inside its project", async () => {
+    const { router } = await renderApp(
+      "/projects/PLAT/documents?tab=issue&q=storage&cursor=0",
+    );
+
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("link", { name: /^Session storage design/u }),
+    );
+    await user.click(await screen.findByRole("link", { name: "Revision 3" }));
+    await screen.findByRole("region", {
+      name: "Human approval history · revision 3",
+    });
+    await user.click(screen.getByRole("link", { name: "Back to Documents" }));
+    await screen.findByRole("button", {
+      name: "Issue documents",
+      pressed: true,
+    });
+    expect(router.state.location.pathname).toBe("/projects/PLAT/documents");
+    expect(router.state.location.search).toMatchObject({
+      tab: "issue",
+      q: "storage",
+      cursor: "0",
+    });
+    expect(router.state.location.search.project).toBeUndefined();
+    expect(
+      within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+        current: "page",
+      }),
+    ).toHaveTextContent("Projects");
+    expect(
+      screen.getByRole("navigation", { name: "Platform API pages" }),
+    ).toBeVisible();
+  });
+
+  it("creates a document and returns to the project’s tab", async () => {
+    await renderApp("/projects/WEB/documents");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "New document" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "New document" });
+    await user.type(within(dialog).getByLabelText("Title"), "Late fees{Enter}");
+    await user.click(
+      await screen.findByRole("button", { name: "Close editor" }),
+    );
+    await expect(
+      screen.findByRole("link", { name: "Back to Documents" }),
+    ).resolves.toHaveAttribute("href", "/projects/WEB/documents");
   });
 
   it("keeps the cursor in the address and restores that page when going back", async () => {

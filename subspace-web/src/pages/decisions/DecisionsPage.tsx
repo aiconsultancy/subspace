@@ -36,7 +36,6 @@ export function DecisionsPage() {
   return (
     <>
       <ProjectPageHeader
-        project={log.project}
         current="Decisions"
         title="Decisions"
         description="What was decided, by whom and why, for the projects you can see."
@@ -66,7 +65,7 @@ export function DecisionsPage() {
           filters={filters}
           search={log.search}
           projects={log.projectChoices}
-          projectUnnamed={log.unnamed}
+          projectUnnamed={!log.inProject && log.unnamed}
           onChange={change}
           onClear={log.handleClearFilters}
           moreStatuses={
@@ -119,7 +118,7 @@ export function DecisionsPage() {
             log.handleClearFilters();
           }}
           onAllProjects={
-            log.unnamed
+            !log.inProject && log.unnamed
               ? () => {
                   results.current?.focus();
                   change({ project: null }, { replace: false });
