@@ -47,7 +47,10 @@ export function saveRecord(record: FixtureDecision) {
 }
 
 export function projectOf(key: string): Project | undefined {
-  return projects.find((project) => project.key === key.toUpperCase());
+  return projects.find(
+    (project) =>
+      project.key === key.toUpperCase() || project.id === key.toLowerCase(),
+  );
 }
 
 /** Can the persona read decisions in this project? Archived projects count. */
