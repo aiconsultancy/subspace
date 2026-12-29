@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { useInitiativeFleetChange } from "@/integrations/initiatives/fleet-settings.ts";
 import { useInitiativeSettingsChange } from "@/integrations/initiatives/settings.ts";
 import { useStakeholderChange } from "@/integrations/initiatives/stakeholders.ts";
 
@@ -31,6 +32,25 @@ export function InitiativeDraftScope({
     owner: useInitiativeSettingsChange(initiativeId),
     channels: useInitiativeSettingsChange(initiativeId),
     stakeholder: useStakeholderChange(initiativeId),
+    fleet: useInitiativeFleetChange(initiativeId, (change) => {
+      setDrafts((current) => {
+        if ("fleetIds" in change && current.fleets === change) {
+          const next = { ...current };
+          delete next.fleets;
+
+          return next;
+        }
+
+        if ("input" in change && current.repository === change.input) {
+          const next = { ...current };
+          delete next.repository;
+
+          return next;
+        }
+
+        return current;
+      });
+    }),
   };
 
   useEffect(

@@ -1,6 +1,7 @@
 import { createContext, use } from "react";
 
 import type { Dispatch, SetStateAction } from "react";
+import type { useInitiativeFleetChange } from "@/integrations/initiatives/fleet-settings.ts";
 import type { useInitiativeSettingsChange } from "@/integrations/initiatives/settings.ts";
 import type { useStakeholderChange } from "@/integrations/initiatives/stakeholders.ts";
 import type {
@@ -37,6 +38,7 @@ export interface InitiativeDrafts {
   panel?: { open: boolean; visited: boolean };
   fleets?: { fleetIds: string[]; version: number };
   repository?: string;
+  repositoryRemoval?: { repository: string; version: number };
   editingStakeholder?: Stakeholder | "new";
   stakeholderInputs?: StakeholderInputs;
 }
@@ -47,6 +49,7 @@ export const InitiativeDraftContext = createContext<{
     ReturnType<typeof useInitiativeSettingsChange>
   > & {
     stakeholder: ReturnType<typeof useStakeholderChange>;
+    fleet: ReturnType<typeof useInitiativeFleetChange>;
   };
   drafts: InitiativeDrafts;
   setDrafts: Dispatch<SetStateAction<InitiativeDrafts>>;

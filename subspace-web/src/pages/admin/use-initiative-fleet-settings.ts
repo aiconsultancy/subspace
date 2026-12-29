@@ -1,27 +1,17 @@
 import { useServices } from "@/app/services-context.ts";
 import { useShownFleets } from "@/integrations/fleets/shown-fleets.ts";
-import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import {
-  removeInitiativeRepository,
-  setInitiativeFleets,
-  setInitiativeRepository,
-  useInitiativeRepositories,
-} from "@/integrations/initiatives/repositories.ts";
-import { refreshInitiativeSettings } from "@/integrations/initiatives/settings.ts";
-import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
+import { useInitiativeRepositories } from "@/integrations/initiatives/repositories.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
-import { useInitiativeSetting } from "@/pages/projects/initiative-settings/initiative-draft-context.ts";
+import {
+  useInitiativeSetting,
+  useInitiativeWrites,
+} from "@/pages/projects/initiative-settings/initiative-draft-context.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
-type Change =
-  | { fleetIds: string[]; version: number }
-  | { repository: string; enable: boolean }
-  | { repository: string; remove: true; version: number };
-
 export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
-  const { api, sessionResets, queryClient: client } = useServices();
+  const { api } = useServices();
   const catalogue = useInitiativeRepositories(api, initiative.id);
 
   const [draft, setDraft] = useInitiativeSetting("fleets");
@@ -34,56 +24,8 @@ export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
   const repository = name.trim().toLowerCase();
   const editable = !initiative.archived && !initiative.ancestorArchived;
 
-  const write = useSessionMutation(sessionResets, {
-    mutationFn: async (change: Change) => {
-      const version = catalogue.data?.version ?? initiative.version;
-
-      if ("fleetIds" in change)
-        return setInitiativeFleets(
-          api,
-          initiative.id,
-          change.version,
-          change.fleetIds,
-        );
-
-      if ("remove" in change)
-        return removeInitiativeRepository(
-          api,
-          initiative.id,
-          change.version,
-          change.repository,
-        );
-
-      return setInitiativeRepository(api, initiative.id, {
-        version,
-        repository: change.repository,
-        fleetCheckoutEnabled: change.enable,
-      });
-    },
-    onSuccess: async (result, change) => {
-      if ("fleetIds" in change && "name" in result) {
-        client.setQueryData<InitiativeDetail>(
-          initiativeKeys.detail(initiative.id),
-          (current) =>
-            current && current.version <= result.version ? result : current,
-        );
-        setDraft(undefined);
-      }
-
-      await refreshInitiativeSettings(
-        client,
-        initiative.id,
-        "repository" in change,
-      );
-
-      if ("repository" in change && change.repository === repository)
-        setName(undefined);
-    },
-    onError: async () => {
-      await client.invalidateQueries({ queryKey: initiativeKeys.all });
-    },
-  });
-
+  const write = useInitiativeWrites().fleet;
+  const catalogueVersion = catalogue.data?.version ?? initiative.version;
   const busy = write.isPending || !editable || catalogue.data === undefined;
 
   function selectFleet(fleetId: string, checked: boolean) {
@@ -107,6 +49,7 @@ export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
   return {
     fleets,
     catalogue,
+    catalogueVersion,
     draft,
     direct,
     selected,

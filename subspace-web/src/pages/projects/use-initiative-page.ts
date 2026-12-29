@@ -1,5 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
-
+import { useServices } from "@/app/services-context.ts";
+import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import {
   useInitiative,
@@ -25,7 +25,7 @@ export function useInitiativePage(
   routeId: InitiativeRoute,
   tabTitle: string,
 ) {
-  const queryClient = useQueryClient();
+  const { api, queryClient } = useServices();
   const directory = useProjectDirectory();
   const detail = useInitiative(initiativeId);
 
@@ -54,6 +54,9 @@ export function useInitiativePage(
 
   const rowProgress = useProjectRows(projects, () => {
     void queryClient.invalidateQueries({ queryKey: projectKeys.directory });
+    void queryClient.invalidateQueries({
+      queryKey: fleetDirectoryQuery(api).queryKey,
+    });
     void queryClient.invalidateQueries({
       queryKey: initiativeKeys.all,
     });
