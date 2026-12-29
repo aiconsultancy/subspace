@@ -1,57 +1,45 @@
-import { AskOfficer } from "./AskOfficer.tsx";
-import { RequestHeading } from "./RequestHeading.tsx";
-import { RequestLink } from "./RequestLink.tsx";
+import { StatusAttention } from "./StatusAttention.tsx";
 import { StatusHeadline } from "./StatusHeadline.tsx";
+import { StatusOfficer } from "./StatusOfficer.tsx";
 import { StatusText } from "./StatusText.tsx";
 
-import type {
-  ChannelBriefing,
-  ChannelRequest,
-} from "@/integrations/channels/types.ts";
-import type { Channel, FleetChannels } from "./channels.ts";
+import type { ChannelStatus } from "@/integrations/channels/types.ts";
+import type { Channel } from "./channels.ts";
+import type { Coverage } from "./coverage.ts";
 
 export interface StatusNewsProps {
-  readonly fleet: FleetChannels;
   readonly channel: Channel;
-  readonly briefing: ChannelBriefing | null;
-  readonly lead: ChannelRequest | undefined;
+  readonly status: Pick<ChannelStatus, "current" | "checkedAt" | "freshness">;
+  readonly coverage: Coverage;
+  readonly requestCount: number;
 }
 
-/**
- * The request a status leads with, what the officer wrote, and what the
- * person can do about both.
- */
+/** The officer's report, when it was checked and whether it is current. */
 export function StatusNews({
-  fleet,
   channel,
-  briefing,
-  lead,
+  status,
+  coverage,
+  requestCount,
 }: StatusNewsProps) {
+  const { current } = status;
+
   return (
     <>
-      {lead === undefined ? (
-        <StatusHeadline text={briefing?.headline ?? "No briefing available"} />
-      ) : (
-        <RequestHeading request={lead} lead />
+      {current === null ? null : (
+        <StatusOfficer
+          briefing={current}
+          channel={channel}
+          checkedAt={status.checkedAt ?? undefined}
+          unchanged={coverage === "current" || coverage === "unconfirmed"}
+        />
       )}
-      {briefing === null ? null : (
-        <>
-          {lead === undefined ? null : <StatusText text={briefing.headline} />}
-          <StatusText text={briefing.body} />
-          <StatusText text={briefing.nextStep} />
-        </>
-      )}
-      <div className="mt-2 flex flex-wrap gap-2 empty:hidden">
-        {lead === undefined ? null : (
-          <RequestLink request={lead} variant="default" />
-        )}
-        {briefing === null ? null : (
-          <AskOfficer
-            fleet={fleet}
-            channel={channel}
-            revision={briefing.revision}
-          />
-        )}
+      <div className="flex flex-col gap-3">
+        <StatusAttention coverage={coverage} requests={requestCount} />
+        <StatusHeadline
+          text={current?.headline}
+          initial={status.freshness === "empty"}
+        />
+        {current === null ? null : <StatusText text={current.body} />}
       </div>
     </>
   );

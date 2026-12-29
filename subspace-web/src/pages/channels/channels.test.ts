@@ -136,9 +136,9 @@ describe("requestChannel", () => {
   it.each([
     ["the asking ship", ship, "Beacon"],
     [
-      "Starbase while the ship's status is off",
-      { ...ship, enabled: false },
-      "starbase",
+      "the asking ship before its first briefing",
+      { ...ship, enabled: false, current: null, freshness: "empty" as const },
+      "Beacon",
     ],
     [
       "Starbase when the ship's status leaves it out",

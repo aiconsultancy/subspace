@@ -51,7 +51,7 @@ async function failStatuses(page: Page) {
 test("reads a status, its request and the ship's history", async ({ page }) => {
   await page.goto(`/channels/${fleet}/${beacon}?${mock}`);
   await expect(
-    headline(page, "Sign off the release plan for self-service billing"),
+    headline(page, "Changing plan works, and waits for three answers."),
   ).toBeVisible();
   await expectNoViolations(page);
 
@@ -242,7 +242,7 @@ test("shows the list and the channel as separate screens on a phone", async ({
 
   await list.getByRole("link", { name: /^Beacon/u }).click();
   await expect(
-    headline(page, "Sign off the release plan for self-service billing"),
+    headline(page, "Changing plan works, and waits for three answers."),
   ).toBeVisible();
   await expect(list).toBeHidden();
 

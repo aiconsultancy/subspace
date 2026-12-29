@@ -42,12 +42,12 @@ describe("attentionLabel", () => {
     expect(attentionLabel("current", 1)).toBeNull();
     expect(attentionLabel("unconfirmed", 0)).toBeNull();
     expect(attentionLabel("pending", 0)).toBeNull();
+    expect(attentionLabel("empty", 1)).toBeNull();
   });
 
   it.each([
     ["stale", "Status overdue"],
     ["unverified", "Status unverified"],
-    ["empty", "Waiting for the first briefing"],
   ] as const)("a %s status reads %s", (coverage, label) => {
     expect(attentionLabel(coverage, 2)).toBe(label);
   });

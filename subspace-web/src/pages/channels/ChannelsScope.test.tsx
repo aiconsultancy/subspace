@@ -140,7 +140,7 @@ describe("initiative scope in Channels", () => {
     await openChannels(
       `${channelPath(ships.beacon)}?initiative=${initiativeIds.platform}`,
     );
-    await findHeadline("Rotate agent API tokens every 30 days");
+    await findHeadline("Changing plan works, and waits for three answers.");
     await main().findByText("Outside Mobile client.");
     expect(
       main().getByRole("region", { name: "Training fleet" }),
