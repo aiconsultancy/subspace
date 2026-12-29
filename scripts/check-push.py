@@ -17,96 +17,74 @@ PROJECT_DEPENDENCIES = {
     "subspace-ios": {"agent-skills", "subspace-desktop", "subspace-framework", "AGENTS.md", "docs", "tools"},
     "subspace-web": {"subspace-api"},
 }
+MAIN = "refs/remotes/origin/main"
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
 
-def git(*args, stderr=None):
-    return subprocess.check_output(["git", *args], cwd=ROOT, stderr=stderr)
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
 
 
-def merge_conflict_paths(first_parent, second_parent):
-    """List unmerged paths, even when the recorded resolution matches Git's tree."""
-    try:
-        git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
-            first_parent, second_parent, stderr=subprocess.PIPE)
-    except subprocess.CalledProcessError as error:
-        # Exit 1 means conflicts. The first field is the temporary tree ID.
-        if error.returncode == 1:
-            _, _, paths = error.output.partition(b"\0")
-            if paths.endswith(b"\0") and paths.strip(b"\0"):
-                return paths
-        raise  # Unknown result: keep the full pushed diff.
-    return b""
-
-
-def merged_main_paths(before, after):
-    """Use branch paths only when the pushed range demonstrably merged main."""
-    try:
-        bases = git("merge-base", "--all", "refs/remotes/origin/main", after,
-                    stderr=subprocess.PIPE).splitlines()
-        if len(bases) != 1:
-            return None
-        base = bases[0].decode("ascii")
-        if not git("rev-list", "-1", f"{before}..{base}", "--"):
-            return None  # The old tip already contained this much of main.
-        git("merge-base", "--is-ancestor", before, after)
-
-        own_range = (f"{before}..{after}", "--not", base, "--")
-        merges = git("rev-list", "--merges", "--parents", *own_range).decode("ascii")
-        parents = [line.split()[1:] for line in merges.splitlines()]
-        if any(len(pair) != 2 for pair in parents):
-            return None
-        side_tips = {second for _, second in parents}
-        if base not in side_tips:
-            return None
-        # An unrecognised merge could be from a newer main than we know about.
-        for side in side_tips - {base}:
-            git("merge-base", "--is-ancestor", side, base)
-
-        # Keep the whole branch diff and the paths touched by pushed branch
-        # commits, even if a later commit undid a change. For merges, compare
-        # with Git's automatic merge and include its unmerged paths as well.
-        conflicts = b"".join(merge_conflict_paths(*pair) for pair in parents)
-        branch = git("diff", *PATH_DIFF, base, after, "--")
-        commits = git(
-            "log", "--format=", "--no-show-signature", "--diff-merges=remerge", *PATH_DIFF, *own_range,
-        )
-        return branch + commits + conflicts
-    except subprocess.CalledProcessError:
-        return None
-
-
-def path_fields(output):
+def path_set(output):
     # An empty field is a separator, never a path.
-    return [path for path in os.fsdecode(output).split("\0") if path]
+    return {path for path in os.fsdecode(output).split("\0") if path}
 
 
-def dependent_paths(before, after, branch_paths):
-    """Keep the old coverage where main changed a project built against the branch."""
-    branch_projects = {path.partition("/")[0] for path in branch_paths}
-    dependents = {project for project, dependencies in PROJECT_DEPENDENCIES.items()
-                  if dependencies & branch_projects}
-    if dependents:
-        for path in path_fields(git("diff", *PATH_DIFF, before, after, "--")):
-            if path.partition("/")[0] in dependents:
-                yield path
+def diff(before, after):
+    return path_set(git("diff", *PATH_DIFF, before, after, "--"))
+
+
+def main_base(commit):
+    """The newest commit on origin/main's first-parent chain that `commit`
+    contains (None if there is none), and how many commits the chain has
+    after it. A topic that main merged and reverted is not main's, even when
+    the branch merged it too."""
+    newer = git("rev-list", "--first-parent", MAIN, f"^{commit}", "--").split()
+    if not newer:
+        return git("rev-parse", MAIN).decode().strip(), 0
+    first = git("rev-list", "--parents", "-n", "1", newer[-1].decode()).split()[1:2]
+    return (first[0].decode() if first else None), len(newer)
+
+
+def dependents(paths):
+    """The projects whose checks read a project these paths change."""
+    touched = {path.partition("/")[0] for path in paths}
+    return {project for project, inputs in PROJECT_DEPENDENCIES.items() if inputs & touched}
+
+
+def branch_paths(before, after, pushed):
+    """The branch's own paths and the rule that chose them; None for the paths
+    when the push's diff applies."""
+    if os.environ.get("PRE_COMMIT_REMOTE_NAME", "origin") != "origin":
+        return None, "the push's diff, because it goes to another remote than origin"
+    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{MAIN}^{{commit}}"], cwd=ROOT,
+                      stdout=subprocess.DEVNULL).returncode:
+        return None, "the push's diff, because there is no origin/main"
+    # A base that is not on the chain has its whole length after it.
+    (old, old_age), (new, new_age) = main_base(before), main_base(after)
+    if old is None or new_age >= old_age:
+        return None, "the push's diff, because it brings in no newer main"
+    # What differs from main now, what this push changes that the branch had
+    # changed before, and what the push's own commits touch.
+    commits = git("log", "--format=", "--no-show-signature", *PATH_DIFF,
+                  f"{before}..{after}", "--not", MAIN, "--")
+    own = diff(new, after) | (pushed & diff(old, before)) | path_set(commits)
+    inherited = {path for path in pushed - own if path.partition("/")[0] in dependents(own)}
+    return own | inherited, f"the branch's own changes since main at {new[:12]}, because it brings in main"
 
 
 def changed_paths():
     before = os.environ.get("PRE_COMMIT_FROM_REF")
     after = os.environ.get("PRE_COMMIT_TO_REF")
     if not before or not after:
-        # Prek supplies paths for manual runs and pushes without a base.
+        print("check-push: paths from prek, for a push without a base", flush=True)
         return sys.argv[1:]
-    # Prek excludes deleted paths. Keep both sides of a rename so moving
-    # code across projects checks both of them.
-    merged = merged_main_paths(before, after)
-    if merged is None:
-        paths = path_fields(git("diff", *PATH_DIFF, before, after, "--"))
-    else:
-        branch_paths = path_fields(merged)
-        paths = [*branch_paths, *dependent_paths(before, after, branch_paths)]
-    return list(dict.fromkeys(paths))
+    # Keep deleted paths and both sides of a rename, so moving code across
+    # projects checks both of them.
+    pushed = diff(before, after)
+    own, rule = branch_paths(before, after, pushed)
+    print(f"check-push: paths from {rule}", flush=True)
+    return sorted(pushed if own is None else own)
 
 
 def project_checks(paths):

@@ -1,5 +1,7 @@
 """Verify project routing without running application builds."""
 
+import contextlib
+import io
 import os
 from pathlib import Path
 import runpy
@@ -169,14 +171,21 @@ class PushHistory(unittest.TestCase):
         self.git("commit", "-qm", f"Update {path}")
         return self.git("rev-parse", "HEAD")
 
-    def paths(self, before, *argv):
+    def paths(self, before, *argv, remote=None):
+        """The paths the hook routes for a push from `before` to HEAD; self.rule
+        is the line it prints about the rule that chose them."""
         env = dict(self.env, PRE_COMMIT_TO_REF=self.git("rev-parse", "HEAD"))
         if before is not None:
             env["PRE_COMMIT_FROM_REF"] = before
+        if remote is not None:
+            env["PRE_COMMIT_REMOTE_NAME"] = remote
+        output = io.StringIO()
         with patch.dict(HOOK["changed_paths"].__globals__, {"ROOT": self.root}), patch.dict(
             os.environ, env, clear=True
-        ), patch("sys.argv", [str(SCRIPT), *argv]):
-            return HOOK["changed_paths"]()
+        ), patch("sys.argv", [str(SCRIPT), *argv]), contextlib.redirect_stdout(output):
+            paths = HOOK["changed_paths"]()
+        self.rule = output.getvalue()
+        return paths
 
     def merge_main(self, branch_path, *, origin="fresh", main_path="subspace-desktop/fixture.rs"):
         self.git("switch", "-qc", "feature")
@@ -196,6 +205,9 @@ class PushHistory(unittest.TestCase):
         before, _ = self.merge_main(installer)
         paths = self.paths(before)
         self.assertEqual(paths, [installer])
+        main = self.git("rev-parse", "--short=12", "origin/main")
+        self.assertEqual(self.rule, f"check-push: paths from the branch's own changes since main at {main}, "
+                                    "because it brings in main\n")
         # Installer checks are run separately, not by the project router.
         self.assertEqual(list(HOOK["project_checks"](paths)), [])
 
@@ -337,18 +349,9 @@ class PushHistory(unittest.TestCase):
                     ("subspace-web", ("mise", "run", "check")),
                 ])
 
-    def test_empty_git_path_fields_do_not_reach_project_checks(self):
-        before = self.git("rev-parse", "HEAD")
-        with patch.dict(HOOK["changed_paths"].__globals__, {
-            "merged_main_paths": lambda *_: b"subspace-framework/guide.md\0\0subspace-web/main.ts\0",
-        }):
-            paths = self.paths(before)
-        self.assertEqual(paths, ["subspace-framework/guide.md", "subspace-web/main.ts"])
-        self.assertEqual(list(HOOK["project_checks"](paths)), [
-            ("subspace-framework", DOCS),
-            ("subspace-web", ("mise", "run", "deps")),
-            ("subspace-web", ("mise", "run", "check")),
-        ])
+    def test_empty_git_path_fields_are_not_paths(self):
+        self.assertEqual(HOOK["path_set"](b"subspace-framework/guide.md\0\0subspace-web/main.ts\0"),
+                         {"subspace-framework/guide.md", "subspace-web/main.ts"})
 
     def merge_modify_delete(self, deleted, *, other=None):
         self.commit(deleted, "original version\n")
@@ -406,25 +409,25 @@ class PushHistory(unittest.TestCase):
         self.assertCountEqual(paths, ["subspace-installer/fixture.sh", deleted])
         self.assertEqual([project for project, _ in HOOK["project_checks"](paths)], ["subspace-api"] * 5)
 
-    def test_failed_merge_tree_keeps_the_pushed_diff(self):
-        before, main_path = self.merge_main("subspace-web/fixture.ts")
-        real_git = HOOK["git"]
-
-        def git(*args, **kwargs):
-            if args[0] == "merge-tree":
-                raise subprocess.CalledProcessError(129, args)
-            return real_git(*args, **kwargs)
-
-        with patch.dict(HOOK["changed_paths"].__globals__, {"git": git}):
-            self.assertEqual(self.paths(before), [main_path])
+    def test_routing_runs_no_merge_or_diff_driver(self):
+        before, _ = self.merge_main("subspace-web/fixture.ts")
+        sentinel = self.root.parent / f"{self.root.name}-driver-ran"
+        (self.root / ".git/info").mkdir(exist_ok=True)
+        (self.root / ".git/info/attributes").write_text("* merge=sentinel diff=sentinel\n")
+        for key in ("merge.sentinel.driver", "diff.sentinel.command", "diff.sentinel.textconv"):
+            self.git("config", key, f"touch {sentinel}")
+        self.assertEqual(self.paths(before), ["subspace-web/fixture.ts"])
+        self.assertFalse(sentinel.exists())
 
     def test_missing_origin_main_keeps_the_pushed_diff(self):
         before, main_path = self.merge_main("subspace-web/fixture.ts", origin="missing")
         self.assertEqual(self.paths(before), [main_path])
+        self.assertIn("no origin/main", self.rule)
 
     def test_stale_origin_main_keeps_the_pushed_diff(self):
         before, main_path = self.merge_main("subspace-web/fixture.ts", origin="stale")
         self.assertEqual(self.paths(before), [main_path])
+        self.assertIn("no newer main", self.rule)
 
     def test_unrelated_origin_main_keeps_the_pushed_diff(self):
         before, main_path = self.merge_main("subspace-web/fixture.ts")
@@ -439,6 +442,129 @@ class PushHistory(unittest.TestCase):
         after = "subspace-framework/new.rs"
         self.commit(after)
         self.assertEqual(self.paths(before), [after])
+
+    def test_push_to_another_remote_keeps_the_pushed_diff(self):
+        before, main_path = self.merge_main("subspace-web/fixture.ts")
+        self.assertEqual(self.paths(before, remote="downstream"), [main_path])
+        self.assertIn("another remote than origin", self.rule)
+        # A push to origin, or a run by hand, which names no remote, uses origin/main.
+        self.assertEqual(self.paths(before, remote="origin"), ["subspace-web/fixture.ts"])
+
+    def test_newer_origin_main_than_the_branch_merged(self):
+        web = "subspace-web/fixture.ts"
+        before, _ = self.merge_main(web)
+        self.git("switch", "-q", "main")
+        self.commit("subspace-api/newer.ts")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.assertEqual(self.paths(before), [web])
+
+    def test_rebase_onto_a_newer_main(self):
+        web = "subspace-web/fixture.ts"
+        self.git("switch", "-qc", "feature")
+        before = self.commit(web)
+        self.git("switch", "-q", "main")
+        self.commit("subspace-desktop/fixture.rs")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("rebase", "-q", "main")
+        self.assertEqual(self.paths(before), [web])
+
+    def test_rebase_that_drops_an_edit_keeps_its_path(self):
+        web, api = "subspace-web/fixture.ts", "subspace-api/fixture.ts"
+        self.git("switch", "-qc", "feature")
+        kept = self.commit(web)
+        before = self.commit(api)
+        self.git("switch", "-q", "main")
+        self.commit("subspace-desktop/fixture.rs")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("reset", "-q", "--hard", kept)
+        self.git("rebase", "-q", "main")
+        self.assertEqual(self.paths(before), [api, web])
+
+    def test_branch_moved_to_an_older_main_keeps_the_pushed_diff(self):
+        older = self.git("rev-parse", "HEAD")
+        main_path = "subspace-desktop/fixture.rs"
+        self.commit(main_path)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-qc", "feature")
+        before = self.commit("subspace-web/fixture.ts")
+        self.git("reset", "-q", "--hard", older)
+        self.commit("subspace-web/fixture.ts")
+        # Main's newer change leaves the branch: that is a change to check.
+        self.assertEqual(self.paths(before), [main_path])
+        self.assertIn("no newer main", self.rule)
+
+    def test_child_of_a_branch_that_merged_main(self):
+        # A stacked branch merges its parent, which had merged main: both
+        # branches' own changes count, not main's.
+        self.git("switch", "-qc", "parent")
+        parent = self.commit("subspace-api/parent.ts")
+        self.git("switch", "-qc", "child")
+        before = self.commit("subspace-web/child.ts")
+        self.git("switch", "-q", "main")
+        self.commit("subspace-desktop/fixture.rs")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "parent")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.commit("subspace-api/parent.ts", "parent, updated\n")
+        self.git("switch", "-q", "child")
+        self.git("merge", "-q", "--no-edit", "parent")
+        self.assertEqual(self.paths(before), ["subspace-api/parent.ts", "subspace-web/child.ts"])
+        self.assertTrue(parent)
+
+    def test_topic_merged_into_main_and_reverted_there_keeps_its_checks(self):
+        # The topic reaches main only through a merge that main then reverts,
+        # so it is not main's: the branch that merges it runs its checks.
+        topic = "subspace-api/topic.ts"
+        self.git("switch", "-qc", "topic")
+        self.commit(topic)
+        self.git("switch", "-q", "main")
+        self.git("switch", "-qc", "feature")
+        before = self.commit("subspace-installer/fixture.sh")
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "topic")
+        self.git("revert", "--no-edit", "-m", "1", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "topic")
+        self.assertEqual(self.paths(before), [topic])
+        # Merging main as well applies its revert, so only the branch's own change is left.
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(self.paths(before), ["subspace-installer/fixture.sh"])
+
+    def test_orphan_branch_keeps_the_pushed_diff(self):
+        main_path = "subspace-desktop/fixture.rs"
+        self.commit(main_path)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "--orphan", "orphan")
+        before = self.commit("subspace-web/fixture.ts")
+        self.git("merge", "-q", "--no-edit", "--allow-unrelated-histories", "main")
+        self.assertEqual(self.paths(before), [main_path])
+        # And a branch replaced by an unrelated history.
+        self.git("switch", "-q", "main")
+        self.git("switch", "-qc", "replaced")
+        before = self.commit("subspace-api/fixture.ts")
+        self.git("reset", "-q", "--hard", "orphan")
+        self.assertEqual(self.paths(before), ["subspace-api/fixture.ts", "subspace-web/fixture.ts"])
+        self.assertIn("no newer main", self.rule)
+
+    def test_main_renames_a_file_the_branch_edited_into_another_project(self):
+        framework, desktop = "subspace-framework/src/moved.rs", "subspace-desktop/src/moved.rs"
+        self.commit(framework, "pub fn moved() {}\n" * 20)
+        self.git("switch", "-qc", "feature")
+        before = self.commit(framework, "pub fn moved() {}\n" * 20 + "pub fn edited() {}\n")
+        self.git("switch", "-q", "main")
+        (self.root / desktop).parent.mkdir(parents=True)
+        self.git("mv", framework, desktop)
+        self.git("commit", "-qm", "Move the file")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertIn("pub fn edited", (self.root / desktop).read_text())
+        # The edit moved with the file, and the branch's old path left its project.
+        self.assertEqual(self.paths(before), [desktop, framework])
 
     def test_new_branch_uses_the_supplied_paths(self):
         paths = ["subspace-web/fixture.ts", "subspace-desktop/docs/guide.md"]
