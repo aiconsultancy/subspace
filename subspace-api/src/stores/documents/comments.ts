@@ -5,7 +5,7 @@ import { validatedMentionsWith } from "../../mentions";
 import { ascendingTimeKey, cursorAfter, readAscendingCursor } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
-import { passageContextLength, unixLines } from "../../validation";
+import { locatePassage } from "./review-passage";
 import {
   changedColumns,
   type CommentChange,
@@ -131,27 +131,7 @@ function locatedPassage(
   return Effect.gen(function* () {
     const { revisionNumber } = input;
     const revision = yield* requireRevision(tx.revision(documentId, { number: revisionNumber }));
-    const content = unixLines(revision.content);
-    const quote = unixLines(input.quote);
-    const before = unixLines(input.before ?? "");
-    const after = unixLines(input.after ?? "");
-    const passage = before + quote + after;
-    const found = content.indexOf(passage);
-    if (found < 0)
-      return yield* Effect.fail(problem(400, "The quoted passage is not in that revision."));
-    if (content.includes(passage, found + 1))
-      return yield* Effect.fail(
-        problem(400, "The passage appears more than once. Send more of the text around it."),
-      );
-    const start = found + before.length;
-    const end = start + quote.length;
-    return {
-      revisionNumber,
-      quote,
-      // Counts characters, so that the cut never goes through one.
-      before: Array.from(content.slice(0, start)).slice(-passageContextLength).join(""),
-      after: Array.from(content.slice(end)).slice(0, passageContextLength).join(""),
-    } satisfies Passage;
+    return { revisionNumber, ...(yield* locatePassage(revision.content, input)) } satisfies Passage;
   });
 }
 

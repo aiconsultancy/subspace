@@ -2721,3 +2721,6 @@ export const teamsReviewReceipts = pgTable(
   },
   (t) => [primaryKey({ columns: [t.organisationId, t.key] })],
 );
+
+export { documentReviewPolicies, documentReviewDrafts } from "./document-review-schema";
+export { documentSources } from "./document-transfer-schema";

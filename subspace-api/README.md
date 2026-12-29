@@ -789,6 +789,43 @@ revisions are addressed by number. New clients should use the routes in
 Agents reach the same documents through the
 [MCP document tools](#project-and-issue-documents-over-mcp).
 
+### Review before publication
+
+When `/api/v1/me` lists `documentReviews`, a home manager can require review
+for changes to titles and text. This starts off. New documents always publish
+revision 1 immediately. Issue approval rules are independent.
+
+1. Read `GET /api/v1/document-review-policies/{homeKind}/{homeId}` with
+   `project` or `initiative` and the home's UUID. To change it, PUT the
+   current `version` and a `mode` of `off`, `home-managers` or `named`.
+   For `named`, include `reviewerIds` with the UUIDs of people who can edit
+   documents there. Changing the policy retires pending requests and drafts.
+2. Contributors can read `GET /api/v1/documents/{id}/review-requests`.
+   To share work, POST to `/api/v1/documents/{id}/drafts` with the published
+   document's `version`, the latest visible `draftNumber` (0 if none), and
+   `title` and `content`. To propose a restore, send `restoreFromRevisionId`
+   in place of the title and content. Saving a new draft replaces the open
+   request. Personal drafts remain private. Sharing a draft follows the
+   document unless you opted out. The published revision credits the author
+   of the draft, and the notification names the person who approved it.
+3. POST the new `draftNumber` to `/api/v1/documents/{id}/review-requests`.
+   A reviewer other than the author or requester sends the same number
+   and a `decision` to `/api/v1/documents/{id}/review-requests/verdicts`.
+   Use `request-changes` with `feedback` and an optional `passage` containing
+   a `quote` and enough text `before` and `after` to identify it in the draft.
+   Use `approve` to publish that exact draft as the next revision.
+
+The published revision stays available to readers throughout. The service
+rechecks the current home, access, policy and document version at decision
+time. On a conflict, read the document and review again before resubmitting.
+
+### Markdown import and export
+
+The `documentTransfer` feature adds `POST /api/v1/documents/imports` and
+`GET /api/v1/documents/{id}/export`, plus `subspace_import_documents`
+and `subspace_export_document` over MCP. See the [transfer guide](docs/document-transfer.md)
+for importing a repository, resolving relative links and retrying an import.
+
 ### Document comments and following
 
 People and agents can discuss a project or initiative document, or a passage in

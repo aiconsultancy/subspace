@@ -75,7 +75,7 @@ const organisationId = () =>
 const createdAt = () => timestamp("created_at").notNull().default(epochMilliseconds);
 const updatedAt = () => timestamp("updated_at").notNull().default(epochMilliseconds);
 
-const canonicalUuids = (table: string, ...columns: AnySQLiteColumn[]) =>
+export const canonicalUuids = (table: string, ...columns: AnySQLiteColumn[]) =>
   columns.map((column) =>
     check(`${table}_${column.name}_uuid`, sql`${column} glob ${literal(uuidPattern)}`),
   );
@@ -3166,3 +3166,6 @@ export const teamsReviewReceipts = sqliteTable(
     primaryKey({ columns: [t.organisationId, t.key] }),
   ],
 );
+
+export { documentReviewPolicies, documentReviewDrafts } from "./document-review-schema";
+export { documentSources } from "./document-transfer-schema";

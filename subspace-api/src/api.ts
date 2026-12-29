@@ -11,6 +11,8 @@ import {
 } from "./channel-status";
 import { decisionCommentGroup, decisionCommentHandlers } from "./decision-comments";
 import { documentCommentGroup, documentCommentHandlers } from "./document-comments";
+import { documentReviewGroup, documentReviewHandlers } from "./document-reviews";
+import { documentTransferGroup, documentTransferHandlers } from "./document-transfer";
 import {
   changeProjectMember,
   listProjectMembers,
@@ -516,6 +518,8 @@ const groups = [
   documentGroup,
   coreDocumentGroup,
   documentCommentGroup,
+  documentReviewGroup,
+  documentTransferGroup,
   issueDocumentGroup,
   documentDraftGroup,
   projectDocumentGroup,
@@ -547,6 +551,8 @@ const api = HttpApi.make("subspace")
     documentGroup,
     coreDocumentGroup,
     documentCommentGroup,
+    documentReviewGroup,
+    documentTransferGroup,
     issueDocumentGroup,
     documentDraftGroup,
     projectDocumentGroup,
@@ -957,6 +963,8 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "documents", documentHandlers),
     HttpApiBuilder.group(api, "coreDocuments", coreDocumentHandlers),
     HttpApiBuilder.group(api, "documentComments", documentCommentHandlers),
+    HttpApiBuilder.group(api, "documentReviews", documentReviewHandlers),
+    HttpApiBuilder.group(api, "documentTransfer", documentTransferHandlers),
     HttpApiBuilder.group(api, "issueDocuments", issueDocumentHandlers),
     HttpApiBuilder.group(api, "documentDrafts", documentDraftHandlers),
     HttpApiBuilder.group(api, "projectDocuments", projectDocumentHandlers),
