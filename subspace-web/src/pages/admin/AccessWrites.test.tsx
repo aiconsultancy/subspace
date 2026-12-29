@@ -86,7 +86,11 @@ describe("changes to an initiative's members", () => {
 
     await choose("Rui Barros", "Viewer");
     await started;
-    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Mobile client/u,
+      }),
+    );
     release();
     await expect(table.findByRole("alert")).resolves.toHaveTextContent(
       "Refused.",
@@ -125,7 +129,11 @@ describe("changes to an initiative's members", () => {
 
     await remove("Rui Barros");
     await started;
-    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Mobile client/u,
+      }),
+    );
     await expect(
       screen.findByRole("combobox", { name: "Role for Rui Barros" }),
     ).resolves.toBeEnabled();
@@ -282,7 +290,11 @@ describe("changes to an initiative's members", () => {
 
     await remove("Rui Barros");
     await started;
-    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Mobile client/u,
+      }),
+    );
     await screen.findByRole("region", { name: "Members of Mobile client" });
     release();
     await screen.findByText(

@@ -422,12 +422,15 @@ describe("the Access page", () => {
   });
 
   it("says when the initiatives cannot be read", async () => {
-    server.use(failing("*/api/v1/initiatives", 503, 3));
+    // Both the sidebar filter and Access read the directory, with retries.
+    server.use(http.get("*/api/v1/initiatives", () => problem(503)));
 
     await renderApp("/admin/access");
 
     await expect(
-      screen.findByRole("button", { name: "Try again" }),
+      within(await screen.findByRole("main")).findByRole("button", {
+        name: "Try again",
+      }),
     ).resolves.toBeVisible();
   });
 
