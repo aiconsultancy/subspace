@@ -3,13 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { assert, describe, expect, it } from "vitest";
 
-import { trainingFleet } from "@/mocks/fixtures/fleets.ts";
+import {
+  exampleFleet,
+  listedFleets,
+  trainingFleet,
+} from "@/mocks/fixtures/fleets.ts";
 import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
-import {
-  applyMockInitiativeEdit,
-  mockInitiativeDetail,
-} from "@/mocks/handlers/admin.ts";
+import { mockInitiativeDetail } from "@/mocks/handlers/admin.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
@@ -18,11 +19,26 @@ describe("initiative settings on reconnect", () => {
     const user = userEvent.setup();
     const id = initiativeIds.payments;
     const path = `/initiatives/${id}`;
-    let puts = 0;
+    const before = mockInitiativeDetail(id);
+    assert.isDefined(before);
+    let detail = before;
+    const puts: unknown[] = [];
     server.use(
-      http.put(`*/api/v1${path}/fleets`, () => {
-        puts += 1;
-      }),
+      http.get(`*/api/v1${path}`, () => HttpResponse.json(detail)),
+      http.put<never, { fleetIds: string[]; version: number }>(
+        `*/api/v1${path}/fleets`,
+        async ({ request }) => {
+          const body = await request.json();
+          puts.push(body);
+          detail = {
+            ...detail,
+            fleetIds: body.fleetIds,
+            version: detail.version + 1,
+          };
+
+          return HttpResponse.json(detail);
+        },
+      ),
     );
 
     const { live, services } = await renderLive(`${path}#initiative-settings`);
@@ -34,21 +50,40 @@ describe("initiative settings on reconnect", () => {
     await waitFor(() => expect(fleet).toBeEnabled());
     await waitFor(() => expect(services.live.getStatus()).toBe("live"));
     await user.click(fleet);
+    await user.click(screen.getByRole("checkbox", { name: "Example fleet" }));
     const save = screen.getByRole("button", { name: "Save fleets" });
     expect(save).toBeEnabled();
 
-    applyMockInitiativeEdit(id, { description: "Updated elsewhere." });
+    detail = {
+      ...detail,
+      fleetIds: [exampleFleet.id, "00000000-0000-4000-8000-000000000099"],
+      version: before.version + 1,
+    };
     act(() => live.reconnect());
 
     const review = await screen.findByRole("button", {
       name: "Review latest version",
     });
 
-    expect(fleet).toBeChecked();
+    const current = within(
+      screen.getByRole("list", { name: "Currently assigned fleets" }),
+    );
+
+    expect(
+      current.getAllByRole("listitem").map((item) => item.textContent),
+    ).toStrictEqual(["Example fleet", "Unavailable fleet"]);
     expect(save).toBeDisabled();
+    expect(puts).toStrictEqual([]);
     await user.click(review);
-    expect(save).toBeEnabled();
-    expect(puts).toBe(0);
+    await user.click(save);
+    await waitFor(() =>
+      expect(puts).toStrictEqual([
+        {
+          fleetIds: [trainingFleet.id, exampleFleet.id],
+          version: before.version + 1,
+        },
+      ]),
+    );
   });
 
   it("refreshes fleets, the repository catalogue and project rows on reconnect", async () => {
@@ -73,9 +108,22 @@ describe("initiative settings on reconnect", () => {
     const projectRows = within(await screen.findByRole("table"));
     await projectRows.findByRole("link", { name: "Platform API" });
     fleetIds = [trainingFleet.id];
+
+    const newFleet = {
+      ...trainingFleet,
+      id: "00000000-0000-4000-8000-000000000098",
+      name: "Survey fleet",
+    };
+
     const platformProject = projects.find(({ key }) => key === "PLAT");
     assert.isDefined(platformProject);
     server.use(
+      http.get("*/api/v1/fleets", () =>
+        HttpResponse.json({
+          items: [...listedFleets(), newFleet],
+          nextCursor: null,
+        }),
+      ),
       http.get("*/api/v1/projects", () =>
         HttpResponse.json({
           items: [
@@ -104,6 +152,7 @@ describe("initiative settings on reconnect", () => {
 
     expect(saved.response.status).toBe(200);
     act(() => live.reconnect());
+    await screen.findByRole("checkbox", { name: "Survey fleet" });
     await expect(
       screen.findByRole("checkbox", { name: "Training fleet (primary)" }),
     ).resolves.toBeChecked();

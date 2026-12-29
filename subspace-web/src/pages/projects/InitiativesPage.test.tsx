@@ -85,15 +85,54 @@ describe("Initiatives", () => {
       screen.getByRole("button", { name: "Initiative settings" }),
     );
     await user.click(screen.getByRole("link", { name: "Manage access" }));
-    await screen.findByRole("heading", { name: "Initiative unavailable" });
+    await screen.findByRole("heading", {
+      name: /initiative list did not load/u,
+    });
     expect(
       screen.getByRole("button", { name: /^Platform launch/u }),
     ).toHaveAttribute("aria-pressed", "false");
 
-    const refresh = screen.getByRole("button", { name: "Refresh initiatives" });
-    await waitFor(() => expect(refresh).toBeEnabled());
+    const refresh = screen.getByRole("button", { name: "Try again" });
     server.resetHandlers();
     await user.click(refresh);
+    await expect(
+      screen.findByRole("region", { name: "Workspace improvements" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("loads a shared Access link while the cached directory is missing the initiative", async () => {
+    const { router, services } = await renderApp("/initiatives");
+    await screen.findByRole("link", { name: /^Platform launch/u });
+
+    const saved = await services.api.client.POST("/api/v1/initiatives", {
+      body: {
+        name: "Workspace improvements",
+        ownerId: people.ada.id,
+        parentId: null,
+      },
+    });
+
+    assert.isDefined(saved.data);
+    const id = saved.data.id;
+    const finishDirectory = Promise.withResolvers<void>();
+    onTestFinished(() => finishDirectory.resolve());
+    server.use(
+      http.get("*/api/v1/initiatives", async () => {
+        await finishDirectory.promise;
+      }),
+    );
+
+    await act(async () =>
+      router.navigate({ to: "/admin/access", search: { initiative: id } }),
+    );
+    await screen.findByText("Loading initiative access");
+    expect(
+      screen.queryByRole("heading", { name: "Initiative unavailable" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^Platform launch/u }),
+    ).toBeVisible();
+    finishDirectory.resolve();
     await expect(
       screen.findByRole("region", { name: "Workspace improvements" }),
     ).resolves.toBeVisible();
