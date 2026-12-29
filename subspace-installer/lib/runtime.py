@@ -1874,7 +1874,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     allocated = engine_ports() if engine_rows is None else engine_rows
     engines = {number: engine_owner(officer) for officer, number in allocated.items()}
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
-    sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
+    sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners,
+                       fleet_api=api, officer=officer_web)
     nett_access = nett_install.config(cfg.get("nettAccess"), sites, agents, web.secret_name, web.PRIVATE)
     local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
                                          reserved=reserved, officer_code_enabled=bool(officer_web))

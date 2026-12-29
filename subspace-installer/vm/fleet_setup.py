@@ -1699,6 +1699,8 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
     elif answers.get("apiUrl"):
         # A hosted API: the officers enrol through Stargate, and this VM keeps no administrator token.
         config["api"] = {"url": answers["apiUrl"], "enrolment": True}
+        if stargate_api and answers.get("fleetApiUrl"):
+            config["api"]["fleetApiUrl"] = answers["fleetApiUrl"]
     previous_api = previous.get("api") or {}
     if ((config.get("api") or {}).get("enrolment") and previous_api.get("enrolment")
             and "channelStatus" in previous_api):

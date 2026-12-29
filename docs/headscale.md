@@ -438,6 +438,32 @@ A response or stream already open can continue until it ends or disconnects.
 List private origins in Desktop's `operator_https` when the overlay needs
 explicit routing.
 
+#### Stargate web reads
+
+For a new hosted fleet, use a private Stargate HTTPS site with `fleetRead`
+as above. Give the API host its canonical HTTPS origin as
+`fleet.fleetApiUrl` when provisioning the fleet and use the same origin
+for the installer's `--fleet-api-url`. The fleet's certificate and key
+must cover that name.
+
+On upgrade the installer migrates Stargate `readGateway` sites to
+`fleetRead`, using the existing listener and credential. The fleet UUID
+and hosted API origin must agree across the configured fleet services.
+An overlay listener also needs its published HTTPS origin in
+`api.fleetApiUrl` (set by `--fleet-api-url` in setup). If the installer
+cannot determine these settings, configure `fleetRead` on a single
+Stargate site and remove its `readGateway` block. Use a client that
+supports fleet grants before switching the site.
+
+The hosted API needs private DNS, TLS trust and a route to the site's HTTPS
+origin. Include the API's actual source addresses in the site's `allow`
+and keep the route private. For an existing fleet, use the [Stargate
+registration on the API host](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+with the same fleet UUID and exact HTTPS origin the installer reports.
+After installing, use an account with the fleet grant to open a live crew
+diff in the web app. Confirm that an account without a fleet grant is
+refused before handing over the fleet.
+
 #### Register services and migrate a fleet
 
 Before changing a read site, confirm that every client using it can call
@@ -509,11 +535,10 @@ OpenCode Desktop pairing and provider administration each require an
 explicit grant option as well as an enabled service. The fleet VM stores
 service metadata only. The API stores people and their permissions.
 
-Existing `readGateway` sites remain available for fleets that rely on the
-network-only model. A Headscale TCP forward presents one network source to
-Caddy. Anyone who can reach that source under the ACL can read through the
-site using its shared upstream credential. Individual grants and revocations
-apply only after switching the service to `fleetRead`.
+Other upstreams with `readGateway` keep their network-only access. A
+Headscale TCP forward presents one network source to Caddy. Anyone who can
+reach that source under the ACL can read through such a site using its
+shared upstream credential.
 
 ### CLIProxyAPI management
 

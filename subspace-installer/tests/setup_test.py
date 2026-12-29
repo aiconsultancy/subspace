@@ -5635,6 +5635,23 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         self.assertTrue(answers["agentDispatch"])
         self.assertFalse(answers["readyOffers"])
 
+    def test_hosted_setup_keeps_the_published_stargate_origin(self):
+        api_origin = "https://subspace.example.com"
+        origin = "https://fleet.example.com:8443"
+        first, _ = self.answers("--api-url", api_origin, "--fleet-api-url", "HTTPS://Fleet.Example.com:8443/")
+        later, _ = self.answers(saved=first)
+        with patch.object(fleet_setup.pwd, "getpwnam"):
+            rear, captains = fleet_setup.check_answers(first)
+        members = fleet_setup.roster(first, rear, captains)
+        for answers in (first, later):
+            config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(),
+                                              stargate_api=True, hook={})
+            self.assertEqual(config["api"], {"url": api_origin, "enrolment": True, "fleetApiUrl": origin})
+        tunnel, _ = self.answers("--fleet-api-url", "tunnel", saved=first)
+        config = fleet_setup.fleet_config(tunnel, members, "a" * 40, public_stargate().pin(),
+                                          stargate_api=True, hook={})
+        self.assertNotIn("fleetApiUrl", config["api"])
+
     def test_unsupported_hosted_dispatch_leaves_saved_configuration_untouched(self):
         saved, _ = self.answers("--api-url", "https://subspace.example.com")
         fleet_setup.save_answers(saved)

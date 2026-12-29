@@ -542,6 +542,26 @@ class SiteTests(unittest.TestCase):
     site = {"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": "10.20.0.6",
             "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"]}
 
+    def test_existing_stargate_site_is_exported_to_the_service_catalogue(self):
+        import fleetctl
+
+        config = example_config()
+        officer = OfficerCodeTests.options
+        config.update(stargate={"api": {}}, officerCode=officer,
+                      api={"url": officer["apiOrigin"], "enrolment": True})
+        stargate = {**self.site, "name": "stargate", "upstream": "stargate", "hosts": ["stargate.fleet.example.com"],
+                    "readGateway": {"sources": self.site["allow"], "credential": "stargate-token"}}
+        config["sites"] = [self.site, stargate]
+        fleet = validate(config, officer_secrets(), check_files=False)
+        services = fleetctl.service_metadata(fleet, officer["fleetId"])
+        self.assertEqual(services, {"officerCode": True, "providers": False, "openCodeRoster": [],
+                                    "stargate": "https://stargate.fleet.example.com"})
+        with self.assertRaisesRegex(Invalid, "configured for a different fleet UUID"):
+            fleetctl.service_metadata(fleet, officer["fleetId"][:-1] + "2")
+        config["sites"] = [self.site]
+        fleet = validate(config, officer_secrets(), check_files=False)
+        self.assertNotIn("stargate", fleetctl.service_metadata(fleet, officer["fleetId"]))
+
     def test_sites_are_checked_against_the_fleet(self):
         config = example_config()
         config["sites"] = [self.site]

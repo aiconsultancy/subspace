@@ -240,7 +240,7 @@ def check_gateway_host(gateway, user):
             "The loopbackGateway account needs a non-login shell.")
 
 
-def config(value, ports, reserved, officer_hosts=(), protected={}):
+def config(value, ports, reserved, officer_hosts=(), protected={}, *, fleet_api=None, officer=None):
     """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
     service the fleet runs, by UPSTREAMS key, to its loopback port. reserved maps the ports no site listens on (the
     fleet's listeners and the engines' allocated ports) to their owners, as refusals name them; protected likewise
@@ -251,7 +251,8 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
     if value is None:
         return []
     require(isinstance(value, list), "sites must be an array of site objects.")
-    names, hosts, overlays, sites = set(), {entry: "the officer code view" for entry in officer_hosts}, {}, []
+    hosts = {entry: "the officer code view" for entry in officer_hosts}
+    names, overlays, sites, legacy_candidates = set(), {}, [], []
     for entry in value:
         require(isinstance(entry, dict) and isinstance(entry.get("name"), str) and NAME.fullmatch(entry["name"]),
                 "Each site needs a name of up to 32 lowercase letters, digits and hyphens.")
@@ -278,14 +279,52 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
             site["management"] = management_options(entry["management"], label)
         if "readGateway" in entry:
             site["readGateway"] = read_gateway(entry["readGateway"], site, label)
-        if "fleetRead" in entry:
+        if site["upstream"] == "stargate" and "readGateway" in site:
+            legacy_candidates.append((site, entry))
+        elif "fleetRead" in entry:
             site["fleetRead"] = fleet_read(entry["fleetRead"], site, label)
         sites.append(site)
+    if legacy_candidates:
+        require(sum(site["upstream"] == "stargate" for site in sites) == 1,
+                "Migrate the legacy Stargate sites to one Stargate site with fleetRead.")
+        [(site, entry)] = legacy_candidates
+        migrate_stargate_read(site, entry, sites, fleet_api or {}, officer)
     for site in sites:
         if "fleetRead" in site or site.get("management", {}).get("pairedOnly"):
             require(not any(other is not site and other["upstream"] == site["upstream"] for other in sites),
                     f"Site {site['name']} must be the only site for {site['upstream']} with fleet grant enforcement.")
     return sites
+
+
+def migrate_stargate_read(site, entry, sites, fleet_api, officer):
+    """Convert the legacy network-only reader to a fleet grant check on every read."""
+    label = f"Site {site['name']}"
+    legacy = site.pop("readGateway")
+    require(len(site["hosts"]) == 1, f"{label} needs one HTTPS name to migrate to fleetRead.")
+    if "fleetRead" in entry:
+        options = entry["fleetRead"]
+        require(options is not False, f"{label} needs fleetRead. Remove the site to disable remote reads.")
+    else:
+        api_origin = fleet_api.get("origin")
+        identities = [options for peer in sites if (options := peer.get("management") or peer.get("fleetRead"))]
+        if officer:
+            identities.append(officer)
+        fleets = {options["fleetId"] for options in identities}
+        require(api_origin and len(fleets) == 1 and all(options["apiOrigin"] == api_origin for options in identities),
+                f"{label} cannot infer its fleet UUID and HTTPS API origin. Configure fleetRead on this site.")
+        [fleet_id] = fleets
+        [origin] = origins(site)
+        if "overlayUser" in site:
+            origin = fleet_api.get("fleetApiUrl")
+            require(origin, f"{label} needs its published HTTPS origin in api.fleetApiUrl or fleetRead to migrate.")
+        options = {"fleetId": fleet_id, "apiOrigin": api_origin, "origin": origin, "credential": legacy["credential"]}
+    paths = site.get("paths", ["/api/v1/"])
+    require("GET" in site.get("methods", ["GET"]) and all(
+        any(route.startswith(path) for path in paths) for route in ("/api/v1/fleet", "/api/v1/ships/")),
+        f"{label} needs GET access to the fleet and ship routes under /api/v1/ to migrate to fleetRead.")
+    site["paths"] = ["/api/v1/"] if any("/api/v1/".startswith(path) for path in paths) else [
+        path for path in paths if path.startswith("/api/v1/")]
+    site["fleetRead"] = fleet_read(options, site, label)
 
 
 def listener(entry, label, reserved, overlays):
@@ -385,6 +424,8 @@ def fleet_read(value, site, label):
         paths = site.setdefault("paths", ["/api/v1/"])
         require(all(path.startswith("/api/v1/") for path in paths),
                 f"{label} fleetRead serves Stargate paths under /api/v1/ only.")
+        if (methods := site.get("methods")) and "GET" in methods and "OPTIONS" not in methods:
+            methods.append("OPTIONS")
     return {**session_options(value, f"{label} fleetRead"), "origin": origin,
             "credential": secret_name(value["credential"], f"{label} fleetRead credential")}
 
@@ -462,7 +503,8 @@ def plan_lines(sites):
                      f"{endpoint(site)} to {target}, from {', '.join(site['allow'])}."
                      + (" Network-only read gateway for " + ", ".join(site["readGateway"]["sources"]) + "."
                         if "readGateway" in site else "")
-                     + (" Uses Subspace fleet grants for each read request." if "fleetRead" in site else "")
+                     + (f" Requires Subspace fleet read sessions for {site['fleetRead']['origin']}."
+                        if "fleetRead" in site else "")
                      + (" Paired CLIProxyAPI panel." if "management" in site else ""))
     return lines
 
@@ -911,7 +953,23 @@ def site_block(site, context):
     if site.get("management", {}).get("pairedOnly"):
         handlers.append("respond 404")
     elif "fleetRead" in site:
-        matchers.extend((f"@fleetWrite not method {READ_METHODS}", "@fleetUpgrade header Upgrade *",
+        methods = READ_METHODS
+        if upstream == "stargate":
+            # The browser checks CORS before sending its session. Stargate answers this without a token.
+            methods = "GET HEAD"
+            matchers.append("""@fleetPreflight {
+        method OPTIONS
+        header Origin *
+        header Access-Control-Request-Method GET
+        not header Upgrade *
+    }""")
+            handlers.append(f"""reverse_proxy @fleetPreflight {target} {{{host}
+            header_up -Authorization
+            header_up -Cookie
+            header_up -X-API-Key
+            header_down -Set-Cookie
+        }}""")
+        matchers.extend((f"@fleetWrite not method {methods}", "@fleetUpgrade header Upgrade *",
                          "@fleetAllowed vars fleet_read_allowed yes"))
         handlers.append(fleet_read_route(site, context, target, host))
     elif upstream == FILE_SERVED:

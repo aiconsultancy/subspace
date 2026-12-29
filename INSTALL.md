@@ -754,6 +754,12 @@ that the token is valid (without using it) and that the Stargate commit has
 `subspaceAgents`. Later runs need no token unless an officer is added or a key
 replaced; then ask the API's administrator for a fresh one.
 
+For hosted Stargate web reads, configure the [private Stargate HTTPS
+site](docs/headscale.md#stargate-web-reads) and pass its canonical origin
+with `--fleet-api-url`. Use the same origin for trusted API-host
+registration. Allow the API's source addresses on the private site and
+check a live crew diff through the signed-in web app after setup.
+
 For an existing PostgreSQL (question 16), add `--database-url-file FILE`
 (`--database-ca-file FILE` for a private CA, `--migrate` to apply missing
 migrations), and the `--organisation` and `--admin-email` of an
