@@ -817,8 +817,8 @@ def registered_fleet(cfg):
 
 def bind_channel_status(api, dispatch, slug):
     status = api.get("channelStatus")
-    # An automatic setup without an override uses the signed officer's assignment, not the VM's local slug.
-    fleet = dispatch.get("fleet") or (None if api.get("channelStatusAutomatic") else slug)
+    # An unbound status worker uses the signed officer's assignment.
+    fleet = dispatch.get("fleet") or (None if api.get("channelStatusAssignedFleet") else slug)
     if status and fleet:
         status.setdefault("fleet", fleet)
     return status

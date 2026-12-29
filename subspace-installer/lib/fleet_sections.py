@@ -182,11 +182,12 @@ def api_config(value):
         require(type(interval) is int and 1 <= interval <= 1440,
                 "api.channelStatus.intervalMinutes must be a whole number from 1 to 1440.")
         settings = {"intervalMinutes": interval}
-        if "fleet" in status:
+        if status.get("fleet") is not None:
             settings["fleet"] = checked_name(
                 status["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Channel status fleet slug or UUID")
             cfg["channelStatusFleet"] = settings["fleet"]
-        cfg["channelStatusAutomatic"] = boolean(status.get("automatic", False))
+        automatic = boolean(status.get("automatic", False))
+        cfg["channelStatusAssignedFleet"] = status.get("fleet") is None and ("fleet" in status or automatic)
         cfg["channelStatus"] = settings if boolean(status.get("enabled", True)) else False
     if "agentUrl" in value:
         # The API's agent-only listener, on this VM's loopback: agents name themselves there and need no token.

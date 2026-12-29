@@ -1708,6 +1708,8 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
     if runtime.enrolled(config):
         requested_status = answers.get("channelStatus")
         previous_status = previous_api.get("channelStatus") if previous_api.get("enrolment") else None
+        if requested_status is not None and isinstance(previous_status, dict) and previous_status.get("automatic"):
+            previous_status = {"fleet": None, **previous_status}
         if requested_status is False:
             if isinstance(previous_status, dict):
                 config["api"]["channelStatus"] = {**previous_status, "enabled": False, "automatic": False}
@@ -2615,6 +2617,7 @@ def configure_hosted_channel_status(answers, config, features):
     status.pop("enabled", None)
     if automatic:
         status["automatic"] = True
+        status.setdefault("fleet", None)
 
     dispatch = config.get("agentDispatch") or {}
     checked_api = fleet_sections.api_config({**api, "channelStatus": status})
@@ -5484,6 +5487,8 @@ def check_switch(answers, scratch, *, dry_run, certificates=None):
             members = roster(switch, rear, captains)
             update_toolchains(args, switch)
             try:
+                if switch.get("apiUrl"):
+                    hosted_checks(switch, None)
                 checked = select(switch, members, real=not dry_run, scratch=scratch, renaming=True)
                 if not dry_run:
                     check_teams_metadata_user(switch, checked.plan.teams_user)

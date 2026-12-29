@@ -4896,9 +4896,11 @@ The installer checks the pin and supplies the existing officer sockets. Set
 `api.channelStatus.fleet` to a registered slug or UUID to select the fleet
 explicitly. With no override, channel status uses the configured dispatch
 fleet. If neither is set, automatic publication uses the fleet verified by
-the officer's signing socket. A hand-written enabled block uses the local
-slug in that case. Dispatch keeps using a briefing's explicit fleet override
-when it has no override of its own, including while publication is disabled.
+the officer's signing socket. Setup preserves that choice as `fleet: null`
+when you opt out or re-enable publication. A hand-written enabled block with
+no fleet field uses the local slug in that case. Dispatch keeps using a
+briefing's explicit fleet override when it has no override of its own,
+including while publication is disabled.
 
 The captain maintains the ship briefing. The rear admiral maintains
 Starbase. Both read `subspace-request briefing` on ordinary work turns
