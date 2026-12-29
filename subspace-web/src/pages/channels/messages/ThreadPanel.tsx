@@ -34,7 +34,7 @@ export function ThreadPanel({ conversation, opened }: ThreadPanelProps) {
       <ScrollRegion
         ref={region}
         label="Thread"
-        className="relative min-h-0 space-y-4.5 overflow-y-auto p-4"
+        className="relative min-h-0 flex-1 space-y-4.5 overflow-y-auto overscroll-contain p-4 md:px-5"
       >
         <ThreadStart
           conversation={conversation}
@@ -52,18 +52,23 @@ export function ThreadPanel({ conversation, opened }: ThreadPanelProps) {
           />
         )}
       </ScrollRegion>
-      <div className="relative shrink-0 px-4 pb-4">
+      <div className="relative shrink-0 border-t border-line px-3 pt-2 pb-3 md:px-5 md:pb-3.5">
         <MessageAnnouncer
           key={root}
           officers={conversation.fleet.officers}
           messages={first === undefined ? replies : [first, ...replies]}
         />
         {conversation.fleet.canMessage ? (
-          <MessageBox
-            conversation={conversation}
-            thread={root}
-            onSend={toEnd}
-          />
+          <>
+            <p className="mb-1.5 min-h-4 truncate text-right text-xs text-muted-foreground">
+              Visible in {conversation.channel.name}
+            </p>
+            <MessageBox
+              conversation={conversation}
+              thread={root}
+              onSend={toEnd}
+            />
+          </>
         ) : (
           <ReadOnlyBox />
         )}

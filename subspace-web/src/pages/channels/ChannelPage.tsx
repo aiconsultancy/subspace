@@ -4,6 +4,7 @@ import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
 import { channelsOf } from "./channels.ts";
+import { channelBackId } from "./channel-focus.ts";
 import { OpenChannel } from "./OpenChannel.tsx";
 import { useChannels } from "./use-channels.ts";
 
@@ -27,6 +28,7 @@ export function ChannelPage() {
           heading="Channel unavailable"
           actions={
             <Link
+              id={channelBackId}
               to="/channels"
               className={buttonVariants({ variant: "outline" })}
             >

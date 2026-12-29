@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 
+import { commsLinkId } from "./channel-focus.ts";
 import { commsCountText } from "./comms-count.ts";
 import { listRowClass } from "./list-row.ts";
 import { RowCount } from "./RowCount.tsx";
@@ -12,6 +13,7 @@ import type { CommsCount } from "./comms-count.ts";
 export function CommsLink({ count }: { readonly count: CommsCount }) {
   return (
     <Link
+      id={commsLinkId}
       to="/channels/comms"
       activeOptions={{ includeSearch: false }}
       className={listRowClass}

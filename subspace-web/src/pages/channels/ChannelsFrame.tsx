@@ -2,8 +2,12 @@ import { Outlet } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
+import { PaneDivider } from "@/components/patterns/PaneDivider.tsx";
+import { usePaneWidth } from "@/lib/hooks/use-pane-width.ts";
 import { useFleetChats } from "@/integrations/chat/use-chats.ts";
 
+import { retainListDividerFocus } from "./channel-focus.ts";
+import { useSingleColumn } from "./use-single-column.ts";
 import { ChannelList } from "./ChannelList.tsx";
 
 import type { FleetChannels } from "./channels.ts";
@@ -18,9 +22,20 @@ export interface ChannelsFrameProps {
 
 /**
  * The list beside the open channel, and the fleets' chats that fill both; or,
- * for someone whose fleets are not set up, why there is no list.
+ * for someone whose fleets are not set up, why there is no channel list.
  */
 export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
+  const single = useSingleColumn();
+
+  const { ref, width, divider } = usePaneWidth({
+    key: "subspace.channels.listWidth",
+    side: "left",
+    initial: 232,
+    min: 196,
+    max: 380,
+    reserve: 320,
+  });
+
   useFleetChats(
     fleets.flatMap(({ chat }) => chat ?? []),
     readAt,
@@ -37,11 +52,22 @@ export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
     );
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] split:grid-cols-[232px_minmax(0,1fr)]">
+    <div
+      ref={ref}
+      style={{ "--list-width": `${width}px` }}
+      className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] split:grid-cols-[var(--list-width)_0_minmax(0,1fr)]"
+    >
       <ChannelList className={cn(!atList && "not-split:hidden")} />
+      {single ? null : (
+        <PaneDivider
+          ref={retainListDividerFocus}
+          divider={divider}
+          label="Resize channel list"
+        />
+      )}
       <div
         className={cn(
-          "flex min-h-0 min-w-0 flex-col",
+          "isolate flex min-h-0 min-w-0 flex-col split:col-start-3",
           atList && "not-split:hidden",
         )}
       >

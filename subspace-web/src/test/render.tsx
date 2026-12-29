@@ -4,7 +4,11 @@
  * same fixtures and scope rules as `pnpm dev:mock`. Services helpers are in
  * `services.ts`.
  */
-import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
+import {
+  RouterContextProvider,
+  RouterProvider,
+  createMemoryHistory,
+} from "@tanstack/react-router";
 import { render } from "@testing-library/react";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
@@ -38,6 +42,23 @@ export interface RenderAppOptions {
   readonly services?: Services;
   /** Sign in by development sign-in (the default) or by pairing. */
   readonly via?: "dev" | "pairing";
+}
+
+/** Mount a single component that uses navigation without rendering the route. */
+export function renderWithHistory(
+  ui: ReactNode,
+  services: Services,
+  path: string,
+) {
+  const router = createAppRouter({
+    services,
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+
+  return renderWithProviders(
+    <RouterContextProvider router={router}>{ui}</RouterContextProvider>,
+    services,
+  );
 }
 
 /** Renders the whole app at `path`, signed in as `persona` (admin). */
