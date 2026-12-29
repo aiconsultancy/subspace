@@ -139,7 +139,19 @@ describe("the panel beside a channel", () => {
       time: Date.now(),
     });
 
-    await user.click(await main().findByRole("link", { name: "View request" }));
+    const request = await main().findByRole("link", { name: /View request/u });
+    request.focus();
+    server()?.say({
+      channel,
+      nick: "example-perseus",
+      command: "PRIVMSG",
+      text: "Ready",
+      tags: { "+draft/reply": id },
+      time: Date.now(),
+    });
+    await waitFor(() => expect(request).toHaveAccessibleName(/1 reply/u));
+    expect(request).toHaveFocus();
+    await user.click(request);
 
     const panel = within(await findPanel());
 

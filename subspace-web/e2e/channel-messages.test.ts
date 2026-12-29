@@ -347,24 +347,58 @@ test("keeps chosen widths across narrow windows and interrupted drags", async ({
   await expect(thread).toHaveAttribute("aria-valuenow", String(chosen));
 });
 
-test("keeps Thread and People widths during a visit without storage", async ({
+test("cancels a channel list resize when its divider leaves the layout", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto(beaconMessages);
-  await answered(page).click();
-  await page.evaluate(() => {
+  const list = page.getByRole("separator", { name: "Resize channel list" });
+  const start = await list.boundingBox();
+
+  if (!start) throw new Error("Missing list divider");
+  const width = Number(await list.getAttribute("aria-valuenow"));
+  await list.hover();
+  await page.mouse.down();
+  await page.mouse.move(
+    start.x + start.width / 2 + 40,
+    start.y + start.height / 2,
+  );
+  await expect(list).toHaveAttribute("aria-valuenow", String(width + 40));
+  await page.setViewportSize({ width: 700, height: 800 });
+  await expect(list).toBeHidden();
+  await page.mouse.up();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(list).toHaveAttribute("aria-valuenow", String(width));
+});
+
+test("keeps Thread and People widths during a visit without storage", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.addInitScript(() => {
+    // Mock sign-in uses session storage. Refuse local preferences only.
+    const save = Storage.prototype.setItem;
     Object.defineProperty(Storage.prototype, "setItem", {
-      value() {
-        throw new Error("Storage unavailable");
+      value(this: Storage, key: string, value: string) {
+        if (this === localStorage && key.startsWith("subspace.channels."))
+          throw new Error("Storage unavailable");
+        save.call(this, key, value);
       },
     });
   });
 
+  await page.goto(beaconMessages);
+  await answered(page).click();
   const thread = page.getByRole("separator", { name: "Resize thread" });
   await thread.press("ArrowLeft");
 
   const chosen = Number(await thread.getAttribute("aria-valuenow"));
+  const ships = page.getByRole("region", { name: "Example fleet" });
+  await ships.getByRole("link", { name: /^starbase/u }).click();
+  await ships.getByRole("link", { name: /^Beacon/u }).click();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await answered(page).click();
+  await expect(thread).toHaveAttribute("aria-valuenow", String(chosen));
   const panel = details(page);
   const people = page.getByRole("separator", { name: "Resize people" });
   await panel.getByRole("link", { name: "People" }).click();
