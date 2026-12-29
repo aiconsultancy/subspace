@@ -832,8 +832,8 @@ async function readConfig(retry = false) {
   const settings = allowed.settings ? ((await bridge.settings()) ?? {}) : {};
   const secrets = allowed.secrets ? ((await bridge.secrets()) ?? {}) : {};
   const api = allowed.secrets && capabilities.fleets ? ((await bridge.fleets(retry)) ?? []) : [];
-  const managed = api.some((fleet) => fleet.headscale || fleet.managed);
-  app.blocker = (universe) => managed
+  const headscale = api.some((fleet) => fleet.headscale);
+  app.blocker = (universe) => headscale
     ? `${universeOf(universe).words.fleet} access is provided through Settings › ${universeOf(universe).words.fleets}.`
     : addBlocker({ present: bridge.present, capabilities, allowed, universe });
   return resolveFleets({ present: bridge.present, allowed, capabilities, settings, secrets, list: store.load(), api, normalizeEndpoint });

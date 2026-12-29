@@ -34,7 +34,9 @@ function makeRuntime(entry, createClient, now) {
   return runtime;
 }
 
-const sameSource = (a, b) => a.endpoint === b.endpoint && a.token === b.token && a.headscale === b.headscale;
+const sameSource = (a, b) => a.endpoint === b.endpoint && a.token === b.token && a.headscale === b.headscale && a.scopeRevision === b.scopeRevision;
+const renewedSession = (a, b) => a.managed && b.managed && a.token && b.token
+  && typeof a.scopeRevision === "string" && a.scopeRevision === b.scopeRevision && a.endpoint === b.endpoint;
 
 /**
  * @param {object} options
@@ -142,6 +144,7 @@ export function createFleetManager({ entries, createClient, createLive, onChange
       client: runtime.client,
       agents: subscribed() ? [watch.agent] : [],
       onEvent: (event) => {
+        if (runtimes.get(id) !== runtime) return;
         if (event.type !== "agent-activity") apply(id, event);
         else if (watching()) watch.onEvent(event.data);
       },
@@ -191,16 +194,23 @@ export function createFleetManager({ entries, createClient, createLive, onChange
       const wasActive = active === entry.id;
       if (existing) existing.live?.stop();
       const runtime = makeRuntime(entry, createClient, now());
+      const renewal = existing && renewedSession(existing.entry, entry)
+        && !["signed-out", "forbidden"].includes(existing.connection.status);
+      if (renewal) {
+        runtime.state = existing.state;
+        runtime.connection = existing.connection;
+        runtime.lastReadAt = existing.lastReadAt;
+      }
       runtimes.set(entry.id, runtime);
       // A new address or token: what the view read from the old one must go,
       // before the new stream can answer. Without a token there is nothing to read.
-      if (existing && watch?.fleet === entry.id) {
+      if (existing && !renewal && watch?.fleet === entry.id) {
         if (runtime.client) {
           watch.paused = false;
           watch.onReset?.();
         } else endWatch();
       }
-      if (existing && diffWatch?.fleet === entry.id) {
+      if (existing && !renewal && diffWatch?.fleet === entry.id) {
         if (runtime.client) diffWatch.onReset?.();
         else endDiff();
       }

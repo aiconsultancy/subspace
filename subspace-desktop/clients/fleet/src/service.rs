@@ -31,12 +31,12 @@ pub use watch::ActivityWatch;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use subspace_api_client::initiatives::Catalog;
 
-use crate::directory::{self, FleetRecord, FleetState, SharedFleet, TokenLoad};
+use crate::directory::{self, FleetRecord, FleetState, TokenLoad};
 use crate::feed::FleetSnapshot;
 use crate::tokens::TokenStore;
 use crate::{FleetAddress, FleetClient};
@@ -68,12 +68,26 @@ pub struct FleetInfo {
     pub state: FleetState,
 }
 
-/// The address and applied credential revision of a ready Fleet connection.
+/// A ready Fleet connection's access scope and credential generation.
 /// Views can compare this without retaining a copy of the token.
-#[derive(PartialEq, Eq)]
+#[derive(Eq)]
 pub struct FleetAccess {
     address: crate::FleetAddress,
     revision: u64,
+    session_expiry: Option<SystemTime>,
+}
+
+impl PartialEq for FleetAccess {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address && self.revision == other.revision
+    }
+}
+
+impl FleetAccess {
+    /// Also compare the specific bearer used by a read.
+    pub fn same_credential(&self, other: &Self) -> bool {
+        self == other && self.session_expiry == other.session_expiry
+    }
 }
 
 /// A Retry waiting for its fleet's interval: the generation it was asked
@@ -294,6 +308,7 @@ impl FleetApi {
         let access = FleetAccess {
             address: client.address().clone(),
             revision: self.connection_revision(fleet),
+            session_expiry: client.session_expiry(),
         };
         Ok((client, access))
     }
@@ -336,17 +351,6 @@ impl FleetApi {
             .get(fleet)?
             .feed
             .crew_fingerprint(ship, member, project)
-    }
-
-    /// The fleets the built-in Fleet Console may use, each with a credential
-    /// scoped to its endpoint.
-    pub fn shared_fleets(&self) -> Vec<SharedFleet> {
-        self.fleets
-            .iter()
-            .map(|record| {
-                directory::shared_fleet(record, self.client(&record.id), self.managed(record))
-            })
-            .collect()
     }
 
     fn record(&self, fleet: &str) -> Option<&FleetRecord> {

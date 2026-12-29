@@ -73,6 +73,8 @@ pub(crate) fn fleet_json(fleet: &SharedFleet) -> Value {
         "problem": fleet.problem,
         "headscale": fleet.headscale,
         "managed": fleet.managed,
+        "recordedEndpoint": fleet.recorded_endpoint,
+        "scopeRevision": fleet.scope_revision.to_string(),
     })
 }
 

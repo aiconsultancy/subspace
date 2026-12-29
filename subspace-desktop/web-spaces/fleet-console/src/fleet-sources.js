@@ -60,7 +60,8 @@ export function apiFleets(list = [], normalizeEndpoint) {
     const token = !headscale && typeof item.token === "string" && item.token.trim() ? item.token.trim() : null;
     const problem = headscale || token ? null : typeof item.problem === "string" && item.problem ? item.problem : "no-token";
     const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : null;
-    return [{ id: `api_${item.id}`, name, endpoint: endpoint.url, origin: "api", tokenKey: null, token, ...(headscale ? { headscale } : {}), problem }];
+    const managed = item.managed === true ? { managed: true, scopeRevision: item.scopeRevision } : {};
+    return [{ id: `api_${item.id}`, name, endpoint: endpoint.url, origin: "api", tokenKey: null, token, ...(headscale ? { headscale } : {}), ...managed, problem }];
   });
 }
 
@@ -92,16 +93,25 @@ export function resolveFleets({ present, allowed, capabilities, settings, secret
   const motion = allowed.settings ? (settings?.motion === "Reduced" ? "Reduced" : "Full") : null;
   const perfReadout = allowed.settings && settings?.perfReadout === "On";
   const provisioned = apiFleets(api, normalizeEndpoint);
-  const managed = Array.isArray(api) && api.some((entry) => entry?.headscale || entry?.managed);
-  const canStore = !managed && Boolean(capabilities.secretsSet && allowed.secrets && allowed.saveSecrets);
+  const headscale = provisioned.some((entry) => entry.headscale);
+  const managedEndpoints = new Set((Array.isArray(api) ? api : [])
+    .filter((entry) => entry?.managed)
+    .flatMap((entry) => [entry.endpoint, entry.recordedEndpoint])
+    .map(normalizeEndpoint)
+    .filter((address) => address.ok)
+    .map((address) => address.url));
+  const standalone = (entry) => entry && !managedEndpoints.has(entry.endpoint);
+  const canStore = !headscale && Boolean(capabilities.secretsSet && allowed.secrets && allowed.saveSecrets);
   const fromSettings = settingsFleet({ allowed, settings, secrets, capabilities, normalizeEndpoint });
+  const settingsEntry = !headscale && standalone(fromSettings.entry) ? fromSettings.entry : null;
   const fleets = mergeFleets({
-    settings: managed ? null : fromSettings.entry,
+    settings: settingsEntry,
     api: provisioned,
-    local: managed ? [] : localFleets({ list, secrets, allowed, normalizeEndpoint }),
+    local: headscale ? [] : localFleets({ list, secrets, allowed, normalizeEndpoint }).filter(standalone),
   });
   if (!fleets.some((entry) => entry.headscale || entry.token)) {
-    return { mode: "sample", reason: sampleReason(managed ? null : fromSettings.problem, fleets), motion, perfReadout, fleets: [], canStore };
+    const settingsProblem = fromSettings.entry && !settingsEntry ? null : fromSettings.problem;
+    return { mode: "sample", reason: sampleReason(settingsProblem, fleets), motion, perfReadout, fleets: [], canStore };
   }
   const selected = Array.isArray(api) ? api.find((item) => item?.selected === true) : null;
   const selectedEndpoint = selected ? normalizeEndpoint(selected.endpoint) : null;

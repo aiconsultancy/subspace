@@ -4,7 +4,7 @@
 
 use std::io::{self, BufReader, Read};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
 use subspace_framework::core::Secret;
@@ -65,7 +65,7 @@ pub fn crew_detail_json_limit(roster_contexts: usize) -> u64 {
 pub struct FleetClient {
     address: FleetAddress,
     token: Option<Secret>,
-    session: Option<(Option<u64>, Instant)>,
+    session: Option<(Option<u64>, SystemTime)>,
 }
 
 impl FleetClient {
@@ -91,7 +91,7 @@ impl FleetClient {
         address: FleetAddress,
         token: Secret,
         account: Option<u64>,
-        expires: Instant,
+        expires: SystemTime,
     ) -> Self {
         let mut client = Self::new(address, token);
         client.session = Some((account, expires));
@@ -108,11 +108,20 @@ impl FleetClient {
 
     pub(crate) fn authorization(&self) -> Result<Option<&Secret>, Error> {
         if self.session.is_some_and(|(account, expires)| {
-            account != subspace_api_client::signed_in_generation() || Instant::now() >= expires
+            account != subspace_api_client::signed_in_generation() || SystemTime::now() >= expires
         }) {
             return Err(Error::TokenRefused);
         }
         Ok(self.token())
+    }
+
+    pub(crate) fn session_expiry(&self) -> Option<SystemTime> {
+        self.session.map(|(_, expires)| expires)
+    }
+
+    pub(crate) fn same_session_scope(&self, next: &Self) -> bool {
+        self.address == next.address
+            && matches!((self.session, next.session), (Some((account, _)), Some((next, _))) if account == next)
     }
 
     /// `GET /api/v1/fleet`: the fleet, its rear admiral, ships and host.

@@ -99,7 +99,7 @@ impl LiveFleetState {
     pub(crate) fn is_refused(&self, fleet_id: &str, access: &FleetAccess) -> bool {
         self.refused_access
             .as_ref()
-            .is_some_and(|(id, refused)| id == fleet_id && refused == access)
+            .is_some_and(|(id, refused)| id == fleet_id && refused.same_credential(access))
     }
 
     pub(crate) fn matches_snapshot_revision(&self, fleet_id: &str, revision: u64) -> bool {
@@ -133,6 +133,18 @@ pub(crate) fn handle_auth_refusal(
     refused: FleetAccess,
     cx: &mut Context<SessionFlow>,
 ) {
+    let superseded = board
+        .live
+        .api
+        .as_ref()
+        .and_then(|api| api.read(cx).client_with_access(fleet_id).ok())
+        .is_some_and(|(_, current)| current == refused && !current.same_credential(&refused));
+    if superseded {
+        board.live.loaded_flow_key = None;
+        board.live.activity_watch = None;
+        crate::live_sync::refresh(board, cx);
+        return;
+    }
     board.live.clear_live_session_state();
     board.live.refused_access = Some((fleet_id.to_owned(), refused));
     board.live.data = Some(empty_live_fleet(fleet_id, fleet_name, detail));

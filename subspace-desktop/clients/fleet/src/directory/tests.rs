@@ -17,7 +17,7 @@ fn state_of(record: &FleetRecord, token: &TokenLoad, link: Option<Link>) -> Flee
 }
 
 fn shared_fleet(record: &FleetRecord, token: &TokenLoad) -> super::SharedFleet {
-    super::shared_fleet(record, ready_client(record, token), false)
+    super::shared_fleet(record, ready_client(record, token), false, None, 0)
 }
 
 fn saved_for(address: &str) -> TokenLoad {

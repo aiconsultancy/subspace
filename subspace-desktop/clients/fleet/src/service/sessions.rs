@@ -1,6 +1,6 @@
 //! Short-lived Stargate read sessions, issued to the signed-in Subspace account.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{AppContext as _, Context, Entity, Task};
 use subspace_api_client::{
@@ -10,18 +10,21 @@ use subspace_framework::core::Secret;
 use url::Url;
 
 use super::{FleetApi, FleetInfo};
-use crate::directory::{self, FleetRecord, FleetState, TokenLoad, address_of, headscale_managed};
+use crate::directory::{self, FleetRecord, FleetState, SharedFleet, address_of};
 use crate::{FleetAddress, FleetClient};
 
 const MAX_LIFETIME: Duration = Duration::from_secs(300);
 const REFRESH_EARLY: Duration = Duration::from_secs(60);
 const RECHECK: Duration = Duration::from_secs(30);
+const RETRY_TRANSIENT: Duration = Duration::from_secs(10);
+const WAKE_CHECK: Duration = Duration::from_secs(5);
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Access {
     Checking,
     Direct,
     Unknown,
+    Transient,
     Managed(Option<Session>),
 }
 
@@ -30,11 +33,12 @@ pub(super) struct Session {
     address: FleetAddress,
     token: Secret,
     account: Option<u64>,
-    expires: Instant,
+    expires: SystemTime,
 }
 
 pub(super) struct Read {
     pub(super) access: Access,
+    origin: Option<FleetAddress>,
     _task: Task<()>,
 }
 
@@ -51,10 +55,12 @@ impl Access {
         match self {
             Self::Managed(Some(session)) => session
                 .expires
-                .saturating_duration_since(Instant::now())
+                .duration_since(SystemTime::now())
+                .unwrap_or_default()
                 .saturating_sub(REFRESH_EARLY)
                 .max(Duration::from_secs(1)),
             Self::Direct => MAX_LIFETIME,
+            Self::Transient => RETRY_TRANSIENT,
             _ => RECHECK,
         }
     }
@@ -66,13 +72,15 @@ impl Access {
 }
 
 impl Session {
-    fn issued(registered: &str, issued: StargateSession, started: Instant) -> Option<Self> {
+    fn issued(registered: &str, issued: StargateSession, started: SystemTime) -> Option<Self> {
         let (origin, token, lifetime) = issued.into_parts();
         if origin != registered || !canonical_origin(&origin) {
             return None;
         }
         let expires = started + lifetime.min(MAX_LIFETIME);
-        if expires <= Instant::now() || crate::tokens::clean_token(&token).ok()? != token.expose() {
+        if expires <= SystemTime::now()
+            || crate::tokens::clean_token(&token).ok()? != token.expose()
+        {
             return None;
         }
         Some(Self {
@@ -102,34 +110,38 @@ fn canonical_origin(origin: &str) -> bool {
         .is_ok_and(|url| url.scheme() == "https" && url.origin().ascii_serialization() == origin)
 }
 
-fn read_access(fleet: &str) -> Access {
+fn read_access(fleet: &str) -> (Access, Option<FleetAddress>) {
     let account = signed_in_generation();
     let Ok(client) = Client::new() else {
-        return Access::Unknown;
+        return (Access::Unknown, None);
     };
+    let mut registered = None;
     let access = match client.stargate_read_origin(fleet) {
         Ok(Some(origin)) => {
-            let started = Instant::now();
-            Access::Managed(
-                client
-                    .stargate_read_session(fleet)
-                    .ok()
-                    .and_then(|issued| Session::issued(&origin, issued, started)),
-            )
+            if !canonical_origin(&origin) {
+                return (Access::Managed(None), None);
+            }
+            registered = FleetAddress::parse(&origin).ok();
+            let started = SystemTime::now();
+            match client.stargate_read_session(fleet) {
+                Ok(issued) => Access::Managed(Session::issued(&origin, issued, started)),
+                Err(error) if transient(error) => Access::Transient,
+                Err(_) => Access::Managed(None),
+            }
         }
         Ok(None) | Err(Error::NotFound) => Access::Direct,
+        Err(error) if transient(error) => Access::Transient,
         Err(_) => Access::Unknown,
     };
     if account == signed_in_generation() && !client.account_changed() {
-        access
+        (access, registered)
     } else {
-        Access::Unknown
+        (Access::Unknown, None)
     }
 }
 
-fn requires_managed_route(record: &FleetRecord) -> bool {
-    crate::configured_operator_proxy().is_some()
-        && !address_of(record).is_ok_and(|address| headscale_managed(&address))
+fn transient(error: Error) -> bool {
+    error.is_unreachable() || matches!(error, Error::UnexpectedStatus(408 | 429 | 500..=599))
 }
 
 impl FleetApi {
@@ -149,9 +161,31 @@ impl FleetApi {
     }
 
     pub(super) fn managed(&self, record: &FleetRecord) -> bool {
-        self.reads.sessions.get(&record.id).is_some_and(|session| {
-            session.access != Access::Direct || requires_managed_route(record)
-        })
+        self.reads
+            .sessions
+            .get(&record.id)
+            .is_some_and(|read| read.origin.is_some() || matches!(read.access, Access::Managed(_)))
+    }
+
+    /// Connections and their credentials for the built-in Fleet Console.
+    pub fn shared_fleets(&self) -> Vec<SharedFleet> {
+        self.fleets
+            .iter()
+            .map(|record| {
+                let origin = self
+                    .reads
+                    .sessions
+                    .get(&record.id)
+                    .and_then(|read| read.origin.as_ref());
+                directory::shared_fleet(
+                    record,
+                    self.client(&record.id),
+                    self.managed(record),
+                    origin,
+                    self.connection_revision(&record.id),
+                )
+            })
+            .collect()
     }
 
     pub(super) fn info(&self, record: &FleetRecord) -> FleetInfo {
@@ -184,26 +218,36 @@ impl FleetApi {
         }
     }
 
-    fn apply_session(&mut self, id: &str, mut access: Access, cx: &mut Context<Self>) {
+    fn apply_session(
+        &mut self,
+        id: &str,
+        mut access: Access,
+        origin: Option<FleetAddress>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(read) = self.reads.sessions.get_mut(id) else {
             return;
         };
-        if matches!(read.access, Access::Managed(_)) && !matches!(access, Access::Managed(_)) {
-            access = Access::Managed(None);
-        }
-        if read.access == access {
+        let changed_origin = origin.is_some() && origin != read.origin;
+        if !changed_origin
+            && access == Access::Transient
+            && matches!(&read.access, Access::Managed(Some(session)) if session.client().is_ok())
+        {
             return;
         }
-        let scope_changed = !read.access.same_scope(&access);
-        read.access = access;
-        let load_token = matches!(read.access, Access::Direct)
-            && self
-                .record(id)
-                .is_some_and(|record| !requires_managed_route(record))
-            && self.tokens.get(id) == Some(&TokenLoad::Loading);
-        if load_token {
-            self.load_token(id.to_owned(), cx);
+        if changed_origin {
+            read.origin = origin;
         }
+        if (read.origin.is_some() || matches!(read.access, Access::Managed(_)))
+            && !matches!(access, Access::Managed(_))
+        {
+            access = Access::Managed(None);
+        }
+        if !changed_origin && read.access == access {
+            return;
+        }
+        let scope_changed = changed_origin || !read.access.same_scope(&access);
+        read.access = access;
         if scope_changed {
             self.connection_revisions
                 .insert(id.to_owned(), self.directory_revision.wrapping_add(1));
@@ -237,19 +281,35 @@ fn watch(fleet: String, cx: &mut Context<FleetApi>) -> Read {
     let task = cx.spawn(async move |this, cx| {
         loop {
             let id = fleet.clone();
-            let access = cx.background_spawn(async move { read_access(&id) }).await;
+            let (access, origin) = cx.background_spawn(async move { read_access(&id) }).await;
             let next = access.recheck_after();
             if this
-                .update(cx, |this, cx| this.apply_session(&fleet, access, cx))
+                .update(cx, |this, cx| {
+                    this.apply_session(&fleet, access, origin, cx)
+                })
                 .is_err()
             {
                 break;
             }
-            cx.background_executor().timer(next).await;
+            let uptime = Instant::now();
+            let wall_time = SystemTime::now();
+            loop {
+                let elapsed = uptime
+                    .elapsed()
+                    .max(wall_time.elapsed().unwrap_or_default());
+                let remaining = next.saturating_sub(elapsed);
+                if remaining.is_zero() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(remaining.min(WAKE_CHECK))
+                    .await;
+            }
         }
     });
     Read {
         access: Access::Checking,
+        origin: None,
         _task: task,
     }
 }

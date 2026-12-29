@@ -88,7 +88,35 @@ impl Feed {
     }
 
     pub(crate) fn start_with(client: FleetClient, pace: Pace) -> Self {
-        let shared = Arc::new(Shared::default());
+        Self::start_shared(client, pace, Shared::default())
+    }
+
+    /// Reconnect within the same account and origin, keeping the latest data.
+    pub(crate) fn renew(&self, client: FleetClient) -> Self {
+        let mut state = self.snapshot();
+        let refused = matches!(state.link, Link::TokenRefused | Link::Forbidden);
+        if refused {
+            state = FleetSnapshot::default();
+        }
+        let mut agents = std::mem::take(&mut *lock(&self.0.agents));
+        if refused {
+            agents = Agents::default();
+        }
+        agents.disconnected();
+        Self::start_shared(
+            client,
+            Pace::default(),
+            Shared {
+                state: Mutex::new(state),
+                revision: AtomicU64::new(self.revision().wrapping_add(1)),
+                agents: Mutex::new(agents),
+                ..Shared::default()
+            },
+        )
+    }
+
+    fn start_shared(client: FleetClient, pace: Pace, shared: Shared) -> Self {
+        let shared = Arc::new(shared);
         let thread = Arc::clone(&shared);
         let started = std::thread::Builder::new()
             .name("fleet-feed".into())

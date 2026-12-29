@@ -192,12 +192,21 @@ test("a Headscale fleet opens without using a saved token", () => {
 test("an assigned managed fleet uses its session and does not fall back to a saved token", () => {
   const endpoint = "https://gateway.example.com";
   const base = { present: true, allowed: allowedAll, capabilities: caps, settings: { endpoint }, secrets: { token: "saved" }, list: [], normalizeEndpoint };
-  const managed = { id: "fleet", endpoint, managed: true };
+  const managed = { id: "fleet", endpoint, managed: true, recordedEndpoint: "https://retired.example.com" };
   const ready = resolveFleets({ ...base, api: [{ ...managed, token: "session" }] });
   assert.equal(ready.fleets[0].token, "session");
-  assert.equal(ready.canStore, false);
+  assert.equal(ready.canStore, true);
   const denied = resolveFleets({ ...base, api: [{ ...managed, problem: "managed-access-unavailable" }] });
   assert.deepEqual([denied.mode, denied.reason], ["sample", "api-managed-access-unavailable"]);
+  const mixed = resolveFleets({
+    ...base,
+    api: [{ ...managed, problem: "managed-access-unavailable" }],
+    settings: { endpoint: "https://retired.example.com" },
+    secrets: { token: "saved", [tokenKey("fpage00001")]: packToken("https://standalone.example.com", "standalone") },
+    list: [{ id: "fpage00001", endpoint: "https://standalone.example.com" }],
+  });
+  assert.equal(mixed.mode, "live");
+  assert.deepEqual(mixed.fleets.map(({ endpoint, token }) => [endpoint, token]), [[managed.endpoint, null], ["https://standalone.example.com", "standalone"]]);
 });
 
 test("the initiative selects the same Stargate endpoint when settings already list that fleet", () => {
@@ -280,6 +289,25 @@ test("the form never shows a saved token, and escapes names", () => {
 });
 
 // ---------- manager and polling ----------
+
+test("renewing a managed bearer reconnects without clearing the fleet or open diff", async () => {
+  const first = { id: "fleet", endpoint: "https://fleet.example.com", token: "first", managed: true, scopeRevision: "1" };
+  const { manager, streams, settle } = harness({ entries: [first] });
+  manager.start();
+  await settle();
+  manager.activate(first.id);
+  const before = manager.get(first.id).state;
+  let resets = 0;
+  manager.openDiff(first.id, { onReset: () => { resets++; } });
+  manager.update([{ ...first, token: "fresh" }]);
+  assert.equal(streams.length, 2);
+  assert.equal(manager.get(first.id).state, before);
+  assert.equal(resets, 0);
+  manager.update([{ ...first, token: "new-account", scopeRevision: "2" }]);
+  assert.notEqual(manager.get(first.id).state, before);
+  assert.equal(resets, 1);
+  manager.stop();
+});
 
 function harness({ entries, failing = new Set(), statuses = {} }) {
   const timers = [];

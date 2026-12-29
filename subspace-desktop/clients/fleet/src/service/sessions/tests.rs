@@ -15,7 +15,7 @@ fn issued(origin: &str, session: &str, expires_in: u64) -> StargateSession {
 
 #[test]
 fn a_session_needs_its_registered_https_origin_and_an_unexpired_token() {
-    let start = Instant::now();
+    let start = SystemTime::now();
     for (registered, returned) in [
         (ORIGIN, "https://other.example.com"),
         ("http://fleet.example.com", "http://fleet.example.com"),
@@ -35,7 +35,7 @@ fn a_session_needs_its_registered_https_origin_and_an_unexpired_token() {
 
 #[test]
 fn a_native_client_refuses_an_expired_or_superseded_session() {
-    let start = Instant::now();
+    let start = SystemTime::now();
     let mut session = Session::issued(ORIGIN, issued(ORIGIN, "session", 300), start).unwrap();
     session.expires = start;
     assert_eq!(session.client().err(), Some(FleetState::ManagedUnavailable));
@@ -59,13 +59,24 @@ fn managed_refresh_replaces_the_bridge_and_native_token_without_falling_back(
             "fleet".into(),
             Read {
                 access: Access::Checking,
+                origin: None,
                 _task: Task::ready(()),
             },
         );
-        let start = Instant::now();
-        for token in ["first-session", "fresh-session"] {
-            let session = Session::issued(ORIGIN, issued(ORIGIN, token, 300), start);
-            api.apply_session("fleet", Access::Managed(session), cx);
+        let start = SystemTime::now();
+        let mut previous = None;
+        for (index, token) in ["first-session", "fresh-session"].into_iter().enumerate() {
+            let session = Session::issued(
+                ORIGIN,
+                issued(ORIGIN, token, 300),
+                start + Duration::from_secs(index as u64),
+            );
+            api.apply_session(
+                "fleet",
+                Access::Managed(session),
+                FleetAddress::parse(ORIGIN).ok(),
+                cx,
+            );
             let client = api.client("fleet").ok().unwrap();
             assert_eq!(client.address().as_str(), ORIGIN);
             assert_eq!(client.authorization().unwrap().unwrap().expose(), token);
@@ -73,8 +84,18 @@ fn managed_refresh_replaces_the_bridge_and_native_token_without_falling_back(
             assert_eq!(shared[0].endpoint.as_deref(), Some(ORIGIN));
             assert_eq!(shared[0].token.as_ref().unwrap().expose(), token);
             assert!(shared[0].managed);
+            let (_, access) = api.client_with_access("fleet").ok().unwrap();
+            if let Some(old) = previous.as_ref() {
+                assert!(old == &access && !access.same_credential(old));
+            }
+            previous = Some(access);
         }
-        api.apply_session("fleet", Access::Direct, cx);
+        api.apply_session("fleet", Access::Transient, None, cx);
+        assert_eq!(
+            api.client("fleet").ok().unwrap().token().unwrap().expose(),
+            "fresh-session"
+        );
+        api.apply_session("fleet", Access::Direct, None, cx);
         assert_eq!(
             api.client("fleet").err(),
             Some(FleetState::ManagedUnavailable)

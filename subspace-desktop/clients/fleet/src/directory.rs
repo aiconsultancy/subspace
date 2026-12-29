@@ -223,6 +223,10 @@ pub struct SharedFleet {
     pub token: Option<Secret>,
     pub headscale: bool,
     pub managed: bool,
+    /// The desktop address to suppress when the managed route supersedes it.
+    pub recorded_endpoint: Option<String>,
+    /// Changes when a managed fleet's access scope changes.
+    pub scope_revision: u64,
     /// Why there is no token or endpoint, in the Fleet Console's words:
     /// `no-endpoint`, `bad-endpoint`, `no-token`, `token-address`,
     /// `token-checking` (still being read) or `token-store` (the keychain
@@ -234,12 +238,16 @@ pub(crate) fn shared_fleet(
     record: &FleetRecord,
     client: Result<FleetClient, FleetState>,
     managed: bool,
+    registered: Option<&FleetAddress>,
+    scope_revision: u64,
 ) -> SharedFleet {
+    let recorded = address_of(record).ok();
     let endpoint = client
         .as_ref()
-        .map(|client| client.address().clone())
+        .map(|client| client.address())
         .ok()
-        .or_else(|| address_of(record).ok())
+        .or(registered)
+        .or(recorded.as_ref())
         .map(|address| address.as_str().to_owned());
     let (token, headscale, problem) = match client {
         Ok(client) => (client.token().cloned(), client.token().is_none(), None),
@@ -252,6 +260,8 @@ pub(crate) fn shared_fleet(
         token,
         headscale,
         managed,
+        recorded_endpoint: recorded.map(|address| address.as_str().to_owned()),
+        scope_revision,
         problem,
     }
 }
