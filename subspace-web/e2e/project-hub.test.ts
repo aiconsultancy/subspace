@@ -28,7 +28,7 @@ for (const theme of ["dark", "light"] as const) {
     await page.keyboard.press("Tab");
     await expect(tabs(page).filter({ hasText: "Decisions" })).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/decisions\?project=PLAT$/u);
+    await expect(page).toHaveURL(/\/projects\/PLAT\/decisions$/u);
     await expect(
       tabs(page).and(page.locator("[aria-current=page]")),
     ).toHaveText("Decisions");
@@ -127,4 +127,69 @@ test("a settings link stops its section below the top bar on a narrow phone", as
     .click({ timeout: 15_000 });
 
   await expectBelowTopBar(page.locator("#planning"));
+});
+
+test("the sidebar keeps the header, project picker and list edges steady on a wide screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await page.goto(`/documents?project=PLAT&${asAdmin}`);
+  const picker = page.getByRole("combobox", { name: "Project" });
+  const rail = page.getByRole("navigation", { name: "Main menu" });
+  const header = page.getByRole("banner");
+  await expect(picker).toHaveValue("PLAT");
+  await expect(tabs(page)).toHaveCount(0);
+  const documents = await edges(picker);
+  const bar = await edges(header);
+  expect(documents.left - bar.left).toBeLessThan(32);
+
+  const search = await edges(
+    page.getByRole("searchbox", { name: "Search documents" }),
+  );
+
+  expect(bar.right - search.right).toBeLessThan(32);
+
+  await rail.getByRole("link", { name: "Project evidence" }).click();
+  await expect(
+    header.getByRole("heading", { name: "Project evidence" }),
+  ).toBeVisible();
+  await expect(picker).toBeVisible();
+  await expect(tabs(page)).toHaveCount(0);
+  expect(await edges(header)).toEqual(bar);
+  expect(await edges(picker)).toMatchObject({
+    left: documents.left,
+    top: documents.top,
+  });
+});
+
+test("project filters and the current tab survive refresh and Back", async ({
+  page,
+}) => {
+  await page.goto(`/projects/PLAT/documents?project=MOB&${asAdmin}`);
+  const header = page.getByRole("banner");
+  const rail = page.getByRole("navigation", { name: "Main menu" });
+  const source = page.getByRole("button", { name: "Issue documents" });
+  const projects = rail.getByRole("link", { name: "Projects", exact: true });
+
+  await expect(header).toContainText("PLAT · Platform API");
+  await expect(projects).toHaveAttribute("aria-current", "page");
+  await source.click();
+  await expect(page).toHaveURL(/\/projects\/PLAT\/documents\?tab=issue$/u);
+  await page.reload();
+  await expect(source).toHaveAttribute("aria-pressed", "true");
+  await tabs(page).filter({ hasText: "Evidence" }).click();
+  await expect(page).toHaveURL(/\/projects\/PLAT\/evidence$/u);
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  await done.click();
+  await expect(page).toHaveURL(/\/projects\/PLAT\/evidence\?state=completed$/u);
+  await expect(header).toContainText("PLAT · Platform API");
+  await page.goBack();
+  await expect(done).toHaveAttribute("aria-pressed", "false");
+  await page.goBack();
+  await expect(source).toHaveAttribute("aria-pressed", "true");
+  await expect(projects).toHaveAttribute("aria-current", "page");
+  await expect(tabs(page).filter({ hasText: "Documents" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 });

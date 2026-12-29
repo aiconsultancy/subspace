@@ -19,7 +19,7 @@ interface ProjectEvidenceFiltersProps {
   readonly selection: LoadedProjectSelection;
   readonly filters: Filters;
   readonly search: SearchDraft;
-  readonly onProject: (key: string) => void;
+  readonly onProject: ((key: string) => void) | undefined;
   readonly onChange: (filters: Partial<Filters>, replace?: boolean) => void;
   readonly onClear: () => void;
 }
@@ -38,11 +38,13 @@ export function ProjectEvidenceFilters({
 }: ProjectEvidenceFiltersProps) {
   return (
     <div className="@container flex flex-wrap items-center gap-x-4 gap-y-2">
-      <ProjectSelect
-        selection={selection}
-        onSelect={onProject}
-        className="max-w-full @max-filters:flex-auto"
-      />
+      {onProject ? (
+        <ProjectSelect
+          selection={selection}
+          onSelect={onProject}
+          className="max-w-full @max-filters:flex-auto"
+        />
+      ) : null}
       <ToggleTabs
         label="State"
         items={evidenceStates}

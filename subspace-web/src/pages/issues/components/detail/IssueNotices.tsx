@@ -31,6 +31,7 @@ export function IssueNotices({
   const showProjectView =
     origin &&
     saved &&
+    origin.params?.["projectKey"] !== issue.projectKey &&
     (origin.to !== "/issues" ||
       origin.search?.["project"] !== issue.projectKey);
 

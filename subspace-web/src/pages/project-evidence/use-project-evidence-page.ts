@@ -1,4 +1,4 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 import { useProjectEvidence } from "@/integrations/project-evidence/queries.ts";
@@ -8,13 +8,22 @@ import { defaultEvidenceFilters } from "./filters.ts";
 
 import type { ProjectEvidenceFilters } from "@/integrations/project-evidence/types.ts";
 
-const route = getRouteApi("/_shell/project-evidence/");
-
 /** Resolves the picker and URL filters, and keeps the selected project's read current. */
 export function useProjectEvidencePage() {
-  const params = route.useSearch();
-  const navigate = route.useNavigate();
-  const directory = useProjectSelection(params.project);
+  const { projectKey: pathKey } = useParams({ strict: false });
+  const inProject = pathKey !== undefined;
+
+  const params = useSearch({
+    from: inProject
+      ? "/_shell/projects/$projectKey/evidence"
+      : "/_shell/project-evidence/",
+  });
+
+  const navigate = useNavigate({
+    from: inProject ? "/projects/$projectKey/evidence" : "/project-evidence/",
+  });
+
+  const directory = useProjectSelection(pathKey ?? params.project);
   const { selection } = directory;
 
   const filters = {
@@ -50,6 +59,7 @@ export function useProjectEvidencePage() {
   });
 
   return {
+    inProject,
     directory,
     filters,
     search,

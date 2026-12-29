@@ -1,4 +1,4 @@
-import { useLocation, useRouter } from "@tanstack/react-router";
+import { linkOptions, useLocation, useRouter } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
@@ -36,7 +36,20 @@ function originsFor(services: Services) {
 export function issueReturnCrumb(
   search: IssuesSearch,
   trackersOnly: boolean,
+  inProject: boolean,
 ): Crumb {
+  const { project, ...filters } = search;
+
+  if (inProject && project)
+    return {
+      label: "Issues",
+      ...linkOptions({
+        to: "/projects/$projectKey/issues",
+        params: { projectKey: project },
+        search: filters,
+      }),
+    };
+
   return {
     label: trackersOnly ? "Trackers" : "Issues",
     to: trackersOnly ? "/trackers" : "/issues",

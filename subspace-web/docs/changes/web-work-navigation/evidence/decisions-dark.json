@@ -1,0 +1,13 @@
+{
+  "title": "Project tabs keep Projects selected (dark theme)",
+  "description": "The header shows the project on one line. The decision log stays within that project as the person changes filters.",
+  "panels": [
+    {
+      "image": "decisions-dark-before.png"
+    },
+    {
+      "image": "decisions-dark-after.png"
+    }
+  ],
+  "crop": [0, 0, 1600, 495]
+}

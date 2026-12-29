@@ -13,10 +13,10 @@ import type { Project } from "@/integrations/projects/types.ts";
 
 const pages = [
   ["Overview", "/projects/PLAT", "Platform API"],
-  ["Issues", "/issues?project=PLAT", "Issues"],
-  ["Decisions", "/decisions?project=PLAT", "Decisions"],
-  ["Documents", "/documents?project=PLAT", "Documents"],
-  ["Evidence", "/project-evidence?project=PLAT", "Project evidence"],
+  ["Issues", "/projects/PLAT/issues", "Issues"],
+  ["Decisions", "/projects/PLAT/decisions", "Decisions"],
+  ["Documents", "/projects/PLAT/documents", "Documents"],
+  ["Evidence", "/projects/PLAT/evidence", "Project evidence"],
   ["Settings", "/projects/PLAT/settings", "Project settings"],
 ] as const;
 
@@ -47,6 +47,12 @@ describe("a project's tabs", () => {
       await user.click(nav.getByRole("link", { name: label }));
       await screen.findByRole("heading", { level: 1, name: title });
       expect(router.state.location.href).toBe(href);
+      expect(
+        within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+          current: "page",
+        }),
+      ).toHaveTextContent("Projects");
+      expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
       await expect(links()).resolves.toStrictEqual(
         pages.map(([tab, to]) => [tab, to]),
       );
@@ -58,6 +64,23 @@ describe("a project's tabs", () => {
     }
 
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("keeps the Issues link from Evidence inside the project", async () => {
+    const { router } = await renderApp("/projects/PLAT/evidence");
+    await userEvent.click(
+      await screen.findByRole("link", {
+        name: "1 completed issue has no evidence",
+      }),
+    );
+    await screen.findByRole("button", { name: "Remove No evidence filter" });
+    expect(router.state.location.pathname).toBe("/projects/PLAT/issues");
+    expect(router.state.location.search).toMatchObject({
+      view: "done",
+      type: "issue",
+      hasEvidence: false,
+    });
+    expect(hub()).toBeVisible();
   });
 
   it("offer a viewer the same pages, settings included", async () => {
@@ -73,7 +96,7 @@ describe("a project's tabs", () => {
 
     await expect(links("Legacy importer pages")).resolves.toStrictEqual([
       ["Overview", "/projects/LEG"],
-      ["Decisions", "/decisions?project=LEG"],
+      ["Decisions", "/projects/LEG/decisions"],
       ["Settings", "/projects/LEG/settings"],
     ]);
   });
@@ -95,7 +118,7 @@ describe("a project's tabs", () => {
     await waitFor(async () => {
       await expect(links()).resolves.toStrictEqual([
         ["Overview", "/projects/PLAT"],
-        ["Decisions", "/decisions?project=PLAT"],
+        ["Decisions", "/projects/PLAT/decisions"],
         ["Settings", "/projects/PLAT/settings"],
       ]);
     });
@@ -131,22 +154,29 @@ describe("a project's tabs", () => {
     },
   );
 
-  it("follow the page's project picker and go when it shows every project", async () => {
-    const user = userEvent.setup();
+  it.each([
+    ["/issues", "Issues"],
+    ["/decisions", "Decisions"],
+    ["/documents", "Documents"],
+    ["/project-evidence", "Project evidence"],
+  ])("keep %s standalone when a project is chosen", async (path, title) => {
+    const { router } = await renderApp(`${path}?project=PLAT`);
+    const picker = await screen.findByRole("combobox", { name: "Project" });
 
-    await renderApp("/decisions?project=PLAT");
-    await links();
-    await user.selectOptions(screen.getByLabelText("Project"), "MOB");
-    await expect(links("Mobile app pages")).resolves.toContainEqual([
-      "Issues",
-      "/issues?project=MOB",
-    ]);
-    await user.selectOptions(screen.getByLabelText("Project"), "");
+    expect(picker).toHaveValue("PLAT");
+    expect(hub()).toBeNull();
+    await userEvent.selectOptions(picker, "MOB");
     await waitFor(() => {
-      expect(
-        screen.queryByRole("navigation", { name: "Mobile app pages" }),
-      ).toBeNull();
+      expect(router.state.location.search.project).toBe("MOB");
+      expect(picker).toHaveValue("MOB");
     });
+    const work = within(screen.getByRole("list", { name: "Work" }));
+    expect(work.getByRole("link", { current: "page" })).toHaveTextContent(
+      title,
+    );
+    expect(
+      screen.queryByRole("navigation", { name: "Mobile app pages" }),
+    ).toBeNull();
   });
 
   it.each(["/issues?project=all", "/trackers?project=PLAT"])(

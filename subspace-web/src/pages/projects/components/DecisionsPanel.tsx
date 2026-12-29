@@ -58,8 +58,8 @@ export function DecisionsPanel({ projectKey, query }: DecisionsPanelProps) {
             ))}
           </ul>
           <Link
-            to="/decisions"
-            search={{ project: projectKey }}
+            to="/projects/$projectKey/decisions"
+            params={{ projectKey }}
             className={`${textLinkClass} text-[13px]`}
           >
             View all open decisions

@@ -13,7 +13,6 @@ import type { Project } from "@/integrations/projects/types.ts";
  */
 function pagesOf(projectKey: string) {
   const params = { projectKey };
-  const search = { project: projectKey };
 
   return [
     {
@@ -22,21 +21,24 @@ function pagesOf(projectKey: string) {
     },
     {
       label: "Issues",
-      link: linkOptions({ to: "/issues", search }),
+      link: linkOptions({ to: "/projects/$projectKey/issues", params }),
       activeOnly: true,
     },
-    { label: "Decisions", link: linkOptions({ to: "/decisions", search }) },
+    {
+      label: "Decisions",
+      link: linkOptions({ to: "/projects/$projectKey/decisions", params }),
+    },
     {
       label: "Documents",
       link: linkOptions({
-        to: "/documents",
-        search: { ...search, tab: undefined, q: undefined, cursor: undefined },
+        to: "/projects/$projectKey/documents",
+        params,
       }),
       activeOnly: true,
     },
     {
       label: "Evidence",
-      link: linkOptions({ to: "/project-evidence", search }),
+      link: linkOptions({ to: "/projects/$projectKey/evidence", params }),
       activeOnly: true,
       needsEvidence: true,
     },
@@ -51,41 +53,47 @@ function pagesOf(projectKey: string) {
 export type HubProject = Pick<Project, "archived" | "key" | "name">;
 
 export interface ProjectPageHeaderProps extends Omit<PageHeaderProps, "tabs"> {
-  /** The one project the page shows; none while it shows several or knows none. */
+  /** The open project. Global pages leave this unset, even when filtered. */
   readonly project: HubProject | null | undefined;
   readonly current: ReturnType<typeof pagesOf>[number]["label"];
 }
 
-/**
- * The `PageHeader` of a page that can show one project: while it does, a
- * row of tabs links the project's other pages.
- */
+/** Shows project navigation only inside an open project. */
 export function ProjectPageHeader({
   project,
   current,
   title,
   description,
   actions,
-  width = "wide",
+  width = "full",
 }: ProjectPageHeaderProps) {
   const hasEvidence = useProjectEvidenceSupport();
 
+  const identity = project ? `${project.key} · ${project.name}` : undefined;
+
   const tabs = project ? (
-    <PageTabs
-      label={`${project.name} pages`}
-      tabs={pagesOf(project.key).filter(
-        (page) =>
-          !("activeOnly" in page && project.archived) &&
-          !("needsEvidence" in page && !hasEvidence),
-      )}
-      current={current}
-    />
+    <>
+      <p className="mb-1 truncate text-[13px] font-medium min-[720px]:hidden">
+        {identity}
+      </p>
+      <PageTabs
+        label={`${project.name} pages`}
+        tabs={pagesOf(project.key).filter(
+          (page) =>
+            !("activeOnly" in page && project.archived) &&
+            !("needsEvidence" in page && !hasEvidence),
+        )}
+        current={current}
+      />
+    </>
   ) : null;
 
   return (
     <PageHeader
       title={title}
-      description={description}
+      description={
+        current === "Overview" ? description : (identity ?? description)
+      }
       actions={actions}
       width={width}
       tabs={tabs}

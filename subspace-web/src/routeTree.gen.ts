@@ -41,8 +41,12 @@ import { Route as ShellProjectEvidenceIndexRouteImport } from "./routes/_shell/p
 import { Route as ShellProjectsIndexRouteImport } from "./routes/_shell/projects/index.tsx"
 import { Route as ShellChannelsFleetChannelRouteImport } from "./routes/_shell/channels/$fleet/$channel.tsx"
 import { Route as ShellProjectsProjectKeyIndexRouteImport } from "./routes/_shell/projects/$projectKey/index.tsx"
+import { Route as ShellProjectsProjectKeyDecisionsRouteImport } from "./routes/_shell/projects/$projectKey/decisions.tsx"
+import { Route as ShellProjectsProjectKeyEvidenceRouteImport } from "./routes/_shell/projects/$projectKey/evidence.tsx"
+import { Route as ShellProjectsProjectKeyIssuesRouteImport } from "./routes/_shell/projects/$projectKey/issues.tsx"
 import { Route as ShellProjectsProjectKeySettingsRouteImport } from "./routes/_shell/projects/$projectKey/settings.tsx"
 import { Route as ShellDocumentsProjectProjectKeyDocumentIdRouteImport } from "./routes/_shell/documents/project/$projectKey/$documentId.tsx"
+import { Route as ShellProjectsProjectKeyDocumentsIndexRouteImport } from "./routes/_shell/projects/$projectKey/documents/index.tsx"
 import { Route as ShellProjectsProjectKeyDocumentsDocumentIdRouteImport } from "./routes/_shell/projects/$projectKey/documents/$documentId.tsx"
 
 const ShellRoute = ShellRouteImport.update({
@@ -208,6 +212,24 @@ const ShellProjectsProjectKeyIndexRoute =
     path: "/projects/$projectKey/",
     getParentRoute: () => ShellRoute,
   } as any)
+const ShellProjectsProjectKeyDecisionsRoute =
+  ShellProjectsProjectKeyDecisionsRouteImport.update({
+    id: "/projects/$projectKey/decisions",
+    path: "/projects/$projectKey/decisions",
+    getParentRoute: () => ShellRoute,
+  } as any)
+const ShellProjectsProjectKeyEvidenceRoute =
+  ShellProjectsProjectKeyEvidenceRouteImport.update({
+    id: "/projects/$projectKey/evidence",
+    path: "/projects/$projectKey/evidence",
+    getParentRoute: () => ShellRoute,
+  } as any)
+const ShellProjectsProjectKeyIssuesRoute =
+  ShellProjectsProjectKeyIssuesRouteImport.update({
+    id: "/projects/$projectKey/issues",
+    path: "/projects/$projectKey/issues",
+    getParentRoute: () => ShellRoute,
+  } as any)
 const ShellProjectsProjectKeySettingsRoute =
   ShellProjectsProjectKeySettingsRouteImport.update({
     id: "/projects/$projectKey/settings",
@@ -218,6 +240,12 @@ const ShellDocumentsProjectProjectKeyDocumentIdRoute =
   ShellDocumentsProjectProjectKeyDocumentIdRouteImport.update({
     id: "/documents/project/$projectKey/$documentId",
     path: "/documents/project/$projectKey/$documentId",
+    getParentRoute: () => ShellRoute,
+  } as any)
+const ShellProjectsProjectKeyDocumentsIndexRoute =
+  ShellProjectsProjectKeyDocumentsIndexRouteImport.update({
+    id: "/projects/$projectKey/documents/",
+    path: "/projects/$projectKey/documents/",
     getParentRoute: () => ShellRoute,
   } as any)
 const ShellProjectsProjectKeyDocumentsDocumentIdRoute =
@@ -258,10 +286,14 @@ export interface FileRoutesByFullPath {
   "/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/projects/": typeof ShellProjectsIndexRoute
   "/channels/$fleet/$channel": typeof ShellChannelsFleetChannelRoute
+  "/projects/$projectKey/decisions": typeof ShellProjectsProjectKeyDecisionsRoute
+  "/projects/$projectKey/evidence": typeof ShellProjectsProjectKeyEvidenceRoute
+  "/projects/$projectKey/issues": typeof ShellProjectsProjectKeyIssuesRoute
   "/projects/$projectKey/settings": typeof ShellProjectsProjectKeySettingsRoute
   "/projects/$projectKey/": typeof ShellProjectsProjectKeyIndexRoute
   "/documents/project/$projectKey/$documentId": typeof ShellDocumentsProjectProjectKeyDocumentIdRoute
   "/projects/$projectKey/documents/$documentId": typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
+  "/projects/$projectKey/documents/": typeof ShellProjectsProjectKeyDocumentsIndexRoute
 }
 export interface FileRoutesByTo {
   "/awaiting-access": typeof AwaitingAccessRoute
@@ -292,10 +324,14 @@ export interface FileRoutesByTo {
   "/project-evidence": typeof ShellProjectEvidenceIndexRoute
   "/projects": typeof ShellProjectsIndexRoute
   "/channels/$fleet/$channel": typeof ShellChannelsFleetChannelRoute
+  "/projects/$projectKey/decisions": typeof ShellProjectsProjectKeyDecisionsRoute
+  "/projects/$projectKey/evidence": typeof ShellProjectsProjectKeyEvidenceRoute
+  "/projects/$projectKey/issues": typeof ShellProjectsProjectKeyIssuesRoute
   "/projects/$projectKey/settings": typeof ShellProjectsProjectKeySettingsRoute
   "/projects/$projectKey": typeof ShellProjectsProjectKeyIndexRoute
   "/documents/project/$projectKey/$documentId": typeof ShellDocumentsProjectProjectKeyDocumentIdRoute
   "/projects/$projectKey/documents/$documentId": typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
+  "/projects/$projectKey/documents": typeof ShellProjectsProjectKeyDocumentsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -330,10 +366,14 @@ export interface FileRoutesById {
   "/_shell/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/_shell/projects/": typeof ShellProjectsIndexRoute
   "/_shell/channels/$fleet/$channel": typeof ShellChannelsFleetChannelRoute
+  "/_shell/projects/$projectKey/decisions": typeof ShellProjectsProjectKeyDecisionsRoute
+  "/_shell/projects/$projectKey/evidence": typeof ShellProjectsProjectKeyEvidenceRoute
+  "/_shell/projects/$projectKey/issues": typeof ShellProjectsProjectKeyIssuesRoute
   "/_shell/projects/$projectKey/settings": typeof ShellProjectsProjectKeySettingsRoute
   "/_shell/projects/$projectKey/": typeof ShellProjectsProjectKeyIndexRoute
   "/_shell/documents/project/$projectKey/$documentId": typeof ShellDocumentsProjectProjectKeyDocumentIdRoute
   "/_shell/projects/$projectKey/documents/$documentId": typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
+  "/_shell/projects/$projectKey/documents/": typeof ShellProjectsProjectKeyDocumentsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -368,10 +408,14 @@ export interface FileRouteTypes {
     | "/project-evidence/"
     | "/projects/"
     | "/channels/$fleet/$channel"
+    | "/projects/$projectKey/decisions"
+    | "/projects/$projectKey/evidence"
+    | "/projects/$projectKey/issues"
     | "/projects/$projectKey/settings"
     | "/projects/$projectKey/"
     | "/documents/project/$projectKey/$documentId"
     | "/projects/$projectKey/documents/$documentId"
+    | "/projects/$projectKey/documents/"
   fileRoutesByTo: FileRoutesByTo
   to:
     | "/awaiting-access"
@@ -402,10 +446,14 @@ export interface FileRouteTypes {
     | "/project-evidence"
     | "/projects"
     | "/channels/$fleet/$channel"
+    | "/projects/$projectKey/decisions"
+    | "/projects/$projectKey/evidence"
+    | "/projects/$projectKey/issues"
     | "/projects/$projectKey/settings"
     | "/projects/$projectKey"
     | "/documents/project/$projectKey/$documentId"
     | "/projects/$projectKey/documents/$documentId"
+    | "/projects/$projectKey/documents"
   id:
     | "__root__"
     | "/_shell"
@@ -439,10 +487,14 @@ export interface FileRouteTypes {
     | "/_shell/project-evidence/"
     | "/_shell/projects/"
     | "/_shell/channels/$fleet/$channel"
+    | "/_shell/projects/$projectKey/decisions"
+    | "/_shell/projects/$projectKey/evidence"
+    | "/_shell/projects/$projectKey/issues"
     | "/_shell/projects/$projectKey/settings"
     | "/_shell/projects/$projectKey/"
     | "/_shell/documents/project/$projectKey/$documentId"
     | "/_shell/projects/$projectKey/documents/$documentId"
+    | "/_shell/projects/$projectKey/documents/"
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -680,6 +732,27 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ShellProjectsProjectKeyIndexRouteImport
       parentRoute: typeof ShellRoute
     }
+    "/_shell/projects/$projectKey/decisions": {
+      id: "/_shell/projects/$projectKey/decisions"
+      path: "/projects/$projectKey/decisions"
+      fullPath: "/projects/$projectKey/decisions"
+      preLoaderRoute: typeof ShellProjectsProjectKeyDecisionsRouteImport
+      parentRoute: typeof ShellRoute
+    }
+    "/_shell/projects/$projectKey/evidence": {
+      id: "/_shell/projects/$projectKey/evidence"
+      path: "/projects/$projectKey/evidence"
+      fullPath: "/projects/$projectKey/evidence"
+      preLoaderRoute: typeof ShellProjectsProjectKeyEvidenceRouteImport
+      parentRoute: typeof ShellRoute
+    }
+    "/_shell/projects/$projectKey/issues": {
+      id: "/_shell/projects/$projectKey/issues"
+      path: "/projects/$projectKey/issues"
+      fullPath: "/projects/$projectKey/issues"
+      preLoaderRoute: typeof ShellProjectsProjectKeyIssuesRouteImport
+      parentRoute: typeof ShellRoute
+    }
     "/_shell/projects/$projectKey/settings": {
       id: "/_shell/projects/$projectKey/settings"
       path: "/projects/$projectKey/settings"
@@ -692,6 +765,13 @@ declare module "@tanstack/react-router" {
       path: "/documents/project/$projectKey/$documentId"
       fullPath: "/documents/project/$projectKey/$documentId"
       preLoaderRoute: typeof ShellDocumentsProjectProjectKeyDocumentIdRouteImport
+      parentRoute: typeof ShellRoute
+    }
+    "/_shell/projects/$projectKey/documents/": {
+      id: "/_shell/projects/$projectKey/documents/"
+      path: "/projects/$projectKey/documents"
+      fullPath: "/projects/$projectKey/documents/"
+      preLoaderRoute: typeof ShellProjectsProjectKeyDocumentsIndexRouteImport
       parentRoute: typeof ShellRoute
     }
     "/_shell/projects/$projectKey/documents/$documentId": {
@@ -759,10 +839,14 @@ interface ShellRouteChildren {
   ShellIssuesIndexRoute: typeof ShellIssuesIndexRoute
   ShellProjectEvidenceIndexRoute: typeof ShellProjectEvidenceIndexRoute
   ShellProjectsIndexRoute: typeof ShellProjectsIndexRoute
+  ShellProjectsProjectKeyDecisionsRoute: typeof ShellProjectsProjectKeyDecisionsRoute
+  ShellProjectsProjectKeyEvidenceRoute: typeof ShellProjectsProjectKeyEvidenceRoute
+  ShellProjectsProjectKeyIssuesRoute: typeof ShellProjectsProjectKeyIssuesRoute
   ShellProjectsProjectKeySettingsRoute: typeof ShellProjectsProjectKeySettingsRoute
   ShellProjectsProjectKeyIndexRoute: typeof ShellProjectsProjectKeyIndexRoute
   ShellDocumentsProjectProjectKeyDocumentIdRoute: typeof ShellDocumentsProjectProjectKeyDocumentIdRoute
   ShellProjectsProjectKeyDocumentsDocumentIdRoute: typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
+  ShellProjectsProjectKeyDocumentsIndexRoute: typeof ShellProjectsProjectKeyDocumentsIndexRoute
 }
 
 const ShellRouteChildren: ShellRouteChildren = {
@@ -782,12 +866,17 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellIssuesIndexRoute: ShellIssuesIndexRoute,
   ShellProjectEvidenceIndexRoute: ShellProjectEvidenceIndexRoute,
   ShellProjectsIndexRoute: ShellProjectsIndexRoute,
+  ShellProjectsProjectKeyDecisionsRoute: ShellProjectsProjectKeyDecisionsRoute,
+  ShellProjectsProjectKeyEvidenceRoute: ShellProjectsProjectKeyEvidenceRoute,
+  ShellProjectsProjectKeyIssuesRoute: ShellProjectsProjectKeyIssuesRoute,
   ShellProjectsProjectKeySettingsRoute: ShellProjectsProjectKeySettingsRoute,
   ShellProjectsProjectKeyIndexRoute: ShellProjectsProjectKeyIndexRoute,
   ShellDocumentsProjectProjectKeyDocumentIdRoute:
     ShellDocumentsProjectProjectKeyDocumentIdRoute,
   ShellProjectsProjectKeyDocumentsDocumentIdRoute:
     ShellProjectsProjectKeyDocumentsDocumentIdRoute,
+  ShellProjectsProjectKeyDocumentsIndexRoute:
+    ShellProjectsProjectKeyDocumentsIndexRoute,
 }
 
 const ShellRouteWithChildren = ShellRoute._addFileChildren(ShellRouteChildren)

@@ -27,6 +27,7 @@ export function useProjectIssues(
   }: IssuesSearch,
   controls: ListControls,
   trackersOnly: boolean,
+  inProject: boolean,
 ) {
   const identity = useIdentity();
   const { selection, refetch } = useIssueProjectScope(projectKey, false);
@@ -57,6 +58,7 @@ export function useProjectIssues(
             ...applied,
           },
           trackersOnly,
+          inProject,
         )
       : undefined,
     trackersOnly ? undefined : project?.key,
