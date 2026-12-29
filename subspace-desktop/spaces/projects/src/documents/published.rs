@@ -2,6 +2,7 @@
 
 use std::fmt::Display;
 
+use gpui_kit::Context;
 use subspace_api_client::{
     Client, Error,
     documents::{CoreDocument, DocumentContent, DocumentTarget},
@@ -9,6 +10,7 @@ use subspace_api_client::{
 use subspace_framework::dashboard::rich::RichText;
 
 use super::prepared::Prepared;
+use crate::Projects;
 
 pub(crate) struct Published {
     source: Source,
@@ -83,7 +85,11 @@ impl Published {
         }
     }
 
-    pub(super) fn draw(&self, id: impl Display) -> RichText {
-        self.text.draw(id, || self.content().to_owned())
+    pub(super) fn draw(&self, id: impl Display, cx: &Context<Projects>) -> RichText {
+        let text = self.text.draw(id, || self.content().to_owned());
+        match self.source {
+            Source::Record(_) => super::linked::with_document_links(text, cx),
+            Source::Text(_) => text,
+        }
     }
 }

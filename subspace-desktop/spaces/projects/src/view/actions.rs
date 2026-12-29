@@ -58,6 +58,7 @@ enum PageAction {
     EditDocument,
     DiscardDraft,
     PublishDraft,
+    ShareDraft,
 }
 
 impl PageAction {
@@ -104,9 +105,13 @@ impl PageAction {
             return Vec::from_iter((may_edit && document.can_start_draft()).then_some(edit));
         };
         let discard = (Self::DiscardDraft, !draft.locked);
-        let publish = (Self::PublishDraft, draft.can_publish);
+        let publish = if document.requires_review() {
+            (Self::ShareDraft, draft.can_publish && !this.editing_held())
+        } else {
+            (Self::PublishDraft, draft.can_publish)
+        };
         std::iter::once(discard)
-            .chain((may_edit && !draft.asks).then_some(publish))
+            .chain((may_edit && !draft.asks && document.review_ready()).then_some(publish))
             .collect()
     }
 
@@ -116,6 +121,7 @@ impl PageAction {
             Self::EditProject => this.open_project_editor(window, cx),
             Self::EditDocument => this.edit_document(window, cx),
             Self::DiscardDraft => this.confirm_discard(window, cx),
+            Self::ShareDraft => this.share_draft(cx),
             Self::PublishDraft => this.publish_draft(window, cx),
         });
     }
@@ -126,6 +132,7 @@ impl PageAction {
             Self::EditProject => ("projects-edit", IconName::Pencil, EDIT_PROJECT),
             Self::EditDocument => ("document-edit", IconName::Pencil, EDIT_DOCUMENT),
             Self::DiscardDraft => ("document-draft-discard", IconName::Trash, DISCARD_DRAFT),
+            Self::ShareDraft => ("document-draft-share", IconName::Check, "Share draft"),
             Self::PublishDraft => ("document-draft-publish", IconName::Check, PUBLISH_DRAFT),
         }
     }
@@ -147,7 +154,9 @@ impl PageAction {
             move |_, _| {
                 let owner = owner.clone();
                 let button = match self {
-                    Self::NewMilestone | Self::PublishDraft => main_action(id, icon, label),
+                    Self::NewMilestone | Self::PublishDraft | Self::ShareDraft => {
+                        main_action(id, icon, label)
+                    }
                     Self::EditProject | Self::EditDocument => {
                         action_button(id, Intent::Neutral, Some(icon), label)
                     }

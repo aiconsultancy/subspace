@@ -6,6 +6,7 @@ mod drafts;
 mod favourites;
 mod pages;
 mod replies;
+mod reviews;
 mod templates;
 
 use std::{
@@ -77,6 +78,8 @@ pub(crate) struct Stored {
     /// The ID of the document's type.
     pub(crate) kind_id: Option<String>,
     pub(crate) draft: Option<ServiceDraft>,
+    /// The shared draft, independent of the person's private draft.
+    pub(crate) shared_draft: Value,
     /// Whether the service keeps drafts.
     pub(crate) drafts: bool,
     tokens: u32,
@@ -121,6 +124,7 @@ impl Stored {
             gone: false,
             kind_id: None,
             draft: None,
+            shared_draft: Value::Null,
             drafts: kind == Kind::Subspace,
             tokens: 0,
             refusal: None,
@@ -259,6 +263,12 @@ impl Stored {
         };
         if let Some(reply) = self.answer_comments(method, action, query, body) {
             return reply;
+        }
+        if matches!(
+            action,
+            "/drafts" | "/review-requests" | "/review-requests/verdicts"
+        ) {
+            return self.answer_review(method, action, body);
         }
         if method == "GET" {
             return self.read(action, query);

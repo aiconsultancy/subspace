@@ -231,13 +231,44 @@ fn managed_image_id(url: &str) -> Option<&str> {
     ]
     .into_iter()
     .find_map(|prefix| url.strip_prefix(prefix))?;
+    canonical_uuid(id)
+}
+
+/// A root-relative link to a shared document. Query parameters and headings
+/// belong to the web page, never to the ID sent to the service.
+pub fn shared_document_id(url: &str) -> Option<&str> {
+    let target = url.strip_prefix("/documents/")?;
+    canonical_uuid(target.split(['?', '#']).next()?)
+}
+
+fn canonical_uuid(id: &str) -> Option<&str> {
     let parsed = uuid::Uuid::parse_str(id).ok()?;
     (parsed.hyphenated().to_string() == id).then_some(id)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DocumentLink, link_markdown, linked_markdown, managed_image_ids};
+    use super::{
+        DocumentLink, link_markdown, linked_markdown, managed_image_ids, shared_document_id,
+    };
+
+    #[test]
+    fn only_root_relative_shared_document_links_name_a_page() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let path = format!("/documents/{id}");
+        for suffix in ["", "#setup", "?view=page", "?view=page#setup"] {
+            assert_eq!(shared_document_id(&format!("{path}{suffix}")), Some(id));
+        }
+        for other in [
+            format!("https://example.com{path}"),
+            format!("/{path}"),
+            format!("{path}/more"),
+            format!("/documents/../{id}"),
+            "/documents/TST-DOC-1".to_owned(),
+        ] {
+            assert_eq!(shared_document_id(&other), None, "{other}");
+        }
+    }
 
     #[test]
     fn only_managed_image_destinations_are_used_as_document_evidence() {

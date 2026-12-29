@@ -1,0 +1,135 @@
+//! Sharing from the private editor and reviewing a particular shared draft.
+
+use std::time::Duration;
+
+use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size, test::TestWindowExt as _};
+use serde_json::{Value, json};
+use subspace_framework::dashboard::icon_button::IconButtonSize;
+
+use crate::{
+    Projects,
+    documents::tests::{
+        click, open_served,
+        service::{Kind, SHARED, Service},
+        shows,
+    },
+    view::tests::{Page, settle, wide},
+};
+
+fn serving(kind: Kind, draft: Value) -> Service {
+    let service = Service::start(kind);
+    service.record().features.push("documentReviews");
+    service.record().shared_draft = draft;
+    service
+}
+
+fn in_review(number: u32, text: &str) -> Value {
+    json!({
+        "number":number, "baseVersion":2, "status":"in-review",
+        "author":"mira", "title":"Release", "content":text
+    })
+}
+
+fn opened(cx: &mut TestAppContext) -> (Entity<Projects>, &mut VisualTestContext) {
+    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    // Leave room for the feedback form below the comparison.
+    view.simulate_resize(size(px(1200.), px(900.)));
+    open_served(&board, view);
+    (board, view)
+}
+
+#[gpui_kit::test]
+fn a_service_without_reviews_keeps_direct_publication(cx: &mut TestAppContext) {
+    let _service = Service::start(Kind::Subspace);
+    let (_board, view) = opened(cx);
+    click("document-edit", view);
+    assert!(shows("document-draft-publish", view));
+    assert!(!shows("document-draft-share", view));
+    assert!(!shows("document-review-compare", view));
+}
+
+#[gpui_kit::test]
+fn sharing_and_requesting_review_leave_the_private_draft_open(cx: &mut TestAppContext) {
+    let service = serving(Kind::Subspace, Value::Null);
+    let (_board, view) = opened(cx);
+    click("document-edit", view);
+    assert!(!shows("document-draft-publish", view));
+    view.simulate_input("Wait for Friday. ");
+    settle(view);
+    view.executor().advance_clock(Duration::from_secs(1));
+    settle(view);
+    let private = service.record().draft.as_ref().unwrap().content.clone();
+    assert!(private.contains("Wait for Friday."));
+    click("document-draft-share", view);
+    assert_eq!(service.record().shared_draft["content"], private);
+    click("document-review-request", view);
+    assert!(shows("document-draft", view));
+    assert!(!shows("document-review-request", view));
+    let record = service.record();
+    assert_eq!(record.shared_draft["status"], "in-review");
+    assert_eq!(record.draft.as_ref().unwrap().content, private);
+    assert_eq!(record.revisions.len(), 2);
+}
+
+#[gpui_kit::test]
+fn approval_publishes_only_the_compared_draft(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = serving(kind, in_review(7, "Release on Friday."));
+        let (_board, view) = opened(cx);
+        assert!(!shows("document-review-approve", view));
+        click("document-review-compare", view);
+        assert!(shows("document-comparison-legend", view));
+        service.record().shared_draft = in_review(8, "Release on Monday.");
+        click("document-review-approve", view);
+        assert_eq!(service.record().revisions.len(), 2);
+        assert!(!shows("document-comparison-page", view));
+        assert!(!shows("document-review-approve", view));
+
+        click("document-review-compare", view);
+        view.update(|window, _| {
+            let button = window.find("document-review-approve");
+            assert_eq!(button.label(), Some("Approve and publish draft 8"));
+        });
+        click("document-review-approve", view);
+        assert!(shows("document-revision:3", view));
+        assert!(!shows("document-review-compare", view));
+        assert_eq!(service.record().revisions[2].1, "Release on Monday.");
+    }
+}
+
+#[gpui_kit::test]
+fn a_refused_verdict_keeps_feedback_and_passage_for_the_same_draft(cx: &mut TestAppContext) {
+    let service = serving(Kind::Subspace, in_review(7, "Release on Friday."));
+    let (board, view) = opened(cx);
+    click("document-review-compare", view);
+    click("document-review-feedback", view);
+    assert!(!shows("document-review-approve", view));
+    board.update_in(view, |board, window, cx| {
+        let panel = &board.documents.open.active().unwrap().review;
+        let inputs = panel.response.as_ref().unwrap();
+        inputs.feedback.update(cx, |input, cx| {
+            input.set_value("Check the date", window, cx)
+        });
+        inputs
+            .quote
+            .update(cx, |input, cx| input.set_value("Thursday", window, cx));
+    });
+    settle(view);
+    service.record().refusal = Some((409, json!({"detail":"Passage not found."})));
+    click("document-review-send", view);
+    assert!(shows("document-review-send", view));
+    board.read_with(view, |board, cx| {
+        let tab = board.documents.open.active().unwrap();
+        assert!(tab.error.is_some());
+        let inputs = tab.review.response.as_ref().unwrap();
+        assert_eq!(inputs.feedback.read(cx).value().as_ref(), "Check the date");
+        assert_eq!(inputs.quote.read(cx).value().as_ref(), "Thursday");
+    });
+    service.record().shared_draft = in_review(8, "Changed while reviewing.");
+    click("document-review-send", view);
+    assert!(shows("document-review-copy", view));
+    assert!(!shows("document-review-send", view));
+    click("document-review-discard", view);
+    assert!(!shows("document-review-copy", view));
+    assert_eq!(service.record().revisions.len(), 2);
+}

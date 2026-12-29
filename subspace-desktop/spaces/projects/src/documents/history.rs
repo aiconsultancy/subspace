@@ -213,19 +213,26 @@ fn notice(
     let title = format!("Revision {number}, {saved}.");
     let mut message = format!("The marks show what has changed since, up to revision {latest}.");
     let drafting = document.editing().is_some();
-    let may_restore = !drafting && this.may_edit(document);
+    let may_restore = !drafting && document.review_ready() && this.may_edit(document);
     let mut actions = Vec::new();
     if may_restore {
-        message += &format!(
-            " Restoring it makes revision {}; nothing is lost.",
-            latest + 1
-        );
+        let label = if document.requires_review() {
+            message +=
+                " A shared draft will replace any current review. Publication requires approval.";
+            format!("Propose revision {number}")
+        } else {
+            message += &format!(
+                " Restoring it makes revision {}; nothing is lost.",
+                latest + 1
+            );
+            format!("Restore revision {number}")
+        };
         actions.push(
             action_button(
                 "document-restore",
                 Intent::Primary,
                 Some(IconName::RotateCcw),
-                format!("Restore revision {number}"),
+                label,
             )
             .disabled(older.reading() || this.editing_held())
             .on_click(cx.listener(|this, _, window, cx| this.restore_revision(window, cx))),

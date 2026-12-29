@@ -157,7 +157,7 @@ impl DraftEditor {
         })
     }
 
-    fn text(&self, cx: &Context<Self>) -> DraftText {
+    pub(in crate::documents) fn text(&self, cx: &gpui_kit::App) -> DraftText {
         DraftText {
             title: self.title.read(cx).value().to_string(),
             content: self.content.read(cx).value(cx).to_string(),

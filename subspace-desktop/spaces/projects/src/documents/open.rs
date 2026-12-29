@@ -36,6 +36,7 @@ pub(crate) struct OpenDocument {
     pub(super) draft: Draft,
     /// The search for a draft that the person left.
     pub(super) draft_search: Option<Task<()>>,
+    pub(super) review: super::review::Panel,
     pub(super) comments: Option<OpenComments>,
     pub(super) linked_comment: Option<String>,
     /// The choice to follow it, or not to, on its way.
@@ -54,6 +55,7 @@ impl OpenDocument {
             older: None,
             draft: Draft::None,
             draft_search: None,
+            review: Default::default(),
             comments: None,
             linked_comment: None,
             following: None,
@@ -83,7 +85,10 @@ impl OpenDocument {
     /// Whether the pane shows the latest revision, and not an older one or a
     /// draft.
     pub(super) fn shows_latest(&self) -> bool {
-        self.content.is_some() && self.older.is_none() && self.editing().is_none()
+        self.content.is_some()
+            && self.older.is_none()
+            && self.editing().is_none()
+            && !self.review.comparing()
     }
 
     /// Takes the row it is opened from again. A read that began before `row`
@@ -103,6 +108,7 @@ impl OpenDocument {
                 self.task = None;
                 if !transient_read(error) {
                     self.content = None;
+                    self.review = Default::default();
                     self.details = Details::default();
                     self.older = None;
                 }
@@ -129,6 +135,11 @@ impl OpenDocument {
     /// Shows what the service has now. A read still running is older.
     pub(super) fn publish(&mut self, content: Published) {
         self.task = None;
+        if self.record().map(|record| record.version)
+            != content.record().map(|record| record.version)
+        {
+            self.review.pause();
+        }
         self.content = Some(content);
         self.error = None;
     }
@@ -201,6 +212,7 @@ impl OpenDocuments {
         for tab in &mut self.tabs {
             tab.task = None;
             tab.details.stop();
+            tab.review.pause();
             tab.draft_search = None;
             tab.following = None;
             tab.draft.stop_opening();
@@ -214,6 +226,7 @@ impl OpenDocuments {
             tab.task.is_some()
                 || tab.draft_search.is_some()
                 || matches!(tab.draft, Draft::Opening { .. })
+                || tab.review.reading()
                 || tab.details.reading()
         })
     }
@@ -337,6 +350,7 @@ impl Projects {
         self.compare_older(id, cx);
         self.read_details(id, cx);
         self.read_comments(id, cx);
+        self.read_review(id, cx);
         self.follow_draft(id, cx);
         cx.notify();
     }

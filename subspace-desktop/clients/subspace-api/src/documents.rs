@@ -11,6 +11,7 @@ mod pages;
 pub mod previews;
 mod projects;
 mod requests;
+pub mod reviews;
 mod shared;
 mod templates;
 mod updates;
@@ -18,7 +19,7 @@ pub use comments::{DocumentComment, DocumentPassage, DocumentThread, PassageErro
 pub use drafts::{
     DocumentDraft, DocumentDraftLocation, DocumentDraftSession, DraftText, ServerDocumentDraft,
 };
-pub use links::{DocumentLink, link_markdown, linked_markdown};
+pub use links::{DocumentLink, link_markdown, linked_markdown, shared_document_id};
 pub use pages::{DocumentHomeRef, DocumentPage, DocumentPosition};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,

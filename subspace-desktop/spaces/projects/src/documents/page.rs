@@ -133,12 +133,12 @@ pub(crate) fn render(
     let alone = !this.shown_docks(cx).inspector;
     let page = if let Some(draft) = document.draft_view() {
         page.children(error)
+            .children(super::review::render(this, document, tokens, cx))
             .child(draft)
             .children(alone.then(|| v_flex().gap_2().children(facts(this, document, cx))))
     } else {
         let older = document.older.as_ref();
-        let title = older
-            .is_none()
+        let title = (older.is_none() && !document.review.comparing())
             .then(|| heading(document.title().to_owned(), tokens));
         let path = older
             .is_none()
@@ -155,8 +155,13 @@ pub(crate) fn render(
         match older {
             Some(older) => page.child(history::render(this, document, older, tokens, cx)),
             None => page
+                .children(super::review::render(this, document, tokens, cx))
                 .children(draft::offer(document, tokens, cx))
-                .children(text(document, tokens, cx))
+                .children(
+                    (!document.review.comparing())
+                        .then(|| text(document, tokens, cx))
+                        .flatten(),
+                )
                 .children(children::below(this, document, tokens, cx)),
         }
     };
@@ -175,7 +180,7 @@ fn text(document: &OpenDocument, tokens: &Tokens, cx: &Context<Projects>) -> Opt
     match &document.content {
         Some(content) => {
             let id = format!("project-document-content:{}", document.row.id);
-            let text = content.draw(id);
+            let text = content.draw(id, cx);
             let text = match comments::passages(document, cx) {
                 Some(passages) => text.passages(passages),
                 None => text,
