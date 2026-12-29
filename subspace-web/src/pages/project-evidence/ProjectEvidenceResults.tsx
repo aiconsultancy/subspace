@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, linkOptions } from "@tanstack/react-router";
 
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { FoldingGroup } from "@/components/patterns/FoldingGroup.tsx";
@@ -13,6 +13,7 @@ import type { ProjectEvidenceFilters } from "@/integrations/project-evidence/typ
 
 interface ProjectEvidenceResultsProps {
   readonly project: string;
+  readonly inProject: boolean;
   readonly filters: ProjectEvidenceFilters;
   readonly results: ProjectEvidenceResult;
   readonly list: ReturnType<typeof useProjectEvidence>;
@@ -22,6 +23,7 @@ interface ProjectEvidenceResultsProps {
 /** The matching counts, ordered groups and the cursor pager. */
 export function ProjectEvidenceResults({
   project,
+  inProject,
   filters,
   results,
   list,
@@ -29,6 +31,16 @@ export function ProjectEvidenceResults({
 }: ProjectEvidenceResultsProps) {
   const { issuesWithEvidence, entries, completedWithoutEvidence } =
     results.summary;
+
+  const missing = { view: "done", type: "issue", hasEvidence: false } as const;
+
+  const issues = inProject
+    ? linkOptions({
+        to: "/projects/$projectKey/issues",
+        params: { projectKey: project },
+        search: missing,
+      })
+    : linkOptions({ to: "/issues", search: { project, ...missing } });
 
   function evidenceRows() {
     if (results.rows.length === 0) {
@@ -129,13 +141,9 @@ export function ProjectEvidenceResults({
         </output>
         {completedWithoutEvidence > 0 ? (
           <Link
-            to="/issues"
-            search={{
-              project,
-              view: "done",
-              type: "issue",
-              hasEvidence: false,
-            }}
+            to={issues.to}
+            params={"params" in issues ? issues.params : {}}
+            search={issues.search}
             className="rounded-sm underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >
             {completedWithoutEvidence === 1

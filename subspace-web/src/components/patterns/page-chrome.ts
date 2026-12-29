@@ -1,11 +1,11 @@
 import { createContext } from "react";
 
 /**
- * How wide a page's main column is: lists 1180px, detail and forms 960px, or
+ * How wide a page's main column is: compact forms and notices at 960px, or
  * the full width. `fill` also takes the window's height, for a page whose
  * columns scroll on their own.
  */
-export type PageWidth = "wide" | "narrow" | "full" | "fill";
+export type PageWidth = "narrow" | "full" | "fill";
 
 export interface PageChrome {
   readonly title: string;

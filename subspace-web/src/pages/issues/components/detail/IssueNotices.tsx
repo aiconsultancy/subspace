@@ -2,10 +2,8 @@ import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
-import {
-  useIssueReturn,
-  useProjectIssueReturn,
-} from "@/pages/issues/use-issue-return.ts";
+import { useIssueOrigin } from "@/pages/issues/use-issue-return.ts";
+import { useProjectIssueReturn } from "@/components/patterns/use-list-return.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -25,12 +23,13 @@ export function IssueNotices({
   viewer,
   notice,
 }: IssueNoticesProps) {
-  const origin = useIssueReturn();
+  const origin = useIssueOrigin();
   const saved = useProjectIssueReturn(issue.projectKey);
 
   const showProjectView =
     origin &&
     saved &&
+    origin.params?.["projectKey"] !== issue.projectKey &&
     (origin.to !== "/issues" ||
       origin.search?.["project"] !== issue.projectKey);
 

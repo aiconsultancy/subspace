@@ -28,7 +28,7 @@ for (const theme of ["dark", "light"] as const) {
     await page.keyboard.press("Tab");
     await expect(tabs(page).filter({ hasText: "Decisions" })).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/decisions\?project=PLAT$/u);
+    await expect(page).toHaveURL(/\/projects\/PLAT\/decisions$/u);
     await expect(
       tabs(page).and(page.locator("[aria-current=page]")),
     ).toHaveText("Decisions");
@@ -127,4 +127,148 @@ test("a settings link stops its section below the top bar on a narrow phone", as
     .click({ timeout: 15_000 });
 
   await expectBelowTopBar(page.locator("#planning"));
+});
+
+test("the sidebar keeps the header, project picker and list edges steady on a wide screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await page.goto(`/documents?project=PLAT&${asAdmin}`);
+  const picker = page.getByRole("combobox", { name: "Project" });
+  const rail = page.getByRole("navigation", { name: "Main menu" });
+  const header = page.getByRole("banner");
+  await expect(picker).toHaveValue("PLAT");
+  await expect(tabs(page)).toHaveCount(0);
+  const documents = await edges(picker);
+  const bar = await edges(header);
+  expect(documents.left - bar.left).toBeLessThan(32);
+
+  const search = await edges(
+    page.getByRole("searchbox", { name: "Search documents" }),
+  );
+
+  expect(bar.right - search.right).toBeLessThan(32);
+
+  await rail.getByRole("link", { name: "Project evidence" }).click();
+  await expect(
+    header.getByRole("heading", { name: "Project evidence" }),
+  ).toBeVisible();
+  await expect(picker).toBeVisible();
+  await expect(tabs(page)).toHaveCount(0);
+  expect(await edges(header)).toEqual(bar);
+  expect(await edges(picker)).toMatchObject({
+    left: documents.left,
+    top: documents.top,
+  });
+});
+
+test("project filters and the current tab survive refresh and Back", async ({
+  page,
+}) => {
+  await page.goto(`/projects/PLAT/documents?project=MOB&${asAdmin}`);
+  const header = page.getByRole("banner");
+  const rail = page.getByRole("navigation", { name: "Main menu" });
+  const source = page.getByRole("button", { name: "Issue documents" });
+  const projects = rail.getByRole("link", { name: "Projects", exact: true });
+
+  await expect(header).toContainText("PLAT · Platform API");
+  await expect(projects).toHaveAttribute("aria-current", "page");
+  await source.click();
+  await expect(page).toHaveURL(/\/projects\/PLAT\/documents\?tab=issue$/u);
+  await page.reload();
+  await expect(source).toHaveAttribute("aria-pressed", "true");
+  await tabs(page).filter({ hasText: "Evidence" }).click();
+  await expect(page).toHaveURL(/\/projects\/PLAT\/evidence$/u);
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  await done.click();
+  await expect(page).toHaveURL(/\/projects\/PLAT\/evidence\?state=completed$/u);
+  await expect(header).toContainText("PLAT · Platform API");
+  await page.goBack();
+  await expect(done).toHaveAttribute("aria-pressed", "false");
+  await page.goBack();
+  await expect(source).toHaveAttribute("aria-pressed", "true");
+  await expect(projects).toHaveAttribute("aria-current", "page");
+  await expect(tabs(page).filter({ hasText: "Documents" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+});
+
+test("a decision links back to the filtered project log after refresh and in a new tab", async ({
+  page,
+  context,
+}) => {
+  const log = "/projects/PLAT/decisions?status=all&maker=agent&q=rotate";
+  await page.goto(`${log}&${asAdmin}`);
+  const decision = page.getByRole("link", { name: /^D-00042-PLAT: /u });
+  const href = await decision.getAttribute("href");
+
+  if (href === null) throw new Error("The decision link has no address.");
+
+  const returnLink = (tab: Page) =>
+    tab
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Decisions" });
+
+  await decision.click();
+  await expect(returnLink(page)).toHaveAttribute("href", log);
+  await page.reload();
+  await returnLink(page).click();
+  await expect(
+    page.getByRole("searchbox", { name: "Search decisions" }),
+  ).toHaveValue("rotate");
+  await expect(page).toHaveURL(log);
+
+  const newTab = await context.newPage();
+  const address = new URL(href, page.url());
+  address.searchParams.set("as", "admin");
+  address.searchParams.set("latency", "0");
+  await newTab.goto(address.href);
+  await returnLink(newTab).click();
+  await expect(newTab).toHaveURL(log);
+});
+
+for (const layout of ["list", "board"]) {
+  test(`an issue retains its project ${layout} filters through reload`, async ({
+    page,
+  }) => {
+    await page.goto(`/projects/PLAT/issues?layout=${layout}&q=live&${asAdmin}`);
+
+    const issue = page
+      .getByRole("link", { name: /Live updates for the web app/u })
+      .first();
+
+    await issue.click();
+
+    const back = page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Issues", exact: true });
+
+    await expect(back).toBeVisible();
+    await page.reload();
+    await back.click();
+    await expect(issue).toBeVisible();
+    const url = new URL(page.url());
+    expect(url.pathname).toBe("/projects/PLAT/issues");
+    expect(url.searchParams.get("layout")).toBe(layout);
+    expect(url.searchParams.get("q")).toBe("live");
+  });
+}
+
+test("a reference between decisions preserves the project log on reload", async ({
+  page,
+}) => {
+  await page.goto(`/projects/WEB/decisions?status=accepted&${asAdmin}`);
+  await page.getByRole("link", { name: /^D-00022-WEB: /u }).click();
+  await page
+    .getByRole("link", { name: /D-00019-WEB/u })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/decisions\/D-00019-WEB/u);
+  await page.reload();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Decisions" }),
+  ).toHaveAttribute("href", "/projects/WEB/decisions?status=accepted");
 });

@@ -65,6 +65,24 @@ describe("the issue return trail", () => {
     });
   });
 
+  it("returns from a detail to the same project tab with its filters", async () => {
+    const { user, router } = await openTracker(
+      "/projects/PLAT/issues?layout=list&q=live",
+    );
+
+    expect(crumb("Issues")).toHaveAttribute(
+      "href",
+      expect.stringContaining("/projects/PLAT/issues?"),
+    );
+    await user.click(crumb("Issues"));
+    await screen.findByRole("navigation", { name: "Platform API pages" });
+    expect(router.state.location.search).toMatchObject({
+      layout: "list",
+      q: "live",
+    });
+    expect(router.state.location.search.project).toBeUndefined();
+  });
+
   it("forgets the trail on access change while the issue is open", async () => {
     const { services } = await openTracker("/trackers?project=PLAT&q=live");
 

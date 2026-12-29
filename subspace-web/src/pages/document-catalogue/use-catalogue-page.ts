@@ -1,7 +1,8 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { useListProject } from "@/pages/projects/use-list-project.ts";
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 import {
   catalogueReadDenied,
@@ -11,15 +12,23 @@ import { useProjectSelection } from "@/integrations/projects/selection.ts";
 
 import type { CatalogueTab } from "@/integrations/documents/catalogue.ts";
 
-const route = getRouteApi("/_shell/documents/");
-
 export type CataloguePage = ReturnType<typeof useCataloguePage>;
 
 export function useCataloguePage() {
+  const { inProject, requested } = useListProject();
+
+  const params = useSearch({
+    from: inProject
+      ? "/_shell/projects/$projectKey/documents/"
+      : "/_shell/documents/",
+  });
+
+  const navigate = useNavigate({
+    from: inProject ? "/projects/$projectKey/documents/" : "/documents/",
+  });
+
   const { catalogueTrail } = useServices();
-  const params = route.useSearch();
-  const navigate = route.useNavigate();
-  const directory = useProjectSelection(params.project);
+  const directory = useProjectSelection(requested);
   const { selection } = directory;
   const project = selection.status === "selected" ? selection.project : null;
   const projectKey = project?.key ?? null;
@@ -40,7 +49,7 @@ export function useCataloguePage() {
 
   // Preserve the resolved project when this view becomes a Back destination.
   useEffect(() => {
-    if (params.project === undefined && projectKey !== null)
+    if (!inProject && params.project === undefined && projectKey !== null)
       void navigate({
         replace: true,
         search: (previous) => ({
@@ -48,7 +57,7 @@ export function useCataloguePage() {
           project: projectKey,
         }),
       });
-  }, [navigate, params.project, projectKey]);
+  }, [inProject, navigate, params.project, projectKey]);
 
   const search = useUrlSearchDraft(params.q ?? "", (q) => {
     void navigate({
@@ -68,6 +77,7 @@ export function useCataloguePage() {
     data === undefined || data.kind === "tree" ? null : data.nextCursor;
 
   return {
+    inProject,
     directory,
     project,
     tab,

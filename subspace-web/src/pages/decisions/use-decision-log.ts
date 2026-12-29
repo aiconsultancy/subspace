@@ -43,6 +43,10 @@ export function useDecisionLog() {
       ? undefined
       : projectByKey(projects, filters.project);
 
+  const choices = filterState.inProject
+    ? projects.filter((item) => item.key === project?.key)
+    : projects;
+
   const unnamed =
     filters.project !== null && project === undefined && !directory.isPending;
 
@@ -75,9 +79,9 @@ export function useDecisionLog() {
     /** This person can open no such project. */
     projectMissing: unnamed && directory.data !== undefined,
     waiting,
-    loggable: loggableProjects(identity, projects),
+    loggable: loggableProjects(identity, choices),
     viewOnly: viewOnlyInitiatives(identity),
-    projectChoices: projectChoices(projects),
+    projectChoices: projectChoices(choices),
     severalProjects: projects.length > 1,
   };
 }

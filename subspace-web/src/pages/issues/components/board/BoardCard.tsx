@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { useProjectIssueSearch } from "@/pages/issues/use-issue-return.ts";
 import { cn } from "cn";
 
 import { isDoneType } from "@/pages/issues/workflow.ts";
@@ -9,20 +10,19 @@ import { useIssuePreview } from "@/pages/issues/components/preview/use-issue-pre
 import { CardDetails } from "./CardDetails.tsx";
 import { MoveMenu } from "./MoveMenu.tsx";
 
-import type { StateSummary } from "@/integrations/issues/types.ts";
-import type { BoardCardModel } from "@/pages/issues/board.ts";
+import type { BoardCardModel, BoardColumnModel } from "@/pages/issues/board.ts";
 
 export interface BoardCardProps {
   readonly card: BoardCardModel;
   /** The states it may move to; empty for no move controls. */
-  readonly targets: readonly StateSummary[];
+  readonly targets: readonly BoardColumnModel["state"][];
   /** This card is being dragged. */
   readonly dragging: boolean;
   /** Its last move has not settled: it neither drags nor opens its menu. */
   readonly busy: boolean;
   /** Where the Move menu renders. */
   readonly menuContainer: Element | null;
-  readonly onMove: (state: StateSummary) => void;
+  readonly onMove: (state: BoardColumnModel["state"]) => void;
   readonly onDragStart: () => void;
   readonly onDragEnd: () => void;
 }
@@ -47,6 +47,8 @@ export function BoardCard({
   const owner = `card-${issue.id}`;
 
   const { mode, anchor, triggerRef, describedBy } = useIssuePreview(owner);
+
+  const search = useProjectIssueSearch();
 
   const movable = targets.length > 0;
 
@@ -85,6 +87,7 @@ export function BoardCard({
         </div>
         <Link
           to="/issues/$issueKey"
+          search={search}
           params={{ issueKey: issue.identifier }}
           draggable={false}
           data-row-link

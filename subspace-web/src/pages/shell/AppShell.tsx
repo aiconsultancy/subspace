@@ -13,16 +13,14 @@ import { useSignOut } from "./use-sign-out.ts";
 
 /**
  * The page scrolls under the top bar, which stays in place. What a person
- * tabs to, or a link leads to, stops below it. A wide bar has one row, about
- * 60px. A narrower one can have two rows and a description, or three rows:
- * up to 120px.
+ * tabs to, or a link leads to, stops below it. On narrow screens the actions
+ * can wrap onto additional rows.
  */
 const belowTopBar = "**:scroll-mt-24 max-lg:**:scroll-mt-36";
 
 const padded = `px-4 pt-4 pb-8 sm:px-6 ${belowTopBar}`;
 
 const widths = {
-  wide: `max-w-(--page-wide) ${padded}`,
   narrow: `max-w-(--page-narrow) ${padded}`,
   full: padded,
   fill: "flex min-h-0 flex-1 flex-col",
@@ -51,7 +49,7 @@ export function AppShell() {
     closeRef,
   } = useRailLayout();
 
-  const width = chrome?.width ?? "wide";
+  const width = chrome?.width ?? "full";
 
   const onSignOut = () => {
     void signOut();
@@ -115,7 +113,7 @@ export function AppShell() {
             id="main"
             ref={mainRef}
             tabIndex={-1}
-            className={cn("mx-auto w-full outline-none", widths[width])}
+            className={cn("w-full outline-none", widths[width])}
           >
             <Outlet />
           </main>

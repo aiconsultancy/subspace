@@ -1,17 +1,35 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 
+import { useListProject } from "@/pages/projects/use-list-project.ts";
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 import { defaultStatus, readFilters, searchFor } from "./filters.ts";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 
-const route = getRouteApi("/_shell/decisions/");
-
 /** The applied address filters and the search text still being edited. */
 export function useDecisionFilters() {
-  const filters = readFilters(route.useSearch());
-  const navigate = route.useNavigate();
+  const { inProject, requested } = useListProject();
+
+  const params = useSearch({
+    from: inProject
+      ? "/_shell/projects/$projectKey/decisions"
+      : "/_shell/decisions/",
+  });
+
+  const navigate = useNavigate({
+    from: inProject ? "/projects/$projectKey/decisions" : "/decisions/",
+  });
+
+  const filters = readFilters({
+    ...params,
+    project: requested,
+  });
+
+  const returnSearch = {
+    ...searchFor(filters),
+    projectLog: inProject || undefined,
+  };
 
   function change(
     next: Partial<DecisionFilters>,
@@ -35,7 +53,9 @@ export function useDecisionFilters() {
     filters.q === "";
 
   return {
+    inProject,
     filters,
+    returnSearch,
     /** The list is exactly the proposed decisions assigned to the person. */
     onlyWaiting,
     search,

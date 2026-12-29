@@ -55,7 +55,7 @@ export function InitiativeHeader({
         }
       />
       {initiative.description ? (
-        <p className="mb-3 whitespace-pre-wrap break-words text-sm">
+        <p className="mb-3 max-w-prose whitespace-pre-wrap break-words text-sm">
           {initiative.description}
         </p>
       ) : null}
@@ -63,7 +63,7 @@ export function InitiativeHeader({
         <div
           id="initiative-settings"
           hidden={!settings}
-          className="mb-4 space-y-3"
+          className="mb-4 max-w-(--page-narrow) space-y-3"
         >
           {editable ? <InitiativePeople initiative={initiative} /> : null}
           {editable ? <DetailsEditor initiative={initiative} /> : null}

@@ -14,6 +14,7 @@ interface ProjectWorkPageProps {
   readonly search: IssuesSearch;
   readonly onSearch: (patch: IssuesSearch, replace?: boolean) => void;
   readonly trackersOnly?: boolean;
+  readonly inProject?: boolean;
 }
 
 /** A project's work, as a state-grouped list or board. */
@@ -21,6 +22,7 @@ export function ProjectWorkPage({
   search: { project: projectKey, view, layout: requestedLayout, ...filters },
   onSearch,
   trackersOnly = false,
+  inProject = false,
 }: ProjectWorkPageProps) {
   const controls = useListControls();
 
@@ -38,6 +40,7 @@ export function ProjectWorkPage({
     { project: projectKey, view, layout, ...filters },
     controls,
     trackersOnly,
+    inProject,
   );
 
   const { project, selection } = page;
@@ -49,7 +52,6 @@ export function ProjectWorkPage({
   return (
     <>
       <ProjectPageHeader
-        project={trackersOnly ? undefined : project}
         current="Issues"
         title={trackersOnly ? "Trackers" : "Issues"}
         width="full"
@@ -59,7 +61,7 @@ export function ProjectWorkPage({
             canCreate={page.canCreate}
             open={controls.creating !== null}
             onOpenChange={controls.handleCreatingChange}
-            projects={page.editable}
+            projects={inProject && project ? [project] : page.editable}
             projectKey={project?.key ?? null}
             stateId={controls.creating?.stateId}
             tracker={trackersOnly}
@@ -78,13 +80,15 @@ export function ProjectWorkPage({
           before={
             "projects" in selection ? (
               <>
-                <ProjectSelect
-                  selection={selection}
-                  allowAll
-                  onSelect={(next) => {
-                    onSearch({ project: next });
-                  }}
-                />
+                {inProject ? null : (
+                  <ProjectSelect
+                    selection={selection}
+                    allowAll
+                    onSelect={(next) => {
+                      onSearch({ project: next });
+                    }}
+                  />
+                )}
                 {page.applied.hasEvidence === undefined ? null : (
                   <EvidenceFilterChip
                     hasEvidence={page.applied.hasEvidence}

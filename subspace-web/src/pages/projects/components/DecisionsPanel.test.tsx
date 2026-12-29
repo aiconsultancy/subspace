@@ -118,7 +118,7 @@ describe("a project's open decisions", () => {
     expect(shown()).toStrictEqual(hrefs(items.slice(0, 5)));
     expect(
       within(panel()).getByRole("link", { name: "View all open decisions" }),
-    ).toHaveAttribute("href", "/decisions?project=PLAT");
+    ).toHaveAttribute("href", "/projects/PLAT/decisions");
   });
 
   it("shows the newest five of a longer list", async () => {

@@ -26,6 +26,7 @@ export function CatalogueResults({ page, project }: CatalogueResultsProps) {
 
   const search = {
     catalogueProject: project.key,
+    catalogueInProject: page.inProject || undefined,
     catalogueQ: page.query,
     catalogueCursor: page.cursor,
   };
