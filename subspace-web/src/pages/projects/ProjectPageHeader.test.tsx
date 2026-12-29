@@ -66,6 +66,54 @@ describe("a project's tabs", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
+  it("shows a project’s tabs before its name loads", async () => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    server.use(
+      http.get("*/api/v1/projects", async () => {
+        await promise;
+      }),
+    );
+
+    try {
+      await renderApp("/projects/PLAT/decisions");
+      await expect(links("PLAT pages")).resolves.toHaveLength(pages.length);
+    } finally {
+      resolve(undefined);
+    }
+
+    await expect(links()).resolves.toHaveLength(pages.length);
+  });
+
+  it("keeps the available tabs on a deep link to an archived project", async () => {
+    await renderApp("/projects/LEG/issues");
+
+    await expect(links("Legacy importer pages")).resolves.toStrictEqual([
+      ["Overview", "/projects/LEG"],
+      ["Decisions", "/projects/LEG/decisions"],
+      ["Settings", "/projects/LEG/settings"],
+    ]);
+  });
+
+  it.each([
+    ["/projects/PLAT/issues", "Search issues"],
+    ["/projects/PLAT/decisions", "Search decisions"],
+    ["/projects/PLAT/documents", "Search documents"],
+    ["/projects/PLAT/evidence", "Search evidence"],
+  ])(
+    "ignores conflicting project filters on %s and removes them when searching",
+    async (path, name) => {
+      const { router } = await renderApp(path + "?project=MOB");
+      const box = await screen.findByRole("searchbox", { name });
+      await userEvent.type(box, "live{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.search.q).toBe("live");
+      });
+      expect(router.state.location.pathname).toBe(path);
+      expect(router.state.location.search.project).toBeUndefined();
+      expect(hub()).toBeVisible();
+    },
+  );
+
   it("keeps the Issues link from Evidence inside the project", async () => {
     const { router } = await renderApp("/projects/PLAT/evidence");
     await userEvent.click(
@@ -135,7 +183,7 @@ describe("a project's tabs", () => {
   );
 
   it.each(["/projects/PLAT", "/projects/PLAT/settings"])(
-    "stay on %s when the project did not load, but not when it is gone",
+    "keep the project name on %s when loading failed, but hide it when gone",
     async (path) => {
       server.use(http.get("*/api/v1/projects/PLAT", fail(503)));
 
@@ -150,6 +198,9 @@ describe("a project's tabs", () => {
       await userEvent.click(retry);
       await waitFor(() => {
         expect(hub()).toBeNull();
+        expect(
+          screen.getByRole("navigation", { name: "PLAT pages" }),
+        ).toBeVisible();
       });
     },
   );
@@ -164,6 +215,16 @@ describe("a project's tabs", () => {
     const picker = await screen.findByRole("combobox", { name: "Project" });
 
     expect(picker).toHaveValue("PLAT");
+    await userEvent.type(
+      await screen.findByRole("searchbox", {
+        name: /^Search (issues|decisions|documents|evidence)$/u,
+      }),
+      "live{Enter}",
+    );
+    await waitFor(() => {
+      expect(router.state.location.search.q).toBe("live");
+    });
+    expect(router.state.location.search.project).toBe("PLAT");
     expect(hub()).toBeNull();
     await userEvent.selectOptions(picker, "MOB");
     await waitFor(() => {

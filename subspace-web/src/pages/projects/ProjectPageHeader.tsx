@@ -2,10 +2,11 @@ import { linkOptions } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { PageTabs } from "@/components/patterns/PageTabs.tsx";
+import { useHubProject } from "./use-hub-project.ts";
 import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 
 import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
-import type { Project } from "@/integrations/projects/types.ts";
+import type { ProjectRead } from "./use-hub-project.ts";
 
 /**
  * A project's pages. An `activeOnly` page cannot open an archived project,
@@ -49,18 +50,15 @@ function pagesOf(projectKey: string) {
   ] as const;
 }
 
-/** What the tabs need to know about their project. */
-export type HubProject = Pick<Project, "archived" | "key" | "name">;
-
 export interface ProjectPageHeaderProps extends Omit<PageHeaderProps, "tabs"> {
-  /** The open project. Global pages leave this unset, even when filtered. */
-  readonly project: HubProject | null | undefined;
+  /** Overview and Settings also read the project directly. */
+  readonly query?: ProjectRead;
   readonly current: ReturnType<typeof pagesOf>[number]["label"];
 }
 
 /** Shows project navigation only inside an open project. */
 export function ProjectPageHeader({
-  project,
+  query,
   current,
   title,
   description,
@@ -69,23 +67,23 @@ export function ProjectPageHeader({
 }: ProjectPageHeaderProps) {
   const hasEvidence = useProjectEvidenceSupport();
 
-  const identity = project ? `${project.key} · ${project.name}` : undefined;
+  const { key, project } = useHubProject(query);
+  const identity = project ? `${project.key} · ${project.name}` : key;
 
-  const tabs = project ? (
-    <>
+  const tabs = key ? (
+    <PageTabs
+      label={`${project?.name ?? key} pages`}
+      tabs={pagesOf(key).filter(
+        (page) =>
+          !("activeOnly" in page && project?.archived) &&
+          !("needsEvidence" in page && !hasEvidence),
+      )}
+      current={current}
+    >
       <p className="mb-1 truncate text-[13px] font-medium min-[720px]:hidden">
         {identity}
       </p>
-      <PageTabs
-        label={`${project.name} pages`}
-        tabs={pagesOf(project.key).filter(
-          (page) =>
-            !("activeOnly" in page && project.archived) &&
-            !("needsEvidence" in page && !hasEvidence),
-        )}
-        current={current}
-      />
-    </>
+    </PageTabs>
   ) : null;
 
   return (

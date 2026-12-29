@@ -23,3 +23,15 @@ export function readBoolean(value: unknown): boolean | undefined {
 
   return;
 }
+
+/** A project tab gets its project from the path, never a conflicting list filter. */
+export function projectTabSearch<
+  T extends { readonly project?: string | undefined },
+>(read: (search: Record<string, unknown>) => T) {
+  return (
+    search: Record<string, unknown>,
+  ): Omit<T, "project"> & { readonly project?: undefined } => ({
+    ...read(search),
+    project: undefined,
+  });
+}

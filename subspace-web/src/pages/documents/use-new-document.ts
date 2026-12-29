@@ -16,6 +16,7 @@ import type { DocumentSearch } from "@/lib/document-search.ts";
 export type NewDocumentTarget =
   | {
       readonly kind: "top";
+      readonly inProject: boolean;
       /** The home already chosen. */
       readonly project: Project;
       readonly homes: readonly Project[];
@@ -116,7 +117,10 @@ export function useNewDocument(
               search:
                 target.kind === "child"
                   ? target.search
-                  : { catalogueProject: home.key },
+                  : {
+                      catalogueProject: home.key,
+                      catalogueInProject: target.inProject || undefined,
+                    },
               state: createdState,
             });
           },

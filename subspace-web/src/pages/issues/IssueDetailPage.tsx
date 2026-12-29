@@ -2,7 +2,10 @@ import { getRouteApi } from "@tanstack/react-router";
 
 import { IssueScreen } from "./components/detail/IssueScreen.tsx";
 
-import { useIssueReturn, useRecordIssueReturn } from "./use-issue-return.ts";
+import {
+  useListReturn,
+  useRecordListReturn,
+} from "@/components/patterns/use-list-return.ts";
 
 const route = getRouteApi("/_shell/issues/$issueKey");
 
@@ -11,8 +14,8 @@ export function IssueDetailPage() {
   const { issueKey } = route.useParams();
   const key = issueKey.trim().toUpperCase();
 
-  const origin = useIssueReturn();
-  useRecordIssueReturn(origin);
+  const origin = useListReturn();
+  useRecordListReturn("/_shell/issues/$issueKey", origin);
 
   return <IssueScreen key={key} issueKey={key} />;
 }

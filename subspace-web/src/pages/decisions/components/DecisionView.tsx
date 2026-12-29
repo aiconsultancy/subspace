@@ -31,7 +31,7 @@ export function DecisionView({ reference, logged }: DecisionViewProps) {
       <PageHeader title={identifier} description="Decision" width="full" />
       <Breadcrumbs
         items={[
-          { label: "Decisions", to: "/decisions" },
+          page.origin ?? { label: "Decisions", to: "/decisions" },
           { label: identifier },
         ]}
       />

@@ -1,7 +1,8 @@
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { useListProject } from "@/pages/projects/use-list-project.ts";
 import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 import {
   catalogueReadDenied,
@@ -14,8 +15,7 @@ import type { CatalogueTab } from "@/integrations/documents/catalogue.ts";
 export type CataloguePage = ReturnType<typeof useCataloguePage>;
 
 export function useCataloguePage() {
-  const { projectKey: pathKey } = useParams({ strict: false });
-  const inProject = pathKey !== undefined;
+  const { inProject, requested } = useListProject();
 
   const params = useSearch({
     from: inProject
@@ -28,7 +28,7 @@ export function useCataloguePage() {
   });
 
   const { catalogueTrail } = useServices();
-  const directory = useProjectSelection(pathKey ?? params.project);
+  const directory = useProjectSelection(requested);
   const { selection } = directory;
   const project = selection.status === "selected" ? selection.project : null;
   const projectKey = project?.key ?? null;
@@ -103,7 +103,7 @@ export function useCataloguePage() {
       // Drop the shared scope alias so it cannot override the new tab.
       void navigate({
         search: {
-          project: inProject ? undefined : (projectKey ?? undefined),
+          project: projectKey ?? undefined,
           q: params.q,
           tab: next === "issue" ? next : undefined,
           cursor: undefined,

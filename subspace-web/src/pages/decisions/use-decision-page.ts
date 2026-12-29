@@ -1,3 +1,7 @@
+import {
+  useListReturn,
+  useRecordListReturn,
+} from "@/components/patterns/use-list-return.ts";
 import { useState } from "react";
 
 import { answeredMeanwhile, outcomeHeading } from "./answering.ts";
@@ -23,6 +27,8 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
  * editors are dropped.
  */
 export function useDecisionPage(reference: string) {
+  const origin = useListReturn();
+  useRecordListReturn("/_shell/decisions/$decisionId", origin);
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const decision = useDecision(reference);
@@ -51,6 +57,7 @@ export function useDecisionPage(reference: string) {
   });
 
   return {
+    origin,
     decision,
     /** The decision to show: undefined while it loads or once it is gone. */
     record,
