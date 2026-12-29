@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 
 import { CodeBlock } from "./CodeBlock.tsx";
 import { renderContent } from "./content-test-render.tsx";
@@ -56,6 +56,10 @@ describe("CodeBlock", () => {
     ["Before.\r\n\r\n~~~ts\r\nconst a = 1\r\n~~~", "const a = 1\r\n"],
     ["~~~ts\nfoo\r\nbar\n~~~", "foo\r\nbar\n"],
     ["~~~~\n~~~\n~~~~", "~~~\n"],
+    ["> ~~~ts\r\n> foo\n> bar\r\n> ~~~", "foo\nbar\r\n"],
+    ["- ~~~ts\r\n  foo\n  bar\r  ~~~", "foo\nbar\r"],
+    ["> ~~~ts\r\n> foo\n> bar\r\n", "foo\nbar\r\n"],
+    ["> ~~~ts\r\n> foo\n> bar", "foo\nbar"],
   ])(
     "copies the original Markdown payload from %j",
     async (source, original) => {
@@ -67,6 +71,28 @@ describe("CodeBlock", () => {
       );
     },
   );
+
+  it("copies the endings of each occurrence of an identical fence", async () => {
+    const user = userEvent.setup();
+    await renderContent(
+      <Markdown
+        source={"> ~~~ts\r\n> foo\n> bar\r\n> ~~~\n\n~~~ts\nfoo\r\nbar\n~~~"}
+      />,
+    );
+    const [quoted, plain] = screen.getAllByRole("button", { name: "Copy" });
+
+    assert(quoted !== undefined);
+    assert(plain !== undefined);
+
+    await user.click(quoted);
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      "foo\nbar\r\n",
+    );
+    await user.click(plain);
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      "foo\r\nbar\n",
+    );
+  });
 
   it("shows all 800 lines of a fifty-file patch with their gutters", async () => {
     const file = `diff --git a/test b/test\n@@ -0,0 +1,14 @@\n${`+${"b".repeat(150)}\n`.repeat(14)}`;

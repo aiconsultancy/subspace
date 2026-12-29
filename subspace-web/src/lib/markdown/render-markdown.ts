@@ -209,49 +209,73 @@ function parserFor(options: RenderMarkdownOptions) {
   });
 }
 
-/** Marked normalises line endings, then its renderer adds an LF even at EOF. */
+/** CR and CRLF endings indexed by their position in the LF-normalised source. */
+function originalEndings(source: string): ReadonlyMap<number, string> {
+  const endings = new Map<number, string>();
+  let removed = 0;
+
+  for (const { 0: ending, index } of source.matchAll(/\r\n?/gu)) {
+    endings.set(index - removed, ending);
+    removed += ending.length - 1;
+  }
+
+  return endings;
+}
+
+/** Code text with the line endings of its original source lines. */
 function codeCopies(
   parser: ReturnType<typeof parserFor>,
   tokens: Token[],
   source: string,
+  normal: string,
+  placedStarts?: ReadonlyMap<Token, number>,
 ) {
   const copies: string[] = [];
-  const endings = source.includes("\r") ? source.match(/\r\n?|\n/gu) : null;
-  const normal = endings ? passageSource(source) : "";
-  let cursor = 0;
-  let line = 0;
+  const endings = originalEndings(source);
+  let codeStarts = placedStarts;
 
   void parser.walkTokens(tokens, (token) => {
     if (token.type !== "code" || typeof token.text !== "string") return;
+
     const { raw } = token;
     const text = token.text;
-    const fenced = token.codeBlockStyle !== "indented";
 
-    // Closed fences have both an opening and a closing line around the payload.
-    const terminated =
-      raw.endsWith("\n") ||
-      (fenced && raw.split("\n").length > text.split("\n").length + 1);
+    if (text === "") {
+      copies.push(text);
 
-    let payload = text;
-
-    if (text && !text.endsWith("\n") && terminated) payload += "\n";
-
-    if (endings) {
-      const start = normal.indexOf(raw, cursor);
-
-      if (start !== -1) {
-        line += normal.slice(cursor, start).split("\n").length - 1;
-        cursor = start + raw.length;
-      }
-
-      let index = line + (fenced ? 1 : 0);
-      payload = payload.replaceAll(
-        "\n",
-        () => endings.at(index++) ?? endings[0],
-      );
-
-      if (start !== -1) line += raw.split("\n").length - 1;
+      return;
     }
+
+    const fenced = token.codeBlockStyle !== "indented";
+    codeStarts ??= placeTokens(tokens, normal, {
+      includeText: false,
+    }).codeStarts;
+    const start = codeStarts.get(token);
+
+    if (start === undefined) {
+      const terminated =
+        raw.endsWith("\n") ||
+        (fenced && raw.split("\n").length > text.split("\n").length + 1);
+
+      copies.push(terminated && !text.endsWith("\n") ? `${text}\n` : text);
+
+      return;
+    }
+
+    // Container markers are removed by the lexer, but each code line still
+    // occupies a physical line. This also finds a final ending the lexer left out.
+    const firstLine = fenced ? normal.indexOf("\n", start) + 1 : start;
+    let end = normal.indexOf("\n", firstLine);
+
+    let payload = text.replaceAll("\n", () => {
+      const ending = endings.get(end) ?? "\n";
+
+      if (end !== -1) end = normal.indexOf("\n", end + 1);
+
+      return ending;
+    });
+
+    if (!text.endsWith("\n") && end !== -1) payload += endings.get(end) ?? "\n";
 
     copies.push(payload);
   });
@@ -304,12 +328,13 @@ export function renderMarkdown(
     return EMPTY;
 
   const parser = parserFor(options);
-  const tokens = parser.lexer(source);
+  const text = passageSource(source);
+  const tokens = parser.lexer(text);
   const html = parser.parser(tokens);
 
   return {
     ...finishMarkdown(sanitiseMarkdownHtml(html), options),
-    codeCopies: codeCopies(parser, tokens, source),
+    codeCopies: codeCopies(parser, tokens, source, text),
   };
 }
 
@@ -332,6 +357,6 @@ export function renderPlacedMarkdown(
   return {
     ...finishMarkdown(fragment, options),
     positions,
-    codeCopies: codeCopies(parser, tokens, source),
+    codeCopies: codeCopies(parser, tokens, source, text, placed.codeStarts),
   };
 }
