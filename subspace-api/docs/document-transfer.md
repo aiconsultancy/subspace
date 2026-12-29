@@ -45,6 +45,8 @@ Replaying a previously processed source revision returns `unchanged` without rev
 
 Changed text normally creates a revision with outcome `updated`. In a home requiring review, the outcome is `drafted`. For a new draft, submit the returned `draftNumber` to `POST /api/v1/documents/<uuid>/review-requests`. Readers continue to see the last published revision until approval. Change the type separately in these homes. A retry returns a draft number only while that same draft is current and awaiting submission or a decision. Resolve a pending import before reverting its text to the published version.
 
+If different text would replace a draft awaiting review or another person's draft, the entire batch is refused with HTTP 409. Finish that review or ask the author to resolve the draft before retrying. Replaying a retired source revision never opens a new request. To propose its content again, use a new source revision.
+
 If someone edited the published text locally, reconcile the source with the published text before importing further changes. An archived or moved target also stops the import. Omitting a file from a later request leaves its document alone.
 
 ## Export and restore a bundle
