@@ -4325,7 +4325,8 @@ sudo subspace-fleetctl reboot --wait 60
 ```
 
 `restart` takes the running fleet services you name, or all of them if you
-name none. The Stargate gateways always restart too. `reboot` restarts the
+name none. It leaves out units that only run a setup step, such as the
+firewall's. The Stargate gateways always restart too. `reboot` restarts the
 VM. Both commands:
 
 1. Take both [installer locks](#installer-locks), so no installation,
@@ -4343,12 +4344,15 @@ checks them and the Fleet API's ships, and lets work in again. After a
 `reboot`, the same checks run once the VM is back.
 
 If the fleet is busy, the command changes nothing, says why and exits with
-status 75. With `--wait` it tries again for that many minutes first. Someone
-typing directly into an OpenCode session is not held, so ask people to stay
-out of attached sessions during a restart.
+status 75. With `--wait` it tries again for that many minutes first. If a
+service is already failing, it changes nothing either, but exits with status 1
+without waiting, so fix that service first. Someone typing directly into an
+OpenCode session is not held, so ask people to stay out of attached sessions
+during a restart.
 
 **If a check fails once the gateways are stopped**, they stay stopped so that
-no agent starts work on a broken fleet. The file
+no new requests reach agents on a broken fleet. A running engine can still tell
+its captain that crew work has finished, which may start a turn. The file
 `/var/lib/subspace-fleet/restart.json` lists the units to check. While it
 exists, even after a reboot, no gateway starts, except while `restart` or
 `resume` is checking it. Fix the service the command named, then run:

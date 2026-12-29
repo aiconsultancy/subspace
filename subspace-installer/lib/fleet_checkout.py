@@ -222,4 +222,4 @@ def hold_admission(bun, source, users, purpose="fleet-checkout"):
         try:
             pause.release(phase)
         except (OSError, ValueError, subprocess.SubprocessError):
-            print("Maintenance release unconfirmed. Check officer admission after installer exit.", file=sys.stderr)
+            print("Maintenance release unconfirmed. Check officer admission.", file=sys.stderr)

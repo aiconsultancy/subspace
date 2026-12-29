@@ -1,10 +1,11 @@
 """Restart an installed fleet's services, or reboot its VM, only while no agent is working.
 
 Stargate's hold on new work ends with the process that took it, so it cannot outlast a failure or a reboot. The restart
-record can: agents are given their work through a gateway, and no gateway starts while the record exists
+record can: new requests reach agents through a gateway, and no gateway starts while the record exists
 (runtime.restart_record), except to be checked (runtime.restart_permit). The record goes once every check has passed.
-The installer removes it too, before it restarts the fleet and checks it itself. A person typing in an attached
-OpenCode session is not held."""
+The installer removes it too, before it restarts the fleet and checks it itself. The record alone does not stop an
+engine telling its captain that crew work has finished. Neither stops a person typing in an attached OpenCode
+session."""
 
 from contextlib import contextmanager, suppress
 from pathlib import Path
