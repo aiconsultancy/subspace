@@ -1,7 +1,7 @@
 //! The board's view: the workspace (buffer list, conversations, member
 //! list), rows from the state, and keeping the hub told which buffer is read.
 
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, WeakEntity, Window};
 use subspace_client_irc::{BufferKey, Target};
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::list::GroupIndicator;
@@ -42,18 +42,7 @@ pub(crate) const HISTORY_PAGE: u16 = 100;
 
 pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
     let focus = cx.focus_handle();
-    let subscriptions = vec![
-        cx.observe_window_activation(window, |board, window, cx| {
-            board.window_active = window.is_window_active();
-            publish_visible(board, cx);
-        }),
-        // A fleet's own channels' rows take the universe's words on Save.
-        cx.observe_global::<FleetUniverse>(|board, cx| {
-            if let Some(hub) = board.hub.clone() {
-                navigator::apply(board, &hub, cx);
-            }
-        }),
-    ];
+    let subscriptions = observe_workspace(window, cx);
     let mut board = Irc {
         me: cx.entity().downgrade(),
         focus,
@@ -100,6 +89,21 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
     };
     bind_hub(&mut board, cx);
     board
+}
+
+fn observe_workspace(window: &mut Window, cx: &mut Context<Irc>) -> Vec<Subscription> {
+    vec![
+        cx.observe_window_activation(window, |board, window, cx| {
+            board.window_active = window.is_window_active();
+            publish_visible(board, cx);
+        }),
+        // A fleet's own channels' rows take the universe's words on Save.
+        cx.observe_global::<FleetUniverse>(|board, cx| {
+            if let Some(hub) = board.hub.clone() {
+                navigator::apply(board, &hub, cx);
+            }
+        }),
+    ]
 }
 
 /// Follows the process hub: it starts after the board in some launches and

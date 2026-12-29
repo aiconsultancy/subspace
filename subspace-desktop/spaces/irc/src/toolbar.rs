@@ -63,25 +63,8 @@ pub(crate) fn render(
     Some(OverflowToolbar::sync(&mut board.toolbar, units, cx))
 }
 
-pub(crate) fn dismiss_changed_crew_diff(
-    board: &mut Irc,
-    unit: Option<&OverflowUnit>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let key = unit.map(|unit| unit.key.clone());
-    if board.crew_diff_key != key {
-        // An open overflow menu can have a mouse press pending on a row
-        // that is about to represent a different action.
-        if let Some(toolbar) = &board.toolbar {
-            toolbar.update(cx, |toolbar, cx| toolbar.dismiss(window, cx));
-        }
-        board.crew_diff_key = key;
-    }
-}
-
 mod menus;
-pub(crate) use menus::{any_menu_open, close_menus, crew_menu_open};
+pub(crate) use menus::{any_menu_open, close_menus, crew_menu_open, dismiss_changed_crew_diff};
 
 /// A command of the More menu, which runs `run` when chosen.
 #[derive(Clone)]

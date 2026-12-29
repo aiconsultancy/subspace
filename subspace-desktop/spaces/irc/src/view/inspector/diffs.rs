@@ -152,23 +152,23 @@ impl ChoiceIdentity {
             ))
         }
     }
-}
 
-impl Choice {
     fn open(&self, owner: &WeakEntity<Irc>, cx: &mut App) {
         // The toolbar follows the board's throttled projection. Read the
         // live feed again in case the checkout changed since that render.
         _ = owner.update(cx, |board, cx| {
-            let snapshot = self.identity.snapshot(board, cx);
-            cx.emit(self.identity.activation(snapshot.as_ref()));
+            let snapshot = self.snapshot(board, cx);
+            cx.emit(self.activation(snapshot.as_ref()));
         });
     }
+}
 
+impl Choice {
     fn item(&self, owner: &WeakEntity<Irc>) -> PopupMenuItem {
-        let (choice, owner) = (self.clone(), owner.clone());
+        let (identity, owner) = (self.identity.clone(), owner.clone());
         PopupMenuItem::new(format!("View diff · {}", self.label))
             .icon(IconName::FileDiff)
-            .on_click(move |_, _, cx| choice.open(&owner, cx))
+            .on_click(move |_, _, cx| identity.open(&owner, cx))
     }
 }
 
@@ -230,11 +230,11 @@ fn inline_button(
     anchor: &Entity<anchored::Anchor>,
 ) -> AnyElement {
     if let [choice] = items.as_slice() {
-        let choice = choice.clone();
+        let identity = choice.identity.clone();
         let button = button
             .tooltip(choice.label.clone())
             .accessibility_label(format!("View diff for {}", choice.label))
-            .on_click(move |_, _, cx| choice.open(&owner, cx));
+            .on_click(move |_, _, cx| identity.open(&owner, cx));
         return anchored::trigger(anchor, button).into_any_element();
     }
     anchored::dropdown_menu(button, move |menu, _, _| {

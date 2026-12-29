@@ -1,7 +1,26 @@
-//! Dismiss picker and overflow menus together when the workspace changes focus.
+//! Manage picker and overflow menu lifetimes as the workspace changes.
+
+use gpui_kit::{App, Context, Window};
+use subspace_framework::dashboard::overflow_toolbar::OverflowUnit;
 
 use crate::Irc;
-use gpui_kit::{App, Context, Window};
+
+pub(crate) fn dismiss_changed_crew_diff(
+    board: &mut Irc,
+    unit: Option<&OverflowUnit>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = unit.map(|unit| unit.key.clone());
+    if board.crew_diff_key != key {
+        // An open overflow menu can have a mouse press pending on a row
+        // that is about to represent a different action.
+        if let Some(toolbar) = &board.toolbar {
+            toolbar.update(cx, |toolbar, cx| toolbar.dismiss(window, cx));
+        }
+        board.crew_diff_key = key;
+    }
+}
 
 /// Close the initiative, crew and draft pickers along with both overflow menus.
 pub(crate) fn close_menus(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) {
