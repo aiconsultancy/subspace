@@ -20,6 +20,11 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    #[cfg(test)]
+    pub(crate) fn sending(&self) -> bool {
+        self.sending
+    }
+
     pub(crate) fn unsent(&self, cx: &App) -> bool {
         self.sending || !self.editor.read(cx).text(cx).is_empty()
     }
@@ -46,15 +51,22 @@ fn post(client: &Client, target: &Target, parent: &str, body: &str) -> Result<()
                 DecisionCommentError::Unconfirmed => Failure::Unconfirmed,
                 _ => Failure::Refused(error.to_string()),
             }),
-        Target::Document(id) => CommentIntent::new(body, Some(parent))
-            .map_err(|error| Failure::Refused(error.to_string()))
-            .and_then(
-                |intent| match client.post_document_comment(id, &intent, None) {
-                    Ok(_) => Ok(()),
-                    Err(DocumentWriteError::Unconfirmed) => Err(Failure::Unconfirmed),
-                    Err(error) => Err(Failure::Refused(error.to_string())),
-                },
-            ),
+        Target::Document(id) => {
+            let intent = CommentIntent::new(body, Some(parent))
+                .map_err(|error| Failure::Refused(error.to_string()))?;
+            if !super::comments::document_root_open(client, id, parent)
+                .map_err(|error| Failure::Refused(error.to_string()))?
+            {
+                return Err(Failure::Refused(
+                    "This thread is closed. Your reply hasn't been sent.".into(),
+                ));
+            }
+            match client.post_document_comment(id, &intent, None) {
+                Ok(_) => Ok(()),
+                Err(DocumentWriteError::Unconfirmed) => Err(Failure::Unconfirmed),
+                Err(error) => Err(Failure::Refused(error.to_string())),
+            }
+        }
     }
 }
 

@@ -61,9 +61,7 @@ impl Source {
                 };
                 // A notification quotes a reply, but the thread's root decides
                 // whether the person can answer it.
-                let closed = client.document_comment(id, &root).map_or(true, |parent| {
-                    parent.id != root || parent.deleted_at.is_some() || parent.resolved
-                });
+                let closed = !document_root_open(client, id, &root).unwrap_or(false);
                 (fields.body, root, closed)
             }
         })
@@ -176,4 +174,17 @@ impl Issues {
             .any(|p| p.id == *project_id && p.can_edit_work());
         (writable && !comment.resolved && self.is_ready()).then_some(&comment.root)
     }
+}
+
+/// The notification can point at a reply. Only the root can accept another.
+pub(super) fn document_root_open(
+    client: &Client,
+    document: &str,
+    root: &str,
+) -> Result<bool, Error> {
+    let comment = client.document_comment(document, root)?;
+    Ok(comment.id == root
+        && comment.parent_comment_id.is_none()
+        && comment.deleted_at.is_none()
+        && !comment.resolved)
 }

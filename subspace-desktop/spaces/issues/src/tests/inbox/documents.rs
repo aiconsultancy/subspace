@@ -31,10 +31,14 @@ fn comment(id: &str, parent: Option<&str>) -> Value {
 }
 
 fn documents() -> Offline {
-    with_home("project", false, false)
+    with_home("project", false, || false)
 }
 
-fn with_home(kind: &'static str, deleted: bool, resolved: bool) -> Offline {
+fn with_home(
+    kind: &'static str,
+    deleted: bool,
+    resolved: impl Fn() -> bool + Send + Sync + 'static,
+) -> Offline {
     offline_with(move |request| {
         let path = request.path.split('?').next().unwrap();
         let data = match (request.method.as_str(), path) {
@@ -56,7 +60,7 @@ fn with_home(kind: &'static str, deleted: bool, resolved: bool) -> Offline {
                 if deleted {
                     root["deletedAt"] = json!("2026-12-01T10:01:00Z");
                 }
-                root["resolved"] = json!(resolved);
+                root["resolved"] = json!(resolved());
                 root
             }
             ("POST", "/api/v1/documents/document-1/comments") => {
@@ -147,7 +151,7 @@ fn documents_have_a_filter_only_where_the_service_has_their_comments(cx: &mut Te
 #[gpui_kit::test]
 fn the_initiative_and_the_thread_root_decide_whether_to_offer_reply(cx: &mut TestAppContext) {
     for (deleted, resolved) in [(false, false), (true, false), (false, true)] {
-        let offline = with_home("initiative", deleted, resolved);
+        let offline = with_home("initiative", deleted, move || resolved);
         let (board, view) = opened(&offline, cx);
         view.update(|window, cx| window.click(MENTION, cx));
         settle_board(&board, view, |board| {
@@ -165,4 +169,53 @@ fn the_initiative_and_the_thread_root_decide_whether_to_offer_reply(cx: &mut Tes
         render(view);
         assert_eq!(has(view, "issues-inbox-reply"), !deleted && !resolved);
     }
+}
+
+#[gpui_kit::test]
+fn a_quick_reply_stays_unsent_if_the_thread_closed_while_typing(cx: &mut TestAppContext) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let closed = Arc::new(AtomicBool::new(false));
+    let state = closed.clone();
+    let offline = with_home("project", false, move || state.load(Ordering::Acquire));
+    let (board, cx) = opened(&offline, cx);
+    cx.update(|window, cx| window.click(MENTION, cx));
+    settle_board(&board, cx, |board| {
+        board
+            .inbox
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.result.is_some())
+    });
+    render(cx);
+    cx.update(|window, cx| window.click("issues-inbox-reply", cx));
+    render(cx);
+    cx.update(|window, cx| {
+        window.input("Still needed?", cx);
+        closed.store(true, Ordering::Release);
+        window.press("secondary-enter", cx);
+    });
+    settle_board(&board, cx, |board| {
+        board.inbox.replies.values().all(|draft| !draft.sending())
+    });
+    let requests = offline.mock.requests();
+    assert!(
+        requests
+            .iter()
+            .filter(|r| r.path.ends_with("/comments/root"))
+            .count()
+            >= 2
+    );
+    render(cx);
+    cx.update(|_, cx| {
+        let draft = board.read(cx).inbox.replies.values().next().unwrap();
+        assert_eq!(draft.editor.read(cx).text(cx), "Still needed?");
+    });
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r.method == "POST" && r.path.ends_with("/comments"))
+    );
 }
