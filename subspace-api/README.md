@@ -2176,13 +2176,19 @@ for it alone.
 
 **Crew changes in the browser.** For a fleet with a Stargate read service,
 observers and higher can read the working branches on a ship. Under
-`/api/v1/fleets/{fleetId}/ships/{captain}` use the captain's registration
-nick and the member ID returned by the checkout list.
+`/api/v1/fleets/{fleetId}/ships/{captain}` use the ship ID from Stargate's
+`/api/v1/fleet` (the captain's registration ID) and the member ID returned
+by the checkout list. On fleets installed with plain officer names, this ID
+matches the captain's IRC account.
 
 - `GET /checkouts` lists readable projects and branches on the current ship.
   A partial roster is marked. An unavailable or stale roster returns 503.
 - `GET /crew/{member}/diff` takes `mode` (`branch`, `committed` or `working`),
   the checkout's `project` when present and an optional `page` from `nextPage`.
+  Compare each page's `fingerprint` and `total` with the first page before
+  appending files. If either changes, discard the pages and start again.
+  If the checkout changes during the read, the API returns 409 so the
+  viewer can offer a refresh without showing a mixed snapshot.
 - `GET /crew/{member}/diff/file` takes the same mode and project, the file
   `path`, the diff fingerprint as `at` and the file's `patchNextPage` as `page`.
   A 409 means the checkout changed. Discard the old pages and read it again.
