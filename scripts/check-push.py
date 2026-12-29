@@ -32,10 +32,6 @@ PROJECT_DEPENDENCIES = {
     "subspace-ios": {".github/workflows"},
     "subspace-web": {"subspace-api"},
 }
-# The projects whose checks follow links in their documentation. A link breaks
-# when its target goes, so when a branch removes a path that main has, they
-# check the documentation that main changed in theirs.
-DOCUMENTED = {"subspace-framework", "subspace-desktop", "subspace-ios"}
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
 
@@ -77,7 +73,7 @@ def within(path, prefixes):
 
 
 def dependents(paths):
-    """The projects whose checks read one of these paths."""
+    """The projects whose checks read one of these paths; Cargo inputs count only code."""
     sources = [path for path in paths if is_code(PurePosixPath(path))]
     return ({project for project, inputs in PROJECT_DEPENDENCIES.items()
              if any(within(path, inputs) for path in paths)}
@@ -107,9 +103,12 @@ def range_paths(before, after):
                   f"{before}..{after}", "--not", main, "--")
     own = diff(new, after) | (pushed & diff(old, before)) | path_set(commits)
     readers = dependents(own)
-    documented = DOCUMENTED if diff(new, after, "--diff-filter=D") else set()
+    # The iOS link check is the only one that follows links into other
+    # projects, so when the branch removes a path that main has, it checks the
+    # documentation that main changed in iOS.
+    removes = bool(diff(new, after, "--diff-filter=D"))
     inherited = {path for path in pushed - own if path.partition("/")[0] in readers
-                 or path.partition("/")[0] in documented and documentation(PurePosixPath(path))}
+                 or removes and path.startswith("subspace-ios/") and documentation(PurePosixPath(path))}
     return own | inherited, f"the branch's own changes since main at {new[:12]}, because it brings in main"
 
 

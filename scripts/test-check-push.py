@@ -321,7 +321,8 @@ class PushHistory(unittest.TestCase):
     def test_removed_web_sample_data_guide_keeps_ios_link_checks(self):
         self.assert_ios_link_target_deletion_routes_docs("subspace-web/docs/sample-data.md")
 
-    def test_removed_framework_guide_keeps_desktop_documentation_checks(self):
+    def test_removed_framework_guide_inherits_no_desktop_documentation(self):
+        # The desktop's documentation checks skip links into other projects.
         guide = "subspace-framework/docs/guide.md"
         self.commit(guide, "# Guide\n")
         self.git("switch", "-qc", "feature")
@@ -329,15 +330,13 @@ class PushHistory(unittest.TestCase):
         self.git("commit", "-qm", "Remove the guide")
         before = self.git("rev-parse", "HEAD")
         self.git("switch", "-q", "main")
-        page = "subspace-desktop/docs/page.md"
-        self.commit(page, "[Guide](../../subspace-framework/docs/guide.md)\n")
+        self.commit("subspace-desktop/docs/page.md", "[Guide](../../subspace-framework/docs/guide.md)\n")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("switch", "-q", "feature")
         self.git("merge", "-q", "--no-edit", "main")
         paths = self.paths(before)
-        self.assertEqual(paths, [page, guide])
-        self.assertEqual(list(HOOK["project_checks"](paths)),
-                         [("subspace-framework", DOCS), ("subspace-desktop", DOCS)])
+        self.assertEqual(paths, [guide])
+        self.assertEqual(list(HOOK["project_checks"](paths)), [("subspace-framework", DOCS)])
 
     def test_code_branch_inherits_no_documentation(self):
         web = "subspace-web/src/main.tsx"
@@ -375,10 +374,10 @@ class PushHistory(unittest.TestCase):
         self.git("switch", "-qc", "feature")
         before = self.commit("subspace-framework/docs/other.md")
         self.git("switch", "-q", "main")
-        inherited = ["subspace-desktop/docs/evidence/after.png", "subspace-framework/README.md",
-                     "subspace-ios/core/README.md"]
-        # Code, and documentation that no documentation check reads, stay main's.
-        for path in [*inherited, "subspace-api/docs/evidence/a.png", "subspace-web/docs/evidence/b.png",
+        inherited = ["subspace-ios/core/README.md", "subspace-ios/docs/evidence/after.png"]
+        # Code, and documentation outside iOS, stay main's.
+        for path in [*inherited, "subspace-desktop/docs/evidence/after.png", "subspace-framework/README.md",
+                     "subspace-api/docs/evidence/a.png", "subspace-web/docs/evidence/b.png",
                      "subspace-ios/Subspace/App/RootView.swift", "subspace-desktop/src/main.rs"]:
             self.commit(path)
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -391,7 +390,6 @@ class PushHistory(unittest.TestCase):
         self.assertEqual(list(HOOK["project_checks"](paths)), [
             ("subspace-ios", ("make", "lint-checks")),
             ("subspace-framework", DOCS),
-            ("subspace-desktop", DOCS),
         ])
 
     def test_skill_markdown_keeps_api_checks_when_main_changes_the_tool_catalogue(self):
