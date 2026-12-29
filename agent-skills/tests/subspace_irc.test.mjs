@@ -894,6 +894,37 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.equal(hasCredential(api), true);
   });
 
+  test("keeps the explicit fleet shell-quoted in history and wait follow-ups", async t => {
+    const workspace = await fixture(t);
+    const other = await irc(t);
+    const slug = "fixture's-fleet";
+    const selected = [OUZEL, "--fleet", slug];
+    const hint = `'${OUZEL}' --fleet 'fixture'\\''s-fleet'`;
+    async function setup(options) {
+      const server = await irc(t, options);
+      await hosted(t, workspace, {
+        irc: other.address,
+        extraFleets: [{ ...FLEET, id: THIRD_FLEET_ID, slug, irc: server.address }],
+      });
+    }
+
+    await setup({ afterMessage: "drop" });
+    const uncertain = await workspace.run(["say", ...selected, ...AS_AGENT, QUESTION]);
+    refused(uncertain, /may have been posted/, 3);
+    assert.ok(uncertain.stderr.includes(`history ${hint} --limit 10`));
+
+    await setup({ onMessage(server, posted) {
+      server.deliver({ ...reply("r1", "On it."), reply: posted.msgid });
+    } });
+    const posted = said(await workspace.run(["say", ...selected, ...AS_AGENT, "--wait", "5", QUESTION]));
+    assert.ok(posted.includes(`wait ${hint} --thread fixture1 --after r1`));
+
+    await setup({ history: [question(), reply("r1", "On it.")] });
+    const waited = said(await workspace.run(["wait", ...selected, "--thread", "q1"]));
+    assert.ok(waited.includes(`wait ${hint} --thread q1 --after r1`));
+    assert.equal(other.connections, 0);
+  });
+
   test("lists and reads an initiative's second fleet, reading only the fleets it names", async t => {
     const workspace = await fixture(t);
     const first = await irc(t);

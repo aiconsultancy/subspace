@@ -48,6 +48,31 @@ describe("Subspace initiative fleets", () => {
       async () => { throw new Error("fixture refusal"); }), /fixture refusal/);
   });
 
+  test("lets the API resolve an embedded UUID-shaped slug before checking its effective fleet", async () => {
+    const uuid = "00000000-0000-4000-8000-0000000000aa";
+    const legacy = { ...second, slug: uuid };
+    const initiatives = [{ fleet: legacy }];
+    const matchingId = { ...first, id: uuid };
+    assert.deepEqual(await initiativeFleets(initiatives, async reference => {
+      assert.equal(reference, uuid);
+      return matchingId;
+    }, uuid), []);
+
+    const readSlug = async reference => reference === uuid ? legacy : null;
+    assert.deepEqual((await initiativeFleets(initiatives, readSlug, uuid)).map(({ fleet }) => fleet), [legacy]);
+    assert.deepEqual(await initiativeFleets(initiatives, readSlug, uuid.toUpperCase()), []);
+  });
+
+  test("requires an exact record ID for an explicit effective fleet ID", async () => {
+    const id = "00000000-0000-4000-8000-0000000000aa";
+    const collision = { ...first, slug: id };
+    const initiatives = [{ fleet: collision, effectiveFleetIds: [first.id, id] }];
+    assert.deepEqual(await initiativeFleets(initiatives, async reference => {
+      assert.equal(reference, id);
+      return collision;
+    }, id.toUpperCase()), []);
+  });
+
   test("describes recorded channels, with standard names where the record has none", async () => {
     const { entries } = await resolve([{ fleet: first }, { fleet: second }]);
     assert.deepEqual(entries.map(({ channels }) => channels), [[
@@ -72,6 +97,20 @@ describe("Subspace initiative fleets", () => {
     fleet.ships = [{ ...fleet.ships[0], channel: "#wren-ship" }, fleet.ships[1]];
     const recorded = await resolve([{ fleet }]);
     assert.deepEqual(recorded.channels[0], ["#second-starbase", "#second-command", "#wren-ship"]);
+  });
+
+  test("routes the channels of active captains without a matching ship", async () => {
+    const fleet = { ...second, agents: [...second.agents,
+      { rank: "captain", ircNick: "second-swift", shipId: null, available: true },
+      { rank: "captain", ircNick: "second-robin", shipId: "absent", available: true },
+      { rank: "captain", ircNick: "second-tern", shipId: null, available: true, shipChannel: "#tern-ship" },
+      { rank: "captain", ircNick: "second-swan", shipId: null, available: false }] };
+    const { channels, entries } = await resolve([{ fleet: first }, { fleet }]);
+    assert.deepEqual(channels[1], ["#second-starbase", "#second-command", "#second-wren", "#second-swift",
+      "#second-robin", "#tern-ship"]);
+    for (const channel of ["#second-swift", "#second-robin", "#tern-ship"]) {
+      assert.deepEqual(serversFor(entries, channel), [OTHER_IRC]);
+    }
   });
 
   test("gives an initiative's own channels to its embedded fleet alone, each once", async () => {

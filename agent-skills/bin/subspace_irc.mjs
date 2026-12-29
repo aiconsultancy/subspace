@@ -295,6 +295,10 @@ class Irc {
   socketError;
   wake;
 
+  constructor(fleet) {
+    this.fleet = fleet;
+  }
+
   async open({ host, port, tls, ca }) {
     const options = { host, port: Number(port) };
     this.socket = tls
@@ -471,6 +475,10 @@ function hasHistory(irc) {
   return irc.caps.has("batch") && (irc.caps.has("draft/chathistory") || irc.caps.has("chathistory"));
 }
 
+function fleetOption(fleet) {
+  return fleet ? ` --fleet '${fleet.replaceAll("'", "'\\''")}'` : "";
+}
+
 class Watch {
   seen = new Set();
   found = false;
@@ -506,7 +514,7 @@ class Watch {
   }
 
   again() {
-    return [`wait '${this.channel}'`, ...this.threads.map(id => `--thread ${id}`),
+    return [`wait '${this.channel}'${fleetOption(this.irc.fleet)}`, ...this.threads.map(id => `--thread ${id}`),
       ...this.senders.map(nick => `--from ${nick}`), this.anchor && `--after ${this.anchor}`].filter(Boolean).join(" ");
   }
 }
@@ -788,7 +796,7 @@ function uncertainPost(irc, channel, detail) {
     return `${detail} The message was sent${shownIds(irc.watch.ids)}; do not send it again.${hint}`;
   }
   return `${detail} This came after the message was written, so it may have been posted. Check with: `
-    + `history '${channel}' --limit 10, and send it again only if it is not there.`;
+    + `history '${channel}'${fleetOption(irc.fleet)} --limit 10, and send it again only if it is not there.`;
 }
 
 const USAGE = `Usage: node ${SCRIPT} [--config FILE | --api-url URL] [--sign-in METHOD] [--target NAME] [--fleet FLEET] COMMAND
@@ -898,7 +906,7 @@ async function main(args) {
   const composed = command === "say"
     ? await compose(mode, channel, options.model, options.human, options.message, replyTo) : null;
   let server;
-  const irc = new Irc();
+  const irc = new Irc(options.fleet);
   try {
     server = await mode.serverFor(channel, options.fleet);
     const guard = options.handover === undefined ? null : await handoverGuard(mode, server, options);

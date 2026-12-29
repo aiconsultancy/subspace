@@ -1,6 +1,8 @@
 // The fleets of a person's initiatives, with their IRC servers and channels, from the Subspace API's
 // records. subspace_irc.mjs lists these channels and picks a channel's server from them.
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export function fold(name) {
   // Match Unicode case folding, including expansions, without the context-sensitive lowercasing of whole words.
   return name.replace(/[^\x00-\x7f]/gu, character => {
@@ -18,24 +20,29 @@ function fleetServer(fleet) {
 }
 
 // Where the record names no channel, the installer's standard name stands in, as in the web and desktop
-// apps: #<slug>-starbase, #<slug>-command and #<nick> for each active captain of a ship.
+// apps: #<slug>-starbase, #<slug>-command and #<nick> for each active captain.
 function fleetChannels(fleet, own) {
   const { slug, agents = [], ships = [] } = fleet;
   const admiral = agents.find(agent => agent.rank === "rearAdmiral" && agent.ircNick);
   const who = admiral ? `the rear admiral, ${admiral.ircNick},` : "the rear admiral";
+  const captains = agents.filter(agent => agent.rank === "captain" && agent.ircNick);
+  const shipIds = new Set(ships.map(ship => ship.id));
+  const captainChannel = captain => captain.shipChannel?.trim() || `#${captain.ircNick}`;
   const standard = [
     { name: fleet.starbaseChannel || (slug && `#${slug}-starbase`),
       about: `Starbase: people and ${who} who answers every message` },
     { name: fleet.commandChannel || (slug && `#${slug}-command`),
       about: "Fleet command: officers coordinate; an officer answers only when named" },
     ...ships.flatMap(ship => {
-      const captains = agents.filter(agent => agent.rank === "captain" && agent.shipId === ship.id && agent.ircNick);
-      const names = captains.map(agent => `captain ${agent.ircNick}${agent.available === false ? " (inactive)" : ""}`);
+      const assigned = captains.filter(captain => captain.shipId === ship.id);
+      const names = assigned.map(agent => `captain ${agent.ircNick}${agent.available === false ? " (inactive)" : ""}`);
       const channels = ship.channel ? [ship.channel]
-        : captains.filter(agent => agent.available !== false).map(agent => `#${agent.ircNick}`);
+        : assigned.filter(captain => captain.available !== false).map(captainChannel);
       const about = `Ship ${ship.name}: ${names.join(", ") || "its captain"} answers every message`;
       return channels.map(name => ({ name, about }));
     }),
+    ...captains.filter(captain => captain.available !== false && !shipIds.has(captain.shipId))
+      .map(captain => ({ name: captainChannel(captain), about: `Captain ${captain.ircNick} answers every message` })),
   ].filter(({ name }) => name);
   const known = new Set(standard.map(({ name }) => fold(name)));
   const others = own.filter((name, index) => !known.has(fold(name))
@@ -60,13 +67,17 @@ export async function initiativeFleets(initiatives, readFleet, reference) {
     return Promise.all(Array.from(ids, async id => entryFor(embedded.get(id) ?? await readFleet(id))));
   }
 
-  // The API accepts a fleet slug as well as an ID. Check the returned ID against the effective fleets.
   const key = fold(reference);
   const id = [...ids].find(id => fold(id) === key);
-  const listed = id ? embedded.get(id) : [...embedded.values()]
-    .find(fleet => ids.has(fleet.id) && fold(fleet.slug ?? "") === key);
-  const fleet = listed ?? await readFleet(id ?? key, { allowMissing: !id });
-  return fleet && ids.has(fleet.id) ? [entryFor(fleet)] : [];
+  const uuid = UUID.test(reference);
+  let listed = embedded.get(id);
+  // Only the API can rule out an organisation-wide ID match for a UUID-shaped slug.
+  if (!id && !uuid) {
+    listed = [...embedded.values()].find(fleet => ids.has(fleet.id) && fold(fleet.slug ?? "") === key);
+  }
+  const fleet = listed ?? await readFleet(id ?? (uuid ? reference : key), { allowMissing: !id });
+  if (!fleet || (id ? fleet.id !== id : !ids.has(fleet.id))) return [];
+  return [entryFor(fleet)];
 }
 
 // The distinct servers that may carry the channel: those of the fleets that list it, else of every fleet.
