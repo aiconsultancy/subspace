@@ -218,7 +218,8 @@ fn recent_rows(
         }))
 }
 
-fn section(title: &'static str, body: AnyElement, tokens: &Tokens) -> Div {
+/// A titled part of the page, ruled off from what is above it.
+pub(crate) fn section(title: &'static str, body: AnyElement, tokens: &Tokens) -> Div {
     v_flex()
         .gap_2()
         .border_t_1()

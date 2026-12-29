@@ -78,7 +78,7 @@ pub use query::{DecisionQuery, IssueQuery, MAX_DECISION_PAGE_SIZE, PageRequest};
 use serde::de::DeserializeOwned;
 use subspace_client_route::Route;
 use subspace_framework::core::Secret;
-pub use transport::Error;
+pub use transport::{Error, collect_pages};
 use url::Url;
 pub use writing::{CommentIntent, CommentPost, WriteError};
 

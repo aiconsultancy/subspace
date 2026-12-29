@@ -68,7 +68,8 @@ pub(crate) fn hidden_endpoint(error: Error) -> bool {
     matches!(error, Error::NotFound | Error::UnexpectedStatus(405 | 501))
 }
 
-pub(super) fn collect_pages<T, E: From<Error>>(
+/// Every page of a list, one read after another.
+pub fn collect_pages<T, E: From<Error>>(
     mut read: impl FnMut(&crate::PageRequest) -> Result<crate::model::Page<T>, E>,
 ) -> Result<Vec<T>, E> {
     let mut request = crate::PageRequest {

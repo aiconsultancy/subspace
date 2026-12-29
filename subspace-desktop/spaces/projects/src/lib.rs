@@ -5,6 +5,7 @@ mod docks;
 mod documents;
 mod editor;
 mod evidence;
+mod favourites;
 mod initiative;
 mod members;
 mod menus;
@@ -20,7 +21,10 @@ mod state;
 mod test_workspace;
 mod view;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task,
@@ -47,6 +51,7 @@ use subspace_framework::lucide::IconName;
 use navigation::ProjectSection;
 
 const ACCOUNT_WATCH: Duration = Duration::from_millis(250);
+const PAGES_WATCH: Duration = Duration::from_secs(60);
 
 enum Write {
     Project(ProjectFields),
@@ -92,6 +97,9 @@ pub struct Projects {
     section: ProjectSection,
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
+    favourites: favourites::Favourites,
+    /// The pages that show the ones below them, in every project.
+    open_pages: HashSet<String>,
     unkept_drafts: documents::draft::UnkeptDrafts,
     evidence: evidence::Evidence,
     editor: Option<editor::Editor>,
@@ -106,6 +114,7 @@ pub struct Projects {
     pending_directory_cache: ProjectCacheUpdate,
     pending_record_cache: ProjectCacheUpdate,
     _account_task: Task<()>,
+    _pages_task: Task<()>,
     _initiative_changes: Subscription,
     /// The app and the window can close with typed text on its way to disk.
     _closing: [Subscription; 2],
@@ -171,7 +180,7 @@ impl Dashboard for Projects {
         Some(settings::factory)
     }
 
-    fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initiatives = Catalog::shared(cx);
         let (initiative_id, initiative_hidden) = initiative::scope(initiatives.read(cx));
         let changes = cx.observe(&initiatives, |this, _, cx| this.follow_initiative(cx));
@@ -203,6 +212,8 @@ impl Dashboard for Projects {
             section: ProjectSection::Overview,
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
+            favourites: Default::default(),
+            open_pages: HashSet::new(),
             unkept_drafts: documents::draft::UnkeptDrafts::default(),
             evidence: evidence::Evidence::default(),
             editor: None,
@@ -224,6 +235,7 @@ impl Dashboard for Projects {
                     }
                 }
             }),
+            _pages_task: Self::watch_pages(window, cx),
             _initiative_changes: changes,
             _closing: documents::draft::keep_on_closing(cx),
         }

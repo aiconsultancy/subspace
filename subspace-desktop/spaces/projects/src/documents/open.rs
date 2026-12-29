@@ -95,6 +95,21 @@ impl OpenDocument {
         }
     }
 
+    /// Write replies omit the permission read. A move to another home must
+    /// never carry the previous home's permissions with it.
+    pub(super) fn show_write(&mut self, mut record: Box<CoreDocument>) {
+        if let Some(home) = &mut record.home
+            && let Some(previous) = self.record().and_then(|doc| doc.home.as_ref())
+            && previous.kind == home.kind
+            && previous.id == home.id
+            && home.initiative_access.is_none()
+        {
+            home.initiative_access
+                .clone_from(&previous.initiative_access);
+        }
+        self.publish(Published::from_record(record));
+    }
+
     /// Shows what the service has now. A read still running is older.
     pub(super) fn publish(&mut self, content: Published) {
         self.task = None;
@@ -348,6 +363,39 @@ mod tests {
 
     use super::{Error, OpenDocument, OpenDocuments, ProjectDocument, Published};
     use crate::documents::tests::{content, row};
+
+    #[test]
+    fn only_a_write_in_the_same_home_keeps_the_readers_access() {
+        let mut tab = OpenDocument::new(row("notes", "Fixture notes"));
+        let mut record: super::CoreDocument = serde_json::from_value(serde_json::json!({
+            "id": "notes", "orgId": "org", "title": "Fixture notes", "content": "",
+            "version": 1, "revisionNumber": 1, "lastSavedAt": "2026-01-03T10:00:00Z",
+            "home": {"kind":"initiative", "id":"a", "name":"Example"}
+        }))
+        .unwrap();
+        let mut initial = record.clone();
+        initial.home.as_mut().unwrap().initiative_access = Some(
+            serde_json::from_value(
+                serde_json::json!({"canEditWork":true, "canManageSettings":true}),
+            )
+            .unwrap(),
+        );
+        tab.finish(Ok(Published::from_record(Box::new(initial))));
+        tab.show_write(Box::new(record.clone()));
+        let knows = |tab: &OpenDocument| {
+            tab.record()
+                .unwrap()
+                .home
+                .as_ref()
+                .unwrap()
+                .initiative_access
+                .is_some()
+        };
+        assert!(knows(&tab));
+        record.home.as_mut().unwrap().id = "b".into();
+        tab.show_write(Box::new(record));
+        assert!(!knows(&tab));
+    }
 
     #[test]
     fn a_passing_fault_keeps_the_text_and_a_refusal_removes_it() {

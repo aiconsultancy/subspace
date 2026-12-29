@@ -18,28 +18,81 @@ fn client() -> Result<Client, Error> {
     Client::new()
 }
 
+/// Who is signed in, and what they may see, for as long as both stay the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AccountScope {
+    account: Option<u64>,
+    revision: u64,
+}
+
+impl AccountScope {
+    pub(crate) fn now() -> Self {
+        Self {
+            account: signed_in_generation(),
+            revision: access_revision(),
+        }
+    }
+
+    pub(crate) fn is_current(self) -> bool {
+        self.matches(Self::now())
+    }
+
+    fn matches(self, other: Self) -> bool {
+        self.account == other.account && self.revision == other.revision
+    }
+
+    pub(crate) fn of(board: &Projects) -> Self {
+        Self {
+            account: board.account,
+            revision: board.access_revision,
+        }
+    }
+
+    pub(crate) fn spawn<T: Send + 'static, E: From<Error> + Send + 'static>(
+        self,
+        work: impl FnOnce(&Client) -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&mut Projects, Result<T, E>, &mut Context<Projects>) + 'static,
+        cx: &Context<Projects>,
+    ) -> Task<()> {
+        let pending = cx.background_spawn(async move { self.run(work) });
+        cx.spawn(async move |board, cx| {
+            let result = pending.await;
+            _ = board.update(cx, |board, cx| {
+                if self.is_current() && self.matches(Self::of(board)) {
+                    done(board, result, cx);
+                }
+            });
+        })
+    }
+
+    pub(crate) fn run<T, E: From<Error>>(
+        self,
+        work: impl FnOnce(&Client) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let client = client()?;
+        if !self.is_current() {
+            return Err(Error::SignInNeeded.into());
+        }
+        work(&client)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ProjectScope {
     project: String,
-    account: Option<u64>,
-    revision: u64,
+    account: AccountScope,
 }
 
 impl ProjectScope {
     pub(crate) fn selected(board: &Projects) -> Option<Self> {
         Some(Self {
             project: board.selected.clone()?,
-            account: board.account,
-            revision: board.access_revision,
+            account: AccountScope::of(board),
         })
     }
 
-    fn account_is_current(&self) -> bool {
-        self.account == signed_in_generation() && self.revision == access_revision()
-    }
-
     pub(crate) fn current(&self, board: &Projects) -> bool {
-        self.account_is_current() && board.selected.as_ref() == Some(&self.project)
+        self.account.is_current() && board.selected.as_ref() == Some(&self.project)
     }
 
     pub(crate) fn run_scoped<T, E>(
@@ -49,11 +102,8 @@ impl ProjectScope {
     where
         E: From<Error>,
     {
-        let client = client()?;
-        if !self.account_is_current() {
-            return Err(Error::SignInNeeded.into());
-        }
-        work(client, self.project)
+        self.account
+            .run(|client| work(client.clone(), self.project))
     }
 
     pub(crate) fn spawn<T, E>(

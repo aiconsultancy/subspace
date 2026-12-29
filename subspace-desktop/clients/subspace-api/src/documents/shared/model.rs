@@ -41,6 +41,9 @@ pub struct DocumentHome {
     pub kind: DocumentHomeKind,
     pub id: String,
     pub name: String,
+    /// The reader checks the initiative itself, which can differ from channel membership.
+    #[serde(skip)]
+    pub initiative_access: Option<crate::model::InitiativeAccess>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
