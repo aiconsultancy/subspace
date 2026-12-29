@@ -132,12 +132,15 @@ impl Discussion {
     }
 
     /// A single live change normally needs just the changed comment. If we
-    /// missed its parent or two changes overlap, read a consistent list.
+    /// missed a read, lack its parent or have overlapping changes, read the list.
     pub(super) fn changed(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         let scope = AccountScope::now();
-        let Some(id) =
-            id.filter(|_| self.scope == scope && self.threads.is_some() && self.read.is_none())
-        else {
+        let Some(id) = id.filter(|_| {
+            self.scope == scope
+                && self.threads.is_some()
+                && self.read.is_none()
+                && self.error.is_none()
+        }) else {
             return self.read(cx);
         };
         let (document, id) = (self.document.clone(), id.to_owned());

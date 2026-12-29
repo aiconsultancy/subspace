@@ -23,6 +23,7 @@ pub(crate) struct ServiceComment {
 pub(crate) struct ServiceComments {
     pub(crate) all: Vec<ServiceComment>,
     pub(crate) followed: bool,
+    pub(crate) unavailable: bool,
 }
 
 impl ServiceComments {
@@ -87,6 +88,9 @@ impl ServiceComments {
     }
 
     fn list(&self, root: Option<&str>, query: &str) -> Reply {
+        if self.unavailable {
+            return (503, json!({"detail": "Try again later."}));
+        }
         let all = self.all.iter();
         let listed = all.filter(|comment| comment.parent.as_deref() == root);
         page(

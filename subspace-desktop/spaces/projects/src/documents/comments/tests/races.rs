@@ -236,3 +236,33 @@ fn an_edit_deleted_elsewhere_can_be_copied_but_not_submitted(cx: &mut TestAppCon
         assert_eq!(typed(&board, &edit, view), before);
     }
 }
+
+#[gpui_kit::test]
+fn the_next_live_hint_recovers_comments_missed_during_an_outage(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = serving(kind, |comments| {
+            comments.root("first", "Mira", "Which build?");
+        });
+        let (board, view) = opened(cx);
+        let discussion = discussion(&board, view);
+        service.record().comments.as_mut().unwrap().unavailable = true;
+        discussion.update(view, |discussion, cx| discussion.read(cx));
+        settle(view);
+        assert!(discussion.read_with(view, |discussion, _| discussion.error.is_some()));
+        assert!(has("document-comment-body:first", view));
+        {
+            let mut record = service.record();
+            let comments = record.comments.as_mut().unwrap();
+            comments.unavailable = false;
+            comments.root("missed", "Mira", "The earlier build.");
+            comments.root("latest", "Mira", "Check the notes.");
+        }
+        discussion.update(view, |discussion, cx| {
+            discussion.changed(Some("latest"), cx)
+        });
+        settle(view);
+        assert!(discussion.read_with(view, |discussion, _| discussion.error.is_none()));
+        assert!(has("document-comment-body:missed", view));
+        assert!(has("document-comment-body:latest", view));
+    }
+}
