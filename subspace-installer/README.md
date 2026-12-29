@@ -2481,11 +2481,14 @@ reports or a paired CLIProxyAPI management panel use a snapshot.
 On a fleet with the collector, an install, upgrade or restore with systemd
 then runs it and waits up to 45 seconds for a run that read the proxy's
 account list and published it in a fresh snapshot, not only one that exited
-cleanly. This does not show that Claude or Codex answered, or that anyone has
-signed in. If no run does, it warns that the guard keeps its last state until a reading
-works, so it can neither start nor lift a pause; the install still succeeds, and
-`sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service`
-shows why.
+cleanly. This does not show that Claude or Codex answered, or that anyone
+has signed in. If no run does, it warns that the guard keeps its last state
+until a reading works, so it can neither start nor lift a pause; the install
+still succeeds. To find the cause, run
+`sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service -u subspace-fleet-proxy.service`.
+"Could not publish usage snapshot" means the collector could not write its
+file; "Usage snapshot published" without a reading means it ran but could not
+read the proxy, so look at the proxy's lines.
 The installer pins and installs the Stargate code as root. The collector
 runs as the proxy UID, which owns the OAuth
 files. CLIProxyAPI offers no scoped management key. The proxy user owns

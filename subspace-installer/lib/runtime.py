@@ -3977,8 +3977,7 @@ USAGE_SNAPSHOT_LIMIT = 128 * 1024
 USAGE_CHECK_WARNING = (
     "subspace-fleet: warning: the first quota reading after this install failed. The usage guard keeps its last "
     "state until a reading works, so it can neither start nor lift a pause. See sudo journalctl "
-    "--namespace=subspace-fleet -u "
-    f"{USAGE_COLLECTOR_UNITS[0]}.")
+    f"--namespace=subspace-fleet -u {USAGE_COLLECTOR_UNITS[0]} -u {PREFIX}proxy.service.")
 
 
 def accounts_published(path, since_ns):
