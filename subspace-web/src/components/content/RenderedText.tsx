@@ -41,6 +41,7 @@ export function RenderedText({
     }));
 
     return markdownTree(rendered.html, {
+      codeCopies: rendered.codeCopies,
       runs,
       openFile: (index, opener) => {
         openFileViewer(owner, files, index, opener);

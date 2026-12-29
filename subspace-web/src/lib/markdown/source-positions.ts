@@ -1,3 +1,4 @@
+import { recoverCode } from "./code-source.ts";
 import { imageLabel } from "./image-label.ts";
 import {
   alignEscapes,
@@ -53,6 +54,12 @@ export interface SourcePositions {
 interface Places {
   readonly leaves: Leaf[];
   readonly inline: InlineRange[];
+}
+
+interface BlockPlaces extends Places {
+  readonly includeText: boolean;
+  readonly source: string;
+  readonly codeSources: Map<Token, Cut>;
 }
 
 /** The attribute that carries a leaf's number in the HTML until `readPositions` takes it out. */
@@ -228,13 +235,20 @@ function placeInline(
   });
 }
 
-function placeCode(token: Tokens.Code, raw: Cut, places: Places): Token {
-  if (token.text === "" || DIAGRAM.test(token.lang ?? "")) return token;
+function placeCode(token: Tokens.Code, raw: Cut, places: BlockPlaces): Token {
+  const code = recoverCode(token, raw, places.source);
 
-  const fenceLines = token.codeBlockStyle === "indented" ? 0 : 1;
-  const text = alignLines(raw, token.text, fenceLines);
+  if (code === null) return token;
 
-  return text === null ? token : leafToken(token, characters(text), places);
+  places.codeSources.set(token, code);
+
+  const shown = { ...token, text: code.text };
+
+  return !places.includeText ||
+    code.text === "" ||
+    DIAGRAM.test(token.lang ?? "")
+    ? shown
+    : leafToken(shown, characters(code), places);
 }
 
 function placeHeading(token: Tokens.Heading, raw: Cut, places: Places): Token {
@@ -251,7 +265,7 @@ function placeHeading(token: Tokens.Heading, raw: Cut, places: Places): Token {
   };
 }
 
-function placeList(token: Tokens.List, raw: Cut, places: Places): Token {
+function placeList(token: Tokens.List, raw: Cut, places: BlockPlaces): Token {
   let position = 0;
 
   return {
@@ -294,7 +308,8 @@ function placeTable(token: Tokens.Table, raw: Cut, places: Places): Token {
 function placeContents(
   tokens: readonly Token[],
   raw: Cut,
-  places: Places,
+  places: BlockPlaces,
+  quoteText?: string,
 ): Token[] {
   let text = "";
 
@@ -305,6 +320,7 @@ function placeContents(
     if (
       text !== "" &&
       next !== "" &&
+      token.type !== "space" &&
       !text.endsWith("\n") &&
       !next.startsWith("\n")
     )
@@ -313,20 +329,35 @@ function placeContents(
     text += next;
   }
 
-  return placeBlocks(tokens, alignLines(raw, text), places);
+  const contents =
+    alignLines(raw, text) ??
+    (quoteText === undefined ? null : alignLines(raw, quoteText));
+
+  return placeBlocks(tokens, contents, places);
 }
 
 function placeBlocks(
   tokens: readonly Token[],
   source: Cut | null,
-  places: Places,
+  places: BlockPlaces,
 ): Token[] {
   return placeEach(tokens, source, (token, raw) => {
     if (!isMarkedToken(token)) return token;
 
+    if (
+      !places.includeText &&
+      token.type !== "blockquote" &&
+      token.type !== "list" &&
+      token.type !== "code"
+    )
+      return token;
+
     switch (token.type) {
       case "blockquote": {
-        return { ...token, tokens: placeContents(token.tokens, raw, places) };
+        return {
+          ...token,
+          tokens: placeContents(token.tokens, raw, places, token.text),
+        };
       }
 
       case "code": {
@@ -368,9 +399,19 @@ function placeBlocks(
   });
 }
 
-/** Numbers the shown text in `tokens`, which the parser cut from `source`. */
-export function placeTokens(tokens: readonly Token[], source: string) {
-  const places: Places = { leaves: [], inline: [] };
+/** Locates code blocks and optionally numbers the text the parser cut from `source`. */
+export function placeTokens(
+  tokens: readonly Token[],
+  source: string,
+  { includeText = true }: { readonly includeText?: boolean } = {},
+) {
+  const places: BlockPlaces = {
+    leaves: [],
+    inline: [],
+    codeSources: new Map(),
+    includeText,
+    source,
+  };
 
   const placed = placeBlocks(
     tokens,

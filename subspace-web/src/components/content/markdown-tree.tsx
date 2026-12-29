@@ -10,10 +10,10 @@ import {
 } from "@/lib/markdown/index.ts";
 import { REF_KIND_ATTRIBUTE } from "@/lib/refs/ref-dom.ts";
 
+import { CodeBlock } from "./CodeBlock.tsx";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
 import { RefMark } from "./RefMark.tsx";
-import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
 
 import type { ComponentType, ReactNode } from "react";
 import type { TextRange } from "@/lib/markdown/source-positions.ts";
@@ -27,6 +27,7 @@ import type { RefKind } from "@/lib/refs/ref-pattern.ts";
  */
 
 export interface MarkdownTreeActions {
+  readonly codeCopies?: readonly string[] | undefined;
   /** Opens the viewer on the text's file at `index`. */
   readonly openFile: (index: number, opener: HTMLElement) => void;
   /** Without it the text is plain text. */
@@ -49,6 +50,7 @@ export interface TextRuns {
 }
 
 interface TreeContext extends MarkdownTreeActions {
+  readonly copies: ReadonlyMap<Element, string>;
   /** Where each text node starts in the text of the whole. */
   readonly starts: ReadonlyMap<Node, number>;
   readonly linked: boolean;
@@ -226,6 +228,24 @@ function refElement(
   return drawRun(element, tile, context, key);
 }
 
+/** A highlighted token still occupies the same place in the document. */
+function codeRenderer(code: Element, context: TreeContext) {
+  const { runs } = context;
+  const range = runs && textRange(code, context);
+
+  if (!runs || !range) return;
+
+  return function renderText(text: string, offset: number) {
+    const start = range.start + offset;
+
+    return (
+      <runs.Run start={start} end={start + text.length} linked={false}>
+        {text}
+      </runs.Run>
+    );
+  };
+}
+
 function convertElement(
   element: Element,
   context: TreeContext,
@@ -271,20 +291,22 @@ function convertElement(
     );
   }
 
-  if (tag === "pre") {
+  if (tag === "pre" && element.firstElementChild?.localName === "code") {
     const code = element.firstElementChild;
 
-    if (
-      code?.localName === "code" &&
-      /^language-(?:mermaid|mmd)$/iu.test(code.className)
-    ) {
+    if (/^language-(?:mermaid|mmd)$/iu.test(code.className)) {
       return <MermaidDiagram key={key} source={code.textContent} />;
     }
 
-    props["tabIndex"] = "0";
-    props[SCROLLS_ATTRIBUTE] = "";
-    props["aria-label"] = "Code block";
-    props["role"] = "group";
+    return (
+      <CodeBlock
+        key={key}
+        source={code.textContent}
+        copySource={context.copies.get(code)}
+        language={code.className.replace(/^language-/u, "")}
+        renderText={codeRenderer(code, context)}
+      />
+    );
   }
 
   if (tag === "a" && fileIndex !== null) {
@@ -345,11 +367,23 @@ export function markdownTree(
 
   // Sanitised by renderMarkdown; a template's content is inert.
   template.innerHTML = html;
+  const copies = new Map<Element, string>();
+
+  if (actions.codeCopies?.length) {
+    const blocks = template.content.querySelectorAll("pre > code");
+
+    for (const [index, code] of blocks.entries()) {
+      const source = actions.codeCopies[index];
+
+      if (source !== undefined) copies.set(code, source);
+    }
+  }
 
   return convertChildren(
     template.content,
     {
       ...actions,
+      copies,
       starts: actions.runs ? textStarts(template.content) : new Map(),
       linked: false,
     },
