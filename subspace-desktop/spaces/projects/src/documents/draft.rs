@@ -427,13 +427,12 @@ impl Projects {
     }
 
     pub(crate) fn publish_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .documents
-            .open
-            .active()
-            .is_some_and(|tab| tab.review_ready() && !tab.requires_review())
+        if let Some(tab) = self.documents.open.active()
+            && tab.review_ready()
+            && !tab.requires_review()
+            && let Some(version) = tab.record().map(|record| record.version)
         {
-            self.update_draft(cx, |editor, cx| editor.publish(window, cx));
+            self.update_draft(cx, |editor, cx| editor.publish(version, window, cx));
         }
     }
 

@@ -6,7 +6,8 @@ export type Draft = { token: string; baseRevision: number; title: string; conten
 export type DraftAction =
   | { kind: "read" }
   | { kind: "save"; input: Omit<Draft, "token"> & { token?: string } }
-  | { kind: "discard" | "publish"; token: string };
+  | { kind: "discard"; token: string }
+  | { kind: "publish"; token: string; documentVersion?: number };
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 

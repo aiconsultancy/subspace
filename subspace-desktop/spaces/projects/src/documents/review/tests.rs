@@ -242,3 +242,61 @@ fn a_review_timeout_can_be_retried_from_history(cx: &mut TestAppContext) {
     assert!(!shows("document-review-retry", view));
     assert!(shows("document-restore", view));
 }
+
+#[gpui_kit::test]
+fn a_move_before_the_poll_stops_direct_publication(cx: &mut TestAppContext) {
+    let service = Service::start(Kind::Subspace);
+    let (_board, view) = opened(cx);
+    click("document-edit", view);
+    view.simulate_input("Keep this private. ");
+    settle(view);
+    {
+        let mut record = service.record();
+        record.home_id = "project-other";
+        record.version += 1;
+    }
+    click("document-draft-publish", view);
+    assert_eq!(service.record().revisions.len(), 2);
+    assert!(shows("document-draft-accept-home", view));
+    assert!(shows("document-draft", view));
+}
+
+#[gpui_kit::test]
+fn a_downgrade_keeps_only_the_reviewers_own_words(cx: &mut TestAppContext) {
+    let service = serving(Kind::Subspace, in_review(7, "Release on Friday."));
+    let (board, view) = opened(cx);
+    click("document-review-compare", view);
+    click("document-review-feedback", view);
+    board.update_in(view, |board, window, cx| {
+        let response = board
+            .documents
+            .open
+            .active()
+            .unwrap()
+            .review
+            .response
+            .as_ref()
+            .unwrap();
+        response.feedback.update(cx, |input, cx| {
+            input.set_value("Check the date", window, cx)
+        });
+        response
+            .quote
+            .update(cx, |input, cx| input.set_value("Friday", window, cx));
+    });
+    service
+        .record()
+        .features
+        .retain(|name| *name != "documentReviews");
+    board.update(view, |board, cx| board.read_open_document(cx));
+    settle(view);
+    assert!(!shows("document-review-send", view));
+    assert!(!shows("document-review-compare", view));
+    click("document-review-copy", view);
+    assert_eq!(
+        view.read_from_clipboard().and_then(|item| item.text()),
+        Some("Check the date".into())
+    );
+    click("document-review-discard", view);
+    assert!(!shows("document-review-copy", view));
+}

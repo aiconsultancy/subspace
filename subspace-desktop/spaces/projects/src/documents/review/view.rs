@@ -18,13 +18,11 @@ pub(in crate::documents) fn render(
 ) -> Option<Div> {
     let panel = &tab.review;
     let error = read_error(this, tab, tokens, cx);
-    let Some(review) = panel.state.as_ref() else {
-        return error;
-    };
-    let retained = panel.stale_response().map(|response| unsent(response, cx));
-    if !review.can_edit {
+    let retained = super::recovery::retained_input(panel, cx);
+    let Some(review) = panel.state.as_ref().filter(|state| state.can_edit) else {
         return retained.or(error);
-    }
+    };
+    let recovering = retained.is_some();
     let blocked = this.editing_held() || !tab.review_ready();
     let mut group = v_flex()
         .min_w_0()
@@ -59,7 +57,7 @@ pub(in crate::documents) fn render(
     group = group.children(draft.feedback.clone());
     if let Some(comparison) = &panel.comparison {
         group = group.child(comparison.clone());
-        if review.can_review && !stale && panel.stale_response().is_none() {
+        if review.can_review && !stale && !recovering {
             group = group.child(decisions(
                 tab,
                 panel.response.as_ref(),
@@ -258,48 +256,4 @@ fn decisions(
             .on_click(cx.listener(|this, _, window, cx| this.toggle_response(window, cx))),
         ),
     )
-}
-
-/// Keep a refused reply available to copy, never to send to a different draft.
-fn unsent(response: &Response, cx: &Context<Projects>) -> Div {
-    let feedback = response.feedback.clone();
-    let quote = response.quote.clone();
-    v_flex()
-        .gap_2()
-        .child(format!(
-            "Review changed. You have unsent feedback on draft {}.",
-            response.number
-        ))
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    action_button(
-                        "document-review-copy",
-                        Intent::Neutral,
-                        None,
-                        "Copy feedback",
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let quote = quote.read(cx).value();
-                        let feedback = feedback.read(cx).value();
-                        let text = if quote.is_empty() {
-                            feedback.to_string()
-                        } else {
-                            format!("“{quote}”\n\n{feedback}")
-                        };
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    })),
-                )
-                .child(
-                    action_button(
-                        "document-review-discard",
-                        Intent::Quiet,
-                        None,
-                        "Discard feedback",
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_response(window, cx))),
-                ),
-        )
 }

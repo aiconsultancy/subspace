@@ -29515,6 +29515,7 @@ export interface operations {
                 "application/json": {
                     /** Format: uuid */
                     token: string;
+                    documentVersion?: number;
                 };
             };
         };

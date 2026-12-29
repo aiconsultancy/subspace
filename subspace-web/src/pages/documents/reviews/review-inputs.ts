@@ -79,16 +79,21 @@ export function useReviewFeedback(
 ) {
   const write = useReviewDecision(id);
   const { note, setNote, edits } = useReviewInputs();
-  // Only a mounted panel for this home and policy may hold a passage.
   const [selection, setSelection] = useState<ReviewInput["selection"]>();
-  const quote = typeof selection === "object" ? selection.quote : undefined;
 
-  const current =
+  // The review poll can retire the draft before the document poll sees a
+  // move. Keep the person's own words, but forget the old passage immediately.
+  const sameDraft =
     scope === note?.scope &&
     note.number === state.draft?.number &&
-    state.canReview &&
-    !stale;
+    state.canEdit;
 
+  if (!sameDraft && selection !== undefined) setSelection(undefined);
+
+  const quote =
+    sameDraft && typeof selection === "object" ? selection.quote : undefined;
+
+  const current = sameDraft && state.canReview && !stale;
   const unsent = !current && (Boolean(note?.text) || Boolean(quote));
 
   const clearFeedback = () => {
@@ -104,7 +109,7 @@ export function useReviewFeedback(
     interrupted: edits?.interrupted,
     input: current ? { text: note.text, selection } : undefined,
     onFeedback: (input: ReviewInput) => {
-      if (!state.draft || unsent) return;
+      if (!state.draft || !state.canEdit || unsent) return;
       setNote({ text: input.text, scope, number: state.draft.number });
       setSelection(input.selection);
     },

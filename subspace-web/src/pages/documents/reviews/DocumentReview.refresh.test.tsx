@@ -9,7 +9,7 @@ import {
   replace,
   readableSavedDocument,
 } from "@/mocks/handlers/documents-store.ts";
-import { click } from "@/test/draft-editor.ts";
+import { click, field, openEditor } from "@/test/draft-editor.ts";
 import { holdReads } from "@/test/hold-request.ts";
 import { send } from "@/test/mock-requests.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -40,6 +40,97 @@ function moveToPlatform() {
     version: item.version + 1,
   };
 }
+
+async function leaveFeedback() {
+  const { services } = await renderApp(plan);
+  await click("Compare draft");
+
+  const source = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Draft 1 · Mobile release plan",
+  });
+
+  const start = source.value.indexOf("22 January");
+  source.focus();
+  source.setSelectionRange(start, start + 10);
+  fireEvent.select(source);
+  await screen.findByText("22 January");
+  fireEvent.change(screen.getByRole("textbox", { name: "Feedback" }), {
+    target: { value: "Check the dates." },
+  });
+
+  return services;
+}
+
+async function enablePlatformReviews() {
+  const target = readableSavedDocument(architectureId)?.home?.id;
+  assert.isDefined(target);
+  await send("PUT", `/document-review-policies/project/${target}`, {
+    version: 0,
+    mode: "home-managers",
+  });
+}
+
+async function savePrivateDraft() {
+  const { services } = await openEditor(plan);
+  fireEvent.change(field(), { target: { value: "Only in my draft." } });
+  await click("Save draft");
+  await screen.findByText("Saved privately");
+
+  return services;
+}
+
+async function checkNewHome() {
+  await waitFor(() => {
+    expect(
+      screen.getByRole("button", { name: "Check new home" }),
+    ).toBeEnabled();
+  });
+  await click("Check new home");
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Platform API");
+}
+
+describe("the destination of a private draft", () => {
+  it("rejects a move before the next poll and waits for confirmation before publishing", async () => {
+    const home = readableSavedDocument(mobilePlanId)?.home?.id;
+    assert.isDefined(home);
+    await send("PUT", `/document-review-policies/project/${home}`, {
+      version: 1,
+      mode: "off",
+    });
+    await savePrivateDraft();
+    moveToPlatform();
+    await click("Publish revision");
+    await screen.findByText(/The document version is stale/u);
+    expect(field()).toHaveValue("Only in my draft.");
+    await checkNewHome();
+    await click("Confirm new home");
+    await click("Publish revision");
+    await waitFor(() => {
+      expect(screen.getByRole("article")).toHaveTextContent(
+        "Only in my draft.",
+      );
+    });
+  });
+
+  it("keeps a moved draft private until the author confirms the new review audience", async () => {
+    await enablePlatformReviews();
+    const services = await savePrivateDraft();
+    moveToPlatform();
+    await act(async () => {
+      await services.queryClient.invalidateQueries({ queryKey: key });
+    });
+    await checkNewHome();
+    await click("Cancel");
+    expect(screen.queryByRole("button", { name: "Share a copy…" })).toBeNull();
+    expect(field()).toHaveValue("Only in my draft.");
+    await click("Check new home");
+    await click("Confirm new home");
+    await click("Share a copy…");
+    expect(
+      screen.getByRole("button", { name: "Save shared draft" }),
+    ).toBeEnabled();
+  });
+});
 
 describe("review refreshes", () => {
   it("keeps local edits readable if the document is archived while the drawer is open", async () => {
@@ -98,21 +189,7 @@ describe("review refreshes", () => {
   });
 
   it("keeps unsent feedback but drops the selected passage when the document moves", async () => {
-    const { services } = await renderApp(plan);
-    await click("Compare draft");
-
-    const source = screen.getByRole<HTMLTextAreaElement>("textbox", {
-      name: "Draft 1 · Mobile release plan",
-    });
-
-    const start = source.value.indexOf("22 January");
-    source.focus();
-    source.setSelectionRange(start, start + 10);
-    fireEvent.select(source);
-    await screen.findByText("22 January");
-    fireEvent.change(screen.getByRole("textbox", { name: "Feedback" }), {
-      target: { value: "Check the dates." },
-    });
+    const services = await leaveFeedback();
     moveToPlatform();
     const release = holdReads("*/api/v1/documents/:reference/review-requests");
 
@@ -136,14 +213,30 @@ describe("review refreshes", () => {
     expect(screen.getByText("Check the dates.")).toBeVisible();
   });
 
+  it("drops the old quote when a review poll sees a move before the document poll", async () => {
+    const services = await leaveFeedback();
+    // Both homes have policy version 1. Only the review read sees the move.
+    await enablePlatformReviews();
+    moveToPlatform();
+    await act(async () => {
+      await services.queryClient.invalidateQueries({
+        queryKey: documentKeys.sharedReview(mobilePlanId),
+      });
+    });
+
+    await screen.findByRole("button", { name: "New shared draft" });
+    expect(screen.getByText("Check the dates.")).toBeVisible();
+    expect(screen.queryByText("22 January")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Request changes" }),
+    ).toBeNull();
+    await click("Discard feedback");
+    expect(screen.queryByText("Check the dates.")).toBeNull();
+  });
+
   it("keeps local edits through a move and requires agreement to share in the new home", async () => {
     const { services } = await renderApp(plan);
-    const target = readableSavedDocument(architectureId)?.home?.id;
-    assert.isDefined(target);
-    await send("PUT", `/document-review-policies/project/${target}`, {
-      version: 0,
-      mode: "home-managers",
-    });
+    await enablePlatformReviews();
     await click("Edit shared draft");
 
     const text = await screen.findByRole("textbox", {

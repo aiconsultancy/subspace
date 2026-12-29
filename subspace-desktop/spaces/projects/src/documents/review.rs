@@ -1,5 +1,6 @@
 //! Shared drafts live on the document tab. Sharing takes a copy of the editor
 //! at that instant and leaves the person's private draft and autosave alone.
+mod recovery;
 mod view;
 pub(super) use view::{read_error, render};
 
@@ -25,6 +26,7 @@ pub(super) struct Panel {
     state: Option<Review>,
     comparison: Option<Entity<Comparison>>,
     response: Option<Response>,
+    recovery: Option<(u32, Entity<InputState>)>,
     error: Option<String>,
 }
 
@@ -57,6 +59,7 @@ impl Panel {
     pub(super) fn pause(&mut self) {
         *self = Self {
             response: self.response.take(),
+            recovery: self.recovery.take(),
             ..Self::default()
         };
     }
@@ -72,8 +75,12 @@ impl Panel {
         self.state = state;
         self.read = None;
         self.error = None;
-        if self.state.is_none() {
-            self.response = None;
+        // The document may remain readable after contributor access ends.
+        // Keep only the reviewer’s own words, never the draft or its quote.
+        if self.state.as_ref().is_none_or(|state| !state.can_edit)
+            && let Some(response) = self.response.take()
+        {
+            self.recovery = Some((response.number, response.feedback));
         }
         if old != self.number()
             || self
@@ -274,7 +281,7 @@ impl Projects {
         let Some(tab) = self.documents.open.active_mut() else {
             return;
         };
-        if tab.review.response.take().is_none() {
+        if tab.review.recovery.take().is_none() && tab.review.response.take().is_none() {
             tab.review.response = Some(Response {
                 number: tab.review.number(),
                 feedback: cx.new(|cx| InputState::new(window, cx)),

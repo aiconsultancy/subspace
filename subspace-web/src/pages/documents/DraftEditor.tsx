@@ -97,6 +97,9 @@ export function DraftEditor({
       },
   );
 
+  // The header can unmount during an access recheck. Keep the acknowledged
+  // destination for as long as the text in the private editor.
+  const [confirmedHome, setConfirmedHome] = useState(reviewDocument?.home);
   const [title, setTitle] = useState(restore?.title ?? base.title);
   const [content, setContent] = useState(restore?.content ?? base.content);
 
@@ -206,6 +209,8 @@ export function DraftEditor({
               {sidebarAction}
               <PublishDraft
                 document={reviewDocument}
+                confirmedHome={confirmedHome}
+                onConfirmHome={setConfirmedHome}
                 draft={draft}
                 disabled={blocked || dirty}
                 write={write}

@@ -616,6 +616,11 @@ UUID, the kind `issue` or `project`, and the document UUID.
 | `POST` | `/publish` | Send `{token}` to publish a changed title or body and clear the draft in one transaction.      |
 | `POST` | `/discard` | Send `{token}` to clear the draft.                                                             |
 
+When publishing a project document, include its current `version` as
+`documentVersion` alongside the token. This optional check catches a move to
+another home even when the published revision is unchanged. A mismatch
+returns 409 and keeps the private draft. Review the new home before retrying.
+
 A save returns the new draft token. The first save uses the current published
 revision as its base. Later saves keep the draft's original base. Competing
 edits with an older token and publication against an older base return 409.

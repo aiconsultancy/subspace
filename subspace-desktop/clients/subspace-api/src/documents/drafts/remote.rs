@@ -28,7 +28,7 @@ pub(super) struct RemoteState {
 
 #[derive(Clone, Copy)]
 pub(super) enum Finish {
-    Publish,
+    Publish(Option<u32>),
     Discard,
 }
 
@@ -215,7 +215,7 @@ impl DocumentDraftSession {
             return Ok(());
         }
         let current = self.client.read_core_document(&self.document)?;
-        Err(revision_error(draft, current).unwrap_or(DocumentWriteError::DraftChanged))
+        Err(revision_error(draft, current, None).unwrap_or(DocumentWriteError::DraftChanged))
     }
 
     fn path(&self) -> Result<Vec<&str>, Error> {
@@ -235,11 +235,17 @@ impl DocumentDraftSession {
 
     pub(super) fn finish_remote(&self, action: Finish, token: &str) -> DraftResult<RemoteState> {
         let mut path = self.path()?;
+        let mut body = json!({"token":token});
         path.push(match action {
-            Finish::Publish => "publish",
+            Finish::Publish(version) => {
+                if let Some(version) = version {
+                    body["documentVersion"] = json!(version);
+                }
+                "publish"
+            }
             Finish::Discard => "discard",
         });
-        self.write_remote(path, json!({"token":token}), WriteMethod::Post)
+        self.write_remote(path, body, WriteMethod::Post)
     }
 
     fn write_remote(

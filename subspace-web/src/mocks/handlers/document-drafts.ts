@@ -64,7 +64,20 @@ function discard(key: string, latestRevision: number) {
   return HttpResponse.json({ latestRevision, draft: null });
 }
 
-function publish(target: Target, draft: Draft | undefined) {
+function publish(
+  target: Target,
+  draft: Draft | undefined,
+  documentVersion: unknown,
+) {
+  if (
+    !target.record &&
+    documentVersion !== undefined &&
+    documentVersion !== target.current.version
+  )
+    return problem(409, "The document version is stale.", {
+      currentVersion: target.current.version,
+    });
+
   if (draft?.baseRevision !== target.latestRevision)
     return stale(target.latestRevision);
 
@@ -98,7 +111,8 @@ function route(action: "read" | "save" | "publish" | "discard") {
 
     if (action === "save") return save(target, draft, input);
 
-    if (action === "publish") return publish(target, draft);
+    if (action === "publish")
+      return publish(target, draft, input["documentVersion"]);
 
     return discard(target.key, target.latestRevision);
   });
