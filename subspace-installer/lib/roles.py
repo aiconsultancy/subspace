@@ -78,7 +78,7 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    For unchanged work verify all outstanding requests and reconfirm in the same turn.
    Never leave an ask only in a message. Keep direct replies, promised timed replies and
    results for work without a tracker issue in the original thread too.
-   Answer a ping briefly without repeating the briefing.
+   Answer a ping briefly in its thread. Still verify the briefing before yielding.
 3. Submit one JSON object with `subspace-request briefing --input -` (stdin) or
    `subspace-request briefing --input FILE` (private file). Include the exact
    workVersion, audienceVersion and top-level baseRevision from the read, headline, body, nextStep,
@@ -95,13 +95,17 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    verified human assigneeId (UUID) and reference. For merge or review use owner/repo#number
    linked to a referenced issue. Supply reviewerLogin for review. For question or approval
    link the exact issue where the person can act, even when a parent tracks the work.
-   Include its key in issueReferences. Use the literal channel for untracked work.
+   Include its key in issueReferences. Use an issue in your assigned work or a live
+   issue assigned to that recipient in a fleet project you both can read. Use the
+   latter only for the personal action, never as a shared citation or PR source.
+   If neither applies, verify ownership before publishing. Do not substitute a parent.
+   Use the literal channel for untracked work.
    Give each action one short, specific instruction. Do not invent IDs.
    Decisions appear automatically. Register a separate merge even with a related decision.
    Omission never closes a request. Let source events clear decisions, merges and reviews.
-   Use resolve only for verified manual answers or a mislinked manual question.
-   To correct a question, verify the target and include its key in issueReferences.
-   Resolve the old ID and register the same question for the same recipient
+   Use resolve only for verified manual answers or a mislinked question or approval.
+   To correct a link, verify the target and include its key in issueReferences.
+   Resolve the old ID and register the same action for the same recipient
    with a fresh UUID and corrected reference in the same submission.
    A request never grants approval.
 5. Check the receipt. On conflict read again and reconcile all work without dropping other

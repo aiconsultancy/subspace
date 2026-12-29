@@ -3137,7 +3137,9 @@ class AgentDispatchTests(unittest.TestCase):
                 self.assertIn("State your next step in nextStep", text)
                 self.assertIn("Waiting on others", text)
                 self.assertIn("link the exact issue where the person can act", text)
-                self.assertIn("Answer a ping briefly", text)
+                self.assertIn("Answer a ping briefly in its thread", text)
+                self.assertIn("issue assigned to that recipient", text)
+                self.assertIn("never as a shared citation or PR source", text)
                 self.assertIn("corrected reference in the same submission", text)
                 self.assertIn("You own Starbase" if person["role"] == "rear_admiral" else
                               "You own the ship briefing", text)
