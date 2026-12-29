@@ -70,12 +70,13 @@ impl Projects {
 
     /// A favourite belongs to its home even when another initiative is open.
     pub(crate) fn open_favourite(&mut self, document: ProjectDocument, cx: &mut Context<Self>) {
-        self.open_at_home(document, None, cx);
+        self.open_at_home(document, None, None, cx);
     }
 
     pub(super) fn open_at_home(
         &mut self,
         document: ProjectDocument,
+        linked_project: Option<String>,
         comment: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -87,7 +88,7 @@ impl Projects {
             DocumentHomeKind::Initiative => Some(Home::Initiative(home.id.clone())),
             _ => None,
         });
-        if let Some(home) = home {
+        if let Some(home) = home.or_else(|| linked_project.map(Home::Project)) {
             self.open_destination(home, Then::Document(Box::new(document), comment), cx);
         } else {
             self.open_project_document(document, cx);

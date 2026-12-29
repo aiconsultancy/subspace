@@ -71,6 +71,7 @@ pub(crate) struct Stored {
     pub(crate) templates_fail: bool,
     pub(crate) features: Vec<&'static str>,
     pub(crate) uses: Vec<Value>,
+    pub(crate) without_home: bool,
     /// Whether the person may no longer see it.
     pub(crate) gone: bool,
     /// The ID of the document's type.
@@ -116,6 +117,7 @@ impl Stored {
             templates_fail: false,
             features: vec!["documentNesting"],
             uses: Vec::new(),
+            without_home: false,
             gone: false,
             kind_id: None,
             draft: None,

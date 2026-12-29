@@ -30,6 +30,9 @@ impl Projects {
     ) {
         self.open_project_document(row, cx);
         if let Some(tab) = self.documents.open.active_mut() {
+            if tab.older.take().is_some() {
+                tab.show_from_top();
+            }
             tab.linked_comment = comment;
             self.documents.inspector = super::comments::InspectorPage::Comments;
         }
@@ -43,12 +46,20 @@ impl Projects {
     ) {
         self.search_destination = None;
         self.document_link = Some(AccountScope::of(self).spawn(
-            move |client| client.read_core_document(&id),
+            move |client| {
+                let document = client.read_core_document(&id)?;
+                let project = if document.home.is_none() {
+                    super::details::linked_project(client, &id)?
+                } else {
+                    None
+                };
+                Ok::<_, subspace_api_client::Error>((document, project))
+            },
             move |this, result, cx| {
                 this.document_link = None;
                 match result {
-                    Ok(document) if document.home.is_some() => {
-                        this.open_at_home(row(document), comment, cx);
+                    Ok((document, project)) if document.home.is_some() || project.is_some() => {
+                        this.open_at_home(row(document), project, comment, cx);
                     }
                     Ok(_) => cx.emit(DashboardEvent::Toast(Toast::info(
                         "Couldn’t find a project for this document.",

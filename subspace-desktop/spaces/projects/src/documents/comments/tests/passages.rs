@@ -152,3 +152,30 @@ fn a_link_leads_to_its_comment_or_says_that_it_is_gone(cx: &mut TestAppContext) 
         assert_eq!(*said.borrow(), missing, "{kind:?}");
     }
 }
+
+#[gpui_kit::test]
+fn a_link_to_a_shared_page_without_a_home_leaves_the_old_revision(cx: &mut TestAppContext) {
+    use crate::documents::tests::service::{DOCUMENT, used_by_project};
+    for kind in SHARED {
+        let service = serving(kind, |comments| {
+            comments.root("first", "Mira", "Which build?");
+        });
+        {
+            let mut record = service.record();
+            record.without_home = true;
+            record.uses = vec![used_by_project("project-sub", "Subspace fixture")];
+        }
+        let (board, view) = opened(cx);
+        show_tab(1, view);
+        click("document-revision:1", view);
+        board.update(view, |board, cx| {
+            assert!(board.documents.open.active().unwrap().older.is_some());
+            board.read_document_link(DOCUMENT.into(), Some("first".into()), cx);
+        });
+        settle(view);
+        pane(&board, view).read_with(view, |pane, _| {
+            assert!(pane.reading.latest, "{kind:?}");
+            assert!(pane.is_active("first"), "{kind:?}");
+        });
+    }
+}
