@@ -6,6 +6,7 @@ import { get, json, send } from "@/test/mock-requests.ts";
 import { designRuleVersion, linkedIssues } from "@/mocks/fixtures/decisions.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { setPersona } from "@/mocks/state.ts";
+import { projectOf } from "./decisions-store.ts";
 
 interface Page {
   readonly items: {
@@ -48,6 +49,26 @@ describe("the decisions mock", () => {
         withdrawn: 0,
         total: 4,
       });
+    });
+
+    it("intersects repeated project IDs with access before paging and counting", async () => {
+      const mobile = projectOf("MOB")?.id;
+      const query = `projectIds=00000000-0000-4000-8000-000000000000&projectIds=${mobile}`;
+
+      const page = await json<Page>(
+        await get(`/decisions?${query}&limit=1&status=proposed`),
+      );
+
+      expect(page.items.map((row) => row.identifier)).toStrictEqual([
+        "D-00012-MOB",
+      ]);
+      await expect(
+        json(await get(`/decisions/counts?${query}`)),
+      ).resolves.toMatchObject({ total: 4 });
+      setPersona("viewer");
+      await expect(
+        json(await get(`/decisions/counts?${query}`)),
+      ).resolves.toMatchObject({ total: 0 });
     });
 
     it("keeps a viewer to the projects it can read", async () => {

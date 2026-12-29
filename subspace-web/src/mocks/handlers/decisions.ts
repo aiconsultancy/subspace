@@ -85,6 +85,11 @@ function matchesIssue(record: FixtureDecision, issue: string) {
 function filtered(url: URL) {
   const query = url.searchParams;
   const project = query.get("project")?.trim().toUpperCase() ?? "";
+
+  const projectIds = new Set(
+    query.getAll("projectIds").map((id) => id.toLowerCase()),
+  );
+
   const maker = query.get("madeByType") ?? "";
   const q = query.get("q")?.trim() ?? "";
   const issue = query.get("issue") ?? "";
@@ -99,6 +104,8 @@ function filtered(url: URL) {
     (record) =>
       canReadKey(record.projectKey) &&
       (project === "" || record.projectKey === project) &&
+      (projectIds.size === 0 ||
+        projectIds.has(projectOf(record.projectKey)?.id ?? "")) &&
       (maker === "" || record.madeByType === maker) &&
       (q === "" || matchesText(record, q)) &&
       (issue === "" || matchesIssue(record, issue)) &&
