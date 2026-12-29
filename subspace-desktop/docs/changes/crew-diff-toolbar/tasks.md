@@ -14,8 +14,8 @@
 - [x] Use the existing quiet action button, anchored popup and FileDiff
       icon. No new gallery component or custom modal is needed.
 - [x] Leave connection state, counts, badges and busy state in place.
-- [x] Offer the same checkouts via the command palette. Existing keys,
-      help footer and menu dismissal apply. No new key binding.
+- [x] Offer the same checkouts in the toolbar overflow. Existing keys and
+      menu dismissal apply.
 - [x] Offer entries only for available data. The ship and viewer retain
       their loading, empty, retry and error feedback.
 - [x] No quit warning is needed for navigation.
@@ -28,8 +28,7 @@
 
 ## Search, agent tools and notifications
 
-- [x] Find, recent items, opened references and indexing stay unchanged.
-      The command palette can find the branch by name.
+- [x] Reuse the current Find, recent items, opened references and indexing.
 - [x] No new tool, cloud task, MCP or CLI operation, chat context,
       notification or badge. This is local navigation.
 

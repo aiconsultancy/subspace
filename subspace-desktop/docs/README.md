@@ -375,7 +375,7 @@ record. [Change records](changes/README.md) explains the convention.
   the Chief Engineer's health, work, rollout and revisions for a fleet,
   read-only, from the fleet document's optional `engineer` field.
 - [Crew changes in Channels](changes/crew-diff-toolbar/README.md)
-  opens a checkout from the ship toolbar or command palette.
+  opens a checkout from the ship toolbar.
 - [Fleet Console crew diffs](changes/fleet-console-crew-diff/README.md):
   View diff on each crew project opens the worktree's changes in full, with
   paged patches and a hex view of binary files.

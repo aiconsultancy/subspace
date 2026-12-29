@@ -9,14 +9,15 @@ a crew member is working on without opening the inspector first.
 
 When a ship has one readable checkout, **View diff** goes straight to
 the [existing viewer](../crew-diff-view/README.md). With several checkouts,
-**Crew diffs** lists each member, project and branch. The working crew
-come first. The command palette offers the same choices, and the overflow
-menu keeps them available in narrow windows. Back returns to the channel.
+**Crew diffs** lists each member, project and branch in a consistent order.
+The overflow menu keeps these choices available in narrow windows. Back
+returns to the channel.
 
 The toolbar follows the current roster, the fleet's crew diff capability
 and the registered viewer. A missing or stale ship detail contributes
-no entries. A menu choice is checked again when invoked. Display labels
-can be shortened without changing which checkout opens.
+no entries. A menu choice is checked against the current fleet and checkout
+when invoked. When the inline control disappears or its choices change,
+focus returns to Channels if the control or its menu had focus.
 
 ## Delivery
 
@@ -26,9 +27,10 @@ The [board checklist](tasks.md) covers the integration.
 
 ## Verification
 
-The roster test exercises a named project and a detached default checkout
-alongside an unprovisioned context, an unreadable repository and a retained
-ship detail. It checks the destination IDs and the return conversation.
+The roster tests check the destination IDs and the return conversation,
+including a detached default checkout, and check that a branch or repository
+change retires an old choice. The toolbar tests check focus after a menu
+replacement or a narrow layout moves the choices into overflow.
 The Twilight Two [fixture comparison](evidence/toolbar.png) shows where
 the control sits alongside Find. The [checkout menu](evidence/menu.png)
 shows both branches for a crew member working on two projects.

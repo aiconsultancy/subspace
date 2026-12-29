@@ -31,13 +31,13 @@ pub(crate) mod tests;
 
 pub(crate) use ship::{CrewLine, ShipLive};
 
-/// What Channels draws of one fleet from its Fleet API: its state and its
-/// ships as [`ShipLive`] values, and nothing else the stream delivers
-/// (activity lines, sample times, a ship's other fields), so news that
-/// Channels does not draw compares equal and redraws nothing.
+/// What Channels draws of one fleet from its Fleet API: its state, crew diff
+/// capability and ships as [`ShipLive`] values. Other news from the stream
+/// (activity lines, sample times, a ship's other fields) redraws nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FleetLive {
     pub state: FleetState,
+    pub crew_diffs: bool,
     /// The latest overview on the current feed. Starbase can show it as
     /// last known while the feed reconnects or sends a kept overview.
     ships: Option<Rc<[ShipLive]>>,
@@ -89,10 +89,16 @@ impl FleetLive {
             );
         let snapshot = snapshot.filter(|_| retain);
         let ships = snapshot.and_then(ship::all).map(Rc::from);
+        let crew_diffs = snapshot.is_some_and(FleetSnapshot::supports_crew_diffs);
         let kept = snapshot
             .and_then(|snapshot| snapshot.overview.as_ref())
             .is_some_and(|overview| overview.overview_stale);
-        Self { state, ships, kept }
+        Self {
+            state,
+            crew_diffs,
+            ships,
+            kept,
+        }
     }
 
     /// Whether the fleet is live but its overview is from an earlier read.

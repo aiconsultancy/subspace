@@ -68,7 +68,6 @@ pub(crate) fn commands(board: &Irc, cx: &Context<Irc>) -> Vec<PaletteCommand> {
     offers
         .into_iter()
         .map(|offer| command(board.me.clone(), offer))
-        .chain(crate::view::inspector::diffs::commands(board, cx))
         .collect()
 }
 

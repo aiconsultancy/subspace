@@ -187,8 +187,7 @@ On a ship with readable checkouts, choose **Crew diffs** in the channel
 toolbar. Each entry names a crew member, project and branch. Choose one to
 review the changes in PRs, including work that has not been pushed. With one
 checkout, **View diff** opens it directly. In a narrow window the same
-commands are in the toolbar overflow. You can also search the command
-palette for a branch or **View diff**. Use Back to return to the conversation.
+commands are in the toolbar overflow. Use Back to return to the conversation.
 
 ### Channel status
 
