@@ -3,6 +3,7 @@ import { documentFieldProblem } from "../../core-documents/fields";
 import { documentConflict, problem } from "../../problems";
 import { readTypeWith } from "../../project-documents/types";
 import { newDocumentHome } from "./access";
+import { reviewRequired } from "./review-queries";
 import type {
   DocumentHome,
   DocumentPlace,
@@ -45,6 +46,7 @@ type NewText = {
   readonly content: string;
   readonly note?: string | null;
   readonly restoredFromNumber?: number;
+  readonly authorId?: string;
 };
 export type DocumentChange = Partial<
   DocumentPlace & Pick<DocumentRow, "parentId" | "rank" | "typeId" | "archivedAt" | "archivedById">
@@ -74,6 +76,21 @@ export function changeStoredDocument(
 
 /** A save of a core document. Its editor follows it from now on, and its followers hear of new text. */
 export function saveStoredDocument(
+  tx: ProjectDocumentEdits,
+  document: DocumentRow,
+  change: Pick<DocumentChange, "typeId" | "text">,
+) {
+  return Effect.gen(function* () {
+    if (change.text && (yield* reviewRequired(tx, document)))
+      return yield* Effect.fail(
+        problem(409, "Save a draft and request review before publishing this document."),
+      );
+    yield* publishStoredDocument(tx, document, change);
+  });
+}
+
+/** Only an approved snapshot or a save that passed the home policy check reaches here. */
+export function publishStoredDocument(
   tx: ProjectDocumentEdits,
   document: DocumentRow,
   change: Pick<DocumentChange, "typeId" | "text">,
@@ -147,9 +164,9 @@ export function createStoredDocument(
     readonly typeId: string | null;
     readonly host?: ReferenceHost;
   },
+  id: string = crypto.randomUUID(),
 ) {
   return Effect.gen(function* () {
-    const id = crypto.randomUUID();
     const rank = yield* tx.allocateRank(home, parentId);
     yield* tx.insertDocument({ id, typeId, parentId, rank, ...newDocumentHome(home) });
     yield* tx.insertRevision({ documentId: id, number: 1, title, content });
