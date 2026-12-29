@@ -62,6 +62,18 @@ describe("Subspace initiative fleets", () => {
     ]]);
   });
 
+  test("routes each active captain's fallback channel unless the ship records a channel", async () => {
+    const fleet = { ...second, agents: [...second.agents,
+      { rank: "captain", ircNick: "second-swift", shipId: "s2", available: true }] };
+    const { channels, entries } = await resolve([{ fleet: first }, { fleet }]);
+    assert.deepEqual(channels[1], ["#second-starbase", "#second-command", "#second-wren", "#second-swift"]);
+    assert.deepEqual(serversFor(entries, "#second-swift"), [OTHER_IRC]);
+
+    fleet.ships = [{ ...fleet.ships[0], channel: "#wren-ship" }, fleet.ships[1]];
+    const recorded = await resolve([{ fleet }]);
+    assert.deepEqual(recorded.channels[0], ["#second-starbase", "#second-command", "#wren-ship"]);
+  });
+
   test("gives an initiative's own channels to its embedded fleet alone, each once", async () => {
     const { channels } = await resolve([
       { channels: "#notes, #Bridge", fleet: first, effectiveFleetIds: ["f1", "f2"] },

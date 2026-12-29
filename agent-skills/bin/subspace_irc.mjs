@@ -88,7 +88,7 @@ class Development {
 
 class Hosted {
   hint = "Check your connection to the private network the fleet is on.";
-  fleetEntries;
+  fleetEntries = new Map();
 
   constructor(settings) {
     this.settings = settings;
@@ -109,23 +109,25 @@ class Hosted {
     }
   }
 
-  async read(path, subject) {
+  async read(path, subject, { allowMissing = false } = {}) {
     try {
       return await this.api("GET", path);
     } catch (error) {
+      if (allowMissing && error.status === 404) return null;
       if (error.status) fail(`the Subspace API answered HTTP ${error.status} for ${subject}.`);
       throw error;
     }
   }
 
-  // A fleet that cannot be read fails the command: without it, its channels could go to another fleet's server.
-  async fleets(refresh = false) {
-    if (refresh || !this.fleetEntries) {
+  // Without an explicit selection, every fleet is needed to route channels safely.
+  async fleets(reference, refresh = false) {
+    if (refresh || !this.fleetEntries.has(reference)) {
       const { items = [] } = await this.read("/me/initiatives", "your initiatives");
-      this.fleetEntries = await initiativeFleets(items, id =>
-        this.read(`/fleets/${encodeURIComponent(id)}`, `the fleet ${id}`));
+      const entries = await initiativeFleets(items, (id, options) =>
+        this.read(`/fleets/${encodeURIComponent(id)}`, `the fleet ${id}`, options), reference);
+      this.fleetEntries.set(reference, entries);
     }
-    return this.fleetEntries;
+    return this.fleetEntries.get(reference);
   }
 
   async listChannels() {
@@ -146,11 +148,8 @@ class Hosted {
   }
 
   async serverFor(channel, fleet) {
-    let entries = await this.fleets();
-    if (fleet) {
-      entries = entries.filter(({ fleet: entry }) => [entry.slug ?? "", entry.id].map(fold).includes(fold(fleet)));
-      if (!entries.length) fail(`none of your initiatives has the fleet '${fleet}'. See: node ${SCRIPT} channels`);
-    }
+    const entries = await this.fleets(fleet);
+    if (fleet && !entries.length) fail(`none of your initiatives has the fleet '${fleet}'. See: node ${SCRIPT} channels`);
     const servers = serversFor(entries, channel);
     if (!servers.length) fail(`no IRC server is recorded for ${channel} in your fleets. See: node ${SCRIPT} channels`);
     if (servers.length > 1) {
@@ -634,17 +633,17 @@ async function handoverGuard(mode, server, options) {
         || !fleet.ships?.some(s => s.id === h.shipId && s.channel === options.channel))
       fail("The handover recipient, ship or server changed.");
   };
-  checkRoute(await mode.fleets());
+  checkRoute(await mode.fleets(options.fleet));
   return async irc => {
     const me = await mode.api("GET", "/me");
     if (me.userId !== h.userId || me.kind !== "human" || me.displayName !== h.actor || me.username !== irc.account)
       fail("The handover account changed.");
     if (options.command === "history") {
-      checkRoute(await mode.fleets(true));
+      checkRoute(await mode.fleets(options.fleet, true));
       return h.message;
     }
     const [routes, status, issue] = await Promise.all([
-      mode.fleets(true), mode.api("GET", "/fleets/" + encodeURIComponent(options.fleet) + "/channel-statuses"),
+      mode.fleets(options.fleet, true), mode.api("GET", "/fleets/" + encodeURIComponent(options.fleet) + "/channel-statuses"),
       mode.api("GET", "/issues/" + h.issue),
     ]);
     checkRoute(routes);
