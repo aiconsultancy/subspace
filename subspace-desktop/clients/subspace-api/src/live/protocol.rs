@@ -103,8 +103,7 @@ impl DocumentChanged {
 
 /// Which part of the document changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[non_exhaustive]
-pub enum DocumentAction {
+enum DocumentAction {
     #[serde(
         rename = "comment.created",
         alias = "comment.edited",

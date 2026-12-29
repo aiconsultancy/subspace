@@ -195,7 +195,7 @@ impl Client {
     ) -> Result<T, DocumentWriteError> {
         let request = self.document_request(request)?;
         let response = self.send_write(&request, method)?;
-        self.confirmed(confirm_response(response, success))
+        self.confirmed(response, success)
             .map_err(unconfirmed_status)
     }
 
@@ -222,7 +222,7 @@ impl Client {
         let url = self.endpoint(path, &[])?;
         let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
         self.current()?;
-        let result = transport::read_json(confirm_optional(response, StatusCode::OK)?);
+        let result = transport::read_json(confirm_response(served(response)?, StatusCode::OK)?);
         self.current()?;
         Ok(result?)
     }
@@ -233,16 +233,17 @@ impl Client {
         request: &Request<'_>,
         method: WriteMethod,
     ) -> Result<T, DocumentWriteError> {
-        let response = self.send_write(request, method)?;
-        self.confirmed(confirm_optional(response, StatusCode::OK))
+        let response = served(self.send_write(request, method)?)?;
+        self.confirmed(response, StatusCode::OK)
     }
 
     /// The record that a confirmed write answers with.
     fn confirmed<T: DeserializeOwned>(
         &self,
-        response: Result<ureq::http::Response<ureq::Body>, DocumentWriteError>,
+        response: ureq::http::Response<ureq::Body>,
+        success: StatusCode,
     ) -> Result<T, DocumentWriteError> {
-        let result = response.and_then(|response| {
+        let result = confirm_response(response, success).and_then(|response| {
             transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
         });
         self.current()?;
@@ -285,16 +286,15 @@ fn confirm_response(
     }
 }
 
-/// Like `confirm_response`. A 404 without a problem body, as a router or a
-/// proxy sends it, means that the service has no such route.
-fn confirm_optional(
+/// The response of a route that the service has. A 404 without a problem
+/// body, as a router or a proxy sends it, means that it has no such route.
+fn served(
     response: ureq::http::Response<ureq::Body>,
-    success: StatusCode,
-) -> Result<ureq::http::Response<ureq::Body>, DocumentWriteError> {
+) -> Result<ureq::http::Response<ureq::Body>, Error> {
     if transport::unmarked_not_found(&response) || matches!(response.status().as_u16(), 405 | 501) {
-        return Err(Error::Unsupported.into());
+        return Err(Error::Unsupported);
     }
-    confirm_response(response, success)
+    Ok(response)
 }
 
 fn unconfirmed_status(error: DocumentWriteError) -> DocumentWriteError {

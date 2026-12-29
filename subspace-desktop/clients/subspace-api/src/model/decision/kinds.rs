@@ -48,6 +48,7 @@ pub enum DecisionEvidenceKind {
 }
 
 impl DecisionStatus {
+    // qual:allow(dry, repeated_matches) reason: "Each enum owns its labels. The six-arm matches rustqual groups here are for unrelated types."
     pub fn label(self) -> &'static str {
         match self {
             Self::Proposed => "Proposed",

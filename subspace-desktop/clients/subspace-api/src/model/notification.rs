@@ -13,20 +13,23 @@ pub enum NotificationType {
     IssueCommentAdded,
     DecisionAnswerChanged,
     DecisionCommentAdded,
+    DocumentCommentAdded,
+    DocumentRevisionAdded,
 }
 
 impl NotificationType {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Mentioned,
         Self::IssueAssigned,
         Self::IssueStateChanged,
         Self::IssueCommentAdded,
         Self::DecisionAnswerChanged,
         Self::DecisionCommentAdded,
+        Self::DocumentCommentAdded,
+        Self::DocumentRevisionAdded,
     ];
 
     /// The API's name for the type.
-    // qual:allow(dry, repeated_matches) reason: "This enum has one mapping of its own; rustqual groups unrelated enums only because their variant matches share one shape."
     pub fn name(self) -> &'static str {
         match self {
             Self::Mentioned => "mentioned",
@@ -35,6 +38,8 @@ impl NotificationType {
             Self::IssueCommentAdded => "issueCommentAdded",
             Self::DecisionAnswerChanged => "decisionAnswerChanged",
             Self::DecisionCommentAdded => "decisionCommentAdded",
+            Self::DocumentCommentAdded => "documentCommentAdded",
+            Self::DocumentRevisionAdded => "documentRevisionAdded",
         }
     }
 
@@ -82,7 +87,7 @@ pub struct Notification {
     /// The API's type name; see [`Notification::kind`].
     #[serde(rename = "type")]
     pub type_name: String,
-    /// The issue's or the decision's title.
+    /// The issue's, the decision's or the document's title.
     pub title: String,
     /// One line, such as "Grace Fixture mentioned you."
     pub body: String,
@@ -92,6 +97,8 @@ pub struct Notification {
     pub issue_id: Option<String>,
     #[serde(default)]
     pub decision_id: Option<String>,
+    #[serde(default)]
+    pub document_id: Option<String>,
     #[serde(default)]
     pub comment_id: Option<String>,
     #[serde(default)]

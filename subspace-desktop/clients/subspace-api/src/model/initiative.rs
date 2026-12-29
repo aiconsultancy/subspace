@@ -31,6 +31,9 @@ pub struct MemberInitiative {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InitiativeAccess {
+    /// Set from the initiative detail when reading a linked document.
+    #[serde(skip)]
+    pub archived: bool,
     #[serde(default)]
     pub can_edit_work: bool,
     #[serde(default)]

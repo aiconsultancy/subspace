@@ -57,6 +57,10 @@ impl Client {
         #[derive(Deserialize)]
         struct Initiative {
             access: crate::model::InitiativeAccess,
+            #[serde(default)]
+            archived: bool,
+            #[serde(default, rename = "ancestorArchived")]
+            ancestor_archived: bool,
         }
 
         let mut record = self.read_core_document(document)?;
@@ -67,7 +71,11 @@ impl Client {
             home.initiative_access = self
                 .get::<Initiative>(&["initiatives", &home.id], &[])
                 .ok()
-                .map(|initiative| initiative.access);
+                .map(|mut initiative| {
+                    initiative.access.archived =
+                        initiative.archived || initiative.ancestor_archived;
+                    initiative.access
+                });
             self.current()?;
         }
         Ok(record)
