@@ -2,7 +2,10 @@
 //! of server answers.
 
 mod drafts;
+mod favourites;
+mod pages;
 mod replies;
+mod templates;
 
 use std::{
     path::PathBuf,
@@ -16,6 +19,7 @@ use serde_json::{Value, json};
 use subspace_api_client::Client;
 use subspace_framework::client_test_support::Mock;
 
+pub(crate) use self::pages::ServicePage;
 pub(crate) use self::replies::{used_by_issue, used_by_project};
 use self::{
     drafts::ServiceDraft,
@@ -53,6 +57,15 @@ pub(crate) struct Stored {
     pub(crate) version: u32,
     pub(crate) archived: bool,
     pub(crate) below: u32,
+    /// The other documents, in the order of their places.
+    pub(crate) pages: Vec<ServicePage>,
+    /// What was sent to make a document, each time.
+    pub(crate) created: Vec<Value>,
+    /// What the service says it has.
+    pub(crate) favourites: Vec<String>,
+    pub(crate) templates: Vec<Value>,
+    pub(crate) templates_fail: bool,
+    pub(crate) features: Vec<&'static str>,
     pub(crate) uses: Vec<Value>,
     /// Whether the person may no longer see it.
     pub(crate) gone: bool,
@@ -88,6 +101,12 @@ impl Stored {
             version: 2,
             archived: false,
             below: 0,
+            pages: Vec::new(),
+            created: Vec::new(),
+            favourites: Vec::new(),
+            templates: Vec::new(),
+            templates_fail: false,
+            features: vec!["documentNesting"],
             uses: Vec::new(),
             gone: false,
             kind_id: None,
@@ -188,11 +207,10 @@ impl Stored {
     fn answer(&mut self, method: &str, path: &str, body: &Value) -> Reply {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let route = route(path);
-        let document = format!("/documents/{DOCUMENT}");
         match (method, route) {
             ("GET", "/me" | "/auth/context") => return (200, self.identity()),
             ("GET", "/desktop/capabilities") => {
-                return (200, json!({"features": ["documentNesting"]}));
+                return (200, json!({"features": self.features}));
             }
             ("GET", _) if route.starts_with("/issues/") => return issue(route),
             ("GET", "/document-types") if self.kind != Kind::Older => return (200, types()),
@@ -201,9 +219,23 @@ impl Stored {
         if self.kind == Kind::Older {
             return self.older(route);
         }
+        if let Some(id) = route.strip_prefix("/me/document-favourites") {
+            return self.answer_favourites(method, id, query, body);
+        }
+        if route == "/document-templates" {
+            return self.answer_templates(query);
+        }
         if route.starts_with("/document-references/project/") {
             return (200, self.list());
         }
+        if let Some(reply) = self.answer_pages((method, route), query, body) {
+            return reply;
+        }
+        self.answer_document(method, route, query, body)
+    }
+
+    fn answer_document(&mut self, method: &str, route: &str, query: &str, body: &Value) -> Reply {
+        let document = format!("/documents/{DOCUMENT}");
         let action = route.strip_prefix(&document);
         let Some(action) = action.filter(|_| !self.gone) else {
             let draft = format!("/projects/project-sub/document-drafts/project/{DOCUMENT}");
@@ -224,7 +256,8 @@ impl Stored {
     fn identity(&self) -> Value {
         let mut me = json!({"userId": "ada", "kind": "human", "displayName": "Ada Kim"});
         if self.kind == Kind::Subspace {
-            me["features"] = json!(["documents", "documentNesting"]);
+            let documents = std::iter::once(&"documents");
+            me["features"] = json!(documents.chain(&self.features).collect::<Vec<_>>());
         }
         me
     }
@@ -244,31 +277,11 @@ impl Stored {
         (200, document)
     }
 
-    /// The project's documents: this one.
+    /// The project's documents: this one, and the pages.
     fn list(&self) -> Value {
-        let (title, ..) = self.revisions.last().unwrap();
-        let row = json!({
-            "id": DOCUMENT, "title": title, "revisionNumber": self.revisions.len(),
-            "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "documentType": null
-        });
-        json!({"version": 1, "canChangeReferences": true, "items": [row], "nextCursor": null})
-    }
-
-    fn read(&self, action: &str, query: &str) -> Reply {
-        match action {
-            "" => (200, self.document()),
-            "/revisions" => {
-                let numbers = (1..=self.revisions.len()).rev();
-                let items: Vec<_> = numbers.map(|number| self.summary(number)).collect();
-                page(&items, query)
-            }
-            "/references" => page(&self.uses, query),
-            _ => {
-                let number = action.strip_prefix("/revisions/revision-").unwrap();
-                (200, self.revision(number.parse().unwrap()))
-            }
-        }
+        let mut rows = vec![self.row()];
+        rows.extend(self.pages.iter().map(|page| page.row(self)));
+        json!({"version": 1, "canChangeReferences": true, "items": rows, "nextCursor": null})
     }
 
     fn write(&mut self, action: &str, body: &Value) -> Reply {
@@ -310,38 +323,15 @@ impl Stored {
         (200, saved)
     }
 
-    fn document(&self) -> Value {
+    pub(super) fn document(&self) -> Value {
         let (title, content, by) = self.revisions.last().unwrap();
         json!({
             "id": DOCUMENT, "orgId": ORG, "title": title, "content": content,
             "version": self.version, "revisionNumber": self.revisions.len(),
             "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": person(by),
             "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below,
+            "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below(),
             "home": {"kind": "project", "id": "project-sub", "name": "Subspace fixture"}
         })
-    }
-
-    fn summary(&self, number: usize) -> Value {
-        let (_, _, by) = &self.revisions[number - 1];
-        json!({
-            "id": format!("revision-{number}"), "number": number,
-            "savedAt": "2025-12-09T10:00:00Z", "savedBy": person(by),
-            "isCurrent": number == self.revisions.len(),
-            "restoredFromRevisionId": null, "restoredFromRevisionNumber": null
-        })
-    }
-
-    fn revision(&self, number: usize) -> Value {
-        let (title, content, _) = &self.revisions[number - 1];
-        let mut revision = self.summary(number);
-        let text = json!({
-            "title": title, "content": content, "documentId": DOCUMENT,
-            "documentVersion": self.version, "currentRevisionNumber": self.revisions.len(),
-            "isArchived": self.archived, "olderRevisionId": null, "newerRevisionId": null
-        });
-        let text = text.as_object().unwrap().clone();
-        revision.as_object_mut().unwrap().extend(text);
-        revision
     }
 }

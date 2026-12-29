@@ -15,7 +15,7 @@ use super::{ALEX, Spec, comment, open, page, quiet, root};
 use crate::Decisions;
 use crate::comments::{Read, Service};
 use crate::load::Reader;
-use crate::tests::{click, has, mount_with, render};
+use crate::tests::{click, has, mount_with_no_frame, render};
 
 fn hint(decision: &str, action: &str) -> DecisionUpdate {
     let hint: DecisionChanged = serde_json::from_value(json!({
@@ -71,10 +71,9 @@ fn following<'a>(
             detail(id, lease)
         }),
     };
-    let (board, cx) = mount_with(reader, cx);
+    let (board, cx) = mount_with_no_frame(reader, cx);
     board.update(cx, |board, _| board.comment_service = service);
     board.update(cx, |board, cx| board.open_decision("d1", cx));
-    render(cx);
     render(cx);
     (board, cx)
 }
@@ -86,9 +85,9 @@ fn hints_read_the_open_decision_or_its_comments_again(cx: &mut TestAppContext) {
     let (board, cx) = following(updates, &reads, cx);
     assert_eq!(*reads.followed.lock().unwrap(), ["project-WARP"]);
     let (pages, comments) = reads.now();
-    let mut send = |update| {
+    let send = |update| {
         sender.send(update).unwrap();
-        render(cx);
+        cx.run_until_parked();
         reads.now()
     };
     assert_eq!(send(hint("d1", "comment.created")), (pages, comments + 1));
@@ -104,7 +103,7 @@ fn hints_read_the_open_decision_or_its_comments_again(cx: &mut TestAppContext) {
     assert_eq!(send(DecisionUpdate::Resumed), (pages + 2, comments + 3));
     assert!(has(cx, "decisions-comment:c1"), "what shows stays");
     board.update(cx, |board, cx| board.forget_account(cx));
-    render(cx);
+    cx.run_until_parked();
     assert!(
         sender.send(hint("d1", "comment.created")).is_err(),
         "signing out closes the stream"
@@ -117,8 +116,7 @@ fn the_stream_stays_across_one_project_s_decisions_until_the_page_closes(cx: &mu
     let reads = Reads::default();
     let (board, cx) = following(updates, &reads, cx);
     board.update(cx, |board, cx| board.open_decision("d4", cx));
-    render(cx);
-    render(cx);
+    cx.run_until_parked();
     assert_eq!(
         *reads.followed.lock().unwrap(),
         ["project-WARP"],
@@ -126,10 +124,10 @@ fn the_stream_stays_across_one_project_s_decisions_until_the_page_closes(cx: &mu
     );
     let (_, comments) = reads.now();
     sender.send(hint("d4", "comment.created")).unwrap();
-    render(cx);
+    cx.run_until_parked();
     assert_eq!(reads.now().1, comments + 1, "and reads d4's comments");
     cx.update(|window, cx| board.update(cx, |board, cx| board.close_page(window, cx)));
-    render(cx);
+    cx.run_until_parked();
     assert!(
         sender.send(hint("d4", "comment.created")).is_err(),
         "closing the page closes the stream"

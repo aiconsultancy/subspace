@@ -20,8 +20,6 @@ pub(super) fn type_label(kind: Option<&DocumentType>) -> Option<String> {
     })
 }
 
-/// Opens the document. `list` keeps the ids of two lists' rows apart. The
-/// last edit shows where the list's read supplies it.
 pub(crate) fn open_row(
     list: &'static str,
     item: &ProjectDocument,
@@ -29,6 +27,18 @@ pub(crate) fn open_row(
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> AnyElement {
+    let button = open_button(list, item, tokens, cx);
+    button.disabled(busy).into_any_element()
+}
+
+/// Opens the document. `list` keeps the ids of two lists' rows apart. The
+/// last edit shows where the list's read supplies it.
+pub(super) fn open_button(
+    list: &'static str,
+    item: &ProjectDocument,
+    tokens: &Tokens,
+    cx: &Context<Projects>,
+) -> IconButton {
     let edited = item.last_edited_at.map(|date| {
         let date = date.with_timezone(&Local).format("%-d %b · %H:%M");
         div()
@@ -44,11 +54,9 @@ pub(crate) fn open_row(
         edited,
         tokens,
     )
-    .disabled(busy)
     .on_click(cx.listener(move |this, _, _, cx| {
         this.open_project_document(document.clone(), cx);
     }))
-    .into_any_element()
 }
 
 /// The button that opens a document: its glyph and summary, then `end`.

@@ -29,7 +29,7 @@ class SignInFixtureTests(unittest.TestCase):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
         github_test_server.BASE_URL = cls.base
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.server.serve_forever, args=(0.01,), daemon=True).start()
 
     def test_channel_merge_targets_the_correct_head(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CAPTURE_OVERLAY_MERGED=folder + "/merged"):

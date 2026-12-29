@@ -10,6 +10,8 @@ pub struct MemberInitiative {
     pub id: String,
     pub name: String,
     pub channels: String,
+    #[serde(default)]
+    pub access: Option<InitiativeAccess>,
     /// The initiative's primary fleet, when any.
     #[serde(default, rename = "fleetId")]
     pub fleet_id: Option<String>,
@@ -23,6 +25,24 @@ pub struct MemberInitiative {
     pub(crate) additional_fleets: Vec<Fleet>,
     #[serde(skip)]
     pub(crate) retry_fleet_ids: Vec<String>,
+}
+
+/// Permissions for work in the initiative itself.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InitiativeAccess {
+    #[serde(default)]
+    pub can_edit_work: bool,
+    #[serde(default)]
+    can_manage_settings: bool,
+    #[serde(default)]
+    source: String,
+}
+
+impl InitiativeAccess {
+    pub fn can_manage_documents(&self) -> bool {
+        self.can_edit_work && (self.can_manage_settings || self.source == "owner")
+    }
 }
 
 impl MemberInitiative {
@@ -145,6 +165,29 @@ pub struct FleetShip {
 mod tests {
     use super::{Fleet, FleetAgent};
     use crate::model::AgentRank;
+
+    #[test]
+    fn only_a_current_owner_or_administrator_can_manage_initiative_pages() {
+        for (source, edit, manage, expected) in [
+            ("owner", true, false, true),
+            ("organisationAdmin", true, true, true),
+            ("organisation", true, true, true),
+            ("owner", false, false, false),
+            ("inherited", true, false, false),
+            ("direct", false, false, false),
+        ] {
+            let member: super::MemberInitiative = serde_json::from_value(serde_json::json!({
+                "id":"i", "name":"Work", "channels":"",
+                "access":{"source":source,"canEditWork":edit,"canManageSettings":manage}
+            }))
+            .unwrap();
+            assert_eq!(
+                member.access.unwrap().can_manage_documents(),
+                expected,
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn a_fleet_reports_its_agents_nicks_ships_and_standard_channels() {

@@ -9,7 +9,7 @@ use crate::tests::{
     offline::{Offline, settle_board, wait_for},
     render,
 };
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, test::TestWindowExt as _};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
@@ -77,7 +77,7 @@ fn opened_held(
 ) {
     let reads = held();
     let (fixture, board, cx) = opened(reads.clone(), cx);
-    cx.update(|window, cx| window.click("attachment-open:md", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-open:md", cx));
     settle_board(&board, cx, |_| requested(&fixture, MARKDOWN_PATH) == 1);
     (reads, fixture, board, cx)
 }
@@ -116,7 +116,7 @@ fn a_result_for_an_earlier_revision_is_dropped_and_the_panel_reads_again(cx: &mu
 fn closing_the_panel_mid_read_drops_its_late_result(cx: &mut TestAppContext) {
     let (reads, _fixture, board, cx) = opened_held(cx);
     let read = fence(&board, cx, "md");
-    cx.update(|window, cx| window.click("attachment-viewer-close", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-viewer-close", cx));
     render(cx);
     assert!(!has(cx, "attachment-viewer"));
     late(&board, cx, &read);
@@ -132,7 +132,7 @@ fn closing_the_panel_mid_read_drops_its_late_result(cx: &mut TestAppContext) {
 fn opening_another_attachment_mid_read_shows_only_the_new_one(cx: &mut TestAppContext) {
     let (reads, _fixture, board, cx) = opened_held(cx);
     let first = fence(&board, cx, "md");
-    cx.update(|window, cx| window.click("attachment-open:txt", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-open:txt", cx));
     shows(&board, cx, |content| matches!(content, Content::Plain(_)));
     late(&board, cx, &first);
     reads.hold_markdown.store(false, Ordering::SeqCst);

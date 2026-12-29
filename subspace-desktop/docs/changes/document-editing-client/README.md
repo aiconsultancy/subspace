@@ -6,11 +6,12 @@ On Subspace, these operations require the `documents` feature. The older
 project document routes still serve the operations that were available there.
 
 A save or restore sends the version the editor read. After a conflict the
-client reloads the document and returns newer text for comparison. Archive and
-unarchive take no server-side version, so the client checks the version before
-sending the action. The service can still accept a concurrent save between
-that check and the action. On servers that support page nesting, the archive
-response can ask what to do with the active children.
+client reloads the document and returns newer text for comparison. Before an
+archive or unarchive the client checks the version it read. On Subspace it
+also sends that version for the service to check in the write transaction.
+On a service without that check a save can still arrive between the read and
+the action. The archive response can ask what to do with active children
+on servers that support page nesting.
 
 A draft session belongs to one document, account, organisation and server. Open
 it with a current document and the project used to open it. The service keeps

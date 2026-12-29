@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::{DOCUMENT, Exchange, PROJECT, SHARED, Service, TITLE, TYPE, capability, core, run};
 use crate::{
     Error, PageRequest,
-    documents::{DocumentHomeRef, DocumentWriteError, TemplateHome},
+    documents::{DocumentHomeRef, DocumentWriteError, TemplateHome, TemplateTarget},
 };
 
 const FEATURE: &str = "documentTemplates";
@@ -19,7 +19,7 @@ fn row() -> Value {
 }
 
 fn chosen() -> Value {
-    json!({"title":TITLE, "home":{"kind":"initiative","initiativeId":PROJECT},"templateId":TEMPLATE})
+    json!({"title":TITLE, "home":{"kind":"initiative","initiativeId":PROJECT},"templateId":TEMPLATE,"documentTypeId":TYPE})
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn template_date_is_required() {
 }
 
 #[test]
-fn creating_from_a_template_uses_server_defaults_at_the_top_or_under_a_parent() {
+fn creating_from_a_template_keeps_the_chosen_type_at_the_top_or_under_a_parent() {
     for service in SHARED {
         let mut exchanges = capability(service, &[FEATURE, "documentNesting"]);
         let saved = json!({"document":core::document(1, 1, "Template text"),"outcome":"created"});
@@ -88,10 +88,16 @@ fn creating_from_a_template_uses_server_defaults_at_the_top_or_under_a_parent() 
             Exchange::write("POST", "/documents", nested, (201, saved)),
         ]);
         run(service, exchanges, |client| {
-            for parent in [None, Some(DOCUMENT)] {
+            for target in [
+                TemplateTarget::Initiative(PROJECT),
+                TemplateTarget::Child {
+                    home: HOME,
+                    parent: DOCUMENT,
+                },
+            ] {
                 assert_eq!(
                     client
-                        .create_document_from_template(HOME, parent, TITLE, TEMPLATE)
+                        .create_document_from_template(target, TITLE, TEMPLATE, Some(TYPE))
                         .unwrap()
                         .content,
                     "Template text"
@@ -119,11 +125,16 @@ fn refusals_and_unconfirmed_copies_return_distinct_results() {
         ]);
         run(service, exchanges, |client| {
             assert!(
-                matches!(client.create_document_from_template(HOME, None, TITLE, TEMPLATE),
+                matches!(client.create_document_from_template(TemplateTarget::Initiative(PROJECT), TITLE, TEMPLATE, Some(TYPE)),
                 Err(DocumentWriteError::Refused(refusal)) if refusal.errors.contains_key("templateId"))
             );
             assert!(matches!(
-                client.create_document_from_template(HOME, None, TITLE, TEMPLATE),
+                client.create_document_from_template(
+                    TemplateTarget::Initiative(PROJECT),
+                    TITLE,
+                    TEMPLATE,
+                    Some(TYPE)
+                ),
                 Err(DocumentWriteError::Unconfirmed)
             ));
         });
@@ -140,7 +151,12 @@ fn missing_template_capability_never_calls_template_routes() {
                 Err(Error::Unsupported)
             ));
             assert!(matches!(
-                client.create_document_from_template(HOME, None, TITLE, TEMPLATE),
+                client.create_document_from_template(
+                    TemplateTarget::Initiative(PROJECT),
+                    TITLE,
+                    TEMPLATE,
+                    Some(TYPE)
+                ),
                 Err(DocumentWriteError::Read(Error::Unsupported))
             ));
         });

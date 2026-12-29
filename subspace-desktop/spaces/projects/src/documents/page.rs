@@ -17,7 +17,7 @@ use subspace_framework::dashboard::{
 
 /// The inspector's sections after the properties.
 pub(crate) use super::details::view::sections;
-use super::{OpenDocument, archive, draft, history, row::type_label};
+use super::{OpenDocument, archive, details::children, draft, history, row::type_label};
 use crate::{
     Projects,
     view::{failure, heading, page_facts},
@@ -39,7 +39,13 @@ fn properties(this: &Projects, document: &OpenDocument) -> Vec<(&'static str, St
     let facts = match document.record() {
         Some(record) => record_facts(this, record),
         None => vec![
-            ("Revision", Some(document.revision().to_string())),
+            // A page above another is known by its title until it is read.
+            (
+                "Revision",
+                Some(document.revision())
+                    .filter(|at| *at > 0)
+                    .map(|at| at.to_string()),
+            ),
             ("Updated", this.documents.edited(document).map(day)),
         ],
     };
@@ -112,6 +118,9 @@ pub(crate) fn render(
     tokens: &Tokens,
     cx: &mut Context<Projects>,
 ) -> AnyElement {
+    if let Some(form) = super::view::form(this, tokens, cx) {
+        return form;
+    }
     let page = v_flex()
         .id("project-document")
         .test_support()
@@ -129,7 +138,11 @@ pub(crate) fn render(
         let title = older
             .is_none()
             .then(|| heading(document.title().to_owned(), tokens));
+        let path = older
+            .is_none()
+            .then(|| children::path(document, tokens, cx));
         let page = page
+            .children(path.flatten())
             .children(title)
             .children(alone.then(|| {
                 let kind = kind(document).map(|kind| (TYPE, kind));
@@ -141,7 +154,8 @@ pub(crate) fn render(
             Some(older) => page.child(history::render(this, document, older, tokens, cx)),
             None => page
                 .children(draft::offer(document, tokens, cx))
-                .children(text(document, tokens)),
+                .children(text(document, tokens))
+                .children(children::below(this, document, tokens, cx)),
         }
     };
     if !alone {

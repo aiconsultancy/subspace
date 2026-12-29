@@ -3,7 +3,7 @@
 mod read;
 mod scoped;
 pub(crate) use read::transient_read;
-pub(crate) use scoped::ProjectScope;
+pub(crate) use scoped::{AccountScope, ProjectScope};
 
 #[cfg(test)]
 pub(crate) use scoped::STAND_IN;

@@ -14,7 +14,7 @@ use subspace_api_client::decision_comments::DecisionCommentError;
 use subspace_api_client::mentions::MentionCandidate;
 use subspace_api_client::model::{DecisionComment, Page};
 
-use super::{click, has, label, mount, render};
+use super::{click, has, label, mount, mount_no_frame, render};
 use crate::Decisions;
 use crate::comments::{Read, Service, Write};
 use crate::fixtures::OPERATOR;
@@ -84,10 +84,9 @@ pub(super) fn open(
     service: Service,
     cx: &mut TestAppContext,
 ) -> (Entity<Decisions>, &mut VisualTestContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, _| board.comment_service = service);
     board.update(cx, |board, cx| board.open_decision("d1", cx));
-    render(cx);
     render(cx);
     (board, cx)
 }
@@ -166,7 +165,6 @@ fn a_new_comment_posts_once_and_clears_the_composer(cx: &mut TestAppContext) {
             composer.set_text("Looks right.", window, cx)
         });
     });
-    render(cx);
     click(cx, "composer-submit");
     assert_eq!(
         writes(&sent),
@@ -206,7 +204,6 @@ fn mentions_complete_from_the_project_s_people(cx: &mut TestAppContext) {
         window.focus(&focus, cx);
     });
     cx.simulate_input("Ask @sa");
-    render(cx);
     let shown: Vec<String> = cx.update(|_, cx| view.read(cx).shown().map(str::to_owned).collect());
     assert_eq!(shown, ["Sam"]);
     assert_eq!(
@@ -220,7 +217,6 @@ fn mentions_complete_from_the_project_s_people(cx: &mut TestAppContext) {
     assert!(board.read_with(cx, |board, _| board.page.is_some()));
     assert_eq!(cx.update(|_, cx| composer.read(cx).text(cx)), "Ask @sa");
     cx.simulate_input("m");
-    render(cx);
     super::press(cx, "enter");
     let text = cx.update(|_, cx| composer.read(cx).text(cx));
     assert_eq!(text, "Ask @[Sam](member:user-sam) ");
@@ -287,9 +283,7 @@ fn a_missing_comment_leaves_the_decision_open_and_stops_paging(cx: &mut TestAppC
         assert!(!board.open_decision_link("subspace-decision:D-00001-WARP#comment=../private", cx));
         assert!(board.open_decision_link("subspace-decision:D-00001-WARP#comment=missing", cx));
     });
-    for _ in 0..3 {
-        render(cx);
-    }
+    render(cx);
     assert!(has(cx, "decisions-comments-empty"));
     assert!(board.read_with(cx, |board, _| board.shown_page().unwrap().jump.is_none()));
 }
@@ -315,9 +309,7 @@ fn comment_lookup_stops_after_four_extra_pages_even_with_a_repeating_cursor(
         };
         assert!(board.open_decision_link("subspace-decision:D-00001-WARP#comment=target", cx));
     });
-    for _ in 0..3 {
-        render(cx);
-    }
+    render(cx);
     assert_eq!(count.load(Ordering::SeqCst), 5);
     assert!(board.read_with(cx, |board, _| board.shown_page().unwrap().jump.is_none()));
     assert!(has(cx, "decisions-comments-more"));

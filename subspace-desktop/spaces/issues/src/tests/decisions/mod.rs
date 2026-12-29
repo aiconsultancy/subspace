@@ -63,8 +63,8 @@ pub(super) fn settle_page(board: &Entity<Issues>, cx: &mut VisualTestContext) {
 }
 
 fn click(id: &str, cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.click(id.to_owned(), cx));
-    render(cx);
+    cx.update(|window, cx| super::click_id(window, id.to_owned(), cx));
+    cx.run_until_parked();
 }
 
 fn assert_compact_retry(cx: &mut VisualTestContext, retry: &'static str, notice: &'static str) {

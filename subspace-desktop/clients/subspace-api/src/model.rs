@@ -18,7 +18,7 @@ pub use decision::{
     DecisionProvenance, DecisionRevision, DecisionRevisionDetail, DecisionScope, DecisionStatus,
     DecisionSummary, DesignApproval,
 };
-pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
+pub use initiative::{Fleet, FleetAgent, FleetShip, InitiativeAccess, MemberInitiative};
 pub use media::IssueMedia;
 pub(crate) use media::MediaBinding;
 pub use notification::{

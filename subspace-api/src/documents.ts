@@ -255,11 +255,12 @@ export function changeDocument(
   member: Member,
   reference: string,
   change: typeof EditDocument.Type | boolean,
+  version?: number,
 ) {
   const refusal = issueDocumentEditRefusal(member);
   if (refusal) return Effect.fail(refusal);
   return withDocumentWrites(member, (store) =>
-    changeDocumentWith(store, member, reference, change),
+    changeDocumentWith(store, member, reference, change, version),
   );
 }
 
@@ -314,6 +315,7 @@ export const archiveAnyDocument = (
   reference: string,
   archive: boolean,
   children?: typeof ArchiveDocumentQuery.Type.children,
+  version?: number,
 ) =>
   eitherDocument(
     member,
@@ -323,8 +325,8 @@ export const archiveAnyDocument = (
           readDocument(member, reference),
           Effect.fail(documentFieldProblem("children", "Issue documents do not have child pages.")),
         )
-      : changeDocument(member, reference, archive),
-    (store) => archiveDocumentWith(store, member, reference, archive, children),
+      : changeDocument(member, reference, archive, version),
+    (store) => archiveDocumentWith(store, member, reference, archive, children, version),
   );
 
 export const listAnyDocumentRevisions = (
@@ -397,12 +399,13 @@ export const documentGroup = HttpApiGroup.make("documents")
     }),
     HttpApiEndpoint.post("archive", "/documents/:reference/archive", {
       params,
-      query: ArchiveDocumentQuery,
+      query: Schema.Struct({ ...ArchiveDocumentQuery.fields, version: Schema.optional(Version) }),
       success: EitherDocument,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("restore", "/documents/:reference/unarchive", {
       params,
+      query: Schema.Struct({ version: Schema.optional(Version) }),
       success: EitherDocument,
       error: endpointErrors,
     }),
@@ -481,14 +484,14 @@ export const documentHandlers = (
     .handle("archive", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          archiveAnyDocument(member, params.reference, true, query.children),
+          archiveAnyDocument(member, params.reference, true, query.children, query.version),
         ),
       ),
     )
-    .handle("restore", ({ params }) =>
+    .handle("restore", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          archiveAnyDocument(member, params.reference, false),
+          archiveAnyDocument(member, params.reference, false, undefined, query.version),
         ),
       ),
     )

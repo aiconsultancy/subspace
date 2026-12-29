@@ -45,6 +45,36 @@ pub(super) fn run(job: impl FnOnce() + Send + 'static) {
         .send(Box::new(job));
 }
 
+/// Waits until every upload queued before this call has finished.
+#[cfg(feature = "test-support")]
+pub(in crate::hub) fn drain_for_test() -> Result<(), mpsc::RecvTimeoutError> {
+    use std::time::Duration;
+    const DEADLINE: Duration = Duration::from_secs(20);
+
+    // Two simultaneous drains must not occupy one worker each.
+    static DRAIN: Mutex<()> = Mutex::new(());
+    let _drain = DRAIN.lock().unwrap_or_else(PoisonError::into_inner);
+    let (arrived, received) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    for _ in 0..WORKERS {
+        let arrived = arrived.clone();
+        let released = Arc::clone(&released);
+        run(move || {
+            let _ = arrived.send(());
+            let _ = released
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv();
+        });
+    }
+    for _ in 0..WORKERS {
+        received.recv_timeout(DEADLINE)?;
+    }
+    drop(release);
+    Ok(())
+}
+
 /// What one attempt did: its outcome, the transfer it holds and whether
 /// its bytes may have gone.
 type Outcome = (
@@ -238,5 +268,7 @@ fn settle(
     }
 }
 
+#[cfg(all(test, feature = "test-support"))]
+mod drain_tests;
 #[cfg(test)]
 mod sending_tests;

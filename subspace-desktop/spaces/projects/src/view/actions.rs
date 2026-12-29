@@ -36,7 +36,9 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> AnyElem
         Shown::Document(_) => Vec::new(),
         Shown::Section(_) | Shown::Milestone(_) => crate::members::units(this, cx),
     };
-    let units = std::iter::once(refresh_unit(owner))
+    let units = crate::favourites::view::toolbar_unit(this, cx)
+        .into_iter()
+        .chain(std::iter::once(refresh_unit(owner)))
         .chain(members)
         .chain(page)
         .collect();

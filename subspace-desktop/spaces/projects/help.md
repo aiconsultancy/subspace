@@ -137,9 +137,22 @@ With the Subspace API, select **Show issue documents** to search by title, type,
 issue key or document reference, and select a title to open it in **Issues**.
 Select the issue key to check human approval or upload evidence on the issue.
 Use **Clear** to remove a search, or **Show project documents** to return.
-Use
-**New document** to draft a document and choose a type from the API catalogue.
+Use **New document** to write a document and choose a type from the catalogue.
 **Attach existing** links a document already available in your organisation.
+
+Where the service offers nested pages, expand a page to see its children.
+Open a page from the list, the path above the title or **Child pages** below
+the text. Use a page’s menu to add a child, change its order with **Move up**
+or **Move down**, or choose **Move…** to put the page and its children under
+another page. A tree can be five levels deep.
+
+When **Start from** appears, choose a blank document or a template from the
+project or organisation. A template gives you a separate copy. If its type
+has been retired the copy has no type. Manage templates in the web app.
+
+Select the star beside a document to keep it in **Favourites** above the
+projects. Select it again to remove it. Drag a favourite in the side navigator or
+choose **Move up** or **Move down** in its menu.
 
 Select **Archive…** in a document's inspector to archive it, and
 **Unarchive** to bring it back. An archived document can still be read. If it

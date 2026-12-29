@@ -177,7 +177,11 @@ impl Client {
         request: Request<'_>,
     ) -> Result<T, Error> {
         let request = self.document_request(request)?;
-        let result = self.get(&request.path, &request.query)?;
+        // A refresh after a write must not join a read started before it.
+        let result = match self.service() {
+            Backend::Nett => self.nett_get_afresh(&request.path, &request.query)?,
+            Backend::Subspace => self.get(&request.path, &request.query)?,
+        };
         self.current()?;
         Ok(result)
     }

@@ -1,4 +1,4 @@
-//! Archiving the open document, after a confirmation, and unarchiving it.
+//! Archiving a document, after a confirmation, and unarchiving it.
 
 use gpui_kit::component::{Disableable as _, v_flex};
 use gpui_kit::{
@@ -14,7 +14,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use super::{OpenDocument, write::Target};
+use super::write::Target;
 use crate::{Projects, confirm::Confirm, editor::Editor};
 
 const CHOICES: [(&str, ArchiveChildren); 2] = [
@@ -37,12 +37,11 @@ struct Pages {
 }
 
 impl Archive {
-    fn new(document: &CoreDocument, focus: FocusHandle) -> Self {
-        let below = document.child_count;
+    fn new(target: Target, title: &str, below: u32, focus: FocusHandle) -> Self {
         Self {
-            target: document.into(),
+            target,
             focus,
-            title: document.title.clone(),
+            title: title.to_owned(),
             pages: (below > 0).then_some(Pages {
                 count: Some(below),
                 choice: None,
@@ -51,15 +50,23 @@ impl Archive {
     }
 }
 
-// qual:allow(coupling, oi) reason: "The Space's one dialog asks before it writes to the document of the open tab."
+// qual:allow(coupling, oi) reason: "The Space's one dialog asks before it writes to a document."
 impl Projects {
-    fn confirm_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let record = self.documents.open.active().and_then(OpenDocument::record);
-        let Some(record) = record.filter(|_| !self.editing_held()) else {
+    /// `below` is how many pages the document has below it.
+    pub(super) fn confirm_archive(
+        &mut self,
+        target: Target,
+        title: &str,
+        below: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing_held() {
             return;
-        };
+        }
         let focus = cx.focus_handle();
-        self.editor = Some(Editor::Archive(Archive::new(record, focus.clone())));
+        let archive = Archive::new(target, title, below, focus.clone());
+        self.editor = Some(Editor::Archive(archive));
         self.error = None;
         focus.focus(window, cx);
         cx.notify();
@@ -79,7 +86,8 @@ impl Projects {
     /// read that it changed.
     pub(super) fn archive_changed(&mut self, current: &CoreDocument) {
         if let Some(Editor::Archive(archive)) = &mut self.editor {
-            *archive = Archive::new(current, archive.focus.clone());
+            let (title, below) = (&current.title, current.child_count);
+            *archive = Archive::new(current.into(), title, below, archive.focus.clone());
         }
     }
 
@@ -97,13 +105,17 @@ impl Projects {
         );
     }
 
-    fn unarchive_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let record = self.documents.open.active().and_then(OpenDocument::record);
-        let Some(record) = record.filter(|_| !self.editing_held()) else {
+    pub(super) fn unarchive_document(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing_held() {
             return;
-        };
+        }
         self.write_document(
-            record.into(),
+            target,
             |client, target| client.unarchive_document(&target.id, target.version),
             |_| "Document unarchived.".to_owned(),
             window,
@@ -118,9 +130,11 @@ pub(super) fn button(
     document: &CoreDocument,
     cx: &Context<Projects>,
 ) -> Option<IconButton> {
-    if !this.may_archive_document(document) {
+    if !this.may_archive_document(document, cx) {
         return None;
     }
+    let target = Target::from(document);
+    let mut checking = false;
     let button = if document.archived_at.is_some() {
         action_button(
             "document-unarchive",
@@ -128,17 +142,34 @@ pub(super) fn button(
             Some(IconName::ArchiveRestore),
             "Unarchive",
         )
-        .on_click(cx.listener(|this, _, window, cx| this.unarchive_document(window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.unarchive_document(target.clone(), window, cx);
+        }))
     } else {
+        checking = document.child_count > 0
+            && this
+                .documents
+                .open
+                .active()
+                .is_some_and(|tab| tab.details.checking_nesting());
+        let nested = this
+            .documents
+            .open
+            .active()
+            .is_some_and(|tab| tab.details.nested());
+        let below = if nested { document.child_count } else { 0 };
+        let title = document.title.clone();
         action_button(
             "document-archive",
             Intent::Neutral,
             Some(IconName::Archive),
             "Archive…",
         )
-        .on_click(cx.listener(|this, _, window, cx| this.confirm_archive(window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.confirm_archive(target.clone(), &title, below, window, cx);
+        }))
     };
-    Some(button.disabled(this.editing_held()))
+    Some(button.disabled(checking || this.editing_held()))
 }
 
 pub(crate) fn render(
@@ -182,7 +213,7 @@ fn choice(pages: &Pages, tokens: &Tokens, cx: &Context<Projects>) -> Div {
         .items_start()
         .gap_2()
         .child(format!(
-            "It has {below} below it. What should happen to them?"
+            "It had {below} below it at the last check. Your choice applies to all pages below it when you archive it."
         ))
         .child(segmented::control(
             "document-archive-pages",

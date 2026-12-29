@@ -6,13 +6,14 @@ use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::service::{Kind, SHARED, Service};
 use super::{click, open_served, shows, toasts};
-use crate::view::tests::{Page, settle, wide};
+use crate::view::tests::wide_no_frame;
+use crate::view::tests::{Page, click_and_draw, settle};
 
 #[gpui_kit::test]
 fn archiving_asks_first_and_leaves_only_unarchive(cx: &mut TestAppContext) {
     for kind in SHARED {
         let service = Service::start(kind);
-        let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+        let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
         open_served(&board, view);
         click("document-archive", view);
         click("confirm-cancel", view);
@@ -38,7 +39,7 @@ fn a_refused_archive_says_why_in_the_dialog(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
     let words = "Unarchive the project before changing documents.";
     service.record().refusal = Some((409, json!({"detail": words})));
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-archive", view);
     click("confirm-action", view);
@@ -55,14 +56,14 @@ fn a_document_with_pages_below_it_asks_what_happens_to_them(cx: &mut TestAppCont
         409,
         json!({"detail": "Choose what happens to the pages below.", "errors": {"children": []}}),
     ));
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-archive", view);
     assert!(!shows("document-archive-pages", view));
     click("confirm-action", view);
     click("confirm-action", view);
     assert!(!service.record().archived, "no choice, no archive");
-    view.update(|window, cx| window.click(("document-archive-pages", 0usize), cx));
+    view.update(|window, cx| click_and_draw(window, ("document-archive-pages", 0usize), cx));
     settle(view);
     click("confirm-action", view);
     assert!(service.record().archived);
@@ -71,7 +72,7 @@ fn a_document_with_pages_below_it_asks_what_happens_to_them(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn the_dialog_archives_only_the_version_it_asked_about(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-archive", view);
     service
@@ -99,11 +100,11 @@ fn the_dialog_archives_only_the_version_it_asked_about(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn a_finished_archive_leaves_the_focus_in_another_space(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-archive", view);
     let elsewhere = view.update(|window, cx| {
-        window.click("confirm-action", cx);
+        click_and_draw(window, "confirm-action", cx);
         let elsewhere = cx.focus_handle();
         elsewhere.focus(window, cx);
         elsewhere
@@ -120,7 +121,7 @@ fn a_finished_archive_leaves_the_focus_in_another_space(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn a_write_the_service_does_not_allow_reads_the_document_again(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     click("document-revision:1", view);
     let words = "Only its editors may change this document.";
@@ -146,7 +147,7 @@ fn a_write_the_service_does_not_allow_reads_the_document_again(cx: &mut TestAppC
 #[gpui_kit::test]
 fn a_refusal_after_back_is_said_and_reads_its_document_again(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let said = toasts(&board, view);
     open_served(&board, view);
     click("document-revision:1", view);
@@ -156,8 +157,8 @@ fn a_refusal_after_back_is_said_and_reads_its_document_again(cx: &mut TestAppCon
         .record()
         .publish("Runbook", "Rewritten meanwhile.", "Mira Fenwick");
     view.update(|window, cx| {
-        window.click("document-restore", cx);
-        window.click("project-document-back", cx);
+        click_and_draw(window, "document-restore", cx);
+        click_and_draw(window, "project-document-back", cx);
     });
     settle(view);
     board.read_with(view, |board, _| {

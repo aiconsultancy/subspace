@@ -31,7 +31,7 @@ pub use shared::{
     DocumentRevisionSummary, DocumentUse, DocumentUses,
 };
 
-pub use templates::{DocumentTemplateRow, TemplateHome};
+pub use templates::{DocumentTemplateRow, TemplateHome, TemplateTarget};
 
 pub use updates::{DocumentAction, DocumentChanged, DocumentUpdate, DocumentUpdates};
 
