@@ -151,6 +151,8 @@ If you want to build a Space or know what the Framework offers one, read
   view before it shows a result.
 - [Text skeleton](changes/text-skeleton/README.md):
   `feedback::text_skeleton`, placeholder lines for prose that is still loading.
+- [Links in prepared Markdown](changes/prepared-links/README.md):
+  handling links in text with marked passages.
 - [Copilot task queue](changes/copilot-task-queue/README.md):
   `core::copilot_task_queue` and the Copilot Agents Queue view.
 - [Navigator at the top](changes/navigator-position-top/README.md):
