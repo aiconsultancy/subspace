@@ -774,42 +774,6 @@ class CiPathChecks(unittest.TestCase):
 
 
 
-class PushRoutingChecks(unittest.TestCase):
-    """The root push hook's Cargo map names what the Cargo manifests build
-    outside each project. The push hook runs these tests when the map or a
-    manifest changes."""
-
-    REPO = SCRIPTS.parents[1]
-
-    def setUp(self):
-        spec = spec_from_file_location("check_push", self.REPO / "scripts" / "check-push.py")
-        self.hook = module_from_spec(spec)
-        spec.loader.exec_module(self.hook)
-
-    def assert_covers(self, project: str, outside: list[str]):
-        listed = self.hook.CARGO_DEPENDENCIES[project]
-        for path in outside:
-            self.assertTrue(self.hook.within(path, listed), f"{path} is missing from {project}'s Cargo inputs")
-        for prefix in listed:
-            self.assertTrue(any(self.hook.within(path, {prefix}) for path in outside),
-                            f"{prefix} is not built by {project}")
-
-    def test_the_ios_inputs_are_the_cores_inputs_outside_the_project(self):
-        self.assert_covers("subspace-ios", [str(path) for path in ci_paths.core_inputs(self.REPO)
-                                            if path.parts[0] != "subspace-ios"])
-
-    def test_the_desktop_inputs_are_its_path_dependencies_outside_the_project(self):
-        manifests = subprocess.run(["git", "ls-files", "--", "subspace-desktop"], cwd=self.REPO,
-                                   capture_output=True, text=True, check=True).stdout.split()
-        outside = set()
-        for manifest in (PurePosixPath(path) for path in manifests if path.endswith("Cargo.toml")):
-            if "package" in ci_paths.read_toml(self.REPO, manifest):
-                outside |= {str(path) for path in ci_paths.path_dependencies(self.REPO, manifest.parent, True)
-                            if path.parts[0] != "subspace-desktop"}
-        self.assertTrue(outside)
-        self.assert_covers("subspace-desktop", sorted(outside))
-
-
 def workflow_step(workflow: str, name: str) -> tuple[list[str], str]:
     """The shell command line and script of a named step, read from the workflow."""
     lines = (SCRIPTS.parents[1] / ".github" / "workflows" / workflow).read_text().splitlines()

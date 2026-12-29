@@ -61,6 +61,7 @@ lint-checks:
 	@python3 scripts/check-layout.py
 	@python3 scripts/check-doc-links.py
 	@python3 scripts/test_checks.py
+	@python3 ../scripts/test-check-push-inputs.py
 check: lint-checks core-test build
 clean:
 	rm -rf Subspace.xcodeproj DerivedData build .tuist-cache Generated core/target
