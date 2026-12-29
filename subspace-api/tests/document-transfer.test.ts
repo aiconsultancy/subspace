@@ -152,6 +152,31 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect((await bundle(page)).content).toBe(source);
     });
 
+    test("isolates live table links from code after tables inside quotes and lists", async () => {
+      const sample = (target: string) =>
+        [
+          "> | Step |",
+          "> | --- |",
+          "> | [Setup](" + target + ") |",
+          ">     [Setup](start.md)",
+          "",
+          "10. Steps",
+          "",
+          "    | Step |",
+          "    | --- |",
+          "    | [Setup](" + target + ") |",
+          "        [Setup](start.md)",
+        ].join("\n");
+      const source = sample("start.md");
+      const { items } = await send([
+        file("tables/page.md", source),
+        file("tables/start.md", "Ready"),
+      ]);
+      const page = items[0]!.documentId;
+      expect((await read(page)).content).toBe(sample("/documents/" + items[1]!.documentId));
+      expect((await bundle(page)).content).toBe(source);
+    });
+
     test("retries, no-op commits, stale replays and collisions preserve the correct published history", async () => {
       const first = file("status.md", "Initial");
       const { documentId } = (await send([first])).items[0]!;
