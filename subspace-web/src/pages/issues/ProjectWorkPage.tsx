@@ -3,7 +3,7 @@ import { ProjectIssuesSection } from "./components/ProjectIssuesSection.tsx";
 import { EvidenceFilterChip } from "./components/list/EvidenceFilterChip.tsx";
 import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
-import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
+import { IssueReturnSearchContext } from "./issue-return-search-context.ts";
 import { useIssueLayout } from "./use-issue-layout.ts";
 import { useListControls, useUrlIssueSearch } from "./use-list-controls.ts";
 import { useProjectIssues } from "./use-project-issues.ts";
@@ -50,7 +50,7 @@ export function ProjectWorkPage({
     : "Every issue and tracker in the projects you can see.";
 
   return (
-    <>
+    <IssueReturnSearchContext value={page.returnSearch}>
       <ProjectPageHeader
         current="Issues"
         title={trackersOnly ? "Trackers" : "Issues"}
@@ -68,45 +68,40 @@ export function ProjectWorkPage({
           />
         }
       />
-      <div className="flex flex-col gap-4">
-        {page.readOnly && project ? (
-          <ReadOnlyNote names={[project.name]} />
-        ) : null}
-        <ProjectIssuesSection
-          page={page}
-          controls={controls}
-          search={search}
-          onChange={changeFilters}
-          before={
-            "projects" in selection ? (
-              <>
-                {inProject ? null : (
-                  <ProjectSelect
-                    selection={selection}
-                    allowAll
-                    onSelect={(next) => {
-                      onSearch({ project: next });
-                    }}
-                  />
-                )}
-                {page.applied.hasEvidence === undefined ? null : (
-                  <EvidenceFilterChip
-                    hasEvidence={page.applied.hasEvidence}
-                    onRemove={() => {
-                      changeFilters({ hasEvidence: undefined });
-                    }}
-                  />
-                )}
-              </>
-            ) : null
-          }
-          layout={layout}
-          onLayoutChange={choose}
-          onViewChange={(next) => {
-            onSearch({ view: next });
-          }}
-        />
-      </div>
-    </>
+      <ProjectIssuesSection
+        page={page}
+        controls={controls}
+        search={search}
+        onChange={changeFilters}
+        before={
+          "projects" in selection ? (
+            <>
+              {inProject ? null : (
+                <ProjectSelect
+                  selection={selection}
+                  allowAll
+                  onSelect={(next) => {
+                    onSearch({ project: next });
+                  }}
+                />
+              )}
+              {page.applied.hasEvidence === undefined ? null : (
+                <EvidenceFilterChip
+                  hasEvidence={page.applied.hasEvidence}
+                  onRemove={() => {
+                    changeFilters({ hasEvidence: undefined });
+                  }}
+                />
+              )}
+            </>
+          ) : null
+        }
+        layout={layout}
+        onLayoutChange={choose}
+        onViewChange={(next) => {
+          onSearch({ view: next });
+        }}
+      />
+    </IssueReturnSearchContext>
   );
 }

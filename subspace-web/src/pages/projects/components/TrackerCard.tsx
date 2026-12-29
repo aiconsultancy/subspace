@@ -19,6 +19,7 @@ export function TrackerCard({ tracker, projectName }: TrackerCardProps) {
     <Link
       to="/issues/$issueKey"
       params={{ issueKey: tracker.identifier }}
+      search={{ project: tracker.projectKey }}
       title={title === tracker.title ? undefined : tracker.title}
       className="flex min-h-24 min-w-0 w-full flex-col wrap-anywhere gap-1.5 rounded-lg border border-line bg-background p-4 hover:border-foreground/40 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
     >

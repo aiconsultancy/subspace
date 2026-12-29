@@ -18,7 +18,9 @@ const panel = () => screen.getByRole("region", { name: heading });
 type Decisions = DecisionPage["items"];
 
 const hrefs = (items: Decisions) =>
-  items.map(({ identifier }) => `/decisions/${identifier}`);
+  items.map(
+    ({ identifier }) => `/decisions/${identifier}?project=PLAT&projectLog=true`,
+  );
 
 const shown = () =>
   within(panel())

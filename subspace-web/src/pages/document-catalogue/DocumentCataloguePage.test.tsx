@@ -85,9 +85,14 @@ describe("Documents", () => {
     ).toBeVisible();
   });
 
-  it("creates a document and returns to the project’s tab", async () => {
-    await renderApp("/projects/WEB/documents");
+  it("creates a document and returns to the filtered catalogue tab and page", async () => {
+    const catalogue =
+      "/projects/PLAT/documents?tab=issue&q=storage&cursor=%220%22";
+
+    const { router } = await renderApp(catalogue);
     const user = userEvent.setup();
+
+    await screen.findByRole("link", { name: /^Session storage design/u });
     await user.click(
       await screen.findByRole("button", { name: "New document" }),
     );
@@ -98,7 +103,10 @@ describe("Documents", () => {
     );
     await expect(
       screen.findByRole("link", { name: "Back to Documents" }),
-    ).resolves.toHaveAttribute("href", "/projects/WEB/documents");
+    ).resolves.toHaveAttribute("href", catalogue);
+    await user.click(screen.getByRole("link", { name: "Back to Documents" }));
+    await screen.findByRole("link", { name: /^Session storage design/u });
+    expect(router.state.location.href).toBe(catalogue);
   });
 
   it("keeps the cursor in the address and restores that page when going back", async () => {

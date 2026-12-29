@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { useProjectIssueSearch } from "@/pages/issues/use-issue-return.ts";
 import { cn } from "cn";
 
 import { DateText } from "@/components/patterns/DateText.tsx";
@@ -9,6 +8,8 @@ import { RowMarks } from "./RowMarks.tsx";
 import { RowMeta } from "./RowMeta.tsx";
 import { RowPeople } from "./RowPeople.tsx";
 import { TrackerChip } from "./TrackerChip.tsx";
+
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
 
 import type { IssueRowModel } from "@/pages/issues/tree.ts";
 
@@ -34,16 +35,15 @@ export function IssueRow({
   describedBy,
   indentForExpansion = false,
 }: IssueRowProps) {
-  const search = useProjectIssueSearch();
-
   const { issue, depth } = row;
+  const search = useIssueReturnSearch();
 
   return (
     <div className="@container">
       <Link
         to="/issues/$issueKey"
-        search={search}
         params={{ issueKey: issue.identifier }}
+        search={search}
         aria-describedby={describedBy}
         style={{ "--row-depth": depth }}
         className={cn(

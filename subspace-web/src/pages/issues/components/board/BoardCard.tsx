@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { useProjectIssueSearch } from "@/pages/issues/use-issue-return.ts";
 import { cn } from "cn";
 
 import { isDoneType } from "@/pages/issues/workflow.ts";
@@ -9,6 +8,8 @@ import { useIssuePreview } from "@/pages/issues/components/preview/use-issue-pre
 
 import { CardDetails } from "./CardDetails.tsx";
 import { MoveMenu } from "./MoveMenu.tsx";
+
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
 
 import type { BoardCardModel, BoardColumnModel } from "@/pages/issues/board.ts";
 
@@ -47,8 +48,7 @@ export function BoardCard({
   const owner = `card-${issue.id}`;
 
   const { mode, anchor, triggerRef, describedBy } = useIssuePreview(owner);
-
-  const search = useProjectIssueSearch();
+  const search = useIssueReturnSearch();
 
   const movable = targets.length > 0;
 
@@ -87,8 +87,8 @@ export function BoardCard({
         </div>
         <Link
           to="/issues/$issueKey"
-          search={search}
           params={{ issueKey: issue.identifier }}
+          search={search}
           draggable={false}
           data-row-link
           aria-describedby={describedBy}

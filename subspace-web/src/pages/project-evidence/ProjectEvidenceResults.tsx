@@ -11,10 +11,13 @@ import type { useProjectEvidence } from "@/integrations/project-evidence/queries
 import type { ProjectEvidenceResult } from "@/integrations/project-evidence/results.ts";
 import type { ProjectEvidenceFilters } from "@/integrations/project-evidence/types.ts";
 
+import type { IssueReturnSearch } from "@/pages/issues/issue-search.ts";
+
 interface ProjectEvidenceResultsProps {
   readonly project: string;
   readonly inProject: boolean;
   readonly filters: ProjectEvidenceFilters;
+  readonly issueReturn: IssueReturnSearch;
   readonly results: ProjectEvidenceResult;
   readonly list: ReturnType<typeof useProjectEvidence>;
   readonly onClear: () => void;
@@ -25,6 +28,7 @@ export function ProjectEvidenceResults({
   project,
   inProject,
   filters,
+  issueReturn,
   results,
   list,
   onClear,
@@ -76,7 +80,7 @@ export function ProjectEvidenceResults({
           className="divide-y divide-line rounded-lg border border-line"
         >
           {results.rows.map((row) => (
-            <ProjectEvidenceIssue key={row.id} row={row} />
+            <ProjectEvidenceIssue key={row.id} row={row} search={issueReturn} />
           ))}
         </section>
       );
@@ -93,6 +97,7 @@ export function ProjectEvidenceResults({
               to="/issues/$issueKey"
               params={{ issueKey: group.tracker.identifier }}
               hash="issue-evidence"
+              search={issueReturn}
               aria-label={`Tracker evidence for ${group.tracker.identifier}`}
               className="mx-4 my-1 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
             >
@@ -121,7 +126,7 @@ export function ProjectEvidenceResults({
       >
         <div className="divide-y divide-line">
           {rows.map((row) => (
-            <ProjectEvidenceIssue key={row.id} row={row} />
+            <ProjectEvidenceIssue key={row.id} row={row} search={issueReturn} />
           ))}
         </div>
       </FoldingGroup>

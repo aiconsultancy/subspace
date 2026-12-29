@@ -5,6 +5,7 @@ export interface DocumentSearch {
   readonly revision?: number | string | undefined;
   readonly catalogueProject?: string | undefined;
   readonly catalogueInProject?: boolean | undefined;
+  readonly catalogueTab?: "issue" | undefined;
   readonly catalogueQ?: string | undefined;
   readonly catalogueCursor?: string | undefined;
 }
@@ -28,6 +29,7 @@ export function readDocumentSearch(
         : readString(search["revision"]),
     catalogueProject: readString(catalogue["catalogueProject"]),
     catalogueInProject: readBoolean(search["catalogueInProject"]),
+    catalogueTab: search["catalogueTab"] === "issue" ? "issue" : undefined,
     catalogueQ: readString(catalogue["catalogueQ"])?.slice(0, 200),
     catalogueCursor: readString(catalogue["catalogueCursor"]),
   };
@@ -43,6 +45,7 @@ export function revisionSearch(previous: DocumentSearch, revision?: number) {
     revision,
     catalogueProject: previous.catalogueProject,
     catalogueInProject: previous.catalogueInProject,
+    catalogueTab: previous.catalogueTab,
     catalogueQ: previous.catalogueQ,
     catalogueCursor: previous.catalogueCursor,
   };

@@ -66,7 +66,7 @@ describe("a project's tabs", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("shows a project’s tabs before its name loads", async () => {
+  it("reserves the tab row until an archived project loads", async () => {
     const { promise, resolve } = Promise.withResolvers<undefined>();
     server.use(
       http.get("*/api/v1/projects", async () => {
@@ -75,13 +75,27 @@ describe("a project's tabs", () => {
     );
 
     try {
-      await renderApp("/projects/PLAT/decisions");
-      await expect(links("PLAT pages")).resolves.toHaveLength(pages.length);
+      await renderApp("/projects/LEG/decisions");
+      const nav = await screen.findByRole("navigation", { name: "LEG pages" });
+
+      expect(within(nav).getAllByRole("listitem")).toHaveLength(pages.length);
+      expect(within(nav).queryByRole("link")).toBeNull();
     } finally {
       resolve(undefined);
     }
 
-    await expect(links()).resolves.toHaveLength(pages.length);
+    await expect(links("Legacy importer pages")).resolves.toStrictEqual([
+      ["Overview", "/projects/LEG"],
+      ["Decisions", "/projects/LEG/decisions"],
+      ["Settings", "/projects/LEG/settings"],
+    ]);
+  });
+
+  it("hides tabs for a project missing from the directory", async () => {
+    await renderApp("/projects/GONE/issues");
+
+    await screen.findByRole("heading", { name: "Project not found" });
+    expect(screen.queryByRole("navigation", { name: "GONE pages" })).toBeNull();
   });
 
   it("keeps the available tabs on a deep link to an archived project", async () => {
@@ -210,8 +224,8 @@ describe("a project's tabs", () => {
       await waitFor(() => {
         expect(hub()).toBeNull();
         expect(
-          screen.getByRole("navigation", { name: "PLAT pages" }),
-        ).toBeVisible();
+          screen.queryByRole("navigation", { name: "PLAT pages" }),
+        ).toBeNull();
       });
     },
   );

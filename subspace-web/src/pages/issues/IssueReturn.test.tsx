@@ -208,7 +208,25 @@ describe("the issue return trail", () => {
     });
   });
 
-  it("uses project issues for a direct link", async () => {
+  it("keeps a direct link global after visiting a filtered project board", async () => {
+    const { router } = await renderApp(
+      "/projects/PLAT/issues?layout=board&q=live",
+    );
+
+    await screen.findByText("Live updates for the web app");
+    act(() => {
+      router.history.push("/issues/mine");
+    });
+    await screen.findByRole("heading", { name: "My issues" });
+    act(() => {
+      router.history.push("/issues/PLAT-1");
+    });
+    await screen.findByText("A tracker’s state follows its sub-issues.");
+
+    expect(crumb("Issues")).toHaveAttribute("href", "/issues?project=PLAT");
+  });
+
+  it("scopes the global Issues list to the project of a direct link", async () => {
     await renderApp("/issues/PLAT-1");
     await screen.findByText("A tracker’s state follows its sub-issues.");
 
