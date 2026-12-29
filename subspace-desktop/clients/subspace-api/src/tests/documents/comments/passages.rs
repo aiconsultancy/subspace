@@ -66,16 +66,9 @@ fn a_quote_reads_without_its_markup() {
 }
 
 #[test]
-fn the_only_surviving_copy_can_belong_to_another_checklist() {
-    let source = "Staging: Run tests before release. Production: Run tests before launch.";
-    let selection = select(source, "Run tests").unwrap();
-    assert_eq!(
-        selection.locate_in_revision(2, "Production: Run tests before launch."),
-        None
-    );
-    assert!(
-        selection
-            .locate_in_revision(2, "Staging: Run tests before publishing.")
-            .is_some()
-    );
+fn a_unique_quote_stays_attached_after_edits_on_both_sides() {
+    let source = "Old title\n\nTake the red route.\n\nOld footer";
+    let passage = select(source, "red route").unwrap();
+    let edited = "New title\n\nTake the red route.\n\nNew footer";
+    assert_eq!(&edited[passage.locate(edited).unwrap()], "red route");
 }

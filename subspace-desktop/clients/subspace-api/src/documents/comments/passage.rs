@@ -89,36 +89,6 @@ impl DocumentPassage {
         }
     }
 
-    /// In a later revision the only remaining copy of a repeated phrase
-    /// might be the wrong one. Require some of the original context.
-    pub fn locate_in_revision(&self, revision: u32, content: &str) -> Option<Range<usize>> {
-        let found = self.locate(content)?;
-        if revision == self.revision_number || self.before.is_empty() && self.after.is_empty() {
-            return Some(found);
-        }
-        let before = normalized(&content[..found.start]);
-        let after = normalized(&content[found.end..]);
-        self.context_matches(&before, &after).then_some(found)
-    }
-
-    fn context_matches(&self, before: &str, after: &str) -> bool {
-        let left = before.ends_with(&self.before);
-        let right = after.starts_with(&self.after);
-        if left && right {
-            return true;
-        }
-        if before.is_empty() && self.before.is_empty() {
-            return shared_word(after.split_whitespace(), self.after.split_whitespace());
-        }
-        if after.is_empty() && self.after.is_empty() {
-            return shared_word(
-                before.split_whitespace().rev(),
-                self.before.split_whitespace().rev(),
-            );
-        }
-        (left && !self.before.trim().is_empty()) || (right && !self.after.trim().is_empty())
-    }
-
     /// Byte range of the passage in the supplied Markdown, even with CRLF.
     /// Use the saved context first, then a quote that occurs exactly once.
     pub fn locate(&self, content: &str) -> Option<Range<usize>> {
@@ -133,16 +103,6 @@ impl DocumentPassage {
         let end = start + self.quote.len();
         Some(original_offset(content, start)..original_offset(content, end))
     }
-}
-
-/// A quote still at the same document boundary may have edits further away.
-fn shared_word<'a>(
-    mut text: impl Iterator<Item = &'a str>,
-    mut context: impl Iterator<Item = &'a str>,
-) -> bool {
-    text.next()
-        .zip(context.next())
-        .is_some_and(|(a, b)| a == b && a.contains(char::is_alphanumeric))
 }
 
 /// How many bytes of `text` the service takes as context.
