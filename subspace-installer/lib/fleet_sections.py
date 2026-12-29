@@ -185,6 +185,8 @@ def api_config(value):
         if status.get("fleet") is not None:
             settings["fleet"] = checked_name(
                 status["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Channel status fleet slug or UUID")
+            if re.fullmatch(UUID, settings["fleet"]):
+                settings["fleet"] = settings["fleet"].lower()
             cfg["channelStatusFleet"] = settings["fleet"]
         automatic = boolean(status.get("automatic", False))
         cfg["channelStatusAssignedFleet"] = status.get("fleet") is None and ("fleet" in status or automatic)

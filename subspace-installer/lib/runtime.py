@@ -2807,6 +2807,7 @@ STARGATE_FEATURES = {
         (SCHEMA, "statusRegistrations: Schema.optional("), ("src/app/cli.ts", 'briefing: ["socket", "input"]'),
         ("src/subspace/cli.ts", 'case "briefing":'), ("src/subspace/start.ts", "new BriefingOutbox("),
         ("src/subspace/briefing.ts", "workVersion: Schema.String"))),
+    "channel_status_uuid": Feature("src/subspace/briefing.ts", "actor.fleetId !== this.options.fleet"),
     "independent_status_fleet": Feature("src/subspace/start.ts", "fleet: section.channelStatus.fleet", also=(
         ("src/subspace/briefing.ts", "this.options.fleet !== undefined"),
         ("src/subspace/briefing.ts", "actor.fleet !== this.options.fleet"),
@@ -2860,11 +2861,14 @@ def dispatch_requirements(dispatch, *, signed):
 
 def channel_status_requirements(status, dispatch):
     fleet = status.get("fleet") if status else None
-    independent = status and (not dispatch_enabled(dispatch) or not fleet or re.fullmatch(UUID, fleet)
+    by_id = bool(fleet and re.fullmatch(UUID, fleet))
+    independent = status and (not dispatch_enabled(dispatch) or not fleet or by_id
                               or dispatch.get("fleet", fleet) != fleet)
     return (
         Requirement(bool(status), "channel_status", "Channel status needs a compatible Stargate revision.",
                     "Omit api.channelStatus or choose a compatible pin."),
+        Requirement(by_id, "channel_status_uuid", "Channel status needs a Stargate revision supporting fleet UUIDs.",
+                    "Use the registered fleet slug or choose a compatible pin."),
         Requirement(bool(independent), "independent_status_fleet", "Channel status needs a compatible Stargate revision.",
                     "Omit api.channelStatus or choose a compatible pin."),
     )
