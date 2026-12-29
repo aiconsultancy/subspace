@@ -1,0 +1,11 @@
+{
+  "title": "Crew diffs for fleet observers · dark",
+  "description": "The Channels navigator offers each observable ship’s crew diffs.",
+  "issue": "SUB-236",
+  "crop": [0, 0, 714, 550],
+  "panels": [
+    {
+      "image": "observer-dark.png"
+    }
+  ]
+}

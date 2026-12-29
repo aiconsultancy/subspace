@@ -19,8 +19,14 @@ async function work() {
 
 /** Takes the contributor's only fleet role away, without an event to the page. */
 async function removeRole() {
-  await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
+  await send("PUT", `/fleets/${exampleFleet.id}/access/all`, {
     version: 1,
+    role: null,
+    pairing: false,
+    providers: false,
+  });
+  await send("PUT", `/fleets/${exampleFleet.id}/access/${people.rui.id}`, {
+    version: 2,
     role: null,
     pairing: false,
     providers: false,
@@ -59,7 +65,7 @@ describe("who sees Channels", () => {
     ).resolves.toBeVisible();
   });
 
-  it("closes the page to someone who operates no fleet", async () => {
+  it("keeps chat closed to a fleet observer who can still open Crew diffs", async () => {
     const { container } = await renderApp(
       `/channels/${exampleFleet.id}/starbase`,
       {
@@ -70,7 +76,9 @@ describe("who sees Channels", () => {
     await screen.findByRole("heading", { name: closed });
     const rail = await work();
     await rail.findByRole("link", { name: /^Inbox/u });
-    expect(rail.queryByRole("link", { name: /^Channels/u })).toBeNull();
+    await expect(
+      rail.findByRole("link", { name: "Channels" }),
+    ).resolves.toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 

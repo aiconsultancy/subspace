@@ -8,6 +8,7 @@
 import { channelKeys } from "@/integrations/channels/keys.ts";
 import { decisionReads } from "@/integrations/decisions/read-keys.ts";
 import { documentReads } from "@/integrations/documents/read-keys.ts";
+import { crewReads } from "@/integrations/fleets/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { issueReads } from "@/integrations/issues/read-keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
@@ -22,6 +23,7 @@ const recordReads = [
   refKeys.all,
   issueReads,
   channelKeys.all,
+  crewReads,
   decisionReads,
   documentReads,
   // A project's own reads, its documents among them.

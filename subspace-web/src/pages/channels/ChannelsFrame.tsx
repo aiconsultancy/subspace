@@ -9,9 +9,12 @@ import { retainListDividerFocus } from "./channel-focus.ts";
 import { useSingleColumn } from "./use-single-column.ts";
 import { ChannelList } from "./ChannelList.tsx";
 
+import type { Fleet } from "@/integrations/fleets/types.ts";
+
 export interface ChannelsFrameProps {
   readonly initiative: string | undefined;
   readonly empty: boolean;
+  readonly observers: readonly Fleet[];
   /** In a single column the list and the channel are separate screens. */
   readonly atList: boolean;
 }
@@ -21,6 +24,7 @@ export interface ChannelsFrameProps {
  */
 export function ChannelsFrame({
   empty,
+  observers,
   atList,
   initiative,
 }: ChannelsFrameProps) {
@@ -52,7 +56,10 @@ export function ChannelsFrame({
       style={{ "--list-width": `${width}px` }}
       className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] split:grid-cols-[var(--list-width)_0_minmax(0,1fr)]"
     >
-      <ChannelList className={cn(!atList && "not-split:hidden")} />
+      <ChannelList
+        className={cn(!atList && "not-split:hidden")}
+        observers={observers}
+      />
       {single ? null : (
         <PaneDivider
           ref={retainListDividerFocus}

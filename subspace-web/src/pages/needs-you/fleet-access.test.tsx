@@ -124,10 +124,7 @@ describe("who sees fleet requests in Needs you", { timeout: 30_000 }, () => {
     await waitFor(expectNoTrouble);
   });
 
-  it.each([
-    ["not at all for people who operate none", "viewer", 0],
-    ["once for people who operate one", "admin", 1],
-  ] as const)("reads the fleets' names %s", async (_, persona, reads) => {
+  async function directoryReads(persona: "admin" | "viewer") {
     const names = countRequests(server.events, "/api/v1/fleets");
     const roles = countRequests(server.events, "/api/v1/me/fleets");
 
@@ -135,7 +132,30 @@ describe("who sees fleet requests in Needs you", { timeout: 30_000 }, () => {
     await screen.findAllByRole("link", { name: /^Mention ·/u });
     await waitFor(expectNoTrouble);
 
-    expect(names()).toBe(reads);
     expect(roles()).toBe(1);
+
+    return names;
+  }
+
+  it("skips the fleet directory when the person has no fleet role", async () => {
+    server.use(http.get(rolesPath, () => HttpResponse.json({ items: [] })));
+    const reads = await directoryReads("viewer");
+
+    expect(reads()).toBe(0);
+  });
+
+  it("shows observers the crew menu without operator requests", async () => {
+    const reads = await directoryReads("viewer");
+
+    await screen.findByRole("link", { name: /^Channels/u });
+    expect(reads()).toBe(1);
+    expect(screen.queryByRole("link", { name: /^Fleet request/u })).toBeNull();
+  });
+
+  it("reads the fleet directory once for operators", async () => {
+    const reads = await directoryReads("admin");
+
+    await screen.findByRole("link", { name: mergeRow });
+    expect(reads()).toBe(1);
   });
 });
