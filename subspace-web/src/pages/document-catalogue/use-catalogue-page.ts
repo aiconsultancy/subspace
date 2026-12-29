@@ -86,6 +86,12 @@ export function useCataloguePage() {
     list,
     denied,
     data,
+    returnSearch: {
+      catalogueProject: projectKey ?? undefined,
+      catalogueInProject: inProject || undefined,
+      catalogueQ: params.q,
+      catalogueCursor: cursor,
+    },
     query: params.q,
     cursor,
     paged: cursor !== undefined,

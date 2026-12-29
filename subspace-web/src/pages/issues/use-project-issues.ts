@@ -2,7 +2,7 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
 
-import { readIssueReturn } from "./issue-search.ts";
+import { projectIssueReturnSearch } from "./issue-search.ts";
 import {
   allFilterFields,
   isFiltered,
@@ -113,7 +113,10 @@ export function useProjectIssues(
     emptyText: trackersOnly ? "No trackers in this view." : issueEmptyText,
     all,
     project,
-    returnSearch: inProject && project ? readIssueReturn(returnSearch) : {},
+    returnSearch:
+      inProject && project
+        ? projectIssueReturnSearch(project.key, returnSearch)
+        : {},
     selection,
     linkedInitiativeId,
     list,

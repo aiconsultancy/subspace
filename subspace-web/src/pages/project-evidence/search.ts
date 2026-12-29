@@ -7,7 +7,7 @@ const states = ["all", "completed", "open"] as const;
 const groupings = ["tracker", "milestone", "none"] as const;
 const authors = ["anyone", "people", "agents"] as const;
 
-interface ProjectEvidenceSearch {
+export interface ProjectEvidenceSearch {
   readonly project?: string | undefined;
   readonly state?: ProjectEvidenceFilters["state"] | undefined;
   readonly groupBy?: ProjectEvidenceFilters["groupBy"] | undefined;

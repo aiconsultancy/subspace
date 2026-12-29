@@ -16,7 +16,8 @@ import type { DocumentSearch } from "@/lib/document-search.ts";
 export type NewDocumentTarget =
   | {
       readonly kind: "top";
-      readonly inProject: boolean;
+      /** The catalogue view that the new page leads back to. */
+      readonly search: DocumentSearch;
       /** The home already chosen. */
       readonly project: Project;
       readonly homes: readonly Project[];
@@ -114,13 +115,7 @@ export function useNewDocument(
             void navigate({
               to: "/projects/$projectKey/documents/$documentId",
               params: { projectKey: home.key, documentId: document.id },
-              search:
-                target.kind === "child"
-                  ? target.search
-                  : {
-                      catalogueProject: home.key,
-                      catalogueInProject: target.inProject || undefined,
-                    },
+              search: target.search,
               state: createdState,
             });
           },

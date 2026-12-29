@@ -122,10 +122,27 @@ describe("a project's overview", () => {
       within(trackers)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toStrictEqual(["/issues/PLAT-20", "/issues/PLAT-1", "/issues/PLAT-7"]);
+    ).toStrictEqual([
+      "/issues/PLAT-20?project=PLAT",
+      "/issues/PLAT-1?project=PLAT",
+      "/issues/PLAT-7?project=PLAT",
+    ]);
     expect(
       within(trackers).getAllByRole("progressbar", { name: "Sub-issues done" }),
     ).toHaveLength(3);
+    await userEvent.setup().click(
+      within(trackers).getByRole("link", {
+        name: /Live updates for the web app/u,
+      }),
+    );
+
+    const breadcrumb = await screen.findByRole("navigation", {
+      name: "Breadcrumb",
+    });
+
+    expect(
+      within(breadcrumb).getByRole("link", { name: "Issues" }),
+    ).toHaveAttribute("href", "/projects/PLAT/issues");
   });
 
   it("shows the properties, issue progress and latest update", async () => {

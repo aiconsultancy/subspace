@@ -1,11 +1,20 @@
-import { linkOptions, useLocation, useRouter } from "@tanstack/react-router";
+import {
+  linkOptions,
+  useLocation,
+  useMatch,
+  useRouter,
+} from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
+import { readIssueLayout } from "@/lib/issue-layout.ts";
+
+import { projectIssueReturnSearch } from "./issue-search.ts";
+
 import type { Services } from "@/app/services.ts";
 import type { Crumb } from "@/components/patterns/Breadcrumbs.tsx";
-import type { IssuesSearch } from "./issue-search.ts";
+import type { IssueReturnSearch, IssuesSearch } from "./issue-search.ts";
 
 const issueRouteId = "/_shell/issues/$issueKey";
 
@@ -34,13 +43,28 @@ function originsFor(services: Services) {
 }
 
 /** Back and Forward read the trail stored for that particular visit. */
-export function useIssueOrigin(search: IssuesSearch) {
+export function useIssueOrigin(search: IssueReturnSearch): Crumb | undefined {
   const services = useServices();
   const key = useLocation({ select: (location) => location.state.key });
 
   const remembered = useSyncExternalStore(services.accessResets.register, () =>
     key ? returns.get(services)?.visits.get(key) : undefined,
   );
+
+  if (search.fromEvidence && search.project)
+    return {
+      label: "Evidence",
+      ...linkOptions({
+        to: "/projects/$projectKey/evidence",
+        params: { projectKey: search.project },
+        search: {
+          state: search.state,
+          groupBy: search.groupBy,
+          addedBy: search.addedBy,
+          q: search.q,
+        },
+      }),
+    };
 
   return search.project ? issueReturnCrumb(search, false, true) : remembered;
 }
@@ -77,6 +101,25 @@ export function useProjectIssueReturn(projectKey: string) {
   return useSyncExternalStore(services.accessResets.register, () =>
     returns.get(services)?.projects.get(projectKey),
   );
+}
+
+/** Workspace Search sits outside the project page's context. */
+export function useOpenProjectIssueSearch() {
+  const list = useMatch({
+    from: "/_shell/projects/$projectKey/issues",
+    shouldThrow: false,
+  });
+
+  const key = list?.params.projectKey.trim().toUpperCase() ?? "";
+  const saved = useProjectIssueReturn(key);
+
+  return list
+    ? projectIssueReturnSearch(key, {
+        ...list.search,
+        layout:
+          list.search.layout ?? readIssueLayout(saved?.search?.["layout"]),
+      })
+    : {};
 }
 
 /** Only the router key lives in browser history, never a copy of the filters. */
