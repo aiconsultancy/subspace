@@ -2908,9 +2908,22 @@ subspace-github-officer merge --repo REPOSITORY_KEY --pr NUMBER --expected-head 
 ```
 
 Claude captains use the same operation through `github_officer.operate`.
+Who may merge what depends on the installed Stargate:
+
+- **v0.58.0 and later** (the default pin): a captain may merge only another
+  registered captain's pull request, or a trusted remote captain's
+  (`peerMergeAuthors` below), never its own. Stargate no longer checks for a
+  human approval; GitHub's branch rules are the only limit, so an operator who
+  wants one must require reviews in those rules. A fleet with one captain
+  has nobody to merge its pull requests: a person merges them, or
+  `peerMergeAuthors` names a captain in another fleet. Captains are told to
+  hand their own pull requests to another captain or a person.
+- **v0.57.0 and earlier**: a captain may merge only its own App's pull request,
+  and only after a human approved the exact head.
+
 Existing OpenCode sessions can also use the original `subspace-github gh pr merge`
 wrapper for `captainMergeRepositories`. It enforces the checkout, squash method
-and full reviewed head SHA.
+and full reviewed head SHA, but checks neither the author nor an approval.
 
 **Cross-fleet peer merge authors.** In `fleet.json`, set
 `githubPolicy.peerMergeAuthors` to a map such as
@@ -2921,8 +2934,8 @@ numeric ID of its bot user (the pull request's `user.id`, not the App or
 installation ID). List at most 20 distinct Apps and bot user IDs per
 repository, none of them local officer Apps. Setup requires a Stargate adapter
 that supports `trustedRemoteAuthors` when any authors are listed. No remote
-credentials are installed. Self-merge stays refused and the existing review
-and check requirements still apply.
+credentials are installed. The officer `merge` operation still refuses a
+captain's own pull request; GitHub's branch rules still apply.
 
 Use the full SHA the captain reviewed and check the repository's approval
 and CI requirements first. The helper scopes the installation token to that

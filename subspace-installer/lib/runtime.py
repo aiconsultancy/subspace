@@ -5872,6 +5872,10 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     install_screenshots(cfg)
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
     pr_close = source.has("pr_close")
+    # Stargate's peer-merge rule (stargate#496, #497: only another registered captain's pull request, no human
+    # approval check) shipped in v0.58.0 together with, and before, trustedRemoteAuthors, which peer_merge_authors
+    # detects: a release with that marker merges only peers' pull requests, one without it only the captain's own.
+    peer_merges = source.has("peer_merge_authors")
     homes = {}
     documents = {}
     for person in cfg["members"]:
@@ -5887,7 +5891,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
-        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close)
+        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close,
+                                             peer_merges=peer_merges)
         if enrolled(cfg):
             add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
         subprocess.run(

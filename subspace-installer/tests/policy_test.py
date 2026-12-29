@@ -1259,6 +1259,32 @@ class FleetPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "must name configured GitHub repositories"):
             validate(config, officer_secrets(), check_files=False)
 
+    def test_captain_merge_text_follows_the_installed_stargate_s_merge_rule(self):
+        config = example_config()
+        config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
+        config["githubPolicy"] = {"captainMergeRepositories": ["example/project"]}
+        config["captains"][0]["githubApp"] = {
+            "appId": 1, "installationId": 2, "clientId": "fixture-client", "botLogin": "fixture[bot]", "botId": 3,
+        }
+        cfg = validate(config, officer_secrets(), check_files=False)
+        captain = cfg["members"][1]
+        older = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
+        peers = roles.role_documents(cfg, captain, None, Path("/home"), peer_merges=True)["instructions"]
+        for text in (older, peers):
+            self.assertIn("Check repository approvals and CI first", text)
+        # Without the marker (v0.57.0): only the captain's own pull request, after a human approval.
+        self.assertIn("squash-merge pull requests from the root of your own checkout of `project`", older)
+        self.assertIn("Handle the merge yourself.", older)
+        # With it (v0.58.0): only another captain's, and its own goes to another captain or a person.
+        self.assertIn("squash-merge other captains' pull requests from the root of your own checkout of `project`",
+                      peers)
+        self.assertIn("Never merge your own pull request: hand it to another captain, or to a person if there is no "
+                      "other captain, with its URL and full head SHA.", peers)
+        self.assertNotIn("Handle the merge yourself", peers)
+        # The marker that selects it is the peer-merge adapter's.
+        self.assertIn("peer_merges = source.has(\"peer_merge_authors\")",
+                      (Path(runtime.__file__).parent / "runtime.py").read_text())
+
     def test_named_captain_merge_target_keeps_legacy_merge_off(self):
         config = example_config()
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
