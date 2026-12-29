@@ -16,6 +16,7 @@ the existing integration boundaries and generated input cases.
 The changes affect desktop clients, Spaces, script fixtures and the component
 gallery tests. They do not change the test runner or product behaviour.
 The Projects document tests retain the newer toast checks from main.
+Inbox fixtures keep their rows on the current local day near midnight.
 
 ## Tasks
 

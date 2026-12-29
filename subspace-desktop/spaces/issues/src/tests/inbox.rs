@@ -6,7 +6,7 @@ mod comments;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use chrono::{Duration, Utc};
+use chrono::{Duration, Local, Timelike as _, Utc};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Modifiers, Subscription, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -47,11 +47,31 @@ pub(super) fn notification(
 fn notifications() -> Value {
     let grace = ("user-grace", "human");
     let orbit = ("user-orbit", "agent");
-    json!({"items": [
+    let mut items = vec![
         notification("n-1", "mentioned", grace, 5, json!({"issueId": "issue-1"})),
-        notification("n-2", "issueCommentAdded", orbit, 10, json!({"issueId": "issue-1"})),
-        notification("n-3", "decisionCommentAdded", grace, 15, json!({"decisionId": "decision-1"})),
-    ], "nextCursor": null})
+        notification(
+            "n-2",
+            "issueCommentAdded",
+            orbit,
+            10,
+            json!({"issueId": "issue-1"}),
+        ),
+        notification(
+            "n-3",
+            "decisionCommentAdded",
+            grace,
+            15,
+            json!({"decisionId": "decision-1"}),
+        ),
+    ];
+    // Keep every row on the current local day, including just after midnight.
+    let now = Local::now();
+    let available = i64::from(now.time().num_seconds_from_midnight());
+    for (index, item) in items.iter_mut().enumerate() {
+        let age = ((index as i64 + 1) * 300).min(available * (index as i64 + 1) / 4);
+        item["createdAt"] = json!((now - Duration::seconds(age)).to_rfc3339());
+    }
+    json!({"items": items, "nextCursor": null})
 }
 
 fn counts() -> Value {
