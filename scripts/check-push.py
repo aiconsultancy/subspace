@@ -9,12 +9,27 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
-# Top-level inputs that each project's routed checks read outside that project.
+# What each project's checks read outside the project, as path prefixes: a
+# path is an input when it is a prefix or lies below one. The Cargo map holds
+# Cargo path dependencies, whose code counts but not their documentation; the
+# other map the files the checks read, every path of them. Anything else a
+# project reads outside itself has to be added here.
+CARGO_DEPENDENCIES = {
+    "subspace-desktop": {"subspace-framework"},
+    # What the mobile core builds, as subspace-ios/scripts/ci-paths.py reads it
+    # from the Cargo manifests; subspace-ios/scripts/test_checks.py keeps it so.
+    "subspace-ios": {
+        "subspace-desktop/Cargo.toml", "subspace-desktop/clients/irc", "subspace-desktop/clients/proxy-fixture",
+        "subspace-desktop/clients/route", "subspace-desktop/clients/subspace-api",
+        "subspace-desktop/spaces/irc/crates/core", "subspace-desktop/spaces/issues/crates/core",
+        "subspace-framework",
+    },
+}
 PROJECT_DEPENDENCIES = {
     "subspace-api": {"agent-skills"},
-    "subspace-desktop": {"subspace-framework"},
-    # iOS checks sibling Rust crates and the targets of links in its documentation.
-    "subspace-ios": {"agent-skills", "subspace-desktop", "subspace-framework", "AGENTS.md", "docs", "tools"},
+    # The targets of the links in the iOS documentation, and this map, which
+    # subspace-ios/scripts/test_checks.py reads to keep it so.
+    "subspace-ios": {"AGENTS.md", "agent-skills", "docs", "scripts/check-push.py", "tools"},
     "subspace-web": {"subspace-api"},
 }
 MAIN = "refs/remotes/origin/main"
@@ -46,10 +61,26 @@ def main_base(commit):
     return (first[0].decode() if first else None), len(newer)
 
 
+def documentation(file):
+    """Markdown, and everything under a project's docs/ (screenshots, review specs)."""
+    return file.suffix.lower() == ".md" or file.parts[1:2] == ("docs",)
+
+
+def is_code(file):
+    return not documentation(file) and file != PurePosixPath(file.parts[0], "prek.toml")
+
+
+def within(path, prefixes):
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes)
+
+
 def dependents(paths):
-    """The projects whose checks read a project these paths change."""
-    touched = {path.partition("/")[0] for path in paths}
-    return {project for project, inputs in PROJECT_DEPENDENCIES.items() if inputs & touched}
+    """The projects whose checks read one of these paths."""
+    sources = [path for path in paths if is_code(PurePosixPath(path))]
+    return ({project for project, inputs in PROJECT_DEPENDENCIES.items()
+             if any(within(path, inputs) for path in paths)}
+            | {project for project, inputs in CARGO_DEPENDENCIES.items()
+               if any(within(path, inputs) for path in sources)})
 
 
 def branch_paths(before, after, pushed):
@@ -108,11 +139,8 @@ def project_checks(paths):
         # specs) get the documentation checks only. iOS pull requests keep
         # their screenshots in subspace-desktop/docs/, and counting those as
         # code ran the whole Desktop check on changes with no Rust in them.
-        docs = [file for file in changed if file.suffix.lower() == ".md" or file.parts[1:2] == ("docs",)]
-        code = [
-            file for file in changed
-            if file not in docs and file != PurePosixPath(project, "prek.toml")
-        ]
+        docs = [file for file in changed if documentation(file)]
+        code = [file for file in changed if is_code(file)]
         if code:
             fully_checked.add(project)
             yield project, ("mise", "run", "check")

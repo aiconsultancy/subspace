@@ -774,6 +774,35 @@ class CiPathChecks(unittest.TestCase):
 
 
 
+class PushRoutingChecks(unittest.TestCase):
+    """The root push hook runs these checks when a branch that merged main
+    changes something outside subspace-ios that they read."""
+
+    REPO = SCRIPTS.parents[1]
+    # The files outside the project that these checks read.
+    READ = ("scripts/check-push.py",)
+
+    def setUp(self):
+        spec = spec_from_file_location("check_push", self.REPO / "scripts" / "check-push.py")
+        self.hook = module_from_spec(spec)
+        spec.loader.exec_module(self.hook)
+        self.cargo = self.hook.CARGO_DEPENDENCIES["subspace-ios"]
+        self.inputs = self.hook.PROJECT_DEPENDENCIES["subspace-ios"]
+
+    def test_the_cargo_inputs_are_the_cores_inputs_outside_the_project(self):
+        outside = [str(path) for path in ci_paths.core_inputs(self.REPO) if path.parts[0] != "subspace-ios"]
+        for path in outside:
+            self.assertTrue(self.hook.within(path, self.cargo), f"{path} is missing from the Cargo inputs")
+        for prefix in self.cargo:
+            self.assertTrue(any(self.hook.within(path, {prefix}) for path in outside),
+                            f"{prefix} is not an input of the core")
+
+    def test_the_files_these_checks_read_are_inputs(self):
+        for path in self.READ:
+            self.assertTrue((self.REPO / path).is_file(), path)
+            self.assertTrue(self.hook.within(path, self.inputs), path)
+
+
 def workflow_step(workflow: str, name: str) -> tuple[list[str], str]:
     """The shell command line and script of a named step, read from the workflow."""
     lines = (SCRIPTS.parents[1] / ".github" / "workflows" / workflow).read_text().splitlines()

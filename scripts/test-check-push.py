@@ -132,6 +132,18 @@ class CheckPush(unittest.TestCase):
         self.assertNotIn(("subspace-ios", ("make", "core-tear")),
                          self.checks("subspace-ios/Subspace/App/RootView.swift"))
 
+    def test_inputs_are_path_prefixes(self):
+        dependents = HOOK["dependents"]
+        self.assertEqual(dependents(["subspace-desktop/clients/irc/src/lib.rs"]), {"subspace-ios"})
+        self.assertEqual(dependents(["subspace-desktop/Cargo.toml"]), {"subspace-ios"})
+        self.assertEqual(dependents(["subspace-framework/src/lib.rs"]), {"subspace-desktop", "subspace-ios"})
+        # Not below a prefix, documentation of a Cargo input, or not read at all.
+        for path in ("subspace-desktop/clients/irc-extra/src/lib.rs", "subspace-desktop/Cargo.lock",
+                     "subspace-desktop/clients/irc/README.md", "subspace-desktop/scripts/capture.py",
+                     "subspace-web/src/main.tsx", ".github/actions/ios-setup/action.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(dependents([path]), set())
+
     def test_ios_paths_run_non_xcode_checks(self):
         result = self.checks("subspace-ios/Subspace/App/RootView.swift")
         self.assertEqual(result, [("subspace-ios", ("make", "lint-checks"))])
@@ -243,6 +255,29 @@ class PushHistory(unittest.TestCase):
             ("subspace-desktop", ("mise", "run", "tear")),
         ])
 
+    def test_framework_docs_do_not_check_what_builds_against_the_framework(self):
+        # The Cargo edges count a project's code, not its documentation.
+        guide = "subspace-framework/docs/guide.md"
+        before, _ = self.merge_main(guide)
+        self.git("switch", "-q", "main")
+        self.commit("subspace-ios/core/fixture.rs")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(self.paths(before), [guide])
+        self.assertEqual(list(HOOK["project_checks"]([guide])), [("subspace-framework", DOCS)])
+
+    def test_desktop_change_outside_the_mobile_core_leaves_ios_alone(self):
+        desktop = "subspace-desktop/scripts/capture.py"
+        before, _ = self.merge_main(desktop, main_path="subspace-ios/core/fixture.rs")
+        self.assertEqual(self.paths(before), [desktop])
+
+    def test_web_branch_leaves_ios_alone(self):
+        web = "subspace-web/src/main.tsx"
+        before, _ = self.merge_main(web, main_path="subspace-ios/core/fixture.rs")
+        self.assertEqual(self.paths(before), [web])
+        self.assertEqual([project for project, _ in HOOK["project_checks"]([web])], ["subspace-web"] * 2)
+
     def test_desktop_change_checks_ios_core_changes_brought_in_from_main(self):
         desktop = "subspace-desktop/clients/subspace-api/src/lib.rs"
         before, ios = self.merge_main(desktop, main_path="subspace-ios/core/fixture.rs")
@@ -278,6 +313,10 @@ class PushHistory(unittest.TestCase):
 
     def test_removed_capture_tool_guide_keeps_ios_link_checks(self):
         self.assert_ios_link_target_deletion_routes_docs("tools/capn/README.md")
+
+    def test_changed_hook_map_keeps_ios_checks(self):
+        # subspace-ios/scripts/test_checks.py reads this hook's map of inputs.
+        self.assert_ios_link_target_deletion_routes_docs("scripts/check-push.py")
 
     def test_skill_markdown_keeps_api_checks_when_main_changes_the_tool_catalogue(self):
         skill = "agent-skills/skills/subspace-evidence/SKILL.md"
