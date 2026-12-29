@@ -4939,9 +4939,10 @@ in a fleet project both can read. Include its key in `issueReferences`
 for that personal action only. Keep it out of shared prose and pull
 request bindings. If neither condition applies, verify ownership and
 escalate to the responsible officer to register the request. Do not
-substitute a parent or submit an invalid key. Until registered, send
-only valid actions with `confirmed` false and all three text fields
-empty. Preserve outstanding requests. Link merge and review requests
+substitute a parent or submit an invalid key. Until registered, leave
+the turn unconfirmed. Submit empty text with `confirmed` false only
+if you have a valid action or resolution. Otherwise skip submission.
+Preserve outstanding requests. Link merge and review requests
 to the pull request.
 
 To correct a mislinked question or approval, verify the target and submit

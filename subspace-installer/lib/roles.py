@@ -90,7 +90,9 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    and name the responsible role and task. Omit keys outside your assigned work.
    Keep personal requests in actions only.
    Set confirmed true only after checking the whole briefing and registering every ask.
-   If shared text is unsafe, submit actions with confirmed false and all three strings empty.
+   If shared text is unsafe or an ask cannot be registered, leave the turn unconfirmed.
+   Only submit empty text with confirmed false if you have a valid action or resolution.
+   Otherwise do not submit an empty update.
    Include issueReferences even if it is an empty array.
 4. Include actions for each new request. Each needs a stable UUID id, kind, concise title,
    verified human assigneeId (UUID) and reference. For merge or review use owner/repo#number
@@ -101,8 +103,7 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    latter only for the personal action, never as a shared citation or PR source.
    If neither applies, verify ownership and escalate to the responsible officer
    to register the request. Do not submit the invalid key or substitute a parent.
-   Until registered, send only valid actions with confirmed false and all three
-   strings empty. Preserve any outstanding request.
+   Until registered, follow step 3 for unconfirmed turns. Preserve any outstanding request.
    Use the literal channel for untracked work.
    Give each action one short, specific instruction. Do not invent IDs.
    Decisions appear automatically. Register a separate merge even with a related decision.

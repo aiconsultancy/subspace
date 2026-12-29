@@ -3141,7 +3141,7 @@ class AgentDispatchTests(unittest.TestCase):
                 self.assertIn("verify and reconfirm the briefing before yielding", text)
                 self.assertIn("escalate to the responsible officer", text)
                 self.assertIn("Omit keys outside your assigned work", text)
-                self.assertIn("Until registered, send only valid actions with confirmed false", text)
+                self.assertIn("Only submit empty text with confirmed false if you have a valid action or resolution", text)
                 self.assertIn("issue assigned to that recipient", text)
                 self.assertIn("never as a shared citation or PR source", text)
                 self.assertIn("corrected reference in the same submission", text)
