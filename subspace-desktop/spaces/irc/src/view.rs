@@ -1,7 +1,9 @@
 //! The board's view: the workspace (buffer list, conversations, member
 //! list), rows from the state, and keeping the hub told which buffer is read.
 
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, SharedString, WeakEntity, Window,
+};
 use subspace_client_irc::{BufferKey, Target};
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::list::GroupIndicator;
@@ -87,6 +89,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         dock: IrcDock::new(window, cx),
         join: None,
         initiative_menu: Default::default(),
+        crew_diff_menu: cx.new(subspace_framework::dashboard::anchored::Anchor::new),
         drafts: Default::default(),
         toolbar: None,
         leading: None,

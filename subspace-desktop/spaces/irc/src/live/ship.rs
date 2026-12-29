@@ -74,6 +74,8 @@ pub(crate) struct CrewLine {
 pub(crate) struct Checkout {
     pub project: Option<String>,
     pub label: String,
+    /// Full ref for palette search and identity checks, independent of presentation.
+    pub reference: String,
 }
 
 impl Checkout {
@@ -87,6 +89,10 @@ impl Checkout {
         });
         Some(Self {
             project: context.project.clone(),
+            reference: git.branch.as_ref().map_or_else(
+                || git.head.clone().unwrap_or_default(),
+                |name| format!("refs/heads/{name}"),
+            ),
             label: branch.map_or_else(|| project.clone(), |name| format!("{project} · {name}")),
         })
     }

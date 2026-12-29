@@ -8,7 +8,9 @@ use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::contracts::{self, MessageKey};
 use subspace_framework::dashboard::overflow_toolbar::{OverflowUnit, PopupEntry};
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::{BoardNavigation, DashboardEvent, PaletteCommand, anchored};
+use subspace_framework::dashboard::{
+    BoardNavigation, DashboardEvent, PaletteCommand, Toast, anchored,
+};
 
 use crate::Irc;
 use crate::live::ShipLive;
@@ -35,6 +37,7 @@ pub(super) fn navigation(
 struct Choice {
     label: String,
     target: BoardNavigation,
+    reference: String,
 }
 
 fn choices(ship: &ShipLive, fleet: &str, buffer: &BufferKey) -> Vec<Choice> {
@@ -43,6 +46,7 @@ fn choices(ship: &ShipLive, fleet: &str, buffer: &BufferKey) -> Vec<Choice> {
         for checkout in &member.checkouts {
             items.push(Choice {
                 label: format!("{} · {}", member.name, checkout.label),
+                reference: checkout.reference.clone(),
                 target: navigation(
                     buffer,
                     fleet,
@@ -57,6 +61,9 @@ fn choices(ship: &ShipLive, fleet: &str, buffer: &BufferKey) -> Vec<Choice> {
 }
 
 fn current(board: &Irc, cx: &App) -> Option<Vec<Choice>> {
+    if board.comms.active {
+        return None;
+    }
     let front = super::front(board, cx)?;
     let fleet = front.fleet_id.as_deref()?;
     let ship = front.ship()?;
@@ -64,17 +71,27 @@ fn current(board: &Irc, cx: &App) -> Option<Vec<Choice>> {
 }
 
 impl Choice {
+    fn matches(&self, item: &Self) -> bool {
+        self.target == item.target && self.reference == item.reference
+    }
+
+    fn keywords(&self) -> String {
+        format!(
+            "git crew changes branch checkout {} {}",
+            self.label, self.reference
+        )
+    }
+
     fn open(&self, owner: &WeakEntity<Irc>, cx: &mut App) {
         // A live update can replace the selected checkout while a menu is open.
         _ = owner.update(cx, |board, cx| {
-            let Some(items) = current(board, cx) else {
-                return;
-            };
-            if let Some(item) = items
-                .into_iter()
-                .find(|item| item.target == self.target && item.label == self.label)
-            {
+            let items = current(board, cx).unwrap_or_default();
+            if let Some(item) = items.into_iter().find(|item| self.matches(item)) {
                 cx.emit(DashboardEvent::Navigate(item.target));
+            } else {
+                cx.emit(DashboardEvent::Toast(Toast::info(
+                    "This checkout has changed. Choose a crew diff again.",
+                )));
             }
         });
     }
@@ -91,10 +108,11 @@ pub(crate) fn commands(board: &Irc, cx: &App) -> impl Iterator<Item = PaletteCom
     let owner = board.me.clone();
     current(board, cx).into_iter().flatten().map(move |choice| {
         let owner = owner.clone();
+        let keywords = choice.keywords();
         PaletteCommand::callback(format!("View diff · {}", choice.label), move |_, cx| {
             choice.open(&owner, cx)
         })
-        .keywords("git crew changes branch checkout")
+        .keywords(keywords)
     })
 }
 
@@ -107,6 +125,7 @@ pub(crate) fn unit(board: &Irc, cx: &Context<Irc>) -> Option<OverflowUnit> {
         _ => "Crew diffs",
     };
     let owner = board.me.clone();
+    let anchor = board.crew_diff_menu.clone();
     let entries = items
         .iter()
         .cloned()
@@ -136,10 +155,11 @@ pub(crate) fn unit(board: &Irc, cx: &Context<Irc>) -> Option<OverflowUnit> {
             }
             let items = items.clone();
             anchored::dropdown_menu(button.dropdown_caret(true), move |menu, _, _| {
-                items
-                    .iter()
-                    .fold(menu, |menu, choice| menu.item(choice.item(&owner)))
+                items.iter().fold(menu.scrollable(true), |menu, choice| {
+                    menu.item(choice.item(&owner))
+                })
             })
+            .with_anchor(&anchor)
             .into_any_element()
         },
         entries,
@@ -180,6 +200,20 @@ mod tests {
             assert_eq!(route.project.as_deref(), project);
             assert_eq!(item.target.origin, crate::back::place(&buffer));
         }
+        let prefix = "example".repeat(24);
+        let mut switched = |suffix: &str| {
+            feed.ships.get_mut(id).unwrap().crew_members[0].contexts[0]
+                .git
+                .as_mut()
+                .unwrap()
+                .branch = Some(format!("{prefix}/{suffix}"));
+            choices(&ship::of(&feed, id).unwrap(), "example", &buffer).remove(0)
+        };
+        let old = switched("old");
+        let new = switched("new");
+        assert_eq!(old.label, new.label);
+        assert!(!old.matches(&new));
+        assert!(new.keywords().contains(&format!("{prefix}/new")));
         feed.ships.get_mut(id).unwrap().detail_stale = true;
         assert!(choices(&ship::of(&feed, id).unwrap(), "example", &buffer).is_empty());
     }
