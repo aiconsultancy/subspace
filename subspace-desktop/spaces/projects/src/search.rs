@@ -38,7 +38,7 @@ impl Home {
 enum Then {
     Overview,
     Milestone(String),
-    Document(Box<ProjectDocument>),
+    Document(Box<ProjectDocument>, Option<String>),
 }
 
 // qual:allow(coupling, oi) reason: "Search navigation follows the Space’s account, project and milestone selection."
@@ -70,6 +70,15 @@ impl Projects {
 
     /// A favourite belongs to its home even when another initiative is open.
     pub(crate) fn open_favourite(&mut self, document: ProjectDocument, cx: &mut Context<Self>) {
+        self.open_at_home(document, None, cx);
+    }
+
+    pub(super) fn open_at_home(
+        &mut self,
+        document: ProjectDocument,
+        comment: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editing_held() {
             return;
         }
@@ -79,13 +88,14 @@ impl Projects {
             _ => None,
         });
         if let Some(home) = home {
-            self.open_destination(home, Then::Document(Box::new(document)), cx);
+            self.open_destination(home, Then::Document(Box::new(document), comment), cx);
         } else {
             self.open_project_document(document, cx);
         }
     }
 
     fn open_destination(&mut self, home: Home, then: Then, cx: &mut Context<Self>) {
+        self.document_link = None;
         self.search_destination = Some(Destination {
             home,
             then,
@@ -156,15 +166,23 @@ impl Projects {
                 self.search_destination = Some(destination);
             }
             Then::Milestone(_) => {}
-            Then::Document(linked) => self.open_project_document(*linked.clone(), cx),
+            Then::Document(linked, comment) => {
+                self.open_linked_document(*linked.clone(), comment.clone(), cx);
+            }
         }
+    }
+
+    pub(super) fn cancel_document_link(&mut self) {
+        self.document_link = None;
+        self.search_destination
+            .take_if(|target| matches!(target.then, Then::Document(..)));
     }
 
     /// Says so when the projects that were just read have no place for the
     /// document of a link.
     pub(super) fn miss_linked_document(&mut self, cx: &mut Context<Self>) {
         let missing = self.search_destination.as_ref().is_some_and(|destination| {
-            matches!(destination.then, Then::Document(_))
+            matches!(destination.then, Then::Document(..))
                 && self.project_of(&destination.home).is_none()
         });
         if missing {

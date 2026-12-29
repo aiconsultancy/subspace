@@ -57,7 +57,7 @@ impl Projects {
 
     /// The project a document lives in. Nothing here knows what the person
     /// may do in another home, so there the service decides.
-    fn home_project(&self, document: &CoreDocument) -> Option<&PlanningProject> {
+    pub(super) fn home_project(&self, document: &CoreDocument) -> Option<&PlanningProject> {
         self.known_home(document.home.as_ref()?)
     }
 

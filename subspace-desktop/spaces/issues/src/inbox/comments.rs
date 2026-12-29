@@ -22,8 +22,19 @@ impl Source {
         })
     }
 
-    fn read(&self, client: &Client) -> Result<Comment, Error> {
-        let (body, root, resolved) = match &self.target {
+    fn decision(&self, client: &Client, id: &str) -> Result<(String, String, bool), Error> {
+        let item = client.decision_comment(id, &self.id)?;
+        if item.id != self.id
+            || item.decision_id.as_ref().is_some_and(|d| d != id)
+            || item.deleted()
+        {
+            return Err(Error::NotFound);
+        }
+        Ok((item.body, item.parent_comment_id.unwrap_or(item.id), false))
+    }
+
+    fn details(&self, client: &Client) -> Result<(String, String, bool), Error> {
+        Ok(match &self.target {
             Target::Issue(id) => {
                 let item = client.issue_comment(id, &self.id)?;
                 if item.id != self.id || item.issue_id != *id || item.deleted_at.is_some() {
@@ -36,17 +47,24 @@ impl Source {
                     fields.resolved,
                 )
             }
-            Target::Decision(id) => {
-                let item = client.decision_comment(id, &self.id)?;
-                if item.id != self.id
-                    || item.decision_id.as_ref().is_some_and(|d| d != id)
-                    || item.deleted()
-                {
+            Target::Decision(id) => return self.decision(client, id),
+            Target::Document(id) => {
+                let item = client.document_comment(id, &self.id)?;
+                if item.id != self.id || item.deleted_at.is_some() {
                     return Err(Error::NotFound);
                 }
-                (item.body, item.parent_comment_id.unwrap_or(item.id), false)
+                let fields = item.fields;
+                (
+                    fields.body,
+                    fields.parent_comment_id.unwrap_or(fields.id),
+                    fields.resolved,
+                )
             }
-        };
+        })
+    }
+
+    fn read(&self, client: &Client) -> Result<Comment, Error> {
+        let (body, root, resolved) = self.details(client)?;
         let body = comment_excerpt(&body);
         let body = if body.is_empty() {
             "Open the discussion to see this comment.".into()
@@ -129,6 +147,10 @@ impl Issues {
             Record::Issue(issue) if issue.fields.archived_at.is_none() => &issue.fields.project_id,
             Record::Issue(_) => return None,
             Record::Decision(decision) => &decision.item.project_id,
+            Record::Document(document) if document.archived_at.is_none() => {
+                &document.home.as_ref()?.id
+            }
+            Record::Document(_) => return None,
         };
         let writable = self
             .projects

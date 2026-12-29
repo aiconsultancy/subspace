@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{DOCUMENT, Reply};
+use super::{DOCUMENT, ORG, Reply};
 
 pub(super) fn person(name: &str) -> Value {
     json!({"userId": name.to_lowercase(), "displayName": name})
@@ -110,5 +110,58 @@ impl super::Stored {
         let text = text.as_object().unwrap().clone();
         revision.as_object_mut().unwrap().extend(text);
         revision
+    }
+}
+
+impl super::Stored {
+    pub(super) fn write(&mut self, action: &str, body: &Value) -> Reply {
+        if body["version"]
+            .as_u64()
+            .is_some_and(|version| version != u64::from(self.version))
+        {
+            return (409, json!({"detail": "Someone else saved this document."}));
+        }
+        self.version += 1;
+        match action {
+            "/archive" => self.archived = true,
+            "/unarchive" => self.archived = false,
+            "" => {
+                if let Some(kind) = body.get("documentTypeId") {
+                    self.kind_id = kind.as_str().map(str::to_owned);
+                }
+                let text = |key: &str| body[key].as_str().unwrap().to_owned();
+                let (title, content) = (text("title"), text("content"));
+                let latest = self.revisions.last().unwrap();
+                if (&latest.0, &latest.1) != (&title, &content) {
+                    self.revisions.push((title, content, "Ada Kim"));
+                }
+                return self.saved();
+            }
+            _ => {
+                let restored = action.strip_prefix("/revisions/revision-").unwrap();
+                let number: usize = restored.trim_end_matches("/restore").parse().unwrap();
+                let (title, content, _) = self.revisions[number - 1].clone();
+                self.revisions.push((title, content, "Ada Kim"));
+                return self.saved();
+            }
+        }
+        (200, self.document())
+    }
+
+    fn saved(&self) -> Reply {
+        let saved = json!({"document": self.document(), "outcome": "updated"});
+        (200, saved)
+    }
+
+    pub(super) fn document(&self) -> Value {
+        let (title, content, by) = self.revisions.last().unwrap();
+        json!({
+            "id": DOCUMENT, "orgId": ORG, "title": title, "content": content,
+            "version": self.version, "revisionNumber": self.revisions.len(),
+            "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": person(by),
+            "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
+            "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below(), "subscription": self.subscription(),
+            "home": {"kind": "project", "id": "project-sub", "name": "Subspace fixture"}
+        })
     }
 }

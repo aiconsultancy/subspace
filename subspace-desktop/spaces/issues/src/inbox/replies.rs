@@ -3,7 +3,7 @@
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use subspace_api_client::{
     Client, CommentIntent, Error, WriteError, decision_comments::DecisionCommentError,
-    hub::HubStatus,
+    documents::DocumentWriteError, hub::HubStatus,
 };
 use subspace_framework::dashboard::{
     DashboardEvent, Toast,
@@ -46,6 +46,15 @@ fn post(client: &Client, target: &Target, parent: &str, body: &str) -> Result<()
                 DecisionCommentError::Unconfirmed => Failure::Unconfirmed,
                 _ => Failure::Refused(error.to_string()),
             }),
+        Target::Document(id) => CommentIntent::new(body, Some(parent))
+            .map_err(|error| Failure::Refused(error.to_string()))
+            .and_then(
+                |intent| match client.post_document_comment(id, &intent, None) {
+                    Ok(_) => Ok(()),
+                    Err(DocumentWriteError::Unconfirmed) => Err(Failure::Unconfirmed),
+                    Err(error) => Err(Failure::Refused(error.to_string())),
+                },
+            ),
     }
 }
 

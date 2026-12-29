@@ -1,12 +1,14 @@
-//! One notification: the issue or decision it is about, who sent it and
+//! One notification: the issue, decision or document it is about, who sent it and
 //! when, and the record's properties, with Mark read and Follow in its
 //! footer.
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div,
+    AnyElement, App, Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _,
+    TestSupportExt as _, div,
 };
+use subspace_api_client::documents::{CoreDocument, DocumentHomeKind};
 use subspace_api_client::model::{DecisionDetail, IssueDetail, Notification, NotificationFrom};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::badge::Pill;
@@ -28,6 +30,7 @@ pub(super) fn single(issues: &Issues, item: &Notification, cx: &mut Context<Issu
     let title = match &target {
         Some(Target::Decision(_)) => "Decision",
         Some(Target::Issue(_)) => "Issue",
+        Some(Target::Document(_)) => "Document",
         None => "Notification",
     };
     let id = item.id.clone();
@@ -67,6 +70,7 @@ fn lead(item: &Notification, record: Option<&Record>, tokens: &Tokens, cx: &App)
             decision.item.title.clone(),
             decision.decision.clone(),
         ),
+        Some(Record::Document(document)) => (String::new(), document.title.clone(), String::new()),
         None => (String::new(), item.title.clone(), String::new()),
     };
     let mono = gpui_kit::component::ActiveTheme::theme(cx)
@@ -149,7 +153,24 @@ fn properties(
     match record {
         Record::Issue(issue) => issue_properties(issues, issue, tokens, cx),
         Record::Decision(decision) => decision_facts(decision, cx),
+        Record::Document(document) => document_facts(document, cx),
     }
+}
+
+fn document_facts(document: &CoreDocument, cx: &App) -> AnyElement {
+    let home = document.home.as_ref().and_then(|home| {
+        let kind = match home.kind {
+            DocumentHomeKind::Project => "Project",
+            DocumentHomeKind::Initiative => "Initiative",
+            _ => return None,
+        };
+        Some(workspace::fact(kind, home.name.clone(), cx).test_support())
+    });
+    let revision = document.revision_number.to_string();
+    workspace::section("Properties", cx)
+        .children(home)
+        .child(workspace::fact("Revision", revision, cx).test_support())
+        .into_any_element()
 }
 
 fn issue_properties(

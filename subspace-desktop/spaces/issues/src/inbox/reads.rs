@@ -95,11 +95,21 @@ impl Issues {
         }
         self.inbox.counts_asked += 1;
         let asked = (self.inbox.era(), self.inbox.counts_asked);
+        let documents = self.inbox.documents;
         cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_spawn(async move { hub.call(|client| client.notification_counts()) })
+            let (documents, read) = cx
+                .background_spawn(async move {
+                    let read = hub.call(|client| client.notification_counts());
+                    let asked = || hub.call(|client| client.supports_document_comments()).ok();
+                    (documents.or_else(asked), read)
+                })
                 .await;
-            _ = this.update(cx, |this, cx| this.counts_read(asked, read, cx));
+            _ = this.update(cx, |this, cx| {
+                if this.inbox.current(asked.0) {
+                    this.inbox.documents = documents;
+                }
+                this.counts_read(asked, read, cx);
+            });
         })
         .detach();
     }
