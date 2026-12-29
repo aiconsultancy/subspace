@@ -288,6 +288,23 @@ class SetupCutoverTest(SourcePreflightCase):
             staged = stage_stargate(REPO, self.commit, self.root / "proved")
         self.assertEqual((staged.repo, self.fetches), (REPO, [REPO]))
 
+    def test_rename_checks_the_installed_resolution_without_losing_automatic_upgrades(self):
+        self.installed_fleet(self.commit)
+        self.remotes[runtime.STARGATE_REPO] = self.repo
+        answers = json.loads((self.inputs / "answers.json").read_text())
+        answers["stargate"] = {"repo": runtime.STARGATE_REPO, "ref": "latest"}
+        for root, ref in ((self.inputs, "a" * 40), (self.etc, self.commit)):
+            path = root / "fleet.json"
+            fleet = json.loads(path.read_text())
+            fleet["stargate"] = {"repo": runtime.STARGATE_REPO, "resolvedRef": ref}
+            path.write_text(json.dumps(fleet))
+        scratch = self.root / "switch"
+        scratch.mkdir()
+        with patch.object(setup, "latest_stargate", side_effect=AssertionError("upgrade during rename")):
+            checked, _ = setup.check_switch(answers, setup.Scratch(scratch), dry_run=True)
+        self.assertEqual(checked.config["stargate"], {"repo": runtime.STARGATE_REPO, "resolvedRef": self.commit})
+        self.assertIsNone(setup.gather(setup.parse_args(self.argv), answers)["stargateRequest"].ref)
+
     def test_rename_rejects_an_unavailable_pin_even_with_the_api_off(self):
         self.installed_fleet("a" * 40)
         before = self.snapshot()

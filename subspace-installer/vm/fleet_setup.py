@@ -547,7 +547,7 @@ def yes_no(label, default, interactive):
     return str(answer).lower().startswith("y")
 
 
-def gather(args, saved):
+def gather(args, saved, *, renaming=False):
     interactive = sys.stdin.isatty() and not args.non_interactive
     answers = dict(saved)
     fresh = new_fleet(saved)
@@ -936,6 +936,9 @@ def gather(args, saved):
     # Keep the request in the answers even after this run has selected an immutable commit.
     answers["stargateRequest"] = stargate_request(args.stargate_repo, args.stargate_ref, prior_source)
     answers["stargate"] = answers["stargateRequest"].saved()
+    if renaming and answers["stargateRequest"].ref is None and "resolvedRef" in prior_source:
+        # A rename checks and reapplies the installed revision. Preserve "latest" for the next normal upgrade.
+        answers["stargateRequest"] = stargate_request(None, prior_source["resolvedRef"], prior_source)
     answers["operator"] = args.operator or answers.get("operator") or os.environ.get("SUDO_USER") or ""
     answers["access"] = args.access or answers.get("access", "ssh")
     if args.ssh_from is not None:
@@ -5483,7 +5486,7 @@ def check_switch(answers, scratch, *, dry_run, certificates=None):
             write_private(path, bundle.read_text())
         try:
             args = parse_args(["--non-interactive"])
-            switch = gather(args, copy.deepcopy(answers))  # A private copy: gather fills it in.
+            switch = gather(args, copy.deepcopy(answers), renaming=True)  # A private copy: gather fills it in.
             rear, captains = check_answers(switch)
             members = roster(switch, rear, captains)
             update_toolchains(args, switch)
