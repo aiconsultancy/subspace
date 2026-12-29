@@ -3,8 +3,12 @@ import { assert, describe, expect, it, vi } from "vitest";
 
 import { documentKeys } from "@/integrations/documents/keys.ts";
 import { treeRefreshMs } from "@/integrations/documents/tree.ts";
-import { mobilePlanId } from "@/mocks/fixtures/documents.ts";
-import { projectDocuments, replace } from "@/mocks/handlers/documents-store.ts";
+import { architectureId, mobilePlanId } from "@/mocks/fixtures/documents.ts";
+import {
+  projectDocuments,
+  replace,
+  readableSavedDocument,
+} from "@/mocks/handlers/documents-store.ts";
 import { click } from "@/test/draft-editor.ts";
 import { holdReads } from "@/test/hold-request.ts";
 import { send } from "@/test/mock-requests.ts";
@@ -22,6 +26,19 @@ async function saveElsewhere() {
     title: "A later date",
     content: "Try February.",
   });
+}
+
+function moveToPlatform() {
+  const index = projectDocuments.findIndex(({ id }) => id === mobilePlanId);
+  const item = projectDocuments[index];
+
+  if (!item) throw new Error("Missing mobile plan");
+  projectDocuments[index] = {
+    ...item,
+    projectKey: "PLAT",
+    linkedProjectKeys: ["MOB"],
+    version: item.version + 1,
+  };
 }
 
 describe("review refreshes", () => {
@@ -56,16 +73,7 @@ describe("review refreshes", () => {
       expect(services.queryClient.isFetching()).toBe(0);
     });
 
-    const index = projectDocuments.findIndex(({ id }) => id === mobilePlanId);
-    const item = projectDocuments[index];
-
-    assert.isDefined(item);
-    projectDocuments[index] = {
-      ...item,
-      projectKey: "PLAT",
-      linkedProjectKeys: ["MOB"],
-      version: item.version + 1,
-    };
+    moveToPlatform();
     const release = holdReads("*/api/v1/documents/:reference/review-requests");
 
     try {
@@ -87,6 +95,45 @@ describe("review refreshes", () => {
     await expect(
       screen.findByRole("combobox", { name: "Reviewers for Platform API" }),
     ).resolves.toHaveValue("off");
+  });
+
+  it("keeps local edits through a move and requires agreement to share in the new home", async () => {
+    const { services } = await renderApp(plan);
+    const target = readableSavedDocument(architectureId)?.home?.id;
+    assert.isDefined(target);
+    await send("PUT", `/document-review-policies/project/${target}`, {
+      version: 0,
+      mode: "home-managers",
+    });
+    await click("Edit shared draft");
+
+    const text = await screen.findByRole("textbox", {
+      name: "Markdown content",
+    });
+
+    fireEvent.change(text, { target: { value: "A local edit" } });
+    moveToPlatform();
+    const release = holdReads("*/api/v1/documents/:reference/review-requests");
+
+    const save = () =>
+      screen.getByRole("button", { name: "Save shared draft" });
+
+    try {
+      await act(async () => {
+        await services.queryClient.invalidateQueries({ queryKey: key });
+      });
+      await screen.findByText(/Review access is unavailable/u);
+      expect(text).toHaveAttribute("readonly");
+      expect(save()).toBeDisabled();
+    } finally {
+      release();
+    }
+
+    await screen.findByText(/This document moved to Platform API/u);
+    expect(save()).toBeDisabled();
+    await click("Keep my edits in the new home");
+    expect(text).toHaveValue("A local edit");
+    expect(save()).toBeEnabled();
   });
 
   it("learns of a replacement draft without a live event and closes the old comparison", async () => {

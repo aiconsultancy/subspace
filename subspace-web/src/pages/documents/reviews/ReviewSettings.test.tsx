@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
-import { mobilePlanId } from "@/mocks/fixtures/documents.ts";
+import {
+  launchPrinciplesId,
+  mobilePlanId,
+} from "@/mocks/fixtures/documents.ts";
 import { click } from "@/test/draft-editor.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -59,6 +62,7 @@ describe("review availability", () => {
     });
     await userEvent.selectOptions(mode, "named");
     const choice = await screen.findByRole("option", { name: "Ada Kim" });
+    expect(screen.queryByRole("option", { name: "Ines Duarte" })).toBeNull();
     await userEvent.selectOptions(
       screen.getByRole("listbox", { name: "Named reviewers" }),
       choice,
@@ -66,5 +70,23 @@ describe("review availability", () => {
     await click("Save review policy");
     await screen.findByRole("button", { name: "New shared draft" });
     expect(screen.queryByRole("button", { name: "Compare draft" })).toBeNull();
+  });
+
+  it("only offers people who can edit documents in this initiative", async () => {
+    await renderApp(`/documents/${launchPrinciplesId}`);
+    await click("Details");
+
+    const mode = await screen.findByRole("combobox", {
+      name: "Reviewers for Platform launch",
+    });
+
+    await waitFor(() => {
+      expect(mode).toBeEnabled();
+    });
+    await userEvent.selectOptions(mode, "named");
+    await screen.findByRole("option", { name: "Rui Barros" });
+    expect(screen.queryByRole("option", { name: "Jonas Weber" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Ines Duarte" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Perseus" })).toBeNull();
   });
 });

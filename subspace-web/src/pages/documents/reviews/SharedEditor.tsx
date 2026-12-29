@@ -9,6 +9,8 @@ import { useSaveReviewDraft } from "@/integrations/documents/reviews.ts";
 import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { placeProblem } from "@/pages/documents/place-problem.ts";
 
+import { reviewHomeKey } from "./review-home.ts";
+
 import type {
   ProjectDocument,
   ReviewState,
@@ -20,6 +22,31 @@ const DraftFields = lazy(async () => {
 
   return { default: module.DraftFields };
 });
+
+function unavailable(
+  document: ProjectDocument,
+  state: ReviewState | undefined,
+) {
+  if (document.archivedAt !== null) return "This document was archived.";
+
+  return state ? "Reviews are off." : "Review access is unavailable.";
+}
+
+/** A draft on an old document version can be saved again even if its text is unchanged. */
+function unchanged(
+  document: ProjectDocument,
+  draft: ReviewState["draft"] | undefined,
+  title: string,
+  content: string,
+) {
+  return (
+    (title === document.title && content === document.content) ||
+    (draft?.baseVersion === document.version &&
+      draft.status !== "approved" &&
+      title === draft.title &&
+      content === draft.content)
+  );
+}
 
 interface EditorProps {
   readonly document: ProjectDocument;
@@ -42,11 +69,13 @@ export function SharedEditor({
   const policyVersion = state?.policy.version;
   const save = useSaveReviewDraft(document.id);
   const number = draft?.number ?? 0;
+  const home = reviewHomeKey(document.home);
   const current = draft && draft.status !== "approved" ? draft : document;
 
   // Only an explicit comparison may move the versions under unsaved edits.
   const [base, setBase] = useState({
     number,
+    home,
     version: document.version,
     policy: policyVersion,
     title: (copy ?? current).title,
@@ -56,7 +85,10 @@ export function SharedEditor({
   const [title, setTitle] = useState(base.title);
   const [content, setContent] = useState(base.content);
 
+  const moved = home !== base.home;
+
   const changed =
+    moved ||
     base.number !== number ||
     base.version !== document.version ||
     base.policy !== policyVersion;
@@ -70,15 +102,12 @@ export function SharedEditor({
 
   const blocked =
     disabled ||
+    !state?.canEdit ||
     changed ||
     save.isPending ||
     !title.trim() ||
     content.length > documentContentLimit ||
-    (title.trim() === document.title && content === document.content) ||
-    (title.trim() === current.title &&
-      content === current.content &&
-      draft?.baseVersion === document.version &&
-      draft.status !== "approved");
+    unchanged(document, draft, title.trim(), content);
 
   return (
     <Drawer
@@ -152,7 +181,10 @@ export function SharedEditor({
         ) : null}
         {state?.canEdit && changed ? (
           <Callout tone="warning">
-            The review or document changed. Compare the latest text with yours.
+            {moved
+              ? `This document moved to ${document.home?.name}. Saving will share your edits with contributors there.`
+              : "The review or document changed."}{" "}
+            Compare the latest text with yours.
             <pre className="my-2 max-h-48 overflow-auto wrap-anywhere whitespace-pre-wrap">
               {current.title}
               {"\n"}
@@ -165,6 +197,7 @@ export function SharedEditor({
               onClick={() => {
                 setBase({
                   ...base,
+                  home,
                   number,
                   version: document.version,
                   policy: policyVersion,
@@ -172,16 +205,16 @@ export function SharedEditor({
                 save.reset();
               }}
             >
-              Keep my edits on the latest version
+              {moved
+                ? "Keep my edits in the new home"
+                : "Keep my edits on the latest version"}
             </Button>
           </Callout>
         ) : null}
         {state?.canEdit ? null : (
           <Callout tone="warning">
-            {document.archivedAt === null
-              ? "Reviews are off."
-              : "This document was archived."}{" "}
-            Copy your text before closing the editor.
+            {unavailable(document, state)} Copy your text before closing the
+            editor.
           </Callout>
         )}
         {save.error && !changed ? (
@@ -201,7 +234,7 @@ export function SharedEditor({
               title={title}
               content={content}
               locked={save.isPending}
-              readOnly={!state?.canEdit}
+              readOnly={!state?.canEdit || moved}
               onTitle={setTitle}
               onContent={setContent}
             />

@@ -29,7 +29,7 @@ export function PublishDraft({
   const [sharing, setSharing] = useState(false);
   const blocked = disabled || !draft || review.query.isFetching;
 
-  if (document && review.state?.canEdit)
+  if (document && (review.state?.canEdit || sharing))
     return (
       <>
         <Button

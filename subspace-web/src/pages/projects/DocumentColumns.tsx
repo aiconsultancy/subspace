@@ -47,16 +47,7 @@ export function DocumentColumns({
       }
     >
       {children}
-      {latest ? (
-        <DocumentReview
-          key={JSON.stringify([
-            document.id,
-            document.home?.kind,
-            document.home?.id,
-          ])}
-          document={document}
-        />
-      ) : null}
+      {latest ? <DocumentReview key={document.id} document={document} /> : null}
       <ProjectDocumentText
         title={shown.title}
         empty={shown.content.trim() === ""}

@@ -309,6 +309,12 @@ before pagination. Continue with the same project, kind and decision-assignee
 filters. Restart at the first page if a cursor from an earlier version is refused.
 The initiative access roster contains humans only.
 
+An initiative owner or organisation administrator can use
+`GET /api/v1/users?reviewInitiative=<uuid>` to find active people who can
+edit documents in that initiative, including through inherited access. Use
+the same initiative on subsequent pages. This search accepts `q` and
+`kind=human` and runs separately from project, assignee and roster filters.
+
 Issue activity pages include summaries for recorded actor, mention, issue,
 label, project and decision references, filtered to the reader's access.
 Issue creation and edits record the issue links and labels supplied by the

@@ -18,16 +18,22 @@ approval rules.
    still see the published revision.
 3. Choose **Compare draft** to see changes to the title and Markdown, then
    **Request review**. If the document changes in the meantime, compare it
-   again and save another draft.
+   again and save another draft. If the document moves while you edit, copy
+   your text or confirm the destination before saving it in the new home.
 
 ## Decide a request
 
 Open **Compare draft** to read the proposed Markdown and see what changed
-from the published revision. The comparison omits matching lines at the start
-and end. For feedback about a passage, select it in the draft and enter
+from the published revision. Unchanged lines between edits appear once as
+context. For changes of more than 256 added and removed lines in total, read
+the full draft and published revision below the notice.
+
+For feedback about a passage, select it in the draft and enter
 **Feedback**. **Request changes** leaves the published revision untouched and
 shows your feedback with the quote. The editor can then save a new draft and
-request a fresh review.
+request a fresh review. If a replacement draft arrives while you write,
+copy any feedback you need before choosing **Discard feedback** to start a
+new review.
 
 **Approve and publish** publishes exactly the numbered draft shown. You
 cannot approve a draft you wrote or submitted. A reviewer needs access to the

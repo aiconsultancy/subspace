@@ -32,7 +32,8 @@ function staleNote(
   stale: boolean,
 ) {
   if (
-    note?.text &&
+    note &&
+    (note.text || typeof note.selection === "object") &&
     (note.number !== state.draft?.number || !state.canReview || stale)
   )
     return note;
@@ -153,8 +154,13 @@ export function ReviewPanel({
       ) : null}
       {unsent ? (
         <Callout tone="warning">
-          Unsent feedback on draft {unsent.number}. Copy it before leaving this
-          page.
+          Unsent feedback on draft {unsent.number}. Copy anything you want to
+          keep, then discard it to review another draft.
+          {typeof unsent.selection === "object" ? (
+            <q className="wrap-anywhere whitespace-pre-wrap">
+              {unsent.selection.quote}
+            </q>
+          ) : null}
           <p className="wrap-anywhere whitespace-pre-wrap">{unsent.text}</p>
           <Button
             size="xs"
@@ -173,7 +179,8 @@ export function ReviewPanel({
           document={document}
           draft={draft}
           disabled={disabled}
-          canReview={state.canReview && !stale}
+          submitting={write.isPending}
+          canReview={state.canReview && !stale && !unsent}
           input={note?.number === draft.number ? note : undefined}
           onFeedback={(input) => {
             setNote({ ...input, number: draft.number });
@@ -191,7 +198,7 @@ export function ReviewPanel({
         <Button
           className="self-end"
           size="sm"
-          disabled={disabled}
+          disabled={disabled || unsent !== undefined}
           onClick={() => {
             write.mutate({ draftNumber: draft.number });
           }}

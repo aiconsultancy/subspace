@@ -99,7 +99,7 @@ export function policyFor(
   };
 }
 
-function eligible(id: string, home: Home) {
+export function eligibleReviewer(id: string, home: Home) {
   const person = everyone.find((item) => item.id === id);
 
   if (person?.kind !== "human") return false;
@@ -134,7 +134,8 @@ export function savePolicy(home: Home, input: Input) {
     (mode !== "off" && mode !== "home-managers" && mode !== "named") ||
     !Array.isArray(reviewerIds) ||
     !reviewerIds.every(
-      (id): id is string => typeof id === "string" && eligible(id, home),
+      (id): id is string =>
+        typeof id === "string" && eligibleReviewer(id, home),
     ) ||
     reviewerIds.length > 100 ||
     new Set(reviewerIds).size !== reviewerIds.length ||

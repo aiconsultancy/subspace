@@ -21,6 +21,8 @@ export interface ReviewInput {
 interface ComparisonProps {
   readonly document: ProjectDocument;
   readonly draft: ReviewDraft;
+  /** Only a verdict in flight locks local text. A refresh blocks submission alone. */
+  readonly submitting: boolean;
   readonly disabled: boolean;
   readonly canReview: boolean;
   readonly input: ReviewInput | undefined;
@@ -38,6 +40,7 @@ export function ReviewComparison({
   document,
   draft,
   disabled,
+  submitting,
   canReview,
   input,
   onFeedback,
@@ -74,7 +77,7 @@ export function ReviewComparison({
             const { selectionStart: start, selectionEnd: end } =
               event.currentTarget;
 
-            if (disabled || !canReview || !source.slice(start, end).trim())
+            if (submitting || !canReview || !source.slice(start, end).trim())
               return;
             onFeedback({
               text: feedback,
@@ -95,7 +98,7 @@ export function ReviewComparison({
               <Button
                 size="xs"
                 variant="ghost"
-                disabled={disabled}
+                disabled={submitting}
                 onClick={() => {
                   onFeedback({ text: feedback, selection: undefined });
                 }}
@@ -115,7 +118,7 @@ export function ReviewComparison({
               rows={2}
               maxLength={10_000}
               value={feedback}
-              readOnly={disabled}
+              readOnly={submitting}
               onChange={(event) => {
                 onFeedback({ text: event.target.value, selection });
               }}

@@ -6,7 +6,7 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
 import { useSetReviewPolicy } from "@/integrations/documents/reviews.ts";
-import { useMentionable } from "@/integrations/people/queries.ts";
+import { useDocumentReviewers } from "@/integrations/people/queries.ts";
 import { placeProblem } from "@/pages/documents/place-problem.ts";
 
 import type {
@@ -15,7 +15,6 @@ import type {
 } from "@/integrations/documents/types.ts";
 
 interface PolicyProps {
-  readonly projectKey: string | null;
   readonly home: NonNullable<DocumentHome>;
   readonly policy: ReviewPolicy;
   readonly disabled: boolean;
@@ -27,22 +26,24 @@ const modes = {
   named: "Named reviewers",
 };
 
-export function HomePolicy({
-  home,
-  policy,
-  disabled,
-  projectKey,
-}: PolicyProps) {
+export function HomePolicy({ home, policy, disabled }: PolicyProps) {
   const save = useSetReviewPolicy(home);
   const [edit, setEdit] = useState<ReviewPolicy>();
   const { mode, reviewerIds } = edit ?? policy;
 
-  const people = useMentionable(projectKey, mode === "named");
+  const people = useDocumentReviewers(home, mode === "named");
   const stale = edit && edit.version !== policy.version;
+
+  const unavailable = reviewerIds.filter(
+    (id) => !people.data?.some((person) => person.id === id),
+  );
 
   const invalid =
     mode === "named" &&
-    (reviewerIds.length === 0 || reviewerIds.length > 100 || !people.data);
+    (reviewerIds.length === 0 ||
+      reviewerIds.length > 100 ||
+      unavailable.length > 0 ||
+      people.isError);
 
   const same =
     mode === policy.mode &&
@@ -103,20 +104,16 @@ export function HomePolicy({
               });
             }}
           >
-            {people.data?.map((person) =>
-              person.kind === "human" ? (
-                <option key={person.id} value={person.id}>
-                  {person.displayName}
-                </option>
-              ) : null,
-            )}
-            {reviewerIds.map((id) =>
-              people.data?.some((person) => person.id === id) ? null : (
-                <option key={id} value={id}>
-                  Unavailable reviewer
-                </option>
-              ),
-            )}
+            {people.data?.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.displayName}
+              </option>
+            ))}
+            {unavailable.map((id) => (
+              <option key={id} value={id}>
+                Unavailable reviewer
+              </option>
+            ))}
           </NativeSelect>
           {people.isError ? (
             <Button

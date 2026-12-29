@@ -12483,6 +12483,7 @@ export interface operations {
                 kind?: "human" | "agent";
                 view?: "initiativeAccess";
                 project?: string;
+                reviewInitiative?: string;
                 decisionAssignees?: "true";
                 membership?: "none";
             };

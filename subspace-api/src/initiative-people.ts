@@ -9,7 +9,7 @@ import { databaseFailure } from "./middleware";
 import { problem } from "./problems";
 import { listUsers } from "./projects";
 import { memberActivity } from "./schema";
-import { PageQuery, Paragraph, Ref } from "./validation";
+import { PageQuery, Paragraph, Ref, Uuid } from "./validation";
 import { listPeopleWith } from "./stores/initiative-members/people";
 import { rosterStorePostgres } from "./stores/initiative-members/postgres";
 import { rosterStoreSqlite } from "./stores/initiative-members/sqlite";
@@ -22,6 +22,7 @@ export const PeopleQuery = Schema.Struct({
   kind: Schema.optional(Schema.Literals(["human", "agent"])),
   view: Schema.optional(Schema.Literal("initiativeAccess")),
   project: Schema.optional(Ref),
+  reviewInitiative: Schema.optional(Uuid),
   decisionAssignees: Schema.optional(Schema.Literal("true")),
   membership: Schema.optional(Schema.Literal("none")),
 });
@@ -91,7 +92,7 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
     return listUsers(member, query);
   }
 
-  if (query.project || query.decisionAssignees)
+  if (query.project || query.decisionAssignees || query.reviewInitiative)
     return Effect.fail(problem(400, "The initiative access view is for the whole organisation."));
   return onBackend({
     postgres: (db) => listPeopleWith(rosterStorePostgres(db), member, query),
