@@ -344,20 +344,30 @@ class PushHistory(unittest.TestCase):
         before, _ = self.merge_main(web, main_path="subspace-ios/docs/guide.md")
         self.assertEqual(self.paths(before), [web])
 
+    def test_edited_documentation_inherits_none(self):
+        # Only a removed target breaks a link: the project whose page changed
+        # checks its own documentation anyway.
+        guide = "subspace-framework/docs/guide.md"
+        self.commit(guide)
+        before, _ = self.merge_main("subspace-framework/docs/other.md", main_path="subspace-ios/docs/guide.md")
+        self.assertEqual(self.paths(before), ["subspace-framework/docs/other.md"])
+
     def test_inherited_documentation_starts_no_expensive_check(self):
         guide = "subspace-framework/docs/guide.md"
+        self.commit(guide)
         self.git("switch", "-qc", "feature")
-        before = self.commit(guide)
+        before = self.commit("subspace-framework/docs/other.md")
         self.git("switch", "-q", "main")
         inherited = ["subspace-desktop/docs/evidence/after.png", "subspace-ios/core/README.md"]
         for path in [*inherited, "subspace-api/docs/evidence/a.png", "subspace-web/docs/evidence/b.png"]:
             self.commit(path)
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("switch", "-q", "feature")
-        self.commit(guide, "# Guide, updated\n")
+        self.git("rm", "-q", "--", guide)
+        self.git("commit", "-qm", "Remove the guide")
         self.git("merge", "-q", "--no-edit", "main")
         paths = self.paths(before)
-        self.assertEqual(paths, sorted([guide, *inherited]))
+        self.assertEqual(paths, sorted([guide, "subspace-framework/docs/other.md", *inherited]))
         self.assertEqual(list(HOOK["project_checks"](paths)), [
             ("subspace-ios", ("make", "lint-checks")),
             ("subspace-framework", DOCS),

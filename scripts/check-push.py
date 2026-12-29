@@ -32,8 +32,9 @@ PROJECT_DEPENDENCIES = {
     "subspace-ios": {".github/workflows"},
     "subspace-web": {"subspace-api"},
 }
-# The projects whose checks follow links in their documentation. When a
-# branch changes documentation, they check what main changed in theirs.
+# The projects whose checks follow links in their documentation. A link breaks
+# when its target goes, so when a branch removes documentation that main has,
+# they check what main changed in theirs.
 DOCUMENTED = {"subspace-framework", "subspace-desktop", "subspace-ios"}
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
@@ -47,8 +48,8 @@ def path_set(output):
     return {path for path in os.fsdecode(output).split("\0") if path}
 
 
-def diff(before, after):
-    return path_set(git("diff", *PATH_DIFF, before, after, "--"))
+def diff(before, after, *options):
+    return path_set(git("diff", *PATH_DIFF, *options, before, after, "--"))
 
 
 def main_base(main, commit):
@@ -106,7 +107,8 @@ def range_paths(before, after):
                   f"{before}..{after}", "--not", main, "--")
     own = diff(new, after) | (pushed & diff(old, before)) | path_set(commits)
     readers = dependents(own)
-    documented = DOCUMENTED if any(documentation(PurePosixPath(path)) for path in own) else set()
+    removed = diff(new, after, "--diff-filter=D")
+    documented = DOCUMENTED if any(documentation(PurePosixPath(path)) for path in removed) else set()
     inherited = {path for path in pushed - own if path.partition("/")[0] in readers
                  or path.partition("/")[0] in documented and documentation(PurePosixPath(path))}
     return own | inherited, f"the branch's own changes since main at {new[:12]}, because it brings in main"
