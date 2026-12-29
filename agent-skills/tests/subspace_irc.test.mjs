@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
@@ -12,6 +11,7 @@ import { createServer as createTlsServer } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { SECRET, wrap } from "../bin/subspace_irc.mjs";
+import { listen, tlsCredentials } from "./network-fixtures.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../bin/subspace_irc.mjs", import.meta.url));
 const runFile = promisify(execFile);
@@ -36,6 +36,7 @@ const SECOND_FLEET = {
   agents: [{ userId: "second-captain", shipChannel: "#second-fleet-wren", rank: "captain", ircNick: "second-fleet-wren",
     shipId: "00000000-0000-4000-8000-000000000012", available: true }],
 };
+const THIRD_FLEET_ID = "00000000-0000-4000-8000-000000000021";
 const WREN = SECOND_FLEET.ships[0].channel;
 const TWO_FLEETS = { channels: "#two-fleets", fleet: FLEET, effectiveFleetIds: [FLEET.id, SECOND_FLEET.id] };
 const STARBASE = FLEET.starbaseChannel;
@@ -55,21 +56,6 @@ const ACCESS_TOKEN = [
   { exp: Math.floor(Date.now() / 1000) + 3600 },
 ].map(part => Buffer.from(JSON.stringify(part)).toString("base64url")).concat("fixture").join(".");
 const AUTH = `Bearer ${ACCESS_TOKEN}`;
-
-async function listen(t, server) {
-  const sockets = new Set();
-  server.on("connection", socket => {
-    sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => new Promise(resolve => {
-    for (const socket of sockets) socket.destroy();
-    server.close(resolve);
-  }));
-  return server.address().port;
-}
 
 async function fixture(t) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "subspace-irc-")));
@@ -138,12 +124,13 @@ async function hosted(t, { home }, {
         ...extraFleets.map(fleet => ({ fleet })),
         ...extraInitiatives,
       ] };
-    } else if (Object.hasOwn(fleets, path.replace("/api/v1/fleets/", ""))) {
-      const record = fleets[path.replace("/api/v1/fleets/", "")];
-      status = typeof record === "number" ? record : 200;
-      payload = status === 200 ? record : { detail: "fixture refusal" };
     } else if (path === "/api/v1/fleets/" + fleet.id + "/channel-statuses") {
       payload = { items: [channelStatus] };
+    } else if (path.startsWith("/api/v1/fleets/")) {
+      const reference = decodeURIComponent(path.slice("/api/v1/fleets/".length));
+      const record = fleets[reference] ?? Object.values(fleets).find(fleet => fleet.slug === reference);
+      status = typeof record === "number" ? record : record ? 200 : 404;
+      payload = status === 200 ? record : { detail: "fixture refusal" };
     } else if (path === "/api/v1/issues/NAV-12") {
       payload = issue;
     } else if (path === "/api/v1/me/irc-credential") {
@@ -369,36 +356,6 @@ function reply(msgid, text) {
   return { msgid, nick: OFFICER, target: OUZEL, text, reply: "q1" };
 }
 
-// Generate a short-lived self-signed certificate using only Node built-ins.
-function tlsCredentials() {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  function der(tag, ...parts) {
-    const contents = Buffer.concat(parts);
-    const length = contents.length;
-    const encoded = length < 128 ? [length] : length < 256 ? [0x81, length] : [0x82, length >> 8, length & 255];
-    return Buffer.concat([Buffer.from([tag, ...encoded]), contents]);
-  }
-  const oid = hex => der(0x06, Buffer.from(hex, "hex"));
-  const sequence = (...parts) => der(0x30, ...parts);
-  const bytes = (...contents) => Buffer.from(contents);
-  const name = sequence(der(0x31, sequence(oid("550403"), der(0x0c, Buffer.from("127.0.0.1")))));
-  const timestamp = offset => Buffer.from(new Date(Date.now() + offset).toISOString()
-    .replace(/[-:]|\.\d{3}/g, "").replace("T", "").slice(2));
-  const algorithm = sequence(oid("2a864886f70d01010b"), der(0x05));
-  const san = sequence(oid("551d11"), der(0x04, sequence(der(0x87, bytes(127, 0, 0, 1)))));
-  const tbs = sequence(
-    der(0xa0, der(0x02, bytes(2))), der(0x02, bytes(1)), algorithm, name,
-    sequence(der(0x17, timestamp(-60_000)), der(0x17, timestamp(60 * 60_000))), name,
-    publicKey.export({ type: "spki", format: "der" }), der(0xa3, sequence(san)),
-  );
-  const cert = sequence(tbs, algorithm, der(0x03, bytes(0), sign("sha256", tbs, privateKey)));
-  return {
-    key: privateKey.export({ type: "pkcs8", format: "pem" }),
-    cert: ["-----BEGIN CERTIFICATE-----", ...cert.toString("base64").match(/.{1,64}/g),
-      "-----END CERTIFICATE-----", ""].join("\n"),
-  };
-}
-
 describe("Subspace IRC helper", { concurrency: 6 }, () => {
   test("guarded handovers check the assignment after JOIN and report only exact account echoes", async t => {
     const workspace = await fixture(t);
@@ -408,7 +365,10 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     };
     let change = () => {};
     const server = await irc(t, { onJoin() { change(); } });
-    const api = await hosted(t, workspace, { issue, irc: server.address });
+    const api = await hosted(t, workspace, {
+      issue, irc: server.address, extraInitiatives: [{ fleet: null, effectiveFleetIds: [SECOND_FLEET.id] }],
+      fleets: { [SECOND_FLEET.id]: 503 },
+    });
     const handover = {
       userId: "operator", actor: DISPLAY_NAME, issueId: issue.id, issue: issue.identifier, handoverVersion: 5,
       assigneeId: "captain", nick: OFFICER, shipId: FLEET.ships[0].id, server: server.address, origin: api.url,
@@ -889,6 +849,37 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.equal(hasCredential(api), true);
   });
 
+  test("keeps the explicit fleet shell-quoted in history and wait follow-ups", async t => {
+    const workspace = await fixture(t);
+    const other = await irc(t);
+    const slug = "fixture's-fleet";
+    const selected = [OUZEL, "--fleet", slug];
+    const hint = `'${OUZEL}' --fleet 'fixture'\\''s-fleet'`;
+    async function setup(options) {
+      const server = await irc(t, options);
+      await hosted(t, workspace, {
+        irc: other.address,
+        extraFleets: [{ ...FLEET, id: THIRD_FLEET_ID, slug, irc: server.address }],
+      });
+    }
+
+    await setup({ afterMessage: "drop" });
+    const uncertain = await workspace.run(["say", ...selected, ...AS_AGENT, QUESTION]);
+    refused(uncertain, /may have been posted/, 3);
+    assert.ok(uncertain.stderr.includes(`history ${hint} --limit 10`));
+
+    await setup({ onMessage(server, posted) {
+      server.deliver({ ...reply("r1", "On it."), reply: posted.msgid });
+    } });
+    const posted = said(await workspace.run(["say", ...selected, ...AS_AGENT, "--wait", "5", QUESTION]));
+    assert.ok(posted.includes(`wait ${hint} --thread fixture1 --after r1`));
+
+    await setup({ history: [question(), reply("r1", "On it.")] });
+    const waited = said(await workspace.run(["wait", ...selected, "--thread", "q1"]));
+    assert.ok(waited.includes(`wait ${hint} --thread q1 --after r1`));
+    assert.equal(other.connections, 0);
+  });
+
   test("lists and reads an initiative's second fleet, reading only the fleets it names", async t => {
     const workspace = await fixture(t);
     const first = await irc(t);
@@ -912,12 +903,38 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const api = await hosted(t, workspace, {
       irc: server.address, extraInitiatives: [TWO_FLEETS], fleets: { [SECOND_FLEET.id]: 503 },
     });
-    for (const command of [["history", WREN], ["say", WREN, ...AS_AGENT, QUESTION]]) {
+    for (const command of [["channels"], ["history", WREN], ["say", WREN, ...AS_AGENT, QUESTION],
+      ["history", WREN, "--fleet", SECOND_FLEET.id]]) {
       refused(await workspace.run(command),
         new RegExp(`the Subspace API answered HTTP 503 for the fleet ${SECOND_FLEET.id}\\.`));
     }
     assert.equal(server.connections, 0);
     assert.equal(hasCredential(api), false);
+  });
+
+  test("routes an explicit fleet by ID or slug without looking up other effective fleets", async t => {
+    const workspace = await fixture(t);
+    const server = await irc(t, { history: [{ ...question(), target: WREN }] });
+    const api = await hosted(t, workspace, {
+      extraInitiatives: [{ fleet: null, effectiveFleetIds: [SECOND_FLEET.id, THIRD_FLEET_ID] }],
+      fleets: {
+        [SECOND_FLEET.id]: { ...SECOND_FLEET, irc: server.address },
+        [THIRD_FLEET_ID]: 503,
+        "outside-fleet": { ...SECOND_FLEET, id: "00000000-0000-4000-8000-000000000031",
+          slug: "outside-fleet", irc: server.address },
+      },
+    });
+    for (const selector of ["outside-fleet", "unknown-fleet"]) {
+      refused(await workspace.run(["history", WREN, "--fleet", selector]), /none of your initiatives has the fleet/);
+    }
+    assert.equal(server.connections, 0);
+    assert.equal(hasCredential(api), false);
+    for (const selector of [SECOND_FLEET.id, SECOND_FLEET.slug.toUpperCase()]) {
+      assert.match(said(await workspace.run(["history", WREN, "--fleet", selector])), /question/);
+    }
+    assert.equal(server.connections, 2);
+    assert.deepEqual(api.requests.map(({ path }) => path).filter(path => path.startsWith("/api/v1/fleets/")),
+      ["outside-fleet", "unknown-fleet", SECOND_FLEET.id, SECOND_FLEET.slug].map(id => `/api/v1/fleets/${id}`));
   });
 
   test("asks for --fleet when an initiative's channel has no fleet of its own and the servers differ", async t => {
@@ -943,7 +960,10 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     let change = () => {};
     const server = await irc(t, { onJoin() { change(); } });
     record.irc = server.address;
-    const api = await hosted(t, workspace, { extraInitiatives: [TWO_FLEETS], fleets: { [record.id]: record } });
+    const initiative = { fleet: null, effectiveFleetIds: [record.id, THIRD_FLEET_ID] };
+    const api = await hosted(t, workspace, {
+      extraInitiatives: [initiative], fleets: { [record.id]: record, [THIRD_FLEET_ID]: 503 },
+    });
     const handover = {
       userId: "operator", actor: DISPLAY_NAME, issueId: "issue", issue: "NAV-12", handoverVersion: 5,
       assigneeId: captain.userId, nick: captain.ircNick, shipId: ship.id, server: server.address, origin: api.url,
@@ -956,6 +976,9 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     // The guard compares the recorded channel, never the standard name that stands in for one.
     captain.available = true;
     change = () => { ship.channel = null; };
+    refused(await workspace.run(args), /recipient, ship or server changed/);
+    ship.channel = WREN;
+    change = () => { initiative.effectiveFleetIds = [THIRD_FLEET_ID]; };
     refused(await workspace.run(args), /recipient, ship or server changed/);
   });
 });
