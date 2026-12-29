@@ -88,6 +88,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         join: None,
         initiative_menu: Default::default(),
         crew_diff_menu: None,
+        crew_diff_key: None,
         drafts: Default::default(),
         toolbar: None,
         leading: None,

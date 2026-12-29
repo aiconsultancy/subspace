@@ -122,6 +122,7 @@ pub struct Irc {
     join: Option<join::Dialog>,
     initiative_menu: initiatives::Picker,
     crew_diff_menu: Option<WeakEntity<subspace_framework::dashboard::anchored::Anchor>>,
+    crew_diff_key: Option<SharedString>,
     drafts: view::drafts::Picker,
     toolbar: Option<Entity<subspace_framework::dashboard::overflow_toolbar::OverflowToolbar>>,
     /// The pane toolbar's leading pickers, which overflow into a menu.

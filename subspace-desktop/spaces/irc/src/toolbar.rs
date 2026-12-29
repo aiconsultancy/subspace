@@ -30,7 +30,11 @@ pub(crate) fn is_online(status: &ConnectionStatus) -> bool {
     )
 }
 
-pub(crate) fn render(board: &mut Irc, cx: &mut Context<Irc>) -> Option<Entity<OverflowToolbar>> {
+pub(crate) fn render(
+    board: &mut Irc,
+    window: &mut Window,
+    cx: &mut Context<Irc>,
+) -> Option<Entity<OverflowToolbar>> {
     let Some(state) = board
         .hub
         .as_ref()
@@ -50,10 +54,30 @@ pub(crate) fn render(board: &mut Irc, cx: &mut Context<Irc>) -> Option<Entity<Ov
         connection(board, network, status.is_some_and(is_online)),
         join(board, join_unavailable(status)),
     ];
-    let mut units = Vec::new();
-    units.extend(crate::view::inspector::diffs::unit(board, cx));
-    units.extend([find(), more(board, network_items, cx), refresh(board)]);
+    let crew_diff = crate::view::inspector::diffs::unit(board, cx);
+    dismiss_changed_crew_diff(board, crew_diff.as_ref(), window, cx);
+    let units = crew_diff
+        .into_iter()
+        .chain([find(), more(board, network_items, cx), refresh(board)])
+        .collect();
     Some(OverflowToolbar::sync(&mut board.toolbar, units, cx))
+}
+
+pub(crate) fn dismiss_changed_crew_diff(
+    board: &mut Irc,
+    unit: Option<&OverflowUnit>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = unit.map(|unit| unit.key.clone());
+    if board.crew_diff_key != key {
+        // An open overflow menu can have a mouse press pending on a row
+        // that is about to represent a different action.
+        if let Some(toolbar) = &board.toolbar {
+            toolbar.update(cx, |toolbar, cx| toolbar.dismiss(window, cx));
+        }
+        board.crew_diff_key = key;
+    }
 }
 
 mod menus;

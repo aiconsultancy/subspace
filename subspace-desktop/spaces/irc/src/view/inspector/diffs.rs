@@ -5,6 +5,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     IntoElement as _, SharedString, WeakEntity, Window,
 };
+use subspace_client_fleet::model::CrewContext;
 use subspace_client_fleet::{FleetApi, FleetSnapshot, FleetState, navigation::OpenCrewDiff};
 use subspace_client_irc::BufferKey;
 use subspace_framework::dashboard::action::{Intent, action_button};
@@ -15,8 +16,10 @@ use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{BoardNavigation, DashboardEvent, Toast, anchored};
 
 use crate::Irc;
-use crate::live::ship::CheckoutRef;
-use crate::live::{FleetLive, ShipLive};
+use crate::live::ShipLive;
+use crate::live::ship::{CheckoutRef, detail_current};
+
+use super::{Front, Subject};
 
 pub(super) fn available(fleet: &str, cx: &App) -> bool {
     FleetApi::current(cx).is_some_and(|api| api.read(cx).supports_crew_diffs(fleet))
@@ -47,7 +50,8 @@ struct Choice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ChoiceIdentity {
-    target: BoardNavigation,
+    route: OpenCrewDiff,
+    buffer: BufferKey,
     reference: CheckoutRef,
 }
 
@@ -62,13 +66,13 @@ fn choices(ship: &ShipLive, fleet: &str, buffer: &BufferKey) -> Vec<Choice> {
                 label: format!("{} · {}", member.name, checkout.label),
                 identity: ChoiceIdentity {
                     reference: checkout.reference.clone(),
-                    target: navigation(
-                        buffer,
-                        fleet,
-                        &ship.id,
-                        &member.id,
-                        checkout.project.as_deref(),
-                    ),
+                    buffer: buffer.clone(),
+                    route: OpenCrewDiff {
+                        fleet: fleet.into(),
+                        ship: ship.id.clone(),
+                        member: member.id.clone(),
+                        project: checkout.project.clone(),
+                    },
                 },
             });
         }
@@ -76,44 +80,87 @@ fn choices(ship: &ShipLive, fleet: &str, buffer: &BufferKey) -> Vec<Choice> {
     items
 }
 
-fn active_ship(snapshot: &FleetSnapshot, id: &str) -> Option<ShipLive> {
-    let fleet = FleetLive::new(FleetState::Followed(snapshot.link), Some(snapshot));
-    fleet.crew_diffs.then(|| fleet.ship(id)).flatten()
-}
-
-fn current(board: &Irc, activating: bool, cx: &App) -> Option<Vec<Choice>> {
-    if board.comms.active || !viewer_available(cx) {
+fn active_context<'a>(
+    snapshot: &'a FleetSnapshot,
+    route: &OpenCrewDiff,
+) -> Option<&'a CrewContext> {
+    let overview = snapshot.overview.as_ref()?;
+    if overview.overview_stale
+        || !FleetState::Followed(snapshot.link).is_live()
+        || !snapshot.supports_crew_diffs()
+    {
         return None;
     }
-    let front = super::front(board, cx)?;
-    let fleet = front.fleet_id.as_deref()?;
-    // The toolbar follows the board's throttled projection. At activation
-    // a newer snapshot can already be waiting in the fleet stream.
-    let ship = if activating {
-        let super::Subject::Ship { captain } = &front.subject else {
+    let ship = overview.ships.iter().find(|ship| ship.id == route.ship)?;
+    let detail = snapshot
+        .ships
+        .get(&ship.id)
+        .filter(|detail| detail_current(ship, detail))?;
+    let member = detail
+        .crew_members
+        .iter()
+        .find(|member| member.id == route.member)?;
+    member
+        .contexts
+        .iter()
+        .find(|context| context.project == route.project)
+}
+
+fn diff_front(board: &Irc, cx: &App) -> Option<Front> {
+    if !board.comms.active && viewer_available(cx) {
+        return super::front(board, cx);
+    }
+    None
+}
+
+impl ChoiceIdentity {
+    fn snapshot(&self, board: &Irc, cx: &App) -> Option<FleetSnapshot> {
+        let front = diff_front(board, cx)?;
+        let Subject::Ship { captain } = &front.subject else {
             return None;
         };
-        let snapshot = FleetApi::current(cx)?.read(cx).snapshot(fleet)?;
-        active_ship(&snapshot, captain)?
-    } else {
-        front.fleet.as_ref().filter(|fleet| fleet.crew_diffs)?;
-        front.ship()?
-    };
-    Some(choices(&ship, fleet, &front.buffer))
+        let fleet = front.fleet_id.as_deref()?;
+        if self.buffer != front.buffer
+            || self.route.fleet != fleet
+            || !self.route.ship.eq_ignore_ascii_case(captain)
+        {
+            return None;
+        }
+        FleetApi::current(cx)?.read(cx).snapshot(fleet)
+    }
+
+    fn navigation(&self) -> BoardNavigation {
+        let route = &self.route;
+        navigation(
+            &self.buffer,
+            &route.fleet,
+            &route.ship,
+            &route.member,
+            route.project.as_deref(),
+        )
+    }
+
+    fn activation(&self, snapshot: Option<&FleetSnapshot>) -> DashboardEvent {
+        if snapshot
+            .and_then(|snapshot| active_context(snapshot, &self.route))
+            .is_some_and(|context| self.reference.matches(context))
+        {
+            DashboardEvent::Navigate(self.navigation())
+        } else {
+            DashboardEvent::Toast(Toast::info(
+                "This checkout has changed. Choose a crew diff again.",
+            ))
+        }
+    }
 }
 
 impl Choice {
     fn open(&self, owner: &WeakEntity<Irc>, cx: &mut App) {
-        // A live update can replace the selected checkout while a menu is open.
+        // The toolbar follows the board's throttled projection. Read the
+        // live feed again in case the checkout changed since that render.
         _ = owner.update(cx, |board, cx| {
-            let items = current(board, true, cx).unwrap_or_default();
-            if items.iter().any(|item| self.identity == item.identity) {
-                cx.emit(DashboardEvent::Navigate(self.identity.target.clone()));
-            } else {
-                cx.emit(DashboardEvent::Toast(Toast::info(
-                    "This checkout has changed. Choose a crew diff again.",
-                )));
-            }
+            let snapshot = self.identity.snapshot(board, cx);
+            cx.emit(self.identity.activation(snapshot.as_ref()));
         });
     }
 
@@ -127,7 +174,10 @@ impl Choice {
 
 /// Keep the same destinations in the toolbar's narrow-window overflow.
 pub(crate) fn unit(board: &Irc, cx: &Context<Irc>) -> Option<OverflowUnit> {
-    let items = current(board, false, cx)?;
+    let front = diff_front(board, cx)?;
+    let fleet = front.fleet_id.as_deref()?;
+    front.fleet.as_ref().filter(|fleet| fleet.crew_diffs)?;
+    let items = choices(&front.ship()?, fleet, &front.buffer);
     checkout_unit(items, board.me.clone(), board.focus.clone())
 }
 
@@ -245,16 +295,21 @@ mod focus_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{FleetLive, FleetState, OpenCrewDiff, active_ship, choices, overflow_key};
-    use crate::live::{ship, tests::snapshot};
+    use super::{DashboardEvent, FleetState, OpenCrewDiff, active_context, choices, overflow_key};
+    use crate::live::{FleetLive, ship, tests::snapshot};
     use subspace_client_fleet::Link;
     use subspace_client_irc::{BufferKey, NetworkId, Target};
 
     #[test]
     fn activation_requires_a_live_overview_and_capability_in_the_same_read() {
         let mut feed = snapshot();
-        let id = "aurora-lark";
-        assert!(active_ship(&feed, id).is_none());
+        let route = OpenCrewDiff {
+            fleet: "example".into(),
+            ship: "aurora-lark".into(),
+            member: "talon".into(),
+            project: Some("nav".into()),
+        };
+        assert!(active_context(&feed, &route).is_none());
         let state = FleetState::Followed(Link::Live);
         let before = FleetLive::new(state.clone(), Some(&feed));
         feed.overview.as_mut().unwrap().gateway = Some(
@@ -266,13 +321,13 @@ mod tests {
         let after = FleetLive::new(state, Some(&feed));
         assert!(after.crew_diffs);
         assert_ne!(before, after, "a capability update redraws Channels");
-        assert!(active_ship(&feed, id).is_some());
+        assert!(active_context(&feed, &route).is_some());
         feed.link = Link::Reconnecting;
-        assert!(active_ship(&feed, id).is_none());
+        assert!(active_context(&feed, &route).is_none());
         feed.link = Link::Polling;
-        assert!(active_ship(&feed, id).is_some());
+        assert!(active_context(&feed, &route).is_some());
         feed.overview.as_mut().unwrap().overview_stale = true;
-        assert!(active_ship(&feed, id).is_none());
+        assert!(active_context(&feed, &route).is_none());
     }
 
     #[test]
@@ -296,12 +351,13 @@ mod tests {
         assert_eq!(items[0].label, "Talon · portal · feature/search");
         assert!(items[1].label.contains("Detached at 123456789abc"));
         for (item, project) in items.iter().zip([Some("portal"), None]) {
-            let route = OpenCrewDiff::parse(&item.identity.target.url).unwrap();
+            let target = item.identity.navigation();
+            let route = OpenCrewDiff::parse(&target.url).unwrap();
             assert_eq!(route.fleet, "example");
             assert_eq!(route.ship, id);
             assert_eq!(route.member, "talon");
             assert_eq!(route.project.as_deref(), project);
-            assert_eq!(item.identity.target.origin, crate::back::place(&buffer));
+            assert_eq!(target.origin, crate::back::place(&buffer));
         }
         let prefix = "example".repeat(24);
         let mut switched = |suffix: &str| {
@@ -326,11 +382,44 @@ mod tests {
             .unwrap()
             .repository = Some("example/replacement".into());
         let repointed = choices(&ship::of(&feed, id).unwrap(), "example", &buffer).remove(0);
-        assert_eq!(new.identity.target, repointed.identity.target);
+        assert_eq!(new.identity.route, repointed.identity.route);
         assert_eq!(new.label, repointed.label);
         assert_ne!(new.identity, repointed.identity);
         assert_ne!(overflow_key(&[new]), overflow_key(&[repointed]));
         feed.ships.get_mut(id).unwrap().detail_stale = true;
         assert!(choices(&ship::of(&feed, id).unwrap(), "example", &buffer).is_empty());
+    }
+
+    #[test]
+    fn activation_rejects_an_offered_checkout_after_the_live_ref_changes() {
+        let mut feed = snapshot();
+        let id = "aurora-lark";
+        feed.overview.as_mut().unwrap().gateway = Some(
+            serde_json::from_value(serde_json::json!({
+                "features": [{"key":"api.crewDiffs", "enabled":true}]
+            }))
+            .unwrap(),
+        );
+        feed.ships.get_mut(id).unwrap().crew_members[0].contexts =
+            serde_json::from_value(serde_json::json!([
+                {"project":"portal","git":{"branch":"feature/old"}}
+            ]))
+            .unwrap();
+        let buffer = crate::fixtures::channel("#example-ship");
+        let items = choices(&ship::of(&feed, id).unwrap(), "example", &buffer);
+        let offered = &items[0].identity;
+        assert!(matches!(
+            offered.activation(Some(&feed)),
+            DashboardEvent::Navigate(_)
+        ));
+        feed.ships.get_mut(id).unwrap().crew_members[0].contexts[0]
+            .git
+            .as_mut()
+            .unwrap()
+            .branch = Some("feature/new".into());
+        assert!(matches!(
+            offered.activation(Some(&feed)),
+            DashboardEvent::Toast(_)
+        ));
     }
 }

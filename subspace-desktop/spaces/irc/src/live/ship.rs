@@ -6,7 +6,9 @@
 use std::cmp::Reverse;
 
 use subspace_client_fleet::FleetSnapshot;
-use subspace_client_fleet::model::{Activity, CrewContext, CrewMember, Ship, ShipDetail, Task};
+use subspace_client_fleet::model::{
+    Activity, CrewContext, CrewMember, Git, Ship, ShipDetail, Task,
+};
 
 /// The most characters of a ship's, captain's or crew member's name shown.
 pub(crate) const MAX_NAME_CHARS: usize = 32;
@@ -84,6 +86,25 @@ pub(crate) struct CheckoutRef {
     name: String,
 }
 
+impl CheckoutRef {
+    fn of(git: &Git) -> Self {
+        Self {
+            repository: git.repository.clone(),
+            name: git.branch.as_ref().map_or_else(
+                || git.head.clone().unwrap_or_default(),
+                |name| format!("refs/heads/{name}"),
+            ),
+        }
+    }
+
+    pub(crate) fn matches(&self, context: &CrewContext) -> bool {
+        context
+            .git
+            .as_ref()
+            .is_some_and(|git| git.error.is_none() && *self == Self::of(git))
+    }
+}
+
 impl Checkout {
     pub(crate) fn from_context(context: &CrewContext) -> Option<Self> {
         let git = context.git.as_ref().filter(|git| git.error.is_none())?;
@@ -95,13 +116,7 @@ impl Checkout {
         });
         Some(Self {
             project: context.project.clone(),
-            reference: CheckoutRef {
-                repository: git.repository.clone(),
-                name: git.branch.as_ref().map_or_else(
-                    || git.head.clone().unwrap_or_default(),
-                    |name| format!("refs/heads/{name}"),
-                ),
-            },
+            reference: CheckoutRef::of(git),
             label: branch.map_or_else(|| project.clone(), |name| format!("{project} · {name}")),
         })
     }
@@ -144,10 +159,12 @@ pub(crate) fn all(snapshot: &FleetSnapshot) -> Option<Vec<ShipLive>> {
 /// Stargate keeps an earlier detail after a failed read, so no crew member
 /// shows on a task they were last seen on. The overview's totals stand
 /// in.
+pub(crate) fn detail_current(ship: &Ship, detail: &ShipDetail) -> bool {
+    ship.available && detail.ship.available && !detail.detail_stale
+}
+
 fn live(ship: &Ship, detail: Option<&ShipDetail>) -> ShipLive {
-    let current =
-        |detail: &&ShipDetail| ship.available && detail.ship.available && !detail.detail_stale;
-    let current_detail = detail.filter(current);
+    let current_detail = detail.filter(|detail| detail_current(ship, detail));
     let members = current_detail.map(|detail| detail.crew_members.as_slice());
     let readable = ship.available;
     let detail_pending =
