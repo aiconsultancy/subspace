@@ -2807,7 +2807,10 @@ STARGATE_FEATURES = {
         (SCHEMA, "statusRegistrations: Schema.optional("), ("src/app/cli.ts", 'briefing: ["socket", "input"]'),
         ("src/subspace/cli.ts", 'case "briefing":'), ("src/subspace/start.ts", "new BriefingOutbox("),
         ("src/subspace/briefing.ts", "workVersion: Schema.String"))),
-    "independent_status_fleet": Feature("src/subspace/start.ts", "host.expectedFleet ?? section.channelStatus?.fleet"),
+    "independent_status_fleet": Feature("src/subspace/start.ts", "fleet: section.channelStatus.fleet", also=(
+        ("src/subspace/briefing.ts", "this.options.fleet !== undefined"),
+        ("src/subspace/briefing.ts", "actor.fleet !== this.options.fleet"),
+        ("src/subspace/briefing.ts", "/fleets/${actor.fleetId}/channel-status"))),
 }
 
 
