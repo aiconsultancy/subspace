@@ -13,15 +13,20 @@ export interface ProjectRead {
   readonly error: unknown;
 }
 
-/** The path fixes the tabs immediately. Use the directory for names, even on archived tabs. */
+/** Show tabs while loading, then use the readable project from the detail or directory. */
 export function useHubProject(query?: ProjectRead) {
   const { projectKey } = useParams({ strict: false });
   const key = projectKey?.trim().toUpperCase();
-  const { data: projects = [] } = useProjectDirectory();
+  const directory = useProjectDirectory();
+  const availableKey = unlessGone(key, query?.error);
 
-  const project = key
-    ? unlessGone(query?.data ?? projectByKey(projects, key), query?.error)
+  const project = availableKey
+    ? (query?.data ?? projectByKey(directory.data ?? [], availableKey))
     : undefined;
 
-  return { key, project };
+  return {
+    key,
+    project,
+    tabKey: project || directory.data === undefined ? availableKey : undefined,
+  };
 }

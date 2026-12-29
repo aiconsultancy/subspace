@@ -11,9 +11,11 @@ import {
 } from "@/pages/decisions/wording.ts";
 
 import type { Decision } from "@/integrations/decisions/types.ts";
+import type { DecisionReturnSearch } from "@/pages/decisions/decision-return.ts";
 
 export interface DecisionRowProps {
   readonly decision: Decision;
+  readonly returnSearch?: DecisionReturnSearch | undefined;
   /** Show the project's name (no project filter, several projects). */
   readonly showProject: boolean;
 }
@@ -24,7 +26,11 @@ export interface DecisionRowProps {
  * width of the list, its `@container`: a project's overview has less room
  * than the log.
  */
-export function DecisionRow({ decision, showProject }: DecisionRowProps) {
+export function DecisionRow({
+  decision,
+  returnSearch,
+  showProject,
+}: DecisionRowProps) {
   const responder = responderOf(decision);
 
   return (
@@ -32,6 +38,7 @@ export function DecisionRow({ decision, showProject }: DecisionRowProps) {
       <Link
         to="/decisions/$decisionId"
         params={{ decisionId: decision.identifier }}
+        search={returnSearch ?? {}}
         data-row-link=""
         aria-label={`${decision.identifier}: ${decision.title}`}
         className="self-start text-[13px] text-muted-foreground tabular-nums outline-none after:absolute after:inset-0 @min-decision-row:row-span-2 @min-decision-row:pt-px"

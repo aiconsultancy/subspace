@@ -71,13 +71,13 @@ export function ProjectPageHeader({
 }: ProjectPageHeaderProps) {
   const hasEvidence = useProjectEvidenceSupport();
 
-  const { key, project } = useHubProject(query);
+  const { key, project, tabKey } = useHubProject(query);
   const identity = project ? `${project.key} · ${project.name}` : key;
 
-  const tabs = key ? (
+  const tabs = tabKey ? (
     <PageTabs
-      label={`${project?.name ?? key} pages`}
-      tabs={pagesOf(key).filter(
+      label={`${project?.name ?? tabKey} pages`}
+      tabs={pagesOf(tabKey).filter(
         (page) =>
           !("activeOnly" in page && project?.archived) &&
           !("needsEvidence" in page && !hasEvidence),

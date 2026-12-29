@@ -11,18 +11,18 @@ import { useLogSubmit } from "@/pages/decisions/use-log-submit.ts";
 import { LogDecisionFields } from "./LogDecisionFields.tsx";
 
 import type { Project } from "@/integrations/projects/types.ts";
+import type { LogDecisionOrigin } from "@/pages/decisions/use-log-submit.ts";
 import type {
   LogDraft,
   LogEdit,
   LogField,
 } from "@/pages/decisions/log-decision.ts";
 
-export interface LogDecisionDrawerProps {
+export interface LogDecisionDrawerProps extends LogDecisionOrigin {
   /** Projects the person can log decisions in, by name. */
   readonly projects: readonly Project[];
   /** The log's project filter, preselected when it is one of them. */
   readonly initialProject: string | null;
-  readonly onClose: () => void;
 }
 
 const formId = "decision-log-form";
@@ -62,6 +62,7 @@ function defaults(
 export function LogDecisionDrawer({
   projects,
   initialProject,
+  returnSearch,
   onClose,
 }: LogDecisionDrawerProps) {
   const identity = useIdentity();
@@ -70,7 +71,7 @@ export function LogDecisionDrawer({
 
   const { submit, errors, setErrors, formError } = useLogSubmit(
     projects.map((project) => project.id),
-    onClose,
+    { returnSearch, onClose },
   );
 
   const form = useForm({

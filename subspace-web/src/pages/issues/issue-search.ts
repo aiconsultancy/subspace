@@ -1,5 +1,6 @@
 import { readIssueLayout } from "@/lib/issue-layout.ts";
 import { readIssueType } from "@/lib/issue-type.ts";
+import { PROJECT_KEY_PATTERN } from "@/lib/refs/ref-pattern.ts";
 import { readBoolean, readString } from "@/lib/search-params.ts";
 import { maxSearchLength, readIssuePriority } from "@/pages/issues/filters.ts";
 
@@ -54,4 +55,14 @@ export function readIssuesSearch(
     label: readId(search["label"]),
     layout: readIssueLayout(search["layout"]),
   };
+}
+
+/** Issue links can be opened in a new tab, outside this visit's history. */
+export function readIssueReturn(search: SearchInput): IssuesSearch {
+  const validated = readIssuesSearch(search);
+  const project = validated.project?.toUpperCase();
+
+  return project && PROJECT_KEY_PATTERN.test(project)
+    ? { ...validated, project }
+    : {};
 }

@@ -1,10 +1,7 @@
-import {
-  useListReturn,
-  useRecordListReturn,
-} from "@/components/patterns/use-list-return.ts";
 import { useState } from "react";
 
 import { answeredMeanwhile, outcomeHeading } from "./answering.ts";
+import { useDecisionReturn } from "./use-decision-return.ts";
 import {
   useDecision,
   useDecisionRevisions,
@@ -27,8 +24,7 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
  * editors are dropped.
  */
 export function useDecisionPage(reference: string) {
-  const origin = useListReturn();
-  useRecordListReturn("/_shell/decisions/$decisionId", origin);
+  const origin = useDecisionReturn();
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const decision = useDecision(reference);

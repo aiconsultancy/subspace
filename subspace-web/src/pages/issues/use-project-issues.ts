@@ -1,6 +1,8 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
+
+import { readIssueReturn } from "./issue-search.ts";
 import {
   allFilterFields,
   isFiltered,
@@ -53,19 +55,15 @@ export function useProjectIssues(
       ? projectIssuesQuery(project?.key, view, applied, projectIds)
       : null;
 
+  const returnSearch = {
+    project: all ? "all" : project?.key,
+    view: requestedView,
+    layout,
+    ...applied,
+  };
+
   useRecordIssueReturn(
-    query
-      ? issueReturnCrumb(
-          {
-            project: all ? "all" : project?.key,
-            view: requestedView,
-            layout,
-            ...applied,
-          },
-          trackersOnly,
-          inProject,
-        )
-      : undefined,
+    query ? issueReturnCrumb(returnSearch, trackersOnly, inProject) : undefined,
     trackersOnly ? undefined : project?.key,
   );
 
@@ -115,6 +113,7 @@ export function useProjectIssues(
     emptyText: trackersOnly ? "No trackers in this view." : issueEmptyText,
     all,
     project,
+    returnSearch: inProject && project ? readIssueReturn(returnSearch) : {},
     selection,
     linkedInitiativeId,
     list,
