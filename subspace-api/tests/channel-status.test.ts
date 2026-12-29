@@ -1208,7 +1208,9 @@ function verifyCondensed(
     expect(channels.find((item) => item.shipId === null)).toMatchObject(gap);
     expect(channels.find((item) => item.shipId === captain.agentShipId)?.freshness).toBe("current");
     expect((yield* reconcileChannelStatus(signed(other), fleet, {})).changed).toBe(false);
-    expect(yield* read()).toEqual(full);
+    const renewed = yield* read();
+    expect(renewed).toEqual({ ...full, checkedAt: renewed.checkedAt });
+    expect(Date.parse(renewed.checkedAt!)).toBeGreaterThanOrEqual(Date.parse(full.checkedAt!));
 
     // Withdrawing the issue invalidates the tracker facts and the first ship.
     // The remaining published revision is still available without a write.

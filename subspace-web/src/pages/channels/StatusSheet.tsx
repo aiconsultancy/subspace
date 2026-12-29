@@ -36,7 +36,12 @@ export function StatusSheet({
   return (
     <article className="flex flex-col gap-5">
       {current === null ? null : (
-        <StatusOfficer briefing={current} channel={channel} />
+        <StatusOfficer
+          briefing={current}
+          channel={channel}
+          checkedAt={status.checkedAt ?? undefined}
+          unchanged={coverage === "current"}
+        />
       )}
       <div className="flex flex-col gap-3">
         <StatusAttention coverage={coverage} requests={requests.length} />

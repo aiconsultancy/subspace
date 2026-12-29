@@ -24,6 +24,13 @@ const starbaseOf = (fleet: string) =>
   });
 
 describe("Status", () => {
+  it("shows separate publication and unchanged check times", async () => {
+    await openChannels(channelPath(ships.beacon));
+    await findHeadline("Rotate agent API tokens every 30 days");
+    expect(main().getByText(/^Updated/u)).toBeVisible();
+    expect(main().getByText(/^Last checked.*No changes/u)).toBeVisible();
+  });
+
   it("leads with the request, then the officer's words", async () => {
     await openChannels(channelPath(ships.beacon));
     await findHeadline("Rotate agent API tokens every 30 days");
@@ -111,8 +118,12 @@ describe("Status", () => {
   it("says when an officer has not written", async () => {
     await forgetStatus();
     await openChannels(channelPath(ships.harbour));
-    await findHeadline("No status yet");
-    expect(main().getByText("Sable has not posted a status.")).toBeVisible();
+    await findHeadline("Waiting for the first briefing");
+    expect(
+      main().getByText(
+        "No report has arrived from Sable. Check messages for recent activity.",
+      ),
+    ).toBeVisible();
   });
 
   it("keeps the last status unverified while refreshes fail, then drops it", async () => {
