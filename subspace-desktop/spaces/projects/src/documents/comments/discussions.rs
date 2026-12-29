@@ -135,23 +135,21 @@ impl Discussions {
     pub(super) fn apply(&mut self, update: &DocumentUpdate, cx: &mut Context<Self>) -> bool {
         self.known.retain(|_, known| known.upgrade().is_some());
         for (id, known) in &self.known {
-            if let DocumentUpdate::Changed(hint) = update
-                && hint.document_id == *id
-                && hint.touches_document_and_pages()
-            {
-                _ = known.update(cx, |_, cx| cx.emit(Wrote));
-                continue;
-            }
-            let changed = match update {
-                DocumentUpdate::Changed(hint) => hint.document_id == *id && hint.touches_comments(),
-                DocumentUpdate::Resumed | DocumentUpdate::AccessChanged => true,
-            };
-            if changed {
-                let comment = match update {
-                    DocumentUpdate::Changed(hint) => hint.comment_id.as_deref(),
-                    _ => None,
-                };
-                _ = known.update(cx, |discussion, cx| discussion.changed(comment, cx));
+            match update {
+                DocumentUpdate::Changed(hint) if hint.document_id != *id => continue,
+                DocumentUpdate::Changed(hint) if !hint.touches_document_and_pages() => {
+                    if hint.touches_comments() {
+                        _ = known.update(cx, |discussion, cx| {
+                            discussion.changed(hint.comment_id.as_deref(), cx);
+                        });
+                    }
+                }
+                // A disconnected reader may have missed both comments and a revision.
+                DocumentUpdate::Resumed
+                | DocumentUpdate::AccessChanged
+                | DocumentUpdate::Changed(_) => {
+                    _ = known.update(cx, |_, cx| cx.emit(Wrote));
+                }
             }
         }
         !self.known.is_empty()

@@ -119,6 +119,16 @@ fn a_live_change_shows_without_closing_what_is_written(cx: &mut TestAppContext) 
         board.read_with(view, |board, _| {
             assert_eq!(board.documents.open.active().unwrap().title(), "Revised");
         });
+        service
+            .record()
+            .publish("While offline", "Missed a change", "Mira");
+        update(DocumentUpdate::Resumed, view);
+        board.read_with(view, |board, _| {
+            assert_eq!(
+                board.documents.open.active().unwrap().title(),
+                "While offline"
+            );
+        });
         let kept = typed(&board, &reply, view);
         assert_eq!(kept.as_deref(), Some("Today's"), "{kind:?}");
     }
