@@ -1,5 +1,6 @@
 //! The Projects Space mounted in a test window, ready for state and layout checks.
 
+use gpui_kit::base::TextSelectionLayer;
 use gpui_kit::component::h_flex;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -92,7 +93,11 @@ impl Render for Shell {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let space = div().flex_1().min_w_0().h_full().child(self.board.clone());
         let panel = div().flex_shrink_0().w(px(self.beside)).h_full();
-        h_flex().size_full().child(space).child(panel)
+        h_flex()
+            .size_full()
+            .child(TextSelectionLayer)
+            .child(space)
+            .child(panel)
     }
 }
 

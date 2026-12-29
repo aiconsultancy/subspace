@@ -14,7 +14,7 @@ mod requests;
 mod shared;
 mod templates;
 mod updates;
-pub use comments::{DocumentComment, DocumentCommentTarget, DocumentPassage};
+pub use comments::{DocumentComment, DocumentPassage, DocumentThread, PassageError};
 pub use drafts::{
     DocumentDraft, DocumentDraftLocation, DocumentDraftSession, DraftText, ServerDocumentDraft,
 };
@@ -33,7 +33,7 @@ pub use shared::{
 
 pub use templates::{DocumentTemplateRow, TemplateHome, TemplateTarget};
 
-pub use updates::{DocumentAction, DocumentChanged, DocumentUpdate, DocumentUpdates};
+pub use updates::{DocumentChanged, DocumentUpdate, DocumentUpdates};
 
 use crate::{
     Backend, Client, Error, PageRequest,

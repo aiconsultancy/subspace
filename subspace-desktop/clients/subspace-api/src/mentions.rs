@@ -74,6 +74,16 @@ impl Client {
     /// `GET /users?project=`. Any member of the project may read it.
     pub fn mention_candidates(&self, project: &str) -> Result<Vec<MentionCandidate>, Error> {
         self.current()?;
+        self.candidates_in(Some(project))
+    }
+
+    /// The caller's visible people for a document outside a project.
+    pub fn visible_mention_candidates(&self) -> Result<Vec<MentionCandidate>, Error> {
+        self.current()?;
+        self.candidates_in(None)
+    }
+
+    fn candidates_in(&self, project: Option<&str>) -> Result<Vec<MentionCandidate>, Error> {
         let people = if self.backend == Backend::Nett {
             self.nett_members()?
                 .into_iter()
@@ -82,7 +92,9 @@ impl Client {
         } else {
             let rows: Vec<User> = all_pages(|page| {
                 let mut query = page.parameters(MAX_LIST_PAGE_SIZE)?;
-                query.push(("project".into(), project.to_owned()));
+                if let Some(project) = project {
+                    query.push(("project".into(), project.to_owned()));
+                }
                 self.get(&["users"], &query)
             })?;
             rows.into_iter()

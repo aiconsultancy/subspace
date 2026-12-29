@@ -18,8 +18,10 @@ use subspace_framework::dashboard::{
 
 use crate::{ProjectSection, Projects};
 
-pub(crate) const CONTRACTS: BoardContracts =
-    BoardContracts::new(&[Declaration::requests::<CurrentScope>()]);
+pub(crate) const CONTRACTS: BoardContracts = BoardContracts::new(&[
+    Declaration::requests::<CurrentScope>(),
+    Declaration::responds::<subspace_framework::contracts::documents::OpenDocument>(),
+]);
 
 #[derive(Default)]
 pub(crate) struct Pages {
@@ -79,6 +81,7 @@ impl Projects {
 
     fn show_milestone(&mut self, id: &str, cx: &mut Context<Self>) {
         self.milestone_pages.preview = None;
+        self.cancel_document_link();
         self.milestone_pages.detail = Some(Detail {
             milestone: id.into(),
         });

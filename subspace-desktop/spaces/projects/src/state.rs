@@ -1,6 +1,8 @@
 //! Account, initiative and selection changes for the Projects Space.
 use crate::{
-    ProjectSection, Projects, Record, documents::OpenDocuments, initiative, milestone_page,
+    ProjectSection, Projects, Record,
+    documents::{OpenDocuments, comments},
+    initiative, milestone_page,
 };
 use gpui_kit::{Context, Window};
 use subspace_api_client::{
@@ -52,6 +54,7 @@ impl Projects {
         }
         self.keep_typed_text(cx);
         self.account = account;
+        comments::forget_other_accounts(cx);
         self.access_revision = revision;
         self.directory_task = None;
         self.record_task = None;
@@ -63,6 +66,7 @@ impl Projects {
         self.retained_directory.clear();
         self.selected = None;
         self.resumes.clear();
+        self.document_link = None;
         self.search_destination = None;
         self.record = None;
         self.retained = None;
@@ -188,6 +192,7 @@ impl Projects {
         if self.selected.as_deref() == Some(id) || self.editing_held() {
             return;
         }
+        self.document_link = None;
         self.search_destination = None;
         self.change_project(Some(id.to_owned()), cx);
     }

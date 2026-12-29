@@ -2,6 +2,7 @@
 //! selection, keys and opening a decision.
 //! The fixture serves `inbox_sync` as well.
 mod comments;
+mod documents;
 mod fixture;
 
 use std::cell::RefCell;
@@ -117,7 +118,7 @@ pub(super) fn opened<'a>(
                 .rows
                 .items()
                 .iter()
-                .all(|item| !inbox.records.reference(item).is_empty())
+                .all(|item| inbox.records.of(item).is_some())
             && !inbox.actors.is_empty()
     });
     render(cx);
@@ -253,27 +254,37 @@ fn a_narrow_pane_folds_the_chips_into_a_types_menu_that_stays_open(cx: &mut Test
 
 #[gpui_kit::test]
 fn a_decision_notification_opens_its_decision(cx: &mut TestAppContext) {
-    assert_eq!(decision_navigation(&fixture(), cx), link(DECISION));
+    let answering = ("fixture-decisions", DECISIONS);
+    assert_eq!(
+        opens(&fixture(), DECISION_COMMENT, answering, cx),
+        link(DECISION)
+    );
 }
 
 #[gpui_kit::test]
 fn a_decision_notification_opens_its_comment_and_returns_to_the_inbox(cx: &mut TestAppContext) {
     assert_eq!(
-        decision_navigation(&comments::comments(), cx),
+        opens(
+            &comments::comments(),
+            DECISION_COMMENT,
+            ("fixture-decisions", DECISIONS),
+            cx
+        ),
         comment_link(DECISION, "q")
     );
 }
 
-fn decision_navigation(offline: &Offline, cx: &mut TestAppContext) -> Option<String> {
+/// Where a double click on `row` leads, while a Space answers as `answering`
+/// does. Its way back leads to this account's Inbox only.
+fn opens(
+    offline: &Offline,
+    row: &'static str,
+    answering: (&'static str, BoardContracts),
+    cx: &mut TestAppContext,
+) -> Option<String> {
     let (board, cx) = opened(offline, cx);
     cx.update(|_, cx| {
-        contracts::install(
-            vec![
-                (crate::ID, Issues::contracts()),
-                ("fixture-decisions", DECISIONS),
-            ],
-            cx,
-        );
+        contracts::install(vec![(crate::ID, Issues::contracts()), answering], cx);
     });
     let navigations: Rc<RefCell<Vec<BoardNavigation>>> = Rc::default();
     let sink = navigations.clone();
@@ -284,7 +295,7 @@ fn decision_navigation(offline: &Offline, cx: &mut TestAppContext) -> Option<Str
             }
         })
     });
-    cx.update(|window, cx| window.double_click(DECISION_COMMENT, cx));
+    cx.update(|window, cx| window.double_click(row, cx));
     render(cx);
     let opened = navigations
         .borrow()

@@ -23,7 +23,7 @@ const CHANGED: &str = "Changed while the stream was down";
 fn summary(board: &Issues) -> Option<&str> {
     match board.inbox.records.get(&Target::Issue("issue-1".into()))? {
         Record::Issue(issue) => issue.fields.summary.as_deref(),
-        Record::Decision(_) => None,
+        Record::Decision(_) | Record::Document(_) => None,
     }
 }
 

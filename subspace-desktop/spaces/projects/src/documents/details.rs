@@ -16,6 +16,19 @@ use crate::{
     requests::{ProjectScope, transient_read},
 };
 
+/// Older shared records can have project references without a single home.
+pub(super) fn linked_projects(
+    client: &Client,
+    id: &str,
+) -> Result<std::collections::HashSet<String>, Error> {
+    let uses = Uses::read(client, id)?;
+    Ok(uses
+        .projects
+        .into_iter()
+        .map(|item| item.target.id)
+        .collect())
+}
+
 #[derive(Default)]
 pub(super) struct Details {
     children: Listing<children::Children>,

@@ -2,7 +2,8 @@
 //! toolbar labels and avatars.
 
 use gpui_kit::{
-    Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div, px,
+    Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window,
+    div, px,
 };
 use subspace_dashboard::activity_mark::ActivityMark;
 use subspace_dashboard::rich::{self, Format};
@@ -32,6 +33,7 @@ const RICH_WIDTH: f32 = 360.;
 const LONG_TEXT: &str =
     "A long fixture title that does not fit in the narrow sample box and is shortened";
 const MARKDOWN: &str = "**Bold**, *italic*, `code` and a [link](https://example.com/component-gallery).\n\n- First point\n- Second point";
+const MARKED: &str = "This text has a **first** passage that is marked, and a second one.";
 const HTML: &str = "\
 <p><b>Bold</b> HTML with <code>code</code>.</p>\
 <table><tr><th>Before</th><th>After</th></tr><tr>\
@@ -137,7 +139,7 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "rich::rich_text",
         source: "board-kit/dashboard/src/rich.rs",
-        used_in: "Markdown and HTML bodies in GitHub and the host.",
+        used_in: "Markdown and HTML bodies in GitHub and the host, and documents with marked passages in Projects.",
         samples: rich_text,
         kit: None,
     },
@@ -258,7 +260,35 @@ pub(super) fn rich_text(
                 }),
             ),
         ),
+        sample(
+            "Marked passages, the second one active; select text for an offer",
+            sized(RICH_WIDTH, marked_text()),
+        ),
     ]
+}
+
+fn marked_text() -> rich::RichText {
+    let mark = |words: &str, active| {
+        let start = MARKED.find(words).unwrap_or_default();
+        rich::Mark {
+            passage: start..start + words.len(),
+            active,
+        }
+    };
+    let marks = vec![mark("**first** passage", false), mark("second one", true)];
+    let offer = |passage: Option<std::ops::Range<usize>>| match passage {
+        Some(_) => "An offer for this passage.",
+        None => "This has no exact place in the text.",
+    };
+    rich::rich_text_prevalidated(
+        "gallery-sample:rich-passages",
+        rich::prepare_markdown_safe(MARKED),
+    )
+    .passages(
+        rich::Passages::default()
+            .marks(marks, |_, _, _| {})
+            .offer(move |passage, _, _| div().child(offer(passage)).into_any_element()),
+    )
 }
 
 pub(super) fn find_in_page(

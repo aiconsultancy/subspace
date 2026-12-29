@@ -1,12 +1,15 @@
 mod access;
 pub(crate) mod archive;
 mod catalogue;
+pub(crate) mod comments;
 mod compare;
 mod create;
 mod details;
 pub(crate) mod draft;
+pub(crate) mod follow;
 mod form;
 mod history;
+mod linked;
 mod open;
 pub(crate) mod page;
 pub(crate) mod pages;
@@ -49,6 +52,8 @@ pub(crate) struct Documents {
     choosing: bool,
     form: Option<form::Form>,
     pub(crate) open: OpenDocuments,
+    /// Which tab of the inspector shows, whatever the document.
+    inspector: comments::InspectorPage,
     pub(crate) error: Option<String>,
     task: Option<Task<()>>,
     writing: bool,

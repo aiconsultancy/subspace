@@ -1,0 +1,10 @@
+{
+  "title": "Discussion beside the text",
+  "description": "Each open thread marks its passage in the latest revision. The thread shows the quote, author, time and replies.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "threads.png"
+    }
+  ]
+}

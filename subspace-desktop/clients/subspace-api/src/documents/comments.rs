@@ -2,7 +2,7 @@
 
 mod passage;
 
-pub use passage::DocumentPassage;
+pub use passage::{DocumentPassage, PassageError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ureq::http::StatusCode;
@@ -14,6 +14,7 @@ use super::{
 use crate::{
     Client, Error, PageRequest,
     backend::Feature,
+    collect_pages,
     model::{CommentFields, IssueSubscription, Page},
     transport::PAGE_SIZE,
     writing::{CommentIntent, comment_payload},
@@ -36,11 +37,39 @@ impl std::ops::Deref for DocumentComment {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum DocumentCommentTarget<'a> {
-    Document,
-    Passage(&'a DocumentPassage),
-    ReplyTo(&'a str),
+/// A root comment and its replies, oldest first.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct DocumentThread {
+    pub root: DocumentComment,
+    pub replies: Vec<DocumentComment>,
+}
+
+impl DocumentThread {
+    pub fn new(root: DocumentComment, replies: Vec<DocumentComment>) -> Self {
+        Self { root, replies }
+    }
+
+    pub fn comments(&self) -> impl Iterator<Item = &DocumentComment> {
+        std::iter::once(&self.root).chain(&self.replies)
+    }
+}
+
+fn comments_request<'a>(
+    document: &'a str,
+    root: Option<&'a str>,
+    page: &PageRequest,
+) -> Result<Request<'a>, Error> {
+    let mut path = vec!["documents", document, "comments"];
+    if let Some(root) = root {
+        path.extend([root, "replies"]);
+    }
+    Ok(Request {
+        path,
+        query: page.parameters(PAGE_SIZE)?,
+        feature: FEATURE,
+        ..Default::default()
+    })
 }
 
 const FEATURE: Option<Feature> = Some(Feature::DocumentComments);
@@ -52,39 +81,57 @@ impl Client {
     }
 
     /// The oldest root comments first, or the replies to one root.
-    // qual:api — for the Projects Space document views.
     pub fn document_comments(
         &self,
         document: &str,
         root: Option<&str>,
         page: &PageRequest,
     ) -> Result<Page<DocumentComment>, Error> {
-        let mut path = vec!["documents", document, "comments"];
-        if let Some(root) = root {
-            path.extend([root, "replies"]);
-        }
+        self.read_documents(comments_request(document, root, page)?)
+    }
+
+    /// One comment on the document, a root or a reply.
+    pub fn document_comment(&self, document: &str, id: &str) -> Result<DocumentComment, Error> {
         self.read_documents(Request {
-            path,
-            query: page.parameters(PAGE_SIZE)?,
+            path: vec!["documents", document, "comments", id],
             feature: FEATURE,
             ..Default::default()
         })
     }
 
-    // qual:api — for the Projects Space document views.
+    /// Every thread on the document, oldest first.
+    pub fn document_threads(&self, document: &str) -> Result<Vec<DocumentThread>, Error> {
+        let read = |root: Option<&str>| {
+            collect_pages(|page| {
+                // The first page of roots checks support for the whole read.
+                if root.is_none() && page.cursor.is_none() {
+                    return self.document_comments(document, root, page);
+                }
+                self.read_supported_page(comments_request(document, root, page)?)
+            })
+        };
+        read(None)?
+            .into_iter()
+            .map(|root| {
+                let replies = if root.has_replies {
+                    read(Some(&root.id))?
+                } else {
+                    Vec::new()
+                };
+                Ok(DocumentThread::new(root, replies))
+            })
+            .collect()
+    }
+
+    /// Posts a comment on the document, on a `passage` of it, or a reply.
     pub fn post_document_comment(
         &self,
         document: &str,
-        body: &str,
-        target: DocumentCommentTarget<'_>,
+        intent: &CommentIntent,
+        passage: Option<&DocumentPassage>,
     ) -> Result<DocumentComment, DocumentWriteError> {
-        let parent = match target {
-            DocumentCommentTarget::ReplyTo(id) => Some(id),
-            _ => None,
-        };
-        let intent = CommentIntent::new(body, parent).map_err(|_| Error::InvalidRequest)?;
-        let mut body = comment_payload(&intent);
-        if let DocumentCommentTarget::Passage(passage) = target {
+        let mut body = comment_payload(intent);
+        if let Some(passage) = passage {
             body["passage"] = json!(passage);
         }
         self.write_documents(
@@ -99,15 +146,13 @@ impl Client {
         )
     }
 
-    // qual:api — for the Projects Space document views.
     pub fn edit_document_comment(
         &self,
         document: &str,
         id: &str,
         version: i64,
-        body: &str,
+        intent: &CommentIntent,
     ) -> Result<DocumentComment, DocumentWriteError> {
-        let intent = CommentIntent::new(body, None).map_err(|_| Error::InvalidRequest)?;
         self.change_document_comment(
             vec!["documents", document, "comments", id],
             json!({"body": intent.body(), "version": version}),
@@ -115,7 +160,6 @@ impl Client {
         )
     }
 
-    // qual:api — for the Projects Space document views.
     pub fn delete_document_comment(
         &self,
         document: &str,
@@ -129,7 +173,6 @@ impl Client {
         )
     }
 
-    // qual:api — for the Projects Space document views.
     pub fn resolve_document_comment(
         &self,
         document: &str,
@@ -162,7 +205,6 @@ impl Client {
         )
     }
 
-    // qual:api — for the Projects Space document views.
     pub fn set_document_subscription(
         &self,
         document: &str,

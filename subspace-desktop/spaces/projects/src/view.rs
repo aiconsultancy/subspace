@@ -28,7 +28,7 @@ use subspace_api_client::initiatives::{NO_MEMBERSHIPS, not_a_member};
 use subspace_framework::dashboard::{
     DASHBOARD_CONTEXT, Dashboard as _, Tokens,
     action::{Intent, action_button},
-    feedback, rich,
+    feedback, find_in_page, rich,
     row_menu::MenuChat,
     workspace,
 };
@@ -45,6 +45,7 @@ impl Render for Projects {
         self.follow_account(cx);
         self.close_expired_menu(window, cx);
         self.restore_milestone_scroll();
+        self.follow_comments(cx);
         let tokens = Tokens::current(cx);
         let docks = self.shown_docks(cx);
         let actions = actions::render(self, cx);
@@ -127,7 +128,8 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(scroll)
-        .child(
+        .child(find_in_page::scroll(
+            scroll.clone(),
             h_flex().w_full().justify_center().child(
                 v_flex()
                     .id("projects-record-column")
@@ -140,7 +142,7 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
                     .gap_4()
                     .child(body),
             ),
-        )
+        ))
         .into_any_element()
 }
 

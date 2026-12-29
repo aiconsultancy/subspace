@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::{App, AppContext as _, Context, Entity, ParentElement as _, Window, div};
-use subspace_dashboard::comment_thread::{self, CommentFacts, CommentRow};
+use subspace_dashboard::comment_thread::{self, CommentFacts, CommentRow, DeleteQuestion};
 use subspace_dashboard::composer::Composer;
 use subspace_dashboard::composer::mention::{MentionCompletion, MentionPeople, Person};
 use subspace_dashboard::{Tokens, rich};
@@ -90,11 +90,26 @@ pub(crate) fn comment_rows(
         ..CommentFacts::default()
     };
     let deleted = CommentRow::new("gallery", "deleted", deleted).render(tokens);
-    vec![sample(
-        "A root comment, an edited reply and a deleted reply",
-        sized(
-            MESSAGE_WIDTH,
-            v_flex().child(comment_thread::thread(root, [reply, deleted])),
+    let question = DeleteQuestion {
+        scope: "gallery".into(),
+        id: "question".into(),
+        notice: Some("You are offline. Try again.".into()),
+        deleting: false,
+    };
+    vec![
+        sample(
+            "A root comment, an edited reply and a deleted reply",
+            sized(
+                MESSAGE_WIDTH,
+                v_flex().child(comment_thread::thread(root, [reply, deleted])),
+            ),
         ),
-    )]
+        sample(
+            "The question before a comment is deleted, after a refused try",
+            sized(
+                MESSAGE_WIDTH,
+                question.render(|_, _, _| {}, |_, _, _| {}, tokens),
+            ),
+        ),
+    ]
 }

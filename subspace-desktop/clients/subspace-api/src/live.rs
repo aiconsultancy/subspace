@@ -7,9 +7,7 @@ pub(crate) use backoff::{Backoff, STABLE};
 pub use follow::Updates;
 pub(crate) use follow::follow_updates;
 pub(crate) use protocol::Record;
-pub use protocol::{
-    DecisionAction, DecisionChanged, DocumentAction, DocumentChanged, IssueChanged,
-};
+pub use protocol::{DecisionAction, DecisionChanged, DocumentChanged, IssueChanged};
 
 use crate::{Client, Error, NativeLease, fixture, native, pacing, transport};
 use protocol::Records;

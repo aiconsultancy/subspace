@@ -17,7 +17,9 @@ use subspace_framework::dashboard::{
 
 /// The inspector's sections after the properties.
 pub(crate) use super::details::view::sections;
-use super::{OpenDocument, archive, details::children, draft, history, row::type_label};
+use super::{
+    OpenDocument, archive, comments, details::children, draft, follow, history, row::type_label,
+};
 use crate::{
     Projects,
     view::{failure, heading, page_facts},
@@ -154,24 +156,38 @@ pub(crate) fn render(
             Some(older) => page.child(history::render(this, document, older, tokens, cx)),
             None => page
                 .children(draft::offer(document, tokens, cx))
-                .children(text(document, tokens))
+                .children(text(document, tokens, cx))
                 .children(children::below(this, document, tokens, cx)),
         }
     };
     if !alone {
         return page.into_any_element();
     }
-    page.children(sections(this, document, tokens, cx))
+    page.children(comments::in_page(document, cx))
+        .children(sections(this, document, tokens, cx))
+        .children(follow::control(document, tokens, cx))
         .children(footer(this, document, cx).map(|button| h_flex().child(button)))
         .into_any_element()
 }
 
 /// Nothing if it could not be read, which the error above it says.
-fn text(document: &OpenDocument, tokens: &Tokens) -> Option<AnyElement> {
+fn text(document: &OpenDocument, tokens: &Tokens, cx: &Context<Projects>) -> Option<AnyElement> {
     match &document.content {
         Some(content) => {
             let id = format!("project-document-content:{}", document.row.id);
-            Some(content.draw(id).into_any_element())
+            let text = content.draw(id);
+            let text = match comments::passages(document, cx) {
+                Some(passages) => text.passages(passages),
+                None => text,
+            };
+            Some(
+                gpui_kit::div()
+                    .id("published-document-text")
+                    .test_support()
+                    .w_full()
+                    .child(text)
+                    .into_any_element(),
+            )
         }
         None if document.error.is_some() => None,
         None => Some(

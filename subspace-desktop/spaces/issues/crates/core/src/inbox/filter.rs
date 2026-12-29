@@ -12,14 +12,17 @@ pub enum Chip {
     StateChanges,
     Comments,
     Decisions,
+    /// Only where the service has comments on documents.
+    Documents,
 }
 
 impl Chip {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::MentionsAndAssignments,
         Self::StateChanges,
         Self::Comments,
         Self::Decisions,
+        Self::Documents,
     ];
 
     // qual:allow(dry, repeated_matches) reason: "This enum has one mapping of its own; rustqual groups unrelated enums only because their variant matches share one shape."
@@ -29,6 +32,7 @@ impl Chip {
             Self::StateChanges => "State changes",
             Self::Comments => "Comments",
             Self::Decisions => "Decisions",
+            Self::Documents => "Documents",
         }
     }
 
@@ -43,6 +47,10 @@ impl Chip {
             Self::Decisions => &[
                 NotificationType::DecisionAnswerChanged,
                 NotificationType::DecisionCommentAdded,
+            ],
+            Self::Documents => &[
+                NotificationType::DocumentCommentAdded,
+                NotificationType::DocumentRevisionAdded,
             ],
         }
     }

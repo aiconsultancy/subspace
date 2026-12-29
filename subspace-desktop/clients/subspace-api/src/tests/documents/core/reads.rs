@@ -175,7 +175,7 @@ fn the_reader_checks_the_home_even_for_an_owner_outside_the_channel() {
         let initiative = Exchange::get(
             format!("/initiatives/{PROJECT}"),
             &[],
-            json!({"access": {"canEditWork": active, "canManageSettings": active, "source":"organisation"}}),
+            json!({"ancestorArchived": !active, "access": {"canEditWork": active, "canManageSettings": active, "source":"organisation"}}),
         );
         run(Service::Subspace, vec![exchange, initiative], |client| {
             let home = client
@@ -183,10 +183,9 @@ fn the_reader_checks_the_home_even_for_an_owner_outside_the_channel() {
                 .unwrap()
                 .home
                 .unwrap();
-            assert_eq!(
-                home.initiative_access.unwrap().can_manage_documents(),
-                active
-            );
+            let access = home.initiative_access.unwrap();
+            assert_eq!(access.can_manage_documents(), active);
+            assert_eq!(access.archived, !active);
         });
     }
 }

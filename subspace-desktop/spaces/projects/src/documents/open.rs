@@ -9,7 +9,10 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::ReturnLocation;
 
-use super::{Documents, details::Details, draft::Draft, history::Older, published::Published};
+use super::{
+    Documents, comments::OpenComments, details::Details, draft::Draft, history::Older,
+    published::Published,
+};
 use crate::{
     Projects,
     requests::{ProjectScope, transient_read},
@@ -33,9 +36,13 @@ pub(crate) struct OpenDocument {
     pub(super) draft: Draft,
     /// The search for a draft that the person left.
     pub(super) draft_search: Option<Task<()>>,
+    pub(super) comments: Option<OpenComments>,
+    pub(super) linked_comment: Option<String>,
+    /// The choice to follow it, or not to, on its way.
+    pub(super) following: Option<Task<()>>,
     pub(crate) error: Option<String>,
     pub(crate) scroll: ScrollHandle,
-    task: Option<Task<()>>,
+    pub(super) task: Option<Task<()>>,
 }
 
 impl OpenDocument {
@@ -47,6 +54,9 @@ impl OpenDocument {
             older: None,
             draft: Draft::None,
             draft_search: None,
+            comments: None,
+            linked_comment: None,
+            following: None,
             error: None,
             scroll: ScrollHandle::new(),
             task: None,
@@ -68,6 +78,12 @@ impl OpenDocument {
     /// What the service keeps of it, where it serves the shared documents.
     pub(super) fn record(&self) -> Option<&CoreDocument> {
         self.content.as_ref()?.record()
+    }
+
+    /// Whether the pane shows the latest revision, and not an older one or a
+    /// draft.
+    pub(super) fn shows_latest(&self) -> bool {
+        self.content.is_some() && self.older.is_none() && self.editing().is_none()
     }
 
     /// Takes the row it is opened from again. A read that began before `row`
@@ -186,6 +202,7 @@ impl OpenDocuments {
             tab.task = None;
             tab.details.stop();
             tab.draft_search = None;
+            tab.following = None;
             tab.draft.stop_opening();
             tab.older.take_if(|older| older.reading());
         }
@@ -262,6 +279,7 @@ impl Projects {
     /// Reads it each time, so a tab does not keep text the service has replaced
     /// or now refuses. What is on show stays until the reply.
     fn show_open_document(&mut self, cx: &mut Context<Self>) {
+        self.cancel_document_link();
         self.milestone_pages.detail = None;
         self.milestone_pages.preview = None;
         self.read_open_document(cx);
@@ -318,6 +336,7 @@ impl Projects {
     pub(super) fn follow_text(&mut self, id: &str, cx: &mut Context<Self>) {
         self.compare_older(id, cx);
         self.read_details(id, cx);
+        self.read_comments(id, cx);
         self.follow_draft(id, cx);
         cx.notify();
     }

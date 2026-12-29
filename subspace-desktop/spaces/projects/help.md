@@ -81,6 +81,23 @@ underlined. Use the switch above the text to read either revision whole.
 **Restore** makes a new revision with the older text and loses nothing.
 **Back to the latest** leaves everything as it is.
 
+### Discuss a document
+
+Open **Comments** in the inspector, or scroll below the document in a
+narrow window. Select text in the latest published revision to comment on
+a passage. If the selection is ambiguous you can comment on the whole
+document instead. Select a marked passage to find its thread, or its
+quote to return to the text. Older revisions and drafts have no marks.
+
+Use **@** to mention someone. You can reply, resolve or reopen a thread,
+and edit or delete your own comments. Unsent comments stay available
+when you close the document tab and return during the same session.
+If the service cannot confirm a post, check the thread before trying again.
+
+Under **Details**, choose **Follow** for Inbox notices about comments and
+new published revisions. **Unfollow** stops these notices. Mentions still
+reach you. Viewers can read and follow. An archived document is read-only.
+
 ### Edit a document
 
 Select **Edit document** to change the title and text. What you write is a
