@@ -326,7 +326,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
       expect(await stack.call(200, path(doc.id))).not.toHaveProperty("parentId");
       await stack.post(`${path(doc.id)}/archive?children=archive`, undefined, stack.admin, 400);
+      await stack.post(`${path(doc.id)}/archive?version=2`, undefined, stack.admin, 409);
       await stack.post(`${path(doc.id)}/archive`);
+      await stack.post(`${path(doc.reference)}/unarchive?version=1`, undefined, stack.admin, 409);
+      await stack.post(`${path(doc.id)}/unarchive?version=2`);
     });
 
     test("a stale archive or unarchive leaves the moved branch alone", async () => {

@@ -135,8 +135,8 @@ impl Client {
         self.resolve_document_conflict(document, version, result, ArchivedPolicy::Refuse)
     }
 
-    /// The archive endpoints take no version. Check the version before
-    /// sending the action, but the server cannot reject a concurrent save.
+    /// Check the version before sending the action, even on a service
+    /// that cannot enforce it in the write transaction.
     pub fn archive_document(
         &self,
         document: &str,

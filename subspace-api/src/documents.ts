@@ -255,11 +255,12 @@ export function changeDocument(
   member: Member,
   reference: string,
   change: typeof EditDocument.Type | boolean,
+  version?: number,
 ) {
   const refusal = issueDocumentEditRefusal(member);
   if (refusal) return Effect.fail(refusal);
   return withDocumentWrites(member, (store) =>
-    changeDocumentWith(store, member, reference, change),
+    changeDocumentWith(store, member, reference, change, version),
   );
 }
 
@@ -324,7 +325,7 @@ export const archiveAnyDocument = (
           readDocument(member, reference),
           Effect.fail(documentFieldProblem("children", "Issue documents do not have child pages.")),
         )
-      : changeDocument(member, reference, archive),
+      : changeDocument(member, reference, archive, version),
     (store) => archiveDocumentWith(store, member, reference, archive, children, version),
   );
 

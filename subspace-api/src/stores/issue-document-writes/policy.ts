@@ -250,10 +250,11 @@ export function changeDocumentWith(
   member: Member,
   reference: string,
   change: DocumentEditInput | boolean,
+  version?: number,
 ) {
   return Effect.gen(function* () {
     const row = yield* requireDocument(store.documents, reference);
     const issue = yield* requireIssue(store.documents, row.doc.issueId);
-    return docDto((yield* updateDocument(store, member, issue, row, change)) ?? row);
+    return docDto((yield* updateDocument(store, member, issue, row, change, version)) ?? row);
   });
 }

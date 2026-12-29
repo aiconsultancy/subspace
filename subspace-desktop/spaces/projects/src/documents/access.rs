@@ -39,7 +39,14 @@ impl Projects {
                 .iter()
                 .find(|item| item.id == home.id)
                 .and_then(|item| item.access.as_ref())
-                .is_some_and(|access| access.can_manage_documents());
+                .map_or_else(
+                    || {
+                        self.membership_admin
+                            .as_ref()
+                            .is_some_and(|me| me.is_admin && me.scoped_access().is_none())
+                    },
+                    |access| access.can_manage_documents(),
+                );
         }
         self.home_project(document)
             .is_none_or(PlanningProject::can_manage_settings)
