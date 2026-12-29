@@ -40054,7 +40054,7 @@ export interface operations {
             query: {
                 project?: string;
                 mode: "branch" | "committed" | "working";
-                page?: string;
+                page?: string & (unknown & unknown);
             };
             header?: never;
             path: {
@@ -40090,20 +40090,21 @@ export interface operations {
                         additions: number;
                         deletions: number;
                         files: {
-                            path: string & (unknown & unknown);
+                            path: string;
                             previousPath: string | null;
                             /** @enum {string} */
                             status: "added" | "removed" | "modified" | "renamed";
                             additions: number | null;
                             deletions: number | null;
-                            untracked?: boolean | null;
-                            binary?: boolean | null;
-                            size?: number | null;
-                            kind?: ("submodule" | "symlink") | null;
+                            untracked?: boolean;
+                            binary?: boolean;
+                            size?: number;
+                            /** @enum {string} */
+                            kind?: "submodule" | "symlink";
                             patch: string | null;
-                            patchNextPage?: string | null;
+                            patchNextPage?: string & (unknown & unknown);
                         }[];
-                        nextPage?: string | null;
+                        nextPage?: string & (unknown & unknown);
                     };
                 };
             };
@@ -40186,7 +40187,7 @@ export interface operations {
             query: {
                 project?: string;
                 mode: "branch" | "committed" | "working";
-                page?: string;
+                page?: string & (unknown & unknown);
                 path: string & (unknown & unknown);
                 at: string;
             };
@@ -40209,18 +40210,19 @@ export interface operations {
                     "application/json": {
                         fingerprint: string;
                         file: {
-                            path: string & (unknown & unknown);
+                            path: string;
                             previousPath: string | null;
                             /** @enum {string} */
                             status: "added" | "removed" | "modified" | "renamed";
                             additions: number | null;
                             deletions: number | null;
-                            untracked?: boolean | null;
-                            binary?: boolean | null;
-                            size?: number | null;
-                            kind?: ("submodule" | "symlink") | null;
+                            untracked?: boolean;
+                            binary?: boolean;
+                            size?: number;
+                            /** @enum {string} */
+                            kind?: "submodule" | "symlink";
                             patch: string | null;
-                            patchNextPage?: string | null;
+                            patchNextPage?: string & (unknown & unknown);
                         };
                     };
                 };

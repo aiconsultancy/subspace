@@ -10,7 +10,7 @@ const shipParams = { fleetId: Uuid, captain: registration };
 const memberParams = { ...shipParams, member: registration };
 const mode = Schema.Literals(["branch", "committed", "working"]);
 const project = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,47}$/u));
-const cursor = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,512}$/u));
+const cursor = Schema.String.check(Schema.isBetweenCodePoints(1, 512));
 const fingerprint = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u));
 const query = { project: Schema.optional(project), mode, page: Schema.optional(cursor) };
 const path = Schema.String.check(Schema.isBetweenCodePoints(1, 4096));
@@ -24,17 +24,17 @@ const checkout = Schema.Struct({
   changedFiles: Schema.NullOr(Schema.Int),
 });
 const file = Schema.Struct({
-  path,
+  path: Schema.String,
   previousPath: text,
   status: Schema.Literals(["added", "removed", "modified", "renamed"]),
   additions: Schema.NullOr(Schema.Int),
   deletions: Schema.NullOr(Schema.Int),
-  untracked: Schema.optional(Schema.Boolean),
-  binary: Schema.optional(Schema.Boolean),
-  size: Schema.optional(Schema.Int),
-  kind: Schema.optional(Schema.Literals(["submodule", "symlink"])),
+  untracked: Schema.optionalKey(Schema.Boolean),
+  binary: Schema.optionalKey(Schema.Boolean),
+  size: Schema.optionalKey(Schema.Int),
+  kind: Schema.optionalKey(Schema.Literals(["submodule", "symlink"])),
   patch: text,
-  patchNextPage: Schema.optional(cursor),
+  patchNextPage: Schema.optionalKey(cursor),
 });
 const summary = Schema.Struct({
   ship: registration,
@@ -50,7 +50,7 @@ const summary = Schema.Struct({
   additions: Schema.Int,
   deletions: Schema.Int,
   files: Schema.Array(file),
-  nextPage: Schema.optional(cursor),
+  nextPage: Schema.optionalKey(cursor),
 });
 const patch = Schema.Struct({ fingerprint, file });
 const root = "/fleets/:fleetId/ships/:captain";
@@ -143,18 +143,25 @@ function read<A>(
     if (value !== undefined) url.searchParams.set(key, value);
   }
   return Effect.gen(function* () {
-    const signal = AbortSignal.timeout(15000);
+    // Keep cancellation attached until the body finishes. Stargate allows
+    // nineteen seconds for the read, as in the desktop client.
     const response = yield* Effect.tryPromise({
-      try: (cancel) =>
-        fetch(url, {
+      try: async (cancel) => {
+        const response = await fetch(url, {
           headers: { Authorization: "Bearer " + access.session },
           redirect: "error",
-          signal: AbortSignal.any([signal, cancel]),
-        }),
+          signal: AbortSignal.any([AbortSignal.timeout(20000), cancel]),
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+          return { ok: false as const, status: response.status };
+        }
+        const data = Schema.decodeUnknownSync(schema)(await boundedBody(response, limit));
+        return { ok: true as const, data };
+      },
       catch: unavailable,
     });
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
       if (response.status === 409) return yield* Effect.fail(changed());
       if (response.status === 404 && (values.page !== undefined || values.at !== undefined))
         return yield* Effect.fail(changed());
@@ -168,10 +175,7 @@ function read<A>(
         return yield* Effect.fail(problem(403, "Fleet access is required to view these changes."));
       return yield* Effect.fail(unavailable());
     }
-    return yield* Effect.tryPromise({
-      try: async () => Schema.decodeUnknownSync(schema)(await boundedBody(response, limit)),
-      catch: unavailable,
-    });
+    return response.data;
   });
 }
 

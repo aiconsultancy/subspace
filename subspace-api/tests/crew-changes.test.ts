@@ -43,7 +43,7 @@ const file = {
   additions: 2,
   deletions: 0,
   patch: "+line 1",
-  patchNextPage: "more",
+  patchNextPage: "file+1",
 };
 const snapshot = {
   ...options,
@@ -57,7 +57,7 @@ const snapshot = {
   additions: 2,
   deletions: 0,
   files: [file],
-  nextPage: "next",
+  nextPage: "list+2",
 };
 
 test("a capable gateway returns only readable checkout labels and marks partial rosters", async () => {
@@ -188,13 +188,19 @@ test("a branch summary and its next patch page use an exact checkout and fingerp
   );
   const result = await Effect.runPromise(changes(access, target, options));
   expect(result).not.toHaveProperty("privateField");
-  expect(result.nextPage).toBe("next");
+  expect(result.nextPage).toBe("list+2");
+  replies.unshift(Response.json({ ...snapshot, files: [{ ...file, path: "x".repeat(4097) }] }));
+  const later = await Effect.runPromise(
+    changes(access, target, { ...options, page: result.nextPage }),
+  );
+  expect(new URL(requests.at(-1)!.url).searchParams.get("page")).toBe("list+2");
+  expect(later.files[0]?.patch).toBe(file.patch);
   const next = await Effect.runPromise(
     filePatch(access, target, {
       ...options,
       at: result.fingerprint,
       path: file.path,
-      page: "more",
+      page: result.files[0]?.patchNextPage,
     }),
   );
   expect(next.file.patch).toBe("+line 2");
@@ -204,7 +210,7 @@ test("a branch summary and its next patch page use an exact checkout and fingerp
     ...options,
     at: fingerprint,
     path: file.path,
-    page: "more",
+    page: "file+1",
   });
 });
 

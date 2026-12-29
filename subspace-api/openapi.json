@@ -67775,7 +67775,14 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_-]{1,512}$"
+              "allOf": [
+                {
+                  "minLength": 1
+                },
+                {
+                  "maxLength": 512
+                }
+              ]
             },
             "required": false
           }
@@ -67891,15 +67898,7 @@
                         "type": "object",
                         "properties": {
                           "path": {
-                            "type": "string",
-                            "allOf": [
-                              {
-                                "minLength": 1
-                              },
-                              {
-                                "maxLength": 4096
-                              }
-                            ]
+                            "type": "string"
                           },
                           "previousPath": {
                             "anyOf": [
@@ -67945,49 +67944,21 @@
                             ]
                           },
                           "untracked": {
-                            "anyOf": [
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
+                            "type": "boolean"
                           },
                           "binary": {
-                            "anyOf": [
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
+                            "type": "boolean"
                           },
                           "size": {
-                            "anyOf": [
-                              {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
                           },
                           "kind": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "enum": [
-                                  "submodule",
-                                  "symlink"
-                                ]
-                              },
-                              {
-                                "type": "null"
-                              }
+                            "type": "string",
+                            "enum": [
+                              "submodule",
+                              "symlink"
                             ]
                           },
                           "patch": {
@@ -68001,13 +67972,13 @@
                             ]
                           },
                           "patchNextPage": {
-                            "anyOf": [
+                            "type": "string",
+                            "allOf": [
                               {
-                                "type": "string",
-                                "pattern": "^[a-zA-Z0-9_-]{1,512}$"
+                                "minLength": 1
                               },
                               {
-                                "type": "null"
+                                "maxLength": 512
                               }
                             ]
                           }
@@ -68024,13 +67995,13 @@
                       }
                     },
                     "nextPage": {
-                      "anyOf": [
+                      "type": "string",
+                      "allOf": [
                         {
-                          "type": "string",
-                          "pattern": "^[a-zA-Z0-9_-]{1,512}$"
+                          "minLength": 1
                         },
                         {
-                          "type": "null"
+                          "maxLength": 512
                         }
                       ]
                     }
@@ -68200,7 +68171,14 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_-]{1,512}$"
+              "allOf": [
+                {
+                  "minLength": 1
+                },
+                {
+                  "maxLength": 512
+                }
+              ]
             },
             "required": false
           },
@@ -68251,15 +68229,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "type": "string",
-                          "allOf": [
-                            {
-                              "minLength": 1
-                            },
-                            {
-                              "maxLength": 4096
-                            }
-                          ]
+                          "type": "string"
                         },
                         "previousPath": {
                           "anyOf": [
@@ -68305,49 +68275,21 @@
                           ]
                         },
                         "untracked": {
-                          "anyOf": [
-                            {
-                              "type": "boolean"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
+                          "type": "boolean"
                         },
                         "binary": {
-                          "anyOf": [
-                            {
-                              "type": "boolean"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
+                          "type": "boolean"
                         },
                         "size": {
-                          "anyOf": [
-                            {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
                         },
                         "kind": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "enum": [
-                                "submodule",
-                                "symlink"
-                              ]
-                            },
-                            {
-                              "type": "null"
-                            }
+                          "type": "string",
+                          "enum": [
+                            "submodule",
+                            "symlink"
                           ]
                         },
                         "patch": {
@@ -68361,13 +68303,13 @@
                           ]
                         },
                         "patchNextPage": {
-                          "anyOf": [
+                          "type": "string",
+                          "allOf": [
                             {
-                              "type": "string",
-                              "pattern": "^[a-zA-Z0-9_-]{1,512}$"
+                              "minLength": 1
                             },
                             {
-                              "type": "null"
+                              "maxLength": 512
                             }
                           ]
                         }
