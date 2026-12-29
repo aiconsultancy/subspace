@@ -7,6 +7,7 @@ import {
   openRequests,
   requestCount,
   requestKicker,
+  requestLabels,
   requestTarget,
 } from "./requests.ts";
 
@@ -38,10 +39,18 @@ describe("openRequests", () => {
     ).toStrictEqual(["urgent", "old", "new"]);
   });
 
-  it("asks nothing for a channel whose status is off", () => {
+  it("keeps a request that arrives before the first briefing", () => {
+    const request = requestOf();
     expect(
-      openRequests([statusOf({ enabled: false, actions: [requestOf()] })]),
-    ).toStrictEqual([]);
+      openRequests([
+        statusOf({
+          enabled: false,
+          current: null,
+          freshness: "empty",
+          actions: [request],
+        }),
+      ]),
+    ).toStrictEqual([request]);
   });
 });
 
@@ -59,6 +68,22 @@ describe("requestKicker", () => {
       `${tag} · ${fields.reference}`,
     );
   });
+});
+
+describe("requestLabels", () => {
+  it.each([
+    ["review", "marsh/tracker#4", "Review · marsh/tracker#4"],
+    ["merge", "marsh/tracker#4", "Merge · marsh/tracker#4"],
+    ["question", "PLAT-4", "PLAT-4"],
+    ["approval", "channel", "In channel"],
+  ] as const)(
+    "keeps the compact subject of a %s even when urgent",
+    (kind, reference, subject) => {
+      expect(
+        requestLabels(requestOf({ kind, reference, urgent: true })),
+      ).toMatchObject({ priority: "Urgent", subject });
+    },
+  );
 });
 
 describe("requestCount", () => {

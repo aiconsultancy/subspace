@@ -1,9 +1,10 @@
 import { coverageOf } from "./coverage.ts";
 import { NoStatus } from "./NoStatus.tsx";
 import { openRequests } from "./requests.ts";
-import { StatusAttention } from "./StatusAttention.tsx";
+import { AskOfficer } from "./AskOfficer.tsx";
 import { StatusNews } from "./StatusNews.tsx";
-import { StatusOfficer } from "./StatusOfficer.tsx";
+import { StatusRequests } from "./StatusRequests.tsx";
+import { StatusText } from "./StatusText.tsx";
 import { StatusSource } from "./StatusSource.tsx";
 
 import type { ChannelStatus } from "@/integrations/channels/types.ts";
@@ -36,23 +37,23 @@ export function StatusSheet({
 
   return (
     <article className="flex flex-col gap-5">
+      <StatusNews
+        channel={channel}
+        status={status}
+        coverage={coverage}
+        requestCount={requests.length}
+      />
+      <StatusRequests requests={requests} />
       {current === null ? null : (
-        <StatusOfficer
-          briefing={current}
-          channel={channel}
-          checkedAt={status.checkedAt ?? undefined}
-          unchanged={coverage === "current" || coverage === "unconfirmed"}
-        />
+        <div className="flex flex-col items-start gap-3 empty:hidden">
+          <StatusText text={current.nextStep} />
+          <AskOfficer
+            fleet={fleet}
+            channel={channel}
+            revision={current.revision}
+          />
+        </div>
       )}
-      <div className="flex flex-col gap-3">
-        <StatusAttention coverage={coverage} requests={requests.length} />
-        <StatusNews
-          fleet={fleet}
-          channel={channel}
-          briefing={current}
-          requests={requests}
-        />
-      </div>
       <StatusSource
         fleet={fleet}
         channel={channel}

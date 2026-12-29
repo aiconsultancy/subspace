@@ -8,8 +8,8 @@ import { server } from "@/test/msw-server.ts";
 
 const fleet = `/channels/${trainingFleet.id}`;
 
-/** One request on Starbase and on its ship, whose own status is on or off. */
-function askFromShip(enabled: boolean) {
+/** One request on Starbase, optionally also on its ship before its first briefing. */
+function askFromShip(onShip: boolean) {
   const actions = [requestOf({ shipId: ships.skiff })];
 
   server.use(
@@ -17,7 +17,13 @@ function askFromShip(enabled: boolean) {
       HttpResponse.json({
         items: [
           statusOf({ actions }),
-          statusOf({ shipId: ships.skiff, enabled, actions }),
+          statusOf({
+            shipId: ships.skiff,
+            enabled: false,
+            current: null,
+            freshness: "empty",
+            actions: onShip ? actions : [],
+          }),
         ],
       }),
     ),
@@ -27,9 +33,13 @@ function askFromShip(enabled: boolean) {
 describe("the channel that shows a ship's request", () => {
   it.each([
     ["the ship", true, `${fleet}/${ships.skiff}`],
-    ["Starbase while the ship's status is off", false, `${fleet}/starbase`],
-  ])("is %s in Comms", async (_case, enabled, address) => {
-    askFromShip(enabled);
+    [
+      "Starbase when only Starbase carries the request",
+      false,
+      `${fleet}/starbase`,
+    ],
+  ])("is %s in Comms", async (_case, onShip, address) => {
+    askFromShip(onShip);
     await openChannels("/channels/comms");
 
     await expect(
@@ -39,9 +49,9 @@ describe("the channel that shows a ship's request", () => {
 
   it.each([
     ["names the ship", true, 1],
-    ["leaves out a ship whose status is off", false, 0],
-  ])("%s at the foot of Starbase", async (_case, enabled, links) => {
-    askFromShip(enabled);
+    ["leaves out a ship without the request", false, 0],
+  ])("%s at the foot of Starbase", async (_case, onShip, links) => {
+    askFromShip(onShip);
     await openChannels(`${fleet}/starbase`);
     await findHeadline("The limit is holding");
 

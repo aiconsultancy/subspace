@@ -1,5 +1,6 @@
 import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
@@ -158,7 +159,9 @@ describe("Status", () => {
   });
 
   it("shows all requests with the urgent one first and keeps channel questions in context", async () => {
-    await openChannels(`/channels/${trainingFleet.id}/${ships.skiff}`);
+    const { container } = await openChannels(
+      `/channels/${trainingFleet.id}/${ships.skiff}`,
+    );
 
     const heading = await findHeadline(
       "Offline comments queue, but the order needs settling.",
@@ -167,14 +170,17 @@ describe("Status", () => {
     const section = main().getByRole("heading", { name: "Waiting on you · 4" });
     expect(heading).toAppearBefore(section);
     const rows = within(main().getByRole("article")).getAllByRole("listitem");
-    expect(rows).toHaveLength(4);
-    expect(rows[0]).toHaveTextContent(
-      "Urgent · Approve a larger offline store for the field trial",
-    );
-    expect(rows[2]).toHaveTextContent("Send queued comments oldest first?");
-    expect(rows[3]).toHaveTextContent(
-      "Say how long a failed sync should keep trying",
-    );
+    expect(rows.map((row) => row.textContent)).toStrictEqual([
+      expect.stringContaining(
+        "Urgent · Approve a larger offline store for the field trial",
+      ),
+      expect.stringContaining(
+        "Cache the issue list for offline reading D-00012-MOB",
+      ),
+      expect.stringContaining("Send queued comments oldest first?"),
+      expect.stringContaining("Say how long a failed sync should keep trying"),
+    ]);
+    await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
   it("offers destinations for records and leaves channel questions in context", async () => {
@@ -201,6 +207,38 @@ describe("Status", () => {
     await expect(
       main().findByText("Send queued comments oldest first?"),
     ).resolves.toBeVisible();
+  });
+
+  it("shows a first request before the first briefing", async () => {
+    await forgetStatus();
+    await receiveRequest();
+    const { container } = await openChannels(channelPath(ships.harbour));
+    await findHeadline("No briefing available");
+    expect(
+      main().getByRole("heading", { name: "Waiting on you · 1" }),
+    ).toBeVisible();
+    expect(main().getByText("Keep the new comment limit?")).toBeVisible();
+    expect(main().getByRole("link", { name: "View issue" })).toHaveAttribute(
+      "href",
+      "/issues/PLAT-14",
+    );
+    expect(main().queryByText("Nothing needed from you")).toBeNull();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("counts a request without a briefing and opens its ship from Comms", async () => {
+    await forgetStatus();
+    await receiveRequest();
+    await openChannels("/channels/comms");
+    await expect(
+      main().findByRole("link", { name: /Keep the new comment limit/u }),
+    ).resolves.toHaveAttribute("href", channelPath(ships.harbour));
+    expect(
+      main().getByRole("link", { name: "Harbour, 1 request" }),
+    ).toBeVisible();
+    expect(
+      main().getByRole("link", { name: "Comms, 8 requests" }),
+    ).toBeVisible();
   });
 
   it("keeps a request actionable while the briefing is unavailable", async () => {

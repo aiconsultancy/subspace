@@ -5,6 +5,8 @@ import { answeredInChannel, requestTarget } from "./requests.ts";
 
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
 
+const placement = "self-start max-md:h-11 md:self-center";
+
 const labels = {
   decision: "View decision",
   issue: "View issue",
@@ -22,7 +24,7 @@ export function RequestLink({ request }: { readonly request: ChannelRequest }) {
 
   if (target === null)
     return (
-      <Button disabled variant="outline" className="self-start">
+      <Button disabled variant="outline" className={placement}>
         Request unavailable
       </Button>
     );
@@ -34,7 +36,7 @@ export function RequestLink({ request }: { readonly request: ChannelRequest }) {
       revision={null}
       className={buttonVariants({
         variant: "outline",
-        className: "self-start max-md:h-11 md:self-center",
+        className: placement,
       })}
     >
       {labels[target.kind]}

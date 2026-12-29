@@ -1,45 +1,45 @@
-import { AskOfficer } from "./AskOfficer.tsx";
+import { StatusAttention } from "./StatusAttention.tsx";
 import { StatusHeadline } from "./StatusHeadline.tsx";
-import { StatusRequests } from "./StatusRequests.tsx";
+import { StatusOfficer } from "./StatusOfficer.tsx";
 import { StatusText } from "./StatusText.tsx";
 
-import type {
-  ChannelBriefing,
-  ChannelRequest,
-} from "@/integrations/channels/types.ts";
-import type { Channel, FleetChannels } from "./channels.ts";
+import type { ChannelStatus } from "@/integrations/channels/types.ts";
+import type { Channel } from "./channels.ts";
+import type { Coverage } from "./coverage.ts";
 
 export interface StatusNewsProps {
-  readonly fleet: FleetChannels;
   readonly channel: Channel;
-  readonly briefing: ChannelBriefing | null;
-  readonly requests: readonly ChannelRequest[];
+  readonly status: ChannelStatus;
+  readonly coverage: Coverage;
+  readonly requestCount: number;
 }
 
-/** Requests can change independently of the officer's briefing. */
+/** The officer's report, when it was checked and whether it is current. */
 export function StatusNews({
-  fleet,
   channel,
-  briefing,
-  requests,
+  status,
+  coverage,
+  requestCount,
 }: StatusNewsProps) {
+  const { current } = status;
+
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-3">
-        <StatusHeadline text={briefing?.headline ?? "No briefing available"} />
-        {briefing === null ? null : <StatusText text={briefing.body} />}
-      </div>
-      <StatusRequests requests={requests} />
-      {briefing === null ? null : (
-        <div className="flex flex-col items-start gap-3 empty:hidden">
-          <StatusText text={briefing.nextStep} />
-          <AskOfficer
-            fleet={fleet}
-            channel={channel}
-            revision={briefing.revision}
-          />
-        </div>
+    <>
+      {current === null ? null : (
+        <StatusOfficer
+          briefing={current}
+          channel={channel}
+          checkedAt={status.checkedAt ?? undefined}
+          unchanged={coverage === "current" || coverage === "unconfirmed"}
+        />
       )}
-    </div>
+      <div className="flex flex-col gap-3">
+        {coverage === "empty" ? null : (
+          <StatusAttention coverage={coverage} requests={requestCount} />
+        )}
+        <StatusHeadline text={current?.headline ?? "No briefing available"} />
+        {current === null ? null : <StatusText text={current.body} />}
+      </div>
+    </>
   );
 }
