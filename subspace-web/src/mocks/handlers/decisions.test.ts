@@ -71,6 +71,37 @@ describe("the decisions mock", () => {
       ).resolves.toMatchObject({ total: 0 });
     });
 
+    it("uses the first and last UUIDs, and validates all repeated values", async () => {
+      const mobile = projectOf("MOB")?.id;
+      const web = projectOf("WEB")?.id;
+      const query = `projectIds=${mobile}&projectIds=${web}`;
+
+      for (const project of [mobile, web]) {
+        const filter = `${query}&project=${project}`;
+        const page = await json<Page>(await get(`/decisions?${filter}`));
+
+        const counts = await json<{ total: number }>(
+          await get(`/decisions/counts?${filter}`),
+        );
+
+        expect(page.items.length).toBeGreaterThan(0);
+        expect(counts.total).toBeGreaterThan(0);
+      }
+
+      const unknown = `${query}&project=00000000-0000-4000-8000-000000000000`;
+      await expect(
+        json(await get(`/decisions?${unknown}`)),
+      ).resolves.toMatchObject({ items: [] });
+      await expect(
+        json(await get(`/decisions/counts?${unknown}`)),
+      ).resolves.toMatchObject({ total: 0 });
+
+      for (const route of ["/decisions", "/decisions/counts"]) {
+        const response = await get(`${route}?${query}&projectIds=invalid`);
+        expect(response.status).toBe(400);
+      }
+    });
+
     it("keeps a viewer to the projects it can read", async () => {
       setPersona("viewer");
 
