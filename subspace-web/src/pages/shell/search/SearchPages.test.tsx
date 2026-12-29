@@ -3,7 +3,10 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { adminPages } from "@/pages/admin/admin-pages.ts";
-import { workPages } from "@/pages/shell/work-pages.ts";
+import {
+  initiativeDirectoryPage,
+  workPages,
+} from "@/pages/shell/work-pages.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -21,7 +24,12 @@ async function searchedPages({
   });
 
   const { body: administrator } = await call<Me>("/me");
-  const known = [...workPages(administrator), ...adminPages(administrator)];
+
+  const known = [
+    ...workPages(administrator),
+    initiativeDirectoryPage,
+    ...adminPages(administrator),
+  ];
 
   return new Set(
     searchRows("Go to").map(
@@ -98,6 +106,7 @@ describe("the pages search offers", () => {
     ["“in”", "in", "/inbox"],
     ["“needs”", "needs", "/"],
     ["“issue”", "issue", "/issues/mine"],
+    ["“initiatives”", "initiatives", "/initiatives"],
     ["“document types”", "document types", "/admin/document-types"],
   ])("open with Enter after %s", async (_, text, path) => {
     const empty = { items: [], hasMore: false };

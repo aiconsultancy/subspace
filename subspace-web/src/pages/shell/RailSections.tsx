@@ -6,6 +6,7 @@ import { RailFavourites } from "./favourites/RailFavourites.tsx";
 import { InitiativeScope } from "./InitiativeScope.tsx";
 import { useRailAccess } from "./use-rail-access.ts";
 import { useRailFavourites } from "./use-rail-favourites.ts";
+import { initiativeDirectoryPage } from "./work-pages.ts";
 
 interface RailSectionsProps {
   readonly collapsed: boolean;
@@ -45,18 +46,19 @@ export function RailSections({ collapsed, onNavigate }: RailSectionsProps) {
         <RailItem
           collapsed={collapsed}
           onNavigate={onNavigate}
-          to="/initiatives"
-          label="Manage initiatives"
+          to={initiativeDirectoryPage.to}
+          label={initiativeDirectoryPage.title}
           icon="initiative"
           active={
-            pathname === "/initiatives" || pathname.startsWith("/initiatives/")
+            pathname === initiativeDirectoryPage.to ||
+            pathname.startsWith(`${initiativeDirectoryPage.to}/`)
           }
         />
         {identity.me.kind === "human" && identity.me.isAdmin ? (
           <RailItem
             collapsed={collapsed}
             onNavigate={onNavigate}
-            to="/initiatives"
+            to={initiativeDirectoryPage.to}
             search={{ create: "true" }}
             label="New initiative"
             icon="plus"
