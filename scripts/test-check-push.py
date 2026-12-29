@@ -680,7 +680,7 @@ class PushHistory(unittest.TestCase):
         self.assertEqual(self.paths(before), [main_path])
         self.assertIn("no newer main", self.rule)
 
-    def test_new_branch_uses_the_supplied_paths(self):
+    def test_run_without_a_range_uses_the_supplied_paths(self):
         paths = ["subspace-web/fixture.ts", "subspace-desktop/docs/guide.md"]
         self.assertEqual(self.paths(None, *paths), paths)
         with patch.dict(os.environ, self.env, clear=True), patch("sys.argv", [str(SCRIPT), *paths]):

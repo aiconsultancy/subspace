@@ -9,17 +9,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
-# What each project's checks read outside the project when a branch brings in
-# main, as path prefixes: a path is an input when it is a prefix or lies below
-# one. The Cargo map holds Cargo path dependencies, whose code counts but not
+# Used only when a branch brings in main: what each project's checks read
+# outside it, as path prefixes, where a path is an input when it is a prefix or
+# lies below one. The Cargo map holds Cargo path dependencies, whose code counts but not
 # their documentation; the other map the folders the checks read, every path
 # of them. project_checks routes two reads itself: the API's openapi.json to
 # the web app, and the web app's sample data to the desktop's comparison.
 CARGO_DEPENDENCIES = {
     "subspace-desktop": {"subspace-framework"},
     # What the mobile core builds, as subspace-ios/scripts/ci-paths.py reads it
-    # from the Cargo manifests. PushRoutingChecks in
-    # subspace-ios/scripts/test_checks.py keeps both entries in step with them.
+    # from the Cargo manifests. scripts/test-check-push-inputs.py keeps both
+    # entries in step with the manifests.
     "subspace-ios": {
         "subspace-desktop/Cargo.toml", "subspace-desktop/clients/irc", "subspace-desktop/clients/proxy-fixture",
         "subspace-desktop/clients/route", "subspace-desktop/clients/subspace-api",
@@ -97,8 +97,8 @@ def range_paths(before, after):
     (old, old_age), (new, new_age) = main_base(main, before), main_base(main, after)
     if old is None or new_age >= old_age:
         return pushed, "the range's diff, because it brings in no newer main"
-    # What differs from main now, what the range changes that the branch had
-    # changed before, and what the range's own commits touch.
+    # What differs from the branch's new main base, what the range changes that
+    # the branch had changed before, and what the range's own commits touch.
     commits = git("log", "--format=", "--no-show-signature", *PATH_DIFF,
                   f"{before}..{after}", "--not", main, "--")
     own = diff(new, after) | (pushed & diff(old, before)) | path_set(commits)
@@ -111,7 +111,7 @@ def changed_paths():
     before = os.environ.get("PRE_COMMIT_FROM_REF")
     after = os.environ.get("PRE_COMMIT_TO_REF")
     if not before or not after:
-        print("check-push: the paths prek passed, as for a new branch or a run without a range", flush=True)
+        print("check-push: the paths prek passed, for a run without a range (such as --all-files)", flush=True)
         return sys.argv[1:]
     paths, rule = range_paths(before, after)
     print(f"check-push: paths from {rule}", flush=True)
@@ -132,9 +132,7 @@ def project_checks(paths):
     for project in RUST_PROJECTS:
         changed = [file for file in files if file.parts[0] == project]
         # Markdown and everything under docs/ (evidence screenshots, review
-        # specs) get the documentation checks only. iOS pull requests keep
-        # their screenshots in subspace-desktop/docs/, and counting those as
-        # code ran the whole Desktop check on changes with no Rust in them.
+        # specs) get the documentation checks only.
         docs = [file for file in changed if documentation(file)]
         code = [file for file in changed if is_code(file)]
         if code:
@@ -158,23 +156,18 @@ def project_checks(paths):
 
     # The web app's API types are generated from the API's OpenAPI document, so a change to it
     # checks the web app for drift.
-    web = [
-        file for file in files
-        if (file.parts[0] == "subspace-web" and file.suffix.lower() != ".md"
-            and file != PurePosixPath("subspace-web", "prek.toml"))
-        or file == PurePosixPath("subspace-api", "openapi.json")
-    ]
+    web = [file for file in files if file == PurePosixPath("subspace-api", "openapi.json")
+           or file.parts[0] == "subspace-web" and file.suffix.lower() != ".md"
+           and file != PurePosixPath("subspace-web", "prek.toml")]
     if web:
         yield "subspace-web", ("mise", "run", "deps")
         # The desktop's captures retell the web app's sample data, so a change to the data
         # compares the two, unless this push runs the desktop's full check, which includes the
         # comparison. Both skip it while the web app's packages are missing, so it follows deps
         # here; the full check has already run by now and relies on an earlier install.
+        mock_api = PurePosixPath("subspace-web", "scripts", "serve-mock-api.ts")
         if "subspace-desktop" not in fully_checked and any(
-            file.parts[:3] == ("subspace-web", "src", "mocks")
-            or file == PurePosixPath("subspace-web", "scripts", "serve-mock-api.ts")
-            for file in web
-        ):
+                file.parts[:3] == ("subspace-web", "src", "mocks") or file == mock_api for file in web):
             yield "subspace-desktop", ("python3", "-I", "scripts/test-sample-data.py")
         yield "subspace-web", ("mise", "run", "check")
 
