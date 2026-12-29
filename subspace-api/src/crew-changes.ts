@@ -94,6 +94,7 @@ const ship = Schema.Struct({
       contexts: Schema.Array(
         Schema.Struct({
           project: Schema.optional(text),
+          provisioned: Schema.optional(Schema.String),
           git: Schema.optional(
             Schema.NullOr(
               Schema.Struct({
@@ -195,7 +196,10 @@ export function checkouts(access: Access, captain: string) {
     for (const { id, name, contexts } of detail.crewMembers) {
       for (const context of contexts) {
         const { git } = context;
-        if (!git || git.error !== undefined) continue;
+        if (!git || git.error !== undefined) {
+          if (context.provisioned === "ready") partial = true;
+          continue;
+        }
         // The gateway can report Git metadata for older captains that
         // cannot serve diffs. Only a diff-capable checkout carries a fingerprint.
         if (!git.fingerprint || (context.project != null && !Schema.is(project)(context.project))) {

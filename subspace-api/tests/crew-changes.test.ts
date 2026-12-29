@@ -251,6 +251,34 @@ test("refuse mixed snapshots, incorrect identities, redirects and withdrawn acce
   expect((await summaryFailure()).status).toBe(403);
 });
 
+test("report only missing or unreadable ready checkouts as partial", async () => {
+  for (const [provisioned, metadata, partial] of [
+    ["ready", null, true],
+    ["ready", { error: "timed out" }, true],
+    ["pending", null, false],
+    ["unprovisioned", null, false],
+  ] as const) {
+    replies.push(
+      Response.json(feature),
+      Response.json({
+        ...detail,
+        crew: { partial: false },
+        crewMembers: [
+          {
+            id: target.member,
+            name: "Worker",
+            contexts: [{ provisioned, git: metadata }],
+          },
+        ],
+      }),
+    );
+    expect(await Effect.runPromise(checkouts(access, target.captain))).toEqual({
+      items: [],
+      partial,
+    });
+  }
+});
+
 test("an older captain cannot serve diffs and computation failures are distinct from timeouts", async () => {
   replies.push(
     Response.json(feature),
