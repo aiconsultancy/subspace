@@ -27,9 +27,10 @@ CARGO_DEPENDENCIES = {
 }
 PROJECT_DEPENDENCIES = {
     "subspace-api": {"agent-skills"},
-    # The targets of the links in the iOS documentation, and this map, which
-    # subspace-ios/scripts/test_checks.py reads to keep it so.
-    "subspace-ios": {"AGENTS.md", "agent-skills", "docs", "scripts/check-push.py", "tools"},
+    # The targets of the links in the iOS documentation, the iOS workflows and
+    # this map, which subspace-ios/scripts/test_checks.py reads to keep it so.
+    "subspace-ios": {".github/workflows", "AGENTS.md", "agent-skills", "docs", "scripts/check-push.py",
+                     "subspace-web/docs", "tools"},
     "subspace-web": {"subspace-api"},
 }
 MAIN = "refs/remotes/origin/main"

@@ -137,6 +137,8 @@ class CheckPush(unittest.TestCase):
         self.assertEqual(dependents(["subspace-desktop/clients/irc/src/lib.rs"]), {"subspace-ios"})
         self.assertEqual(dependents(["subspace-desktop/Cargo.toml"]), {"subspace-ios"})
         self.assertEqual(dependents(["subspace-framework/src/lib.rs"]), {"subspace-desktop", "subspace-ios"})
+        self.assertEqual(dependents(["subspace-web/docs/sample-data.md"]), {"subspace-ios"})
+        self.assertEqual(dependents([".github/workflows/ios.yml"]), {"subspace-ios"})
         # Not below a prefix, documentation of a Cargo input, or not read at all.
         for path in ("subspace-desktop/clients/irc-extra/src/lib.rs", "subspace-desktop/Cargo.lock",
                      "subspace-desktop/clients/irc/README.md", "subspace-desktop/scripts/capture.py",
@@ -313,6 +315,13 @@ class PushHistory(unittest.TestCase):
 
     def test_removed_capture_tool_guide_keeps_ios_link_checks(self):
         self.assert_ios_link_target_deletion_routes_docs("tools/capn/README.md")
+
+    def test_removed_web_sample_data_guide_keeps_ios_link_checks(self):
+        self.assert_ios_link_target_deletion_routes_docs("subspace-web/docs/sample-data.md")
+
+    def test_changed_workflow_keeps_ios_checks(self):
+        # subspace-ios/scripts/test_checks.py reads the iOS workflows.
+        self.assert_ios_link_target_deletion_routes_docs(".github/workflows/ios.yml")
 
     def test_changed_hook_map_keeps_ios_checks(self):
         # subspace-ios/scripts/test_checks.py reads this hook's map of inputs.

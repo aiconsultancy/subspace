@@ -7,7 +7,8 @@ import sys
 LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
 
-def check_links(root: Path) -> list[str]:
+def links(root: Path):
+    """(source, target as written, resolved path) of each local link."""
     root = root.resolve()
     files = [
         root / "README.md",
@@ -15,17 +16,19 @@ def check_links(root: Path) -> list[str]:
         *sorted((root / "Subspace").glob("*/AGENTS.md")),
         *sorted((root / "docs").rglob("*.md")),
     ]
-    errors = []
     for source in files:
         if not source.is_file():
             continue
         for target in LINK.findall(source.read_text()):
             if target.startswith(("https://", "http://", "mailto:", "#")):
                 continue
-            path = (source.parent / target.split("#", 1)[0]).resolve()
-            if not path.exists():
-                errors.append(f"{source.relative_to(root)}: missing {target}")
-    return errors
+            yield source, target, (source.parent / target.split("#", 1)[0]).resolve()
+
+
+def check_links(root: Path) -> list[str]:
+    root = root.resolve()
+    return [f"{source.relative_to(root)}: missing {target}"
+            for source, target, path in links(root) if not path.exists()]
 
 
 def main() -> int:

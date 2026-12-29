@@ -27,7 +27,8 @@ def load_checker(name: str, filename: str):
     return module
 
 
-check_links = load_checker("check_doc_links", "check-doc-links.py").check_links
+doc_link_checker = load_checker("check_doc_links", "check-doc-links.py")
+check_links = doc_link_checker.check_links
 check_layout = load_checker("check_layout", "check-layout.py").check_layout
 check_capture_classes = load_checker("check_layout", "check-layout.py").capture_classes
 select_simulator = load_checker(
@@ -780,7 +781,7 @@ class PushRoutingChecks(unittest.TestCase):
 
     REPO = SCRIPTS.parents[1]
     # The files outside the project that these checks read.
-    READ = ("scripts/check-push.py",)
+    READ = (".github/workflows/ios.yml", ".github/workflows/ios-postsubmit.yml", "scripts/check-push.py")
 
     def setUp(self):
         spec = spec_from_file_location("check_push", self.REPO / "scripts" / "check-push.py")
@@ -796,6 +797,14 @@ class PushRoutingChecks(unittest.TestCase):
         for prefix in self.cargo:
             self.assertTrue(any(self.hook.within(path, {prefix}) for path in outside),
                             f"{prefix} is not an input of the core")
+
+    def test_every_link_target_outside_the_project_is_an_input(self):
+        project = self.REPO / "subspace-ios"
+        for source, target, path in doc_link_checker.links(project):
+            relative = path.relative_to(self.REPO.resolve()).as_posix()
+            if not relative.startswith("subspace-ios/"):
+                self.assertTrue(self.hook.within(relative, self.inputs),
+                                f"{source.relative_to(project)} links to {target}")
 
     def test_the_files_these_checks_read_are_inputs(self):
         for path in self.READ:
