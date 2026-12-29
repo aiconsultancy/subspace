@@ -50,9 +50,11 @@ export function CodeBlock({
   const name = language.toLowerCase();
   const diff = name === "diff" || name === "patch";
 
-  const { content, style } = useMemo<{
+  const { content, gutterStyle } = useMemo<{
     readonly content: ReactNode;
-    readonly style?: CSSProperties & { readonly "--diff-gutter-width": string };
+    readonly gutterStyle?: CSSProperties & {
+      readonly "--diff-gutter-width": string;
+    };
   }>(() => {
     if (diff) {
       const rows = diffLines(source, MAX_PARTS);
@@ -66,7 +68,7 @@ export function CodeBlock({
           digits = Math.max(digits, String(number).length);
 
       return {
-        style: { "--diff-gutter-width": `${String(digits)}ch` },
+        gutterStyle: { "--diff-gutter-width": `${String(digits)}ch` },
         content: rows.map(({ start, text, kind, number }) => (
           <span
             key={start}
@@ -142,8 +144,8 @@ export function CodeBlock({
               ? "block wrap-anywhere whitespace-pre-wrap"
               : "block w-max min-w-full whitespace-pre"
           }
-          data-diff={diff}
-          style={style}
+          data-diff={gutterStyle !== undefined}
+          style={gutterStyle}
         >
           {content}
         </code>

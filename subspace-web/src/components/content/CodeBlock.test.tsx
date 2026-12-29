@@ -69,6 +69,10 @@ describe("CodeBlock", () => {
     ],
     ["> ~~~ts\r\n> foo\n> bar\r\n", "foo\nbar\r\n"],
     ["> ~~~ts\r\n> foo\n> bar", "foo\nbar"],
+    [
+      "> ~~~diff\r\n> @@ -1,2 +1,2 @@\r\n> -old\r\n> +new\r\n>  \r\n",
+      "@@ -1,2 +1,2 @@\r\n-old\r\n+new\r\n \r\n",
+    ],
     ["> ~~~ts\r\n> foo\n>\r\n", "foo\n\r\n"],
     ["> ~~~ts\r\n> foo\n>\r\n>\r", "foo\n\r\n\r"],
     ["> ~~~ts\r\n>\r\n", "\r\n"],
@@ -116,27 +120,30 @@ describe("CodeBlock", () => {
     );
   });
 
-  it("preserves literal recipe tabs in displayed and copied code", async () => {
-    const user = userEvent.setup();
-    const recipe = "target:\n\techo ok\n";
-    await renderContent(
-      <Markdown source={"- ~~~makefile\n  target:\n  \techo ok\n  ~~~"} />,
-    );
+  it.each([
+    ["- ~~~makefile\n  target:\n  \techo ok\n  ~~~", "target:\n\techo ok\n"],
+    ["- List\n\n        \tx\n        \ty\n", "  \tx\n  \ty\n"],
+  ])(
+    "preserves literal tabs in displayed and copied code from %j",
+    async (source, original) => {
+      const user = userEvent.setup();
+      await renderContent(<Markdown source={source} />);
 
-    const code = block().firstElementChild;
-    const selection = document.getSelection();
+      const code = block().firstElementChild;
+      const selection = document.getSelection();
 
-    assert(code);
-    assert(selection);
-    selection.selectAllChildren(code);
-    expect(selection.toString()).toBe(recipe);
-    selection.removeAllRanges();
+      assert(code);
+      assert(selection);
+      selection.selectAllChildren(code);
+      expect(selection.toString()).toBe(original);
+      selection.removeAllRanges();
 
-    await user.click(screen.getByRole("button", { name: "Copy" }));
-    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
-      recipe,
-    );
-  });
+      await user.click(screen.getByRole("button", { name: "Copy" }));
+      await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+        original,
+      );
+    },
+  );
 
   it("shows a combined Git diff as selectable plain text", async () => {
     const source =
@@ -146,6 +153,7 @@ describe("CodeBlock", () => {
 
     expect(block().textContent).toBe(source);
     expect(block().querySelectorAll("*")).toHaveLength(1);
+    expect(block().firstElementChild).toHaveAttribute("data-diff", "false");
   });
 
   it("shows all 800 lines of a fifty-file patch with their gutters", async () => {
@@ -161,6 +169,7 @@ describe("CodeBlock", () => {
     await renderContent(<CodeBlock source={source} language="diff" />);
 
     expect(block().querySelectorAll('[data-line="100000"]')).toHaveLength(2);
+    expect(block().firstElementChild).toHaveAttribute("data-diff", "true");
     expect(block().firstElementChild).toHaveStyle("--diff-gutter-width: 6ch");
     expect(block().textContent).toBe(source);
   });
@@ -172,5 +181,6 @@ describe("CodeBlock", () => {
     await renderContent(<CodeBlock source={source} language="patch" />);
     expect(block().textContent).toBe(source);
     expect(block().querySelectorAll("*")).toHaveLength(1);
+    expect(block().firstElementChild).toHaveAttribute("data-diff", "false");
   });
 });
