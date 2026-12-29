@@ -1,0 +1,1211 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e3d2c873-3b38-4672-9c5f-f0ae485ed420",
+  "prevIds": [
+    "56229fc9-cca4-4f69-afab-8a90e0b88a91"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_drafts"
+      ],
+      "writes": [
+        "s|tbl|public.document_review_drafts",
+        "n|tbl|public.document_review_drafts",
+        "e|tbl|public.document_review_drafts",
+        "n|rel|public.document_review_drafts",
+        "n|type|public.document_review_drafts",
+        "n|rel|public.document_review_drafts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_policies"
+      ],
+      "writes": [
+        "s|tbl|public.document_review_policies",
+        "n|tbl|public.document_review_policies",
+        "e|tbl|public.document_review_policies",
+        "n|rel|public.document_review_policies",
+        "n|type|public.document_review_policies",
+        "n|rel|public.document_review_policies_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_sources"
+      ],
+      "writes": [
+        "s|tbl|public.document_sources",
+        "n|tbl|public.document_sources",
+        "e|tbl|public.document_sources",
+        "n|rel|public.document_sources",
+        "n|type|public.document_sources",
+        "n|rel|public.document_sources_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "document_review_drafts",
+        "one_document_review_request"
+      ],
+      "writes": [
+        "s|idx|public.one_document_review_request",
+        "n|idx|public.one_document_review_request",
+        "e|idx|public.one_document_review_request",
+        "n|rel|public.one_document_review_request"
+      ],
+      "reads": [
+        "n|tbl|public.document_review_drafts",
+        "n|sch|public",
+        "n|col|public.document_review_drafts.organisation_id",
+        "n|col|public.document_review_drafts.document_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "document_sources",
+        "document_sources_history"
+      ],
+      "writes": [
+        "s|idx|public.document_sources_history",
+        "n|idx|public.document_sources_history",
+        "e|idx|public.document_sources_history",
+        "n|rel|public.document_sources_history"
+      ],
+      "reads": [
+        "n|tbl|public.document_sources",
+        "n|sch|public",
+        "n|col|public.document_sources.organisation_id",
+        "n|col|public.document_sources.document_id",
+        "n|col|public.document_sources.sequence"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_drafts"
+      ],
+      "writes": [
+        "s|fk|public.document_review_drafts.document_review_drafts_organisation_id_organisations_id_fkey",
+        "n|fk|public.document_review_drafts.document_review_drafts_organisation_id_organisations_id_fkey",
+        "e|fk|public.document_review_drafts.document_review_drafts_organisation_id_organisations_id_fkey",
+        "n|con|public.document_review_drafts.document_review_drafts_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_review_drafts",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.document_review_drafts.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_drafts"
+      ],
+      "writes": [
+        "s|fk|public.document_review_drafts.document_review_drafts_jzu3A8KlNDKo_fkey",
+        "n|fk|public.document_review_drafts.document_review_drafts_jzu3A8KlNDKo_fkey",
+        "e|fk|public.document_review_drafts.document_review_drafts_jzu3A8KlNDKo_fkey",
+        "n|con|public.document_review_drafts.document_review_drafts_jzu3A8KlNDKo_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_review_drafts",
+        "n|sch|public",
+        "n|tbl|public.project_documents",
+        "n|sch|public",
+        "n|col|public.document_review_drafts.organisation_id",
+        "n|col|public.document_review_drafts.document_id",
+        "n|col|public.project_documents.organisation_id",
+        "n|col|public.project_documents.id",
+        "e|uniqueness|public.project_documents.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_drafts"
+      ],
+      "writes": [
+        "s|fk|public.document_review_drafts.document_review_drafts_G1fItYyuzu8K_fkey",
+        "n|fk|public.document_review_drafts.document_review_drafts_G1fItYyuzu8K_fkey",
+        "e|fk|public.document_review_drafts.document_review_drafts_G1fItYyuzu8K_fkey",
+        "n|con|public.document_review_drafts.document_review_drafts_G1fItYyuzu8K_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_review_drafts",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.document_review_drafts.organisation_id",
+        "n|col|public.document_review_drafts.author_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_drafts"
+      ],
+      "writes": [
+        "s|fk|public.document_review_drafts.document_review_drafts_ddywKB8Zwgkj_fkey",
+        "n|fk|public.document_review_drafts.document_review_drafts_ddywKB8Zwgkj_fkey",
+        "e|fk|public.document_review_drafts.document_review_drafts_ddywKB8Zwgkj_fkey",
+        "n|con|public.document_review_drafts.document_review_drafts_ddywKB8Zwgkj_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_review_drafts",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.document_review_drafts.organisation_id",
+        "n|col|public.document_review_drafts.requester_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_drafts"
+      ],
+      "writes": [
+        "s|fk|public.document_review_drafts.document_review_drafts_tOfO2kF4yEyw_fkey",
+        "n|fk|public.document_review_drafts.document_review_drafts_tOfO2kF4yEyw_fkey",
+        "e|fk|public.document_review_drafts.document_review_drafts_tOfO2kF4yEyw_fkey",
+        "n|con|public.document_review_drafts.document_review_drafts_tOfO2kF4yEyw_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_review_drafts",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.document_review_drafts.organisation_id",
+        "n|col|public.document_review_drafts.reviewer_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_review_policies"
+      ],
+      "writes": [
+        "s|fk|public.document_review_policies.document_review_policies_organisation_id_organisations_id_fkey",
+        "n|fk|public.document_review_policies.document_review_policies_organisation_id_organisations_id_fkey",
+        "e|fk|public.document_review_policies.document_review_policies_organisation_id_organisations_id_fkey",
+        "n|con|public.document_review_policies.document_review_policies_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_review_policies",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.document_review_policies.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_sources"
+      ],
+      "writes": [
+        "s|fk|public.document_sources.document_sources_organisation_id_organisations_id_fkey",
+        "n|fk|public.document_sources.document_sources_organisation_id_organisations_id_fkey",
+        "e|fk|public.document_sources.document_sources_organisation_id_organisations_id_fkey",
+        "n|con|public.document_sources.document_sources_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_sources",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.document_sources.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "document_sources"
+      ],
+      "writes": [
+        "s|fk|public.document_sources.document_sources_AiLiJloLjqtd_fkey",
+        "n|fk|public.document_sources.document_sources_AiLiJloLjqtd_fkey",
+        "e|fk|public.document_sources.document_sources_AiLiJloLjqtd_fkey",
+        "n|con|public.document_sources.document_sources_AiLiJloLjqtd_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.document_sources",
+        "n|sch|public",
+        "n|tbl|public.project_documents",
+        "n|sch|public",
+        "n|col|public.document_sources.organisation_id",
+        "n|col|public.document_sources.document_id",
+        "n|col|public.project_documents.organisation_id",
+        "n|col|public.project_documents.id",
+        "e|uniqueness|public.project_documents.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "document_review_drafts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "document_review_policies",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "document_sources",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "home_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "home_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "policy_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "base_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "base_revision_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "content",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "restored_from_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "author_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "requester_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "reviewer_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "feedback",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "passage",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "published_revision_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "home_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "home_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "mode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "reviewer_ids",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "home_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "home_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "source_system",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "source_path",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "source_revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "document_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "revision_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "draft_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "one_document_review_request",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "document_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'in-review'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "document_sources_history",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "document_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_review_drafts_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_review_drafts_jzu3A8KlNDKo_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "document_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "project_documents",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_review_drafts_G1fItYyuzu8K_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "author_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_review_drafts_ddywKB8Zwgkj_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "requester_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_review_drafts_tOfO2kF4yEyw_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "reviewer_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "document_review_policies_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "document_sources_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "document_sources_AiLiJloLjqtd_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "document_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "project_documents",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_review_drafts_pkey",
+        "columns": [
+          "organisation_id",
+          "document_id",
+          "number"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "document_review_policies_pkey",
+        "columns": [
+          "organisation_id",
+          "home_kind",
+          "home_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_sources",
+        "name": "document_sources_pkey",
+        "columns": [
+          "organisation_id",
+          "home_kind",
+          "home_id",
+          "source_system",
+          "source_path",
+          "source_revision"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_drafts",
+        "name": "document_review_status",
+        "value": "\"status\" in ('draft', 'in-review', 'changes-requested', 'approved', 'superseded')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "document_review_home",
+        "value": "\"home_kind\" in ('project', 'initiative')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "document_review_policies",
+        "name": "document_review_mode",
+        "value": "\"mode\" in ('off', 'home-managers', 'named')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
