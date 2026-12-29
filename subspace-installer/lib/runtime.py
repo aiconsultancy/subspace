@@ -3981,7 +3981,7 @@ USAGE_CHECK_WARNING = (
 USAGE_STATE_WARNING = (
     "subspace-fleet: warning: Stargate refuses the usage guard's state file, which is not a regular file with one "
     "link, so the usage guard can neither start nor lift a pause until it is replaced by a regular file with the "
-    "same contents: {path}.")
+    "same contents, owner and mode: {path}.")
 
 
 def accounts_published(path, since_ns):

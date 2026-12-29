@@ -290,7 +290,9 @@ class FirstUsageCollection(unittest.TestCase):
 
         error = StringIO()
         with patch.object(sys, "stderr", error):
-            result = runtime.check_usage_collection(run=run, clock=lambda: now[0], sleep=sleep)
+            # A fixed start of 1 ns: file times on Linux before 6.13 can lag time.time_ns() by milliseconds, so a
+            # snapshot just written could look older than the run; "an old snapshot" (time 0) still counts as old.
+            result = runtime.check_usage_collection(run=run, clock=lambda: now[0], wall=lambda: 1, sleep=sleep)
         self.calls = calls
         return result, error.getvalue()
 
