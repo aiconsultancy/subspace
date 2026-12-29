@@ -3133,6 +3133,11 @@ class AgentDispatchTests(unittest.TestCase):
                 self.assertIn("On delivery failure", text)
                 self.assertIn("baseRevision", text)
                 self.assertIn("workVersion", text)
+                self.assertIn("Lead with the current situation in headline", text)
+                self.assertIn("named dependencies on others", text)
+                self.assertIn("link the exact issue where the person can act", text)
+                self.assertIn("Answer a ping briefly", text)
+                self.assertIn("corrected reference in the same submission", text)
                 self.assertIn("You own Starbase" if person["role"] == "rear_admiral" else
                               "You own the ship briefing", text)
             if person["role"] == "rear_admiral":

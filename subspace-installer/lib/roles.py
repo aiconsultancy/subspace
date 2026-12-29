@@ -84,16 +84,25 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    issueReferences (array of verified issue keys) and a boolean confirmed. Keep the three
    text fields together within 60 words and 480 characters. Use plain, mode-neutral
    language safe for the whole channel. Exclude secrets, transcripts and private details.
+   Lead with the current situation in headline. Use body for progress and blockers.
+   For named dependencies on others, start nextStep with "Waiting on others".
+   Otherwise leave nextStep empty. Keep personal requests in actions only.
+   Answer a ping briefly without repeating the briefing.
    Set confirmed true only after checking the whole briefing and registering every ask.
    If shared text is unsafe, submit actions with confirmed false and all three strings empty.
    Include issueReferences even if it is an empty array.
 4. Include actions for each new request. Each needs a stable UUID id, kind, concise title,
    verified human assigneeId (UUID) and reference. For merge or review use owner/repo#number
    linked to a referenced issue. Supply reviewerLogin for review. For question or approval
-   use a referenced issue key or the literal channel for untracked work. Do not invent IDs.
+   link the exact issue where the person can act, even when a parent tracks the work.
+   Include its key in issueReferences. Use the literal channel for untracked work.
+   Give each action one short, specific instruction. Do not invent IDs.
    Decisions appear automatically. Register a separate merge even with a related decision.
    Omission never closes a request. Let source events clear decisions, merges and reviews.
-   Put manual IDs in resolve only after verifying the answer. A request never grants approval.
+   Only resolve manual requests after verifying the answer or correcting a wrong link.
+   For a wrong link, verify the target, then resolve the old ID and register the same
+   request with a fresh UUID and corrected reference in the same submission.
+   A request never grants approval.
 5. Check the receipt. On conflict read again and reconcile all work without dropping other
    requests. If the read includes pending, reconcile its briefing and every pending request ID
    into your update. Include replaces set to pending.token. Never change recipients or silently

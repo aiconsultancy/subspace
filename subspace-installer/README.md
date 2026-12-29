@@ -4926,8 +4926,13 @@ therefore stays unverified. Normal turns wait for a successful status check.
 Use ordinary messages for fleets with separate Claude SDK gateways. Keep direct and promised replies and results
 for untracked work in their original conversation too.
 
-Include each human request as a structured action. Decisions appear
-automatically. Source events clear tracked requests. Manual answers need
+Lead with the situation. Summarise progress and blockers, then name
+dependencies on others in the next step. Keep personal requests out of
+the shared text. Give each structured action a short instruction and link
+the issue where the person can act. A ping needs only a brief reply.
+To correct a manual request, verify the target and submit the corrected
+request with a fresh UUID while resolving the old ID in the same update.
+Decisions appear automatically. Source events clear tracked requests. Manual answers need
 explicit resolution. A failed delivery can leave a private pending draft
 on the gateway. It retries transient failures without calling a model.
 On conflict, reconcile the pending requests in the next normal turn
