@@ -7088,6 +7088,13 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         api = runtime.fleet_sections.api_config(config["api"])
         self.assertEqual(runtime.bind_channel_status(api, {}, "local-slug")["fleet"], fleet.lower())
 
+        self.save_fleet({"agentDispatch": {"enabled": True, "fleet": fleet}})
+        with self.assertRaisesRegex(fleet_setup.SetupError, "compatible Stargate pin"):
+            self.hosted_plan("--agent-dispatch", "--channel-status")
+        config = self.hosted_plan("--agent-dispatch", "--channel-status", enabled=self.FEATURES | {"channel_status_uuid"})
+        api = runtime.fleet_sections.api_config(config["api"])
+        self.assertEqual(runtime.bind_channel_status(api, config["agentDispatch"], "local-slug")["fleet"], fleet.lower())
+
     def test_first_explicit_enable_uses_signed_assignment_even_after_initial_opt_out(self):
         for previous in (None, self.hosted_plan("--no-channel-status")):
             with self.subTest(initial_opt_out=previous is not None):

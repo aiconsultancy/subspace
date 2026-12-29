@@ -820,7 +820,7 @@ def bind_channel_status(api, dispatch, slug):
     # An unbound status worker uses the signed officer's assignment.
     fleet = dispatch.get("fleet") or (None if api.get("channelStatusAssignedFleet") else slug)
     if status and fleet:
-        status.setdefault("fleet", fleet)
+        status.setdefault("fleet", fleet.lower() if re.fullmatch(UUID, fleet) else fleet)
     return status
 
 
